@@ -3,7 +3,17 @@ import type { DurableObjectStorage } from "./runtime/index.ts"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
-import { type AgentApps, decodeAgentApps, type Json, PersonId } from "./model.ts"
+import {
+  type AgentApps,
+  type AgentLevel,
+  decodeAgentApps,
+  DEFAULT_LEVEL,
+  type Held,
+  type Json,
+  levelOf,
+  PersonId,
+  storedApps,
+} from "./model.ts"
 import { lookedUp, type Reach, urlProblem } from "./upstream.ts"
 import { exchange, textUpTo } from "./outbound.ts"
 
@@ -102,7 +112,7 @@ export const metadataOf = (origin: string, workspace: string) => ({
     scopes_supported: [SCOPE],
     bearer_methods_supported: ["header"],
     resource_name: `OpenBelt (${workspace})`,
-    resource_documentation: `${origin}/_settings/agents`,
+    resource_documentation: `${origin}/agents`,
   },
   server: {
     issuer: origin,
@@ -127,9 +137,28 @@ export const metadataOf = (origin: string, workspace: string) => ({
   },
 })
 
-export const challengeHeader = (origin: string, failed: string | undefined) =>
+/** The workspace an MCP address names (`/mcp?workspace=<name>` on the base host), or undefined. */
+export const workspaceHintOf = (address: string | undefined) => {
+  const at = address === undefined ? null : URL.parse(address)
+  const hint = at?.searchParams.get("workspace")?.trim().toLowerCase()
+
+  return hint === undefined || hint === "" ? undefined : hint
+}
+
+/** Whether `address` is `origin`'s MCP server: `<origin>/mcp`, with at most a `?workspace=` hint. */
+export const isMcpOf = (origin: string, address: string) => {
+  const at = URL.parse(address)
+
+  return (
+    at !== null &&
+    `${at.origin}${at.pathname.replace(/\/$/, "")}` === `${origin}/mcp` &&
+    [...at.searchParams.keys()].every((key) => key === "workspace")
+  )
+}
+
+export const challengeHeader = (origin: string, failed: string | undefined, hint?: string) =>
   [
-    `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp"`,
+    `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp${hint === undefined ? "" : `?workspace=${encodeURIComponent(hint)}`}"`,
     `scope="${SCOPE}"`,
     ...(failed === undefined
       ? []
@@ -276,6 +305,7 @@ export type SignedIn = {
   readonly created: string
   readonly used: string
   readonly apps: AgentApps
+  readonly level: AgentLevel
 }
 
 type AccessCheck =
@@ -285,6 +315,7 @@ type AccessCheck =
       readonly grant: string
       readonly client: string
       readonly apps: AgentApps
+      readonly level: AgentLevel
     }
   | { readonly kind: "unknown" }
   | { readonly kind: "expired"; readonly expired: string }
@@ -335,7 +366,8 @@ type GrantRow = {
   revoked_why: string | null
   refresh_current: string | null
   refresh_previous: string | null
-  apps: string | null
+  apps: string
+  level: string | null
 }
 
 type Pair = {
@@ -390,9 +422,24 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
     (c) => c.name,
   )
 
-  for (const column of ["refresh_current", "refresh_previous", "apps"]) {
+  // apps and level: which apps the sign-in may use and what it can do (model.ts AgentApps, AgentLevel); no level stored is the
+  // default, "all".
+  for (const column of ["refresh_current", "refresh_previous", "apps", "level"]) {
     if (!grantColumns.includes(column))
       yield* sql.exec(`ALTER TABLE oauth_grants ADD COLUMN ${column} TEXT`)
+  }
+
+  // "every" was once no value at all.
+  yield* sql.exec(`UPDATE oauth_grants SET apps = '"every"' WHERE apps IS NULL`)
+
+  // What the person chose on the consent page for the sign-in a code makes (none: what the agent's last sign-in had).
+  const codeColumns = (yield* rows<{ name: string }>("PRAGMA table_info(oauth_codes)")).map(
+    (c) => c.name,
+  )
+
+  for (const column of ["apps", "level"]) {
+    if (!codeColumns.includes(column))
+      yield* sql.exec(`ALTER TABLE oauth_codes ADD COLUMN ${column} TEXT`)
   }
 
   const key = yield* Effect.promise(() =>
@@ -845,6 +892,8 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
       person: PersonId | undefined,
       /** A device sign-in another object keeps (the base host's), already found waiting there: its user code. */
       deviceElsewhere?: string,
+      /** What the person chose on the consent page; absent, the sign-in holds what the agent's last one held. */
+      chosen?: Held,
     ): Effect.fn.Return<Authorize> {
       if (asked.clientId === "")
         return {
@@ -936,8 +985,8 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
       const code = `${CODE_PREFIX}${hex(24)}`
 
       yield* sql.exec(
-        `INSERT INTO oauth_codes (hash, client, person, redirect_uri, challenge, scope, expires)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO oauth_codes (hash, client, person, redirect_uri, challenge, scope, expires, apps, level)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         yield* hashOf(code),
         client.id,
         person,
@@ -945,6 +994,8 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
         asked.challenge,
         scope,
         Date.now() + CODE_MS,
+        chosen === undefined ? null : storedApps(chosen.apps),
+        chosen?.level ?? null,
       )
 
       return back({ code })
@@ -1071,8 +1122,10 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
               scope: string
               expires: number
               grant_id: string | null
+              apps: string | null
+              level: string | null
             }>(
-              "SELECT client, person, redirect_uri, challenge, scope, expires, grant_id FROM oauth_codes WHERE hash = ?",
+              "SELECT client, person, redirect_uri, challenge, scope, expires, grant_id, apps, level FROM oauth_codes WHERE hash = ?",
               hash,
             )
 
@@ -1139,9 +1192,10 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
                 ? DEVICE_HOST
                 : hostOf(row.redirect_uri)
 
-            // A new sign-in by the same agent (its name, and where it sends you back) keeps the apps its last one was limited to.
-            const [last] = yield* rows<{ apps: string | null }>(
-              "SELECT apps FROM oauth_grants WHERE person = ? AND client_name = ? AND redirect_host = ? ORDER BY created DESC LIMIT 1",
+            // What the person chose on the consent page; with no page (allowed before), a new sign-in by the same agent (its name,
+            // and where it sends you back) keeps the apps and the level its last one had.
+            const [last] = yield* rows<{ apps: string; level: string | null }>(
+              "SELECT apps, level FROM oauth_grants WHERE person = ? AND client_name = ? AND redirect_host = ? ORDER BY created DESC LIMIT 1",
               person,
               client.name,
               redirectHost,
@@ -1149,7 +1203,7 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
 
             yield* sql.exec(
               `INSERT INTO oauth_grants (id, client, client_name, redirect_host, person, scope, created,
-                 used, refresh_current, apps) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 used, refresh_current, apps, level) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               grant,
               client.id,
               client.name,
@@ -1159,7 +1213,8 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
               now,
               now,
               pair.refreshHash,
-              last?.apps ?? null,
+              row.apps ?? last?.apps ?? storedApps("every"),
+              row.level ?? last?.level ?? DEFAULT_LEVEL,
             )
             yield* sql.exec("UPDATE oauth_codes SET grant_id = ? WHERE hash = ?", grant, hash)
             yield* keepPair(grant, pair)
@@ -1428,9 +1483,10 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
         revoked_why: string | null
         kind: string
         expires: number
-        apps: string | null
+        apps: string
+        level: string | null
       }>(
-        `SELECT g.id, g.person, g.client_name, g.used, g.revoked, g.revoked_why, t.kind, t.expires, g.apps FROM oauth_tokens t
+        `SELECT g.id, g.person, g.client_name, g.used, g.revoked, g.revoked_why, t.kind, t.expires, g.apps, g.level FROM oauth_tokens t
          JOIN oauth_grants g ON g.id = t.grant_id WHERE t.hash = ?`,
         hash,
       )
@@ -1477,6 +1533,7 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
         grant: row.id,
         client: row.client_name,
         apps: decodeAgentApps(row.apps),
+        level: levelOf(row.level),
       } satisfies AccessCheck
     }),
 
@@ -1512,13 +1569,52 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
         created: g.created,
         used: g.used,
         apps: decodeAgentApps(g.apps),
+        level: levelOf(g.level),
       }))
+    }),
+
+    setLevel: Effect.fnUntraced(function* (person: PersonId, grant: string, level: AgentLevel) {
+      return yield* written(
+        "UPDATE oauth_grants SET level = ? WHERE id = ? AND person = ? AND revoked IS NULL",
+        level,
+        grant,
+        person,
+      )
+    }),
+
+    /** Both at once, as the Change sheet saves them. */
+    setHeld: Effect.fnUntraced(function* (person: PersonId, grant: string, held: Held) {
+      return yield* written(
+        "UPDATE oauth_grants SET apps = ?, level = ? WHERE id = ? AND person = ? AND revoked IS NULL",
+        storedApps(held.apps),
+        held.level,
+        grant,
+        person,
+      )
+    }),
+
+    /** What the newest sign-in of agent `clientName` back to `redirectHost` holds: what its next one starts with. */
+    lastHeld: Effect.fnUntraced(function* (
+      person: PersonId,
+      clientName: string,
+      redirectHost: string,
+    ) {
+      const [last] = yield* rows<{ apps: string; level: string | null }>(
+        "SELECT apps, level FROM oauth_grants WHERE person = ? AND client_name = ? AND redirect_host = ? ORDER BY created DESC LIMIT 1",
+        person,
+        clientName,
+        redirectHost,
+      )
+
+      return last === undefined
+        ? undefined
+        : ({ apps: decodeAgentApps(last.apps), level: levelOf(last.level) } satisfies Held)
     }),
 
     setApps: Effect.fnUntraced(function* (person: PersonId, grant: string, apps: AgentApps) {
       return yield* written(
         "UPDATE oauth_grants SET apps = ? WHERE id = ? AND person = ? AND revoked IS NULL",
-        apps === null ? null : JSON.stringify(apps),
+        storedApps(apps),
         grant,
         person,
       )

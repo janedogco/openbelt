@@ -3,7 +3,8 @@ import type { Page, Request } from "playwright-core"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import { type CheckStep, KEYS, MODIFIERS } from "./model.ts"
-import { selectorProblem } from "./selectors.ts"
+import { ROLES, selectorChain, selectorProblem } from "./selectors.ts"
+import { autoReturn, hiddenWhy, markHoverHost } from "./check-hints.ts"
 
 export const LOAD_TIMEOUT_MS = 15_000
 
@@ -82,6 +83,28 @@ export const settle = (page: Page, before: keyof typeof QUIET_MS = "step") =>
     page.on("requestfailed", finished)
     quiet()
   })
+
+/**
+ * Why Playwright couldn't act on an element, from its call log: what covers it, or that it isn't visible, stable or enabled. Its
+ * first line alone says only that it timed out.
+ */
+/** The color codes Playwright's call log carries for a terminal (ESC [ n m). */
+const TERMINAL_STYLE = new RegExp(`${String.fromCharCode(27)}\\[\\d+m`, "g")
+
+const blockedBy = (cause: unknown) => {
+  const text = cause instanceof Error ? cause.message : String(cause)
+
+  const why = text
+    .split("\n")
+    .map((line) => line.replaceAll(TERMINAL_STYLE, "").trim().replace(/^-\s*/, ""))
+    .findLast((line) =>
+      /intercepts pointer events|not visible|not stable|not enabled|outside of the viewport|not attached/.test(
+        line,
+      ),
+    )
+
+  return why ?? reason(cause)
+}
 
 const sleep = (ms: number) =>
   new Promise<void>((resolve) => {
@@ -366,13 +389,35 @@ const PAGE_LIB = `
     return style.visibility !== "hidden" && style.opacity !== "0"
   }
   const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"])
-  const find = (selector) => {
-    if (!selector.startsWith("text=")) return [...document.querySelectorAll(selector)]
-    const label = clean(selector.slice(5))
-    const has = (el) => !SKIP.has(el.tagName) && (clean(el.textContent).includes(label) ||
-      (el.tagName === "INPUT" && (el.type === "button" || el.type === "submit") && clean(el.value).includes(label)))
-    return [...document.querySelectorAll("body *")].filter((el) => has(el) && ![...el.children].some(has))
-  }
+  // A chain of segments (selectors.ts, Segment), each run against what the one before found. Its helpers stay inside, out of
+  // the way of the names the steps' own page code declares.
+  const find = (() => {
+  const ROLES = ${JSON.stringify(ROLES)}
+  const textOf = (el) => el.tagName === "INPUT" && (el.type === "button" || el.type === "submit") ? clean(el.value) : clean(el.textContent)
+  const shows = (el, text, exact) => !SKIP.has(el.tagName) && (exact ? textOf(el) === text : textOf(el).includes(text))
+  const under = (scopes, css) => [...new Set(scopes.flatMap((scope) => [...scope.querySelectorAll(css)]))]
+  const innermost = (els, holds) => els.filter((el) => holds(el) && ![...el.children].some(holds))
+  const labelOf = (el) => clean(el.getAttribute("aria-label") || (el.labels && el.labels[0] ? el.labels[0].textContent : "") || "")
+  const nameOf = (el) => (labelOf(el) || textOf(el) || clean(el.getAttribute("title")) || clean(el.getAttribute("alt"))).toLowerCase()
+  return (chain) => chain.reduce((scopes, seg) => {
+    if ("nth" in seg) {
+      const one = scopes[seg.nth < 0 ? scopes.length + seg.nth : seg.nth]
+      return one ? [one] : []
+    }
+    if ("text" in seg) {
+      const text = clean(seg.text)
+      return innermost(under(scopes, scopes[0] === document ? "body *" : "*"), (el) => shows(el, text, seg.exact))
+    }
+    if ("role" in seg) {
+      const els = under(scopes, ROLES[seg.role])
+      return seg.name === null ? els : els.filter((el) => nameOf(el).includes(clean(seg.name).toLowerCase()))
+    }
+    if ("label" in seg) return under(scopes, "input,textarea,select,[contenteditable]").filter((el) => labelOf(el).includes(clean(seg.label)))
+    if ("placeholder" in seg) return under(scopes, "[placeholder]").filter((el) => clean(el.getAttribute("placeholder")).includes(clean(seg.placeholder)))
+    const els = under(scopes, seg.css).filter((el) => seg.has.every((h) => shows(el, clean(h.text), h.exact)))
+    return seg.innermost ? els.filter((el) => !els.some((other) => other !== el && el.contains(other))) : els
+  }, [document])
+  })()
   const pick = (all) => all.find(shown) || all[0] || null
   const field = (el) => el.tagName === "INPUT" || el.tagName === "SELECT" || el.tagName === "TEXTAREA"
   const box = (el) => el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "radio")
@@ -384,6 +429,15 @@ const PAGE_LIB = `
     checked: box(el) ? el.checked : null,
   }
 `
+
+/** A selector as the page's find() takes it: its chain, as JSON. Steps are judged before they run, so it reads. */
+const chainOf = (selector: string) => {
+  const read = selectorChain(selector)
+
+  return JSON.stringify(
+    "chain" in read ? read.chain : [{ css: selector, has: [], innermost: false }],
+  )
+}
 
 const inPage = (body: string) => `(() => {${PAGE_LIB}\n${body}\n})()`
 
@@ -429,7 +483,7 @@ const probe = async (
     page.evaluate(
       inPage(`
         let all
-        try { all = find(${json(selector)}) } catch (e) { return JSON.stringify({ invalid: String(e && e.message || e) }) }
+        try { all = find(${chainOf(selector)}) } catch (e) { return JSON.stringify({ invalid: String(e && e.message || e) }) }
         const el = pick(all)
         const attr = ${json(attr ?? "")}
         const text = el === null ? "" : clean(el instanceof HTMLElement ? el.innerText : el.textContent)
@@ -485,9 +539,51 @@ const matches = (found: Found) =>
     ? "nothing matches"
     : `${found.count} match${found.count === 1 ? "" : "es"}, ${found.shown === 0 ? "none" : found.shown} shown`
 
-const visibleOne = async (page: Page, selector: string, ms: number, stop: AbortSignal) => {
+const HOVER_MARK = "data-openbelt-hover"
+
+/**
+ * Moves the mouse over what a hover-only control shows on (li:hover .del: its row), as a person would before clicking it.
+ * Whether a style rule said what that is.
+ */
+const hoverHost = async (page: Page, selector: string) => {
+  const marked = await within(3000, "finding what shows it", () =>
+    page.evaluate(inPage(markHoverHost(chainOf(selector), HOVER_MARK))),
+  ).catch(() => false)
+
+  if (marked !== true) return false
+
+  await page.hover(`[${HOVER_MARK}]`, { timeout: 2000 }).catch(() => undefined)
+  await page
+    .evaluate(`document.querySelector("[${HOVER_MARK}]")?.removeAttribute("${HOVER_MARK}")`)
+    .catch(() => undefined)
+
+  return true
+}
+
+/**
+ * The first visible element selector matches, waiting up to ms for one. A match that only shows on hover is hovered into view
+ * first (unless hover is false: a drag's mouse must stay where it is); one still hidden fails with why, when the page says.
+ */
+const visibleOne = async (
+  page: Page,
+  selector: string,
+  ms: number,
+  stop: AbortSignal,
+  hover = true,
+) => {
+  let hovered = !hover
+  let matched = false
+
   await poll(ms, stop, async () => {
-    const found = await probe(page, selector)
+    let found = await probe(page, selector)
+
+    matched = found.count > 0
+
+    if (found.shown === 0 && found.count > 0 && !hovered) {
+      hovered = true
+
+      if (await hoverHost(page, selector)) found = await probe(page, selector)
+    }
 
     if (found.shown > 0) return DONE
 
@@ -497,10 +593,20 @@ const visibleOne = async (page: Page, selector: string, ms: number, stop: AbortS
           ? `nothing matches ${selector}`
           : `nothing visible matches ${selector}: ${matches(found)}`,
     }
+  }).catch(async (cause: unknown) => {
+    if (!(cause instanceof Problem) || !matched) throw cause
+
+    const why = String(
+      await within(3000, "looking at why it's hidden", () =>
+        page.evaluate(inPage(hiddenWhy(chainOf(selector)))),
+      ).catch(() => ""),
+    )
+
+    throw new Problem(why === "" ? cause.message : `${cause.message}; ${why}`)
   })
 
   const handle = await within(5000, "finding the element", () =>
-    page.evaluateHandle(inPage(`return find(${json(selector)}).find(shown) || null`)),
+    page.evaluateHandle(inPage(`return find(${chainOf(selector)}).find(shown) || null`)),
   )
 
   const element = handle.asElement()
@@ -621,7 +727,7 @@ const waitFor = (
 
 const choose = (selector: string, wanted: string) =>
   inPage(`
-    const el = find(${json(selector)}).find(shown)
+    const el = find(${chainOf(selector)}).find(shown)
     const wanted = ${json(wanted)}
     if (!el) return ${json(`${selector} disappeared before the step could use it`)}
     if (el.tagName !== "SELECT") return "it's a <" + el.tagName.toLowerCase() + ">, not a <select>"
@@ -665,7 +771,7 @@ const FORMATS = new Map([
  */
 const fillSource = (selector: string, wanted: string) =>
   inPage(`
-    const el = find(${json(selector)}).find(shown)
+    const el = find(${chainOf(selector)}).find(shown)
     const wanted = ${json(wanted)}
     const out = (o) => JSON.stringify(o)
     if (!el) return out({ problem: ${json(`${selector} disappeared before the step could use it`)} })
@@ -738,7 +844,7 @@ const Uploaded = pageAnswer(
  */
 const uploadSource = (selector: string, names: string) => `(async () => {${PAGE_LIB}
   const out = (o) => JSON.stringify(o)
-  const el = find(${json(selector)})[0]
+  const el = find(${chainOf(selector)})[0]
   if (!el) return out({ problem: ${json(`nothing matches ${selector}`)} })
   if (el.tagName.toLowerCase() !== "input" || el.type !== "file") return out({ problem: "it's a <" + el.tagName.toLowerCase() + (el.type ? " type=" + el.type : "") + ">, not a file input: point selector at the <input type=file> itself, even when a label or button covers it" })
   if (el.disabled) return out({ problem: "the file input is disabled" })
@@ -803,14 +909,14 @@ const uploadSource = (selector: string, names: string) => `(async () => {${PAGE_
 /** Put the caret after a field's text (some inputs, like date, have no caret: left as they are). */
 const caretToEnd = (selector: string) =>
   inPage(`
-    const el = find(${json(selector)}).find(shown)
+    const el = find(${chainOf(selector)}).find(shown)
     try { if (el && el.setSelectionRange) el.setSelectionRange(el.value.length, el.value.length) } catch {}
     return ""
   `)
 
 const boxState = (selector: string) =>
   inPage(`
-    const el = pick(find(${json(selector)}))
+    const el = pick(find(${chainOf(selector)}))
     if (!el) return ${json(`nothing matches ${selector}`)}
     const input = el.tagName === "LABEL" ? el.control : el
     if (!input || !box(input)) return "it's a <" + el.tagName.toLowerCase() + ">, not a checkbox, radio or its label"
@@ -819,7 +925,7 @@ const boxState = (selector: string) =>
 
 const boxTarget = (selector: string) =>
   inPage(`
-    const el = pick(find(${json(selector)}))
+    const el = pick(find(${chainOf(selector)}))
     const input = el.tagName === "LABEL" ? el.control : el
     if (shown(el)) return el
     if (shown(input)) return input
@@ -898,8 +1004,8 @@ const DragSeen = Schema.decodeUnknownOption(
 const planDrag = (from: string, to: string) =>
   inPage(`
     const out = (o) => JSON.stringify(o)
-    const src = find(${json(from)}).find(shown)
-    const dst = find(${json(to)}).find(shown)
+    const src = find(${chainOf(from)}).find(shown)
+    const dst = find(${chainOf(to)}).find(shown)
     if (!src || !dst) return out({ problem: "the element or where to drop it disappeared" })
     const CONTROL = "button, select, input, textarea, a[href], label, [contenteditable], [role=button]"
     const name = (el) => "<" + el.tagName.toLowerCase() + (el.id ? "#" + el.id : "") + (el.classList.length > 0 ? "." + [...el.classList].slice(0, 2).join(".") : "") + ">"
@@ -955,8 +1061,8 @@ const DRAG_SEEN = `(() => {
 
 const html5Drag = (from: string, to: string) =>
   inPage(`
-    const src = find(${json(from)}).find(shown)
-    const dst = find(${json(to)}).find(shown)
+    const src = find(${chainOf(from)}).find(shown)
+    const dst = find(${chainOf(to)}).find(shown)
     if (!src || !dst) return "the element or where to drop it disappeared"
     const a = src.getBoundingClientRect()
     const b = dst.getBoundingClientRect()
@@ -978,8 +1084,8 @@ const html5Drag = (from: string, to: string) =>
 const NOTHING_MOVED = " (warning: nothing moved in the DOM; follow with expect)"
 
 const drag = async (page: Page, from: string, to: string, ms: number, stop: AbortSignal) => {
-  await visibleOne(page, from, ms, stop)
-  await visibleOne(page, to, ms, stop)
+  await visibleOne(page, from, ms, stop, false)
+  await visibleOne(page, to, ms, stop, false)
 
   const raw = await within(5000, "getting the drag ready", () => page.evaluate(planDrag(from, to)))
   const plan = DragPlan(String(raw))
@@ -1235,7 +1341,7 @@ const evalStep = async (page: Page, step: CheckStep): Promise<Ran> => {
   const name = step.save
 
   const raw = await within((step.ms ?? EVAL_MS) + 1000, "the script", () =>
-    page.evaluate(evalSource(step.script ?? "")),
+    page.evaluate(evalSource(autoReturn(step.script ?? ""))),
   ).catch((cause: Error) => {
     throw new Problem(`the script threw: ${reason(cause)}`)
   })
@@ -1261,7 +1367,15 @@ const evalStep = async (page: Page, step: CheckStep): Promise<Ran> => {
   const result = evaluated.returned
 
   if (name === undefined)
-    return { line: ` → ${short(result, MAX_RESULT)}`, saved: undefined, threw: undefined }
+    return {
+      line: ` → ${short(result, MAX_RESULT)}${
+        result === "undefined" && !/\breturn\b/.test(step.script ?? "")
+          ? " (the script returns nothing: add return to see a value)"
+          : ""
+      }`,
+      saved: undefined,
+      threw: undefined,
+    }
 
   if (result === "undefined") {
     throw new Problem(`the script returned nothing to save as ${name}: return the value`)
@@ -1285,18 +1399,25 @@ const actionOf = (page: Page, root: string, step: CheckStep, stop: AbortSignal) 
   ) => {
     const handle = await visibleOne(page, selector, ms, stop)
 
-    await within(limit, what, () => act(handle))
+    await within(limit, what, () =>
+      act(handle).catch((cause: unknown) => {
+        throw new Problem(`${what} didn't happen: ${blockedBy(cause)}`)
+      }),
+    )
 
     return ""
   }
 
+  // Playwright gives up a moment before the step does, so its reason (what covers the element) reaches the report.
+  const ACT_MS = 4500
+
   const actions: Actions = {
-    click: () => onOne(5000, "the click", (handle) => handle.click()),
-    hover: () => onOne(5000, "the hover", (handle) => handle.hover()),
+    click: () => onOne(5000, "the click", (handle) => handle.click({ timeout: ACT_MS })),
+    hover: () => onOne(5000, "the hover", (handle) => handle.hover({ timeout: ACT_MS })),
     fill: () => fill(page, selector, step.value ?? "", ms, stop),
     type: () =>
       onOne(10_000, "typing", async (handle) => {
-        await handle.click()
+        await handle.click({ timeout: ACT_MS })
         await page.evaluate(caretToEnd(selector))
         await page.keyboard.type(step.value ?? "")
       }),

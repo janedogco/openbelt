@@ -1,3 +1,4 @@
+import baseCss from "../../../brand/css/base.css" with { type: "text" }
 import componentsCss from "../../../brand/css/components.css" with { type: "text" }
 import tokensCss from "../../../brand/css/tokens.css" with { type: "text" }
 import { CONNECTION_LABELS } from "./home.ts"
@@ -13,6 +14,10 @@ const SHEET_CSS = (() => {
     .map((m) => m[0])
     .join("\n")
 
+  // The page's reduced motion (base.css) doesn't reach into the sheet's shadow root.
+  const still =
+    /^@media \(prefers-reduced-motion: reduce\) \{\n[^@]*?\n\}$/m.exec(baseCss)?.[0] ?? ""
+
   return `:host { all: initial; ${dark} }
 @media (prefers-color-scheme: light) { :host { ${light} } }
 ${scrim}
@@ -20,10 +25,11 @@ ${scrim}
 @media (prefers-color-scheme: light) { .scrim { background: color-mix(in srgb, var(--openbelt-color-primary) 32%, transparent); } }
 ${TOAST_CSS}
 .toast { z-index: 2147483647; }
-.toast:focus { outline: none; }`
+.toast:focus { outline: none; }
+${still}`
 })()
 
-const TEMPLATE = `// OpenBelt SDK: import { db, env, appUrl, theme, tools } from "/sdk.js"
+const TEMPLATE = `// OpenBelt SDK: import { db, env, appUrl, theme, tools, device } from "/sdk.js"
 const workspaceHost = __WORKSPACE_HOST__
 // An app's host is <app>--<workspace host>, on the workspace's host and on the public one (<app>--<workspace>.<public host>).
 const appSeparator = "--"
@@ -139,6 +145,113 @@ const reloadForNewSdk = async () => {
   location.reload()
 }
 
+// A deploy that changed only this page's linked stylesheets, or only the text of elements with an id in its HTML, is applied in
+// place, keeping what was typed, the scripts' state and the scroll. Anything else (scripts, structure, other files, a page that
+// isn't on the version the deploy replaced) reloads. The deploy's message carries the changed files and the page's text before and after.
+const fileOf = (url) => decodeURIComponent(new URL(url, location.href).pathname.slice(previewPath.length + 1))
+
+const pageFile = () => {
+  const file = fileOf(location.href)
+
+  return file === "" || file.endsWith("/") ? file + "index.html" : file
+}
+
+const parsed = (html) => new DOMParser().parseFromString(html, "text/html").documentElement
+
+const textOnly = (element) => [...element.childNodes].every((node) => node.nodeType === Node.TEXT_NODE)
+
+// Fills patches with the changes from before to after this page can make itself; false when one can't be made in place.
+const patchable = (before, after, patches) => {
+  if (before.nodeType !== after.nodeType) return false
+
+  if (before.nodeType === Node.COMMENT_NODE) return true
+
+  if (before.nodeType === Node.TEXT_NODE) return before.data === after.data
+
+  if (before.nodeType !== Node.ELEMENT_NODE) return true
+
+  if (before.localName !== after.localName || before.attributes.length !== after.attributes.length) return false
+
+  for (const attribute of before.attributes) if (after.getAttribute(attribute.name) !== attribute.value) return false
+
+  if (before.textContent !== after.textContent && textOnly(before) && textOnly(after)) {
+    if (before.localName === "script") return false
+
+    const live =
+      before.localName === "style"
+        ? [...document.querySelectorAll("style")].find((style) => style.textContent === before.textContent)
+        : before.localName === "title"
+          ? document.querySelector("title")
+          : before.id && document.getElementById(before.id)
+
+    if (!live || live.textContent !== before.textContent) return false
+
+    patches.push(() => (live.textContent = after.textContent))
+
+    return true
+  }
+
+  if (before.childNodes.length !== after.childNodes.length) return false
+
+  return [...before.childNodes].every((child, i) => patchable(child, after.childNodes[i], patches))
+}
+
+const patchedInPlace = async ({ version, from, changed, pages }) => {
+  const own = globalThis.__openbelt
+
+  if (own?.version === undefined || own.version !== from || !Array.isArray(changed)) return false
+
+  const page = pageFile()
+  const sheets = [...document.querySelectorAll('link[rel="stylesheet"]')].filter(
+    (link) => new URL(link.href).origin === location.origin && changed.includes(fileOf(link.href)),
+  )
+
+  if (changed.some((path) => path !== page && !sheets.some((link) => fileOf(link.href) === path))) return false
+
+  const patches = []
+
+  if (changed.includes(page)) {
+    const text = pages?.[page]
+
+    if (!text || !patchable(parsed(text.before), parsed(text.after), patches)) return false
+  }
+
+  // The new stylesheet loads beside the old one, which goes once it has: no flash of an unstyled page.
+  await Promise.all(
+    sheets.map(
+      (link) =>
+        new Promise((resolve, reject) => {
+          const fresh = link.cloneNode()
+
+          const url = new URL(link.href)
+
+          url.search = "?v=" + encodeURIComponent(version)
+          fresh.href = url.href
+          fresh.onload = () => resolve(link.remove())
+          fresh.onerror = reject
+          link.after(fresh)
+        }),
+    ),
+  )
+
+  for (const patch of patches) patch()
+
+  own.version = version
+
+  return true
+}
+
+let deploys = Promise.resolve()
+
+const deployed = (message) => {
+  deploys = deploys
+    .then(() => patchedInPlace(message))
+    .then(
+      (patched) => patched || location.reload(),
+      () => location.reload(),
+    )
+}
+
 const connection = (base) => {
   const existing = connections.get(base)
 
@@ -204,7 +317,7 @@ const connection = (base) => {
 
       if (message.type === "query") conn.queries.get(message.sub)?.on(message)
 
-      if (message.type === "reload" && base === previewPath) location.reload()
+      if (message.type === "reload" && base === previewPath) deployed(message)
 
       if (message.type === "change") {
         if (conn.replayed !== null) {
@@ -485,6 +598,140 @@ export const theme = {
     changed()
 
     return () => removeEventListener("openbelt:theme", changed)
+  },
+}
+
+// Device features: the browser's own where this page has them (opened on its own, in check_app, in Fullscreen, on the public
+// host). In the workspace's app frame, which grants an app none of them, the frame's page asks the person for this app and calls
+// the browser for it (frame-device.ts). The frame's page says it heard at once; nothing does in a frame OpenBelt doesn't run.
+const brokered = (() => {
+  if (window.top === window) return false
+
+  try {
+    return parent.location.origin !== location.origin
+  } catch {
+    return true
+  }
+})()
+const workspaceOrigin = location.protocol + "//" + workspaceHost
+const deviceWaiting = new Map()
+let deviceCalls = 0
+
+addEventListener("message", (e) => {
+  if (e.source === parent && e.origin === workspaceOrigin && e.data && e.data.openbelt === "device") deviceWaiting.get(e.data.id)?.(e.data)
+})
+
+const broker = (op, fields = {}) =>
+  new Promise((resolve, reject) => {
+    const id = ++deviceCalls
+    const unheard = setTimeout(() => {
+      deviceWaiting.delete(id)
+      reject(Object.assign(new Error("device." + op + ": this page is in a frame OpenBelt doesn't run; open the app in OpenBelt or in Fullscreen"), { name: "NotSupportedError" }))
+    }, 3000)
+
+    deviceWaiting.set(id, (m) => {
+      clearTimeout(unheard)
+
+      if (m.heard) return
+
+      deviceWaiting.delete(id)
+
+      if (m.ok) resolve({ id, value: m.value })
+      else reject(Object.assign(new Error(m.error.message), { name: m.error.name }))
+    })
+    parent.postMessage({ openbelt: "device", id, op, ...fields }, workspaceOrigin)
+  })
+
+const positionOf = (p) => ({
+  latitude: p.coords.latitude,
+  longitude: p.coords.longitude,
+  accuracy: p.coords.accuracy,
+  altitude: p.coords.altitude,
+  altitudeAccuracy: p.coords.altitudeAccuracy,
+  heading: p.coords.heading,
+  speed: p.coords.speed,
+  timestamp: p.timestamp,
+})
+
+// A brokered stream's tracks: stopping the last one stops the camera in the frame's page too.
+const stopsTogether = (stream, media, link) => {
+  let live = stream.getTracks().length
+
+  for (const track of stream.getTracks()) {
+    const stop = track.stop.bind(track)
+    let stopped = false
+
+    track.stop = () => {
+      stop()
+
+      if (stopped) return
+
+      stopped = true
+
+      if (--live > 0) return
+
+      link?.close()
+      broker("mediaStop", { media }).catch(() => {})
+    }
+  }
+
+  return stream
+}
+
+export const device = {
+  /** Where the device is: { latitude, longitude, accuracy, altitude, altitudeAccuracy, heading, speed, timestamp }. */
+  async location(options = {}) {
+    if (brokered) return (await broker("location", { options })).value
+
+    return positionOf(await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, (e) => reject(Object.assign(new Error(e.message), { name: ["", "NotAllowedError", "NotFoundError", "TimeoutError"][e.code] || "Error" })), options)))
+  },
+  /** The camera, the microphone or both, as getUserMedia's constraints ask: a MediaStream. Stop its tracks when done. */
+  async media(constraints = { video: true }) {
+    if (!brokered) return await navigator.mediaDevices.getUserMedia(constraints)
+
+    const { id, value } = await broker("media", { constraints: { video: constraints.video ?? false, audio: constraints.audio ?? false } })
+
+    if (value.tracks) return stopsTogether(new MediaStream(value.tracks), id, null)
+
+    const pc = new RTCPeerConnection()
+    const tracks = []
+    const arrived = new Promise((resolve) => {
+      pc.ontrack = (e) => {
+        tracks.push(e.track)
+
+        if (tracks.length === value.kinds) resolve()
+      }
+    })
+
+    await pc.setRemoteDescription(value.offer)
+    await pc.setLocalDescription(await pc.createAnswer())
+    await new Promise((resolve) => {
+      if (pc.iceGatheringState === "complete") return resolve()
+
+      pc.addEventListener("icegatheringstatechange", () => pc.iceGatheringState === "complete" && resolve())
+      setTimeout(resolve, 3000)
+    })
+    await broker("answer", { media: id, answer: { type: pc.localDescription.type, sdp: pc.localDescription.sdp } })
+    await arrived
+
+    return stopsTogether(new MediaStream(tracks), id, pc)
+  },
+  /** The device's share sheet, from a tap: { title, text, url, files } as navigator.share takes them. */
+  async share(data) {
+    if (brokered) await broker("share", { data })
+    else await navigator.share(data)
+  },
+  /** Keeps the screen on while the page is shown: { release() }. */
+  async wakeLock() {
+    if (!brokered) {
+      const lock = await navigator.wakeLock.request("screen")
+
+      return { release: () => lock.release() }
+    }
+
+    const { id } = await broker("wakeLock")
+
+    return { release: () => broker("wakeLockRelease", { lock: id }).then(() => undefined) }
   },
 }
 

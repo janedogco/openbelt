@@ -21,7 +21,19 @@ for (const name of ["tokens", "base", "components"]) {
   hash.update(readFileSync(new URL(`../../../brand/css/${name}.css`, import.meta.url)))
 }
 
+// The keys' font (brand/fonts/keys.woff2): JetBrains Mono cut to what a key shows, with the ⌘ ⌥ ⇧ ⌃ the brand's mono subset
+// drops. Made with: pyftsubset 'JetBrainsMono[wght].ttf' --text="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 /acehilnorst⌘⌥⇧⌃↑↓←→"
+//   --layout-features='' --no-hinting --desubroutinize --flavor=woff2 --output-file=keys.woff2
+const KEYS_FONT = new Uint8Array(
+  readFileSync(new URL("../../../brand/fonts/keys.woff2", import.meta.url)),
+)
+
+hash.update(KEYS_FONT)
+
 const VERSION = hash.digest("hex").slice(0, 20)
+
+/** Where pages load the keys' font from (palette.ts), kept by the browser until the next build changes it. */
+export const KEYS_FONT_URL = `/_pwa/keys.woff2?v=${VERSION}`
 
 // iOS takes the full square apple-touch-icon and rounds it itself; Android masks the maskable one.
 const icons = new Map(
@@ -34,7 +46,7 @@ const icons = new Map(
 export const PWA_HEAD = `<link rel="manifest" href="/_pwa/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="apple-touch-icon" href="/_pwa/apple-touch-icon.png">
 <meta name="openbelt-version" content="${VERSION}">
-<script defer src="/_pwa/client.js"></script>`
+<script defer src="/_pwa/client.js?v=${VERSION}"></script>`
 
 /** Lucide icons for toasts (brand/css/components.css "toast"). */
 const lucide = (paths: string) =>
@@ -91,7 +103,7 @@ const NOTIFY_SCRIPT = `(() => {
   };
   window.openbeltNotify = { state, answer };
   const frame = document.querySelector('main.stage > .frame');
-  const app = decodeURIComponent(location.pathname.split('/')[1] || '');
+  const app = location.pathname.startsWith('/a/') ? decodeURIComponent(location.pathname.split('/')[2] || '') : '';
   if (!frame || app === '') return;
   state(app).then(now => {
     if (now.state !== 'asked' || now.blocked) return;
@@ -150,8 +162,10 @@ const SCRIPT =
   refresh.type = 'button';
   refresh.className = menu ? 'menu-item pwa-refresh' : 'pwa-refresh';
   refresh.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg><span>Refresh app</span>';
-  if (menu) { refresh.setAttribute('role', 'menuitem'); menu.prepend(refresh); }
+  if (menu) { refresh.setAttribute('role', 'menuitem'); (menu.querySelector('[data-menu-end]') ?? menu).prepend(refresh); }
   else side.append(refresh);
+  // Today and Apps switch by swapping the body (home.ts, TAB_SWITCH): Refresh and its notice go into the new one.
+  addEventListener('openbelt:swap', () => { const menu = document.getElementById('you-menu'); (menu?.querySelector('[data-menu-end]') ?? menu)?.prepend(refresh); document.body.append(notice); });
   const notice = document.createElement('aside');
   notice.className = 'toast toast-status pwa-notice'; notice.hidden = true; notice.setAttribute('role', 'status');
   const icons = ${JSON.stringify(NOTICE_ICONS)};
@@ -241,8 +255,18 @@ self.addEventListener('notificationclick', event => {
   })());
 });`
 
-export const pwaResponse = (path: string) => {
+/**
+ * The version and the worker are asked fresh each time. The page's script is the same for a whole build, so a page asks for it
+ * by this build's version (PWA_HEAD) and keeps it: each page after the first runs it from the cache, with no request and no
+ * compile (a 51 KB script fetched and compiled again on every page, a round trip before each page's load). The manifest and
+ * icons change with the brand only: a day.
+ */
+export const pwaResponse = (path: string, version: string | null) => {
   const headers = { "cache-control": "private, no-store" }
+
+  const kept = { "cache-control": "private, max-age=31536000, immutable" }
+
+  const day = { "cache-control": "private, max-age=86400" }
 
   if (path === "/_pwa/version") return HttpServerResponse.text(VERSION, { headers })
 
@@ -255,7 +279,7 @@ export const pwaResponse = (path: string) => {
   if (path === "/_pwa/client.js")
     return HttpServerResponse.text(SCRIPT, {
       contentType: "text/javascript; charset=utf-8",
-      headers,
+      headers: version === VERSION ? kept : headers,
     })
 
   if (path === "/_pwa/manifest.webmanifest")
@@ -282,11 +306,18 @@ export const pwaResponse = (path: string) => {
           },
         ],
       }),
-      { contentType: "application/manifest+json", headers },
+      { contentType: "application/manifest+json", headers: day },
     )
+
+  if (path === "/_pwa/keys.woff2")
+    return HttpServerResponse.uint8Array(KEYS_FONT, {
+      contentType: "font/woff2",
+      headers: version === VERSION ? kept : day,
+    })
+
   const icon = icons.get(path)
 
   return icon === undefined
     ? null
-    : HttpServerResponse.uint8Array(icon, { contentType: "image/png", headers })
+    : HttpServerResponse.uint8Array(icon, { contentType: "image/png", headers: day })
 }

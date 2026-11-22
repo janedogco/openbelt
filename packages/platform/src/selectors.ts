@@ -59,12 +59,12 @@ const OF_WORDS = new Set(["lang", "dir", "state"])
 
 const FOREIGN: ReadonlyArray<readonly [ReadonlyArray<string>, string]> = [
   [
-    ["has-text", "text", "text-is", "text-matches", "contains"],
-    "use text=Label for the element showing Label, or an expect step with textIncludes",
+    ["text-matches"],
+    'use :has-text("Label") or text=Label for the element showing Label, or an expect step with textIncludes',
   ],
   [
-    ["visible", "hidden"],
-    "actions and expect already use the first visible match; to assert it, expect with visible: true",
+    ["hidden"],
+    "actions and expect already use the first visible match; to assert it, expect with visible: false",
   ],
   [
     ["nth-match", "eq", "first", "last", "gt", "lt", "even", "odd"],
@@ -296,38 +296,320 @@ const read = (source: string) => {
   list(false, false)
 }
 
-const PREFIXES: ReadonlyArray<readonly [RegExp, string]> = [
-  [/^(role|xpath|css|id|data-testid|placeholder|label|alt|title)=/, "is Playwright's"],
-  [/^\(?\/\//, "is XPath"],
-]
+/**
+ * One step of a selector chain, run in the page against the elements the step before it found (the page at first): CSS, with
+ * text filters on what it matches; the innermost element showing a text; a role, label or placeholder; or the nth of what came
+ * before. Playwright's forms (>>, :has-text(), :text(), :text-is(), :visible, role=, label=, placeholder=, nth=) become these.
+ */
+export type Segment =
+  | {
+      readonly css: string
+      readonly has: ReadonlyArray<{ readonly text: string; readonly exact: boolean }>
+      readonly innermost: boolean
+    }
+  | { readonly text: string; readonly exact: boolean }
+  | { readonly role: string; readonly name: string | null }
+  | { readonly label: string }
+  | { readonly placeholder: string }
+  | { readonly nth: number }
 
-export const selectorProblem = (selector: string) => {
-  if (selector.trim() === "") return "the selector is empty"
+/** The roles role= knows, as the elements that have them. */
+export const ROLES = {
+  button: "button,[role=button],input[type=button],input[type=submit],input[type=reset]",
+  link: "a[href],[role=link]",
+  textbox:
+    "input:not([type]),input[type=text],input[type=email],input[type=search],input[type=password],input[type=tel],input[type=url],input[type=number],textarea,[role=textbox],[contenteditable=true],[contenteditable='']",
+  checkbox: "input[type=checkbox],[role=checkbox]",
+  radio: "input[type=radio],[role=radio]",
+  heading: "h1,h2,h3,h4,h5,h6,[role=heading]",
+  listitem: "li,[role=listitem]",
+  list: "ul,ol,[role=list]",
+  combobox: "select,[role=combobox]",
+  option: "option,[role=option]",
+  dialog: "dialog,[role=dialog]",
+  menu: "[role=menu]",
+  menuitem: "[role=menuitem]",
+  tab: "[role=tab]",
+  tabpanel: "[role=tabpanel]",
+  img: "img,[role=img]",
+  row: "tr,[role=row]",
+  cell: "td,[role=cell]",
+  spinbutton: "input[type=number],[role=spinbutton]",
+  slider: "input[type=range],[role=slider]",
+  switch: "[role=switch]",
+} as const satisfies Readonly<Record<string, string>>
 
-  if (selector.startsWith("text=")) {
-    return selector.slice(5).trim() === ""
-      ? "text= needs the text to look for, e.g. text=Save"
-      : undefined
-  }
+const ROLE_NAMES = new Map<string, string>(Object.entries(ROLES))
 
-  for (const [pattern, whose] of PREFIXES) {
-    if (pattern.test(selector)) {
-      return `${JSON.stringify(selector)} ${whose}, not CSS: use CSS like [role=button], or text=Label`
+class Refused {
+  constructor(readonly why: string) {}
+}
+
+const refuse = (why: string): never => {
+  throw new Refused(why)
+}
+
+/** source split at each top-level occurrence of a separator: outside quotes, brackets and parentheses. */
+const splitTop = (source: string, separator: RegExp) => {
+  const parts: Array<string> = []
+  let depth = 0
+  let quote = ""
+  let from = 0
+
+  for (let at = 0; at < source.length; at++) {
+    const char = source[at] ?? ""
+
+    if (quote !== "") {
+      if (char === "\\") at++
+      else if (char === quote) quote = ""
+
+      continue
+    }
+
+    if (char === '"' || char === "'") quote = char
+    else if (char === "(" || char === "[") depth++
+    else if (char === ")" || char === "]") depth--
+    else if (depth === 0) {
+      const match = separator.exec(source.slice(at))
+
+      if (match?.index === 0) {
+        parts.push(source.slice(from, at))
+        at += match[0].length - 1
+        from = at + 1
+      }
     }
   }
 
-  if (selector.includes(">>")) {
-    return `${JSON.stringify(selector)} chains with >>, which is Playwright's: in CSS, a space means inside and > means directly inside`
+  parts.push(source.slice(from))
+
+  return parts
+}
+
+/** source up to the ) that closes a ( just before it, skipping quoted text and nested parentheses. */
+const untilClose = (source: string) => {
+  let depth = 0
+  let quote = ""
+
+  for (let at = 0; at < source.length; at++) {
+    const char = source[at] ?? ""
+
+    if (quote !== "") {
+      if (char === "\\") at++
+      else if (char === quote) quote = ""
+    } else if (char === '"' || char === "'") quote = char
+    else if (char === "(") depth++
+    else if (char === ")") {
+      if (depth === 0) return source.slice(0, at)
+
+      depth--
+    }
   }
 
-  try {
-    read(selector)
+  return refuse("a ( is never closed")
+}
 
-    return undefined
+/** A value as written: quoted ("Add" or 'Add', exact) or bare (Add). */
+const unquote = (raw: string) => {
+  const text = raw.trim()
+  const quoted = /^(["'])([\s\S]*)\1$/.exec(text)
+
+  return quoted === null ? { text, exact: false } : { text: quoted[2] ?? "", exact: true }
+}
+
+const CLOSERS = new Map([
+  ["[", "]"],
+  ["(", ")"],
+])
+
+const EXTENSION = /^:(has-text|text-is|text|contains|visible)(?![\w-])/
+
+/** A compound's :has-text() and friends taken out of it, as text filters; the CSS left over. */
+const extensions = (compound: string) => {
+  const has: Array<{ text: string; exact: boolean }> = []
+  let css = ""
+  let innermost = false
+
+  for (let at = 0; at < compound.length; at++) {
+    const char = compound[at] ?? ""
+    const match = char === ":" ? EXTENSION.exec(compound.slice(at)) : null
+
+    if (match === null) {
+      if (char === '"' || char === "'" || char === "[" || char === "(") {
+        const close = CLOSERS.get(char) ?? char
+        const end = compound.indexOf(close, at + 1)
+        const to = end === -1 ? compound.length : end
+
+        css += compound.slice(at, to + 1)
+        at = to
+      } else css += char
+
+      continue
+    }
+
+    const name = match[1] ?? ""
+
+    at += match[0].length
+
+    if (name === "visible") {
+      at--
+      continue
+    }
+
+    if (compound[at] !== "(") refuse(`:${name} needs ("text") after it`)
+
+    const end = untilClose(compound.slice(at + 1))
+    const { text, exact } = unquote(end)
+
+    if (text === "") refuse(`:${name}() needs the text to look for, e.g. :${name}("Save")`)
+
+    has.push({ text, exact: name === "text-is" || (name === "text" && exact) })
+    innermost ||= name === "text"
+    at += end.length + 1
+  }
+
+  return { css, has, innermost }
+}
+
+/** A CSS part with Playwright's text pseudo-classes: a segment per compound that has one, each looking inside the one before. */
+const cssSegments = (part: string): Array<Segment> => {
+  if (splitTop(part, /^,/).length > 1 && /:(has-text|text-is|text|contains)\(/.test(part)) {
+    refuse("a list (a, b) can't hold :has-text(): use one selector per step")
+  }
+
+  // "#list text=Tacos": the innermost element showing Tacos inside #list.
+  const text = splitTop(part, /^\s+(?=text=)/)
+
+  if (text.length > 1) {
+    return [...cssSegments(text.slice(0, -1).join(" ")), ...chainPart(text.at(-1) ?? "")]
+  }
+
+  const tokens = splitTop(part.trim(), /^\s*[>+~]\s*|^\s+/)
+  const combinators: Array<string> = []
+  let rest = part.trim()
+
+  for (const token of tokens.slice(0, -1)) {
+    rest = rest.slice(token.length)
+    const combinator = /^\s*[>+~]\s*|^\s+/.exec(rest)?.[0] ?? " "
+
+    combinators.push(combinator.trim() === "" ? " " : ` ${combinator.trim()} `)
+    rest = rest.slice(combinator.length)
+  }
+
+  const segments: Array<Segment> = []
+  let css = ""
+
+  for (const [index, token] of tokens.entries()) {
+    const { css: plain, has, innermost } = extensions(token)
+    const compound = plain === "" ? "*" : plain
+
+    css += compound
+
+    const last = index === tokens.length - 1
+
+    if (has.length > 0 || innermost) {
+      segments.push({ css, has, innermost: innermost || plain === "" })
+      css = last ? "" : `:scope${combinators[index] ?? " "}`
+    } else if (!last) css += combinators[index] ?? " "
+  }
+
+  if (css !== "") segments.push({ css, has: [], innermost: false })
+
+  return segments
+}
+
+/** One part of a >> chain as segments. */
+const chainPart = (raw: string): Array<Segment> => {
+  const part = raw.trim()
+
+  if (part === "") refuse("a >> chain has an empty part")
+
+  const nth = /^nth=(-?\d+)$/.exec(part)
+
+  if (nth !== null) return [{ nth: Number(nth[1]) }]
+
+  const prefixed = /^([a-z-]+)=([\s\S]*)$/i.exec(part)
+  const prefix = prefixed?.[1]?.toLowerCase()
+  const value = prefixed?.[2] ?? ""
+
+  if (prefix === "text") {
+    const { text, exact } = unquote(value)
+
+    if (text === "") refuse("text= needs the text to look for, e.g. text=Save")
+
+    return [{ text, exact }]
+  }
+
+  if (prefix === "role") {
+    const role = /^([a-z]+)\s*(?:\[\s*name\s*=\s*([\s\S]*?)\s*[is]?\s*\])?$/i.exec(value)
+
+    if (role === null)
+      refuse(`role= takes a role and an optional name, like role=button[name="Save"]`)
+
+    const name = (role?.[1] ?? "").toLowerCase()
+
+    if (!ROLE_NAMES.has(name)) {
+      refuse(
+        `role=${name} isn't a role it knows: ${Object.keys(ROLES).join(", ")}; or use CSS like [role=${name}]`,
+      )
+    }
+
+    return [{ role: name, name: role?.[2] === undefined ? null : unquote(role[2]).text }]
+  }
+
+  if (prefix === "label" || prefix === "placeholder") {
+    const { text } = unquote(value)
+
+    if (text === "") refuse(`${prefix}= needs the text to look for`)
+
+    return [prefix === "label" ? { label: text } : { placeholder: text }]
+  }
+
+  if (prefix === "css") return chainPart(value)
+
+  if (prefix === "id" || prefix === "data-testid" || prefix === "alt" || prefix === "title") {
+    return [
+      { css: `[${prefix}=${JSON.stringify(unquote(value).text)}]`, has: [], innermost: false },
+    ]
+  }
+
+  if (prefix === "xpath" || /^\(?\/\//.test(part))
+    refuse("XPath isn't supported: use CSS, or text=Label")
+
+  const segments = cssSegments(part)
+
+  for (const segment of segments) {
+    if (!("css" in segment)) continue
+
+    try {
+      read(segment.css)
+    } catch (error) {
+      if (error instanceof Unreadable)
+        refuse(`${JSON.stringify(part)} isn't valid CSS: ${error.why}`)
+
+      throw error
+    }
+  }
+
+  return segments
+}
+
+/** A selector as the chain the page runs, or why it can't be read. */
+export const selectorChain = (
+  selector: string,
+): { readonly chain: ReadonlyArray<Segment> } | { readonly problem: string } => {
+  if (selector.trim() === "") return { problem: "the selector is empty" }
+
+  try {
+    return { chain: splitTop(selector, /^>>/).flatMap(chainPart) }
   } catch (error) {
-    if (error instanceof Unreadable)
-      return `${JSON.stringify(selector)} isn't valid CSS: ${error.why}`
+    if (error instanceof Refused) return { problem: error.why }
 
     throw error
   }
+}
+
+export const selectorProblem = (selector: string) => {
+  const chain = selectorChain(selector)
+
+  return "problem" in chain ? chain.problem : undefined
 }

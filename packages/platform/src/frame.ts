@@ -1,14 +1,19 @@
 import { PWA_HEAD } from "./pwa.ts"
+import { DEVICE_CSS, DEVICE_SCRIPT } from "./frame-device.ts"
 import markSvg from "../../../brand/logo/tile-light.svg" with { type: "text" }
 import { THEME_SCRIPT } from "./theme.ts"
 import baseCss from "../../../brand/css/base.css" with { type: "text" }
+import componentsCss from "../../../brand/css/components.css" with { type: "text" }
 import tokensCss from "../../../brand/css/tokens.css" with { type: "text" }
-import { escape, icon } from "./home.ts"
-import type { PanelAccess } from "./model.ts"
+import { AVATAR_CSS, TINT_STYLE_JS } from "./colors.ts"
+import { escape, icon, paletteScript } from "./home.ts"
+import { PALETTE_CSS } from "./palette.ts"
+import type { Standing } from "./door.ts"
+import { FRAMED_QUERY } from "./public.ts"
 
 /** What the frame knows of its viewer and the app's panel when it's served; the panel's pages load the rest when opened. */
 export type FramePanel = {
-  readonly access: PanelAccess
+  readonly access: Standing
   /** The viewer's form token, for changing who can view the app: only its owner or an admin gets one. */
   readonly form: string | null
   /** The workspace's name, which the "Who can view it" choices say. */
@@ -31,7 +36,10 @@ const PANEL_ICONS = {
   right: icon("chevronRight"),
   x: icon("x"),
   copy: icon("copy"),
+  pencil: icon("pencil"),
   bell: icon("bell"),
+  eye: icon("eye"),
+  undo: icon("undo"),
 }
 
 /** What the panel's script starts from: the frame's panel and the icons it draws. */
@@ -65,36 +73,37 @@ iframe { border: 0; width: 100%; height: 100%; display: block; color-scheme: lig
 `
 
 const PANEL_CSS = `
-.head .name { flex: 1; }
-.panel-toggle { width: 36px; height: 36px; display: grid; place-items: center; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: var(--openbelt-color-muted); cursor: pointer; flex: none; }
+.panel-toggle { width: max(36px, var(--openbelt-control-height)); height: max(36px, var(--openbelt-control-height)); display: grid; place-items: center; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: var(--openbelt-color-muted); cursor: pointer; flex: none; }
 .panel-toggle:hover, .panel-toggle:focus-visible, .panel-toggle[aria-expanded="true"] { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
 .stage { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .stage.docked { grid-template-columns: minmax(0, 1fr) 360px; }
-.panel { display: none; min-height: 0; flex-direction: column; background: var(--openbelt-color-neutral); border-radius: var(--openbelt-radius-lg); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); overflow: hidden; }
-.panel.open { display: flex; }
-.page { view-transition-name: panel-page; flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--openbelt-color-neutral); }
+.side-panel { display: none; min-height: 0; flex-direction: column; background: var(--openbelt-color-neutral); border-radius: var(--openbelt-radius-lg); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); overflow: hidden; }
+.side-panel.open { display: flex; }
+.page { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--openbelt-color-neutral); }
 .ph { display: flex; align-items: center; gap: 4px; min-height: 52px; padding: 0 6px 0 4px; border-bottom: 1px solid var(--openbelt-color-border); flex: none; }
 .ph.root { padding: 10px 6px 10px 14px; gap: 8px; }
 .ph h2 { font: 600 15px/1.2 var(--openbelt-font-body); letter-spacing: 0; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
 .ph h2 .icon { color: var(--openbelt-color-muted); }
 .iconbtn { width: 36px; height: 36px; display: grid; place-items: center; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: var(--openbelt-color-muted); cursor: pointer; flex: none; }
 .iconbtn:hover, .iconbtn:focus-visible { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
-.panel .icon, .panel-toggle .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.iconbtn:active { background: var(--openbelt-color-border); }
+@media (max-width: 820px), (pointer: coarse) { .iconbtn { width: 44px; height: 44px; } }
+.side-panel .icon, .panel-toggle .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.side-panel .app-tile > .icon { width: 54%; height: 54%; stroke-width: 2; }
 .pb { flex: 1; min-height: 0; overflow: auto; padding: 14px; overscroll-behavior: contain; }
 .pb > * + * { margin-top: 16px; }
-.card { display: flex; gap: 12px; align-items: center; flex: 1; min-width: 0; }
-.card .tile { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; color: var(--openbelt-color-on-primary); font: 700 18px/1 var(--openbelt-font-display); flex: none; text-transform: uppercase; }
-.card .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.card .s { color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-panel .list > :not(.row) { padding: 0; }
+.side-panel .seg { display: flex; }
 .pill { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border: 0; border-radius: 11px; background: none; box-shadow: inset 0 0 0 1px var(--openbelt-color-border-strong); color: var(--openbelt-color-muted); font: 550 11px/1 var(--openbelt-font-body); cursor: pointer; flex: none; }
 .pill .icon { width: 11px; height: 11px; }
 .pill:hover, .pill:focus-visible { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
 .pill.on, .pill.live { color: var(--openbelt-color-primary); }
 .pill.live { color: var(--openbelt-color-success); box-shadow: inset 0 0 0 1px currentColor; cursor: default; height: 20px; }
-.list { border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); overflow: hidden; }
 .row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 10px 12px; border: 0; background: none; text-align: left; color: inherit; font: inherit; }
-button.row { cursor: pointer; }
-button.row:hover, button.row:focus-visible { background: var(--openbelt-color-subtle); }
+button.row, a.row { cursor: pointer; }
+a.row { text-decoration: none; }
+button.row:hover, button.row:focus-visible, a.row:hover, a.row:focus-visible { background: var(--openbelt-color-subtle); }
+a.row:active { background: var(--openbelt-color-border); }
 .row + .row { border-top: 1px solid var(--openbelt-color-border); }
 .row > .icon:first-child { color: var(--openbelt-color-muted); }
 .row .l { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -107,21 +116,16 @@ button.row:hover, button.row:focus-visible { background: var(--openbelt-color-su
 .note { font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); line-height: 1.5; padding: 0 2px; }
 .note.error { color: var(--openbelt-color-error); }
 .glabel { font: 550 12px/1.2 var(--openbelt-font-body); color: var(--openbelt-color-muted); margin: 0 2px 6px; }
-.okdot { width: 7px; height: 7px; border-radius: 50%; background: var(--openbelt-color-success); display: inline-block; margin-right: 6px; }
+.okdot { width: 7px; height: 7px; border-radius: 50%; corner-shape: round; background: var(--openbelt-color-success); display: inline-block; margin-right: 6px; }
 .okdot.bad { background: var(--openbelt-color-error); }
 dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin-left: 0; margin-right: 0; margin-bottom: 0; }
 dl.kv dt { color: var(--openbelt-color-muted); }
 dl.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.btn { height: 32px; padding: 0 12px; border: 0; border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-neutral); box-shadow: inset 0 0 0 1px var(--openbelt-color-border-strong); color: inherit; font: 550 13px/1 var(--openbelt-font-body); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; text-decoration: none; flex: none; }
-.btn:hover, .btn:focus-visible { background: var(--openbelt-color-subtle); }
 .link { display: flex; gap: 8px; }
 .link input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 0; border-radius: var(--openbelt-radius-sm); box-shadow: inset 0 0 0 1px var(--openbelt-color-border-strong); background: var(--openbelt-color-surface); color: inherit; font: var(--openbelt-type-mono-sm); }
 pre.log { margin-left: 0; margin-right: 0; margin-bottom: 0; padding: 10px; border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-surface); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); font: var(--openbelt-type-mono-sm); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--openbelt-color-muted); }
 pre.log .error { color: var(--openbelt-color-error); }
 pre.log .warn { color: var(--openbelt-color-warning); }
-.seg { display: flex; gap: 2px; padding: 2px; border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-subtle); }
-.seg button { flex: 1; height: 28px; border: 0; border-radius: calc(var(--openbelt-radius-sm) - 2px); background: none; color: var(--openbelt-color-muted); font: 550 12px/1 var(--openbelt-font-body); cursor: pointer; }
-.seg button[aria-pressed="true"] { background: var(--openbelt-color-neutral); color: var(--openbelt-color-primary); box-shadow: 0 0 0 0.5px var(--openbelt-color-border-strong); }
 .kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .kpi { padding: 10px 12px; border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); min-width: 0; }
 .kpi .k { font: 550 12px/1.2 var(--openbelt-font-body); color: var(--openbelt-color-muted); }
@@ -138,17 +142,13 @@ pre.log .warn { color: var(--openbelt-color-warning); }
 .chart .axis { margin-top: 6px; }
 .chart .top { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
 .chart .top b { font: 600 13px/1.2 var(--openbelt-font-body); }
-.avatar { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); font: 600 11px/1 var(--openbelt-font-body); flex: none; text-transform: uppercase; }
 .meter { display: block; height: 4px; border-radius: 2px; background: var(--openbelt-color-subtle); margin-top: 6px; overflow: hidden; }
 .meter i { display: block; height: 100%; background: var(--openbelt-color-primary); opacity: 0.6; border-radius: 2px; }
-.headcard { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 6px 8px; margin: 4px 0; border: 0; border-radius: var(--openbelt-radius-md); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.headcard:hover, .headcard:focus-visible { background: var(--openbelt-color-subtle); }
-.headcard:active, .btn:active, button.row:active, .op:active { transform: translateY(1px); }
-.headcard .tile { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; color: var(--openbelt-color-on-primary); font: 700 18px/1 var(--openbelt-font-display); flex: none; text-transform: uppercase; }
+.headcard { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 6px 8px; margin: 4px 0; }
+button.row:active, .op:active { transform: translateY(1px); }
 .headcard .l { flex: 1; min-width: 0; }
 .headcard .t { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .headcard .s { display: block; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.headcard .chev { color: var(--openbelt-color-border-strong); width: 14px; height: 14px; }
 .sharebox { border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); overflow: hidden; }
 .sharebox .link { padding: 12px 12px 10px; }
 .sharebox .row { border-top: 1px solid var(--openbelt-color-border); }
@@ -157,22 +157,17 @@ pre.log .warn { color: var(--openbelt-color-warning); }
 .row .l.one .tt, .row .l.one .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row[aria-pressed="true"] .l.one .tt, .row[aria-pressed="true"] .l.one .sub { white-space: normal; overflow-wrap: break-word; }
 .row.on > .icon:first-child { color: var(--openbelt-color-success); }
-button.row:disabled, .op:disabled, .switch:disabled { cursor: default; }
+button.row:disabled, .op:disabled { cursor: default; }
 .busy { opacity: 0.55; }
 .textbtn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 2px; border: 0; background: none; color: var(--openbelt-color-muted); font: 550 12px/1 var(--openbelt-font-body); cursor: pointer; }
 .pb > .textbtn { margin-top: 2px; }
-.panel .textbtn .icon { width: 13px; height: 13px; }
+.side-panel .textbtn .icon { width: 13px; height: 13px; }
 .textbtn:hover, .textbtn:focus-visible { color: var(--openbelt-color-primary); }
 .textbtn:active { transform: translateY(1px); }
 .ops { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 .op { height: 26px; padding: 0 9px; border: 0; border-radius: 13px; background: var(--openbelt-color-subtle); color: var(--openbelt-color-muted); font: 550 12px/1 var(--openbelt-font-body); cursor: pointer; }
 .op:hover, .op:focus-visible { color: var(--openbelt-color-primary); }
 .op[aria-pressed="true"] { background: color-mix(in srgb, var(--openbelt-color-success) 18%, transparent); color: var(--openbelt-color-success); }
-.switch { width: 38px; height: 22px; border-radius: 11px; background: var(--openbelt-color-border-strong); position: relative; flex: none; border: 0; cursor: pointer; }
-.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left 120ms; }
-.switch[aria-checked="true"] { background: var(--openbelt-color-success); }
-.switch[aria-checked="true"]::after { left: 19px; }
-.switch:hover, .switch:focus-visible { filter: brightness(1.08); }
 .row .chev.down { transform: rotate(90deg); }
 .row.who[aria-expanded="true"] .chev.down { transform: rotate(-90deg); }
 .row.who .wt { font: 550 13px/1.2 var(--openbelt-font-body); color: var(--openbelt-color-muted); }
@@ -181,44 +176,47 @@ button.row:disabled, .op:disabled, .switch:disabled { cursor: default; }
 .who-opts .row[aria-pressed="true"] { background: var(--openbelt-color-subtle); }
 .who-confirm { display: flex; gap: 8px; justify-content: flex-end; align-items: center; padding: 0 12px 12px; }
 .who-confirm .note { flex: 1; }
-.btn.primary { background: var(--openbelt-color-primary); color: var(--openbelt-color-on-primary); box-shadow: none; }
-.btn.primary:hover, .btn.primary:focus-visible { background: var(--openbelt-color-primary); opacity: 0.88; }
-.btn.ghost { background: none; box-shadow: none; }
-.btn.ghost:hover, .btn.ghost:focus-visible { background: var(--openbelt-color-subtle); }
-.btn:disabled { cursor: default; }
-.btn.busy { opacity: 0.6; }
 .link input.flash { animation: link-flash 1.6s ease-out; }
 @keyframes link-flash { 0%, 40% { background: color-mix(in srgb, var(--openbelt-color-success) 22%, var(--openbelt-color-surface)); } }
+/* A preview is honey: a soft tint of it in each theme's own colours, its text and eye a shade that reads on that tint. */
+:root { --preview: #eab45c; --preview-mix: 30%; --preview-text: #eab45c; }
+:root[data-theme="light"] { --preview: #d99a2b; --preview-mix: 22%; --preview-text: #7a5512; }
+@media (prefers-color-scheme: light) { :root[data-theme="system"] { --preview: #d99a2b; --preview-mix: 22%; --preview-text: #7a5512; } }
+.vrow + .vrow { border-top: 1px solid var(--openbelt-color-border); }
+.vrow.on { background: var(--openbelt-color-subtle); }
+.vrow.on button.row:hover { background: none; }
+.vact { padding: 0 12px 12px; display: grid; gap: 8px; }
+.vact .btn { width: 100%; justify-content: center; }
+.pill.seen { box-shadow: none; background: color-mix(in srgb, var(--preview) 28%, var(--openbelt-color-neutral)); color: var(--preview-text); cursor: default; }
+.spin { width: 14px; height: 14px; border-radius: 50%; corner-shape: round; border: 2px solid var(--openbelt-color-border-strong); border-top-color: var(--openbelt-color-primary); animation: spin 0.8s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.made { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); font: var(--openbelt-type-body-sm); }
+.made .l { flex: 1; min-width: 0; }
+.made .okdot { margin: 0; flex: none; }
+.made .textbtn { color: var(--openbelt-color-primary); padding: 6px 8px; }
+.frame.previewing { display: flex; flex-direction: column; }
+.frame.previewing iframe { flex: 1; min-height: 0; height: auto; }
+.pvbar { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 6px 8px 6px 14px; background: color-mix(in srgb, var(--preview) var(--preview-mix), var(--openbelt-color-surface)); box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--preview) 30%, transparent); color: var(--openbelt-color-primary); font: var(--openbelt-type-body-sm); flex: none; }
+.pvbar .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; color: var(--preview-text); }
+.pvbar .l { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pvbar b { font-weight: 600; }
+.pvbar .s { color: var(--openbelt-color-muted); }
+.pvbtn { height: 32px; padding: 0 12px; border: 0; border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-neutral); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--preview) 25%, transparent); color: inherit; font: 550 13px/1 var(--openbelt-font-body); cursor: pointer; flex: none; }
+.pvbtn:hover, .pvbtn:focus-visible { background: var(--openbelt-color-subtle); }
+.pvbtn:active { transform: translateY(1px); }
+.pvbtn.primary { background: var(--openbelt-color-action); color: var(--openbelt-color-on-action); box-shadow: none; }
+.pvbtn.primary:hover, .pvbtn.primary:focus-visible { opacity: 0.88; }
+.pvbtn:disabled { opacity: 0.6; cursor: default; }
 @media (max-width: 720px) {
+.pvbar .s { display: none; }
 .stage.docked { grid-template-columns: minmax(0, 1fr); }
-.panel { position: fixed; inset: 0; z-index: 10; border-radius: 0; box-shadow: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-}
-::view-transition-old(root), ::view-transition-new(root) { animation: none; }
-::view-transition-group(panel-page) { animation-duration: 340ms; }
-::view-transition-old(panel-page), ::view-transition-new(panel-page) { animation-duration: 340ms; animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1); animation-fill-mode: both; }
-:root[data-panel-move="push"]::view-transition-old(panel-page) { animation-name: panel-back-out; }
-:root[data-panel-move="push"]::view-transition-new(panel-page) { animation-name: panel-in; }
-:root[data-panel-move="pop"]::view-transition-old(panel-page) { animation-name: panel-out; z-index: 1; }
-:root[data-panel-move="pop"]::view-transition-new(panel-page) { animation-name: panel-back-in; }
-@keyframes panel-in { from { transform: translateX(100%); } }
-@keyframes panel-out { to { transform: translateX(100%); } }
-@keyframes panel-back-out { to { transform: translateX(-28%); opacity: 0.6; } }
-@keyframes panel-back-in { from { transform: translateX(-28%); opacity: 0.6; } }
-@media (min-width: 721px) {
-@keyframes panel-in { from { transform: translateX(40px); opacity: 0; } }
-@keyframes panel-out { to { transform: translateX(40px); opacity: 0; } }
-@keyframes panel-back-out { to { transform: translateX(-24px); opacity: 0; } }
-@keyframes panel-back-in { from { transform: translateX(-24px); opacity: 0; } }
-}
-@media (prefers-reduced-motion: reduce) {
-::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+.side-panel { position: fixed; inset: 0; z-index: 10; border-radius: 0; box-shadow: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 }
 `
 
 /**
- * The panel's pages, drawn in the browser from GET /<app>/_panel when it opens. Moving between pages goes through the View
- * Transition API: a page slides in from the right and back out to it. Plain string concatenation, no template literals: this is a
- * template literal itself.
+ * The panel's pages, drawn in the browser from GET /a/<app>/_panel when it opens. A page swaps in place, with no motion. Plain
+ * string concatenation, no template literals: this is a template literal itself.
  */
 const PANEL_SCRIPT = `(() => {
 const C = JSON.parse(document.getElementById("panel-config").textContent)
@@ -226,7 +224,12 @@ const I = C.icons
 const panel = document.getElementById("panel")
 const stage = document.querySelector(".stage")
 const toggle = document.getElementById("panel-toggle")
-const S = { open: false, nav: [], data: null, error: null, saving: false, busy: null, saveError: null, copied: null, range: "30", everyone: false, notify: null, notifying: false, who: false, pending: null, fresh: false, flash: false }
+const S = { open: false, nav: [], data: null, error: null, saving: false, busy: null, saveError: null, copied: null, range: "30", everyone: false, notify: null, notifying: false, who: false, pending: null, fresh: false, flash: false, seen: null, seeing: false, making: false, made: null, versionError: null }
+const frame = document.querySelector(".frame")
+const inner = frame.querySelector("iframe")
+const bar = document.createElement("div")
+bar.className = "pvbar"
+const narrow = matchMedia("(max-width: 720px)")
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c])
 const units = [["year", 31536000], ["month", 2592000], ["week", 604800], ["day", 86400], ["hour", 3600], ["minute", 60]]
 const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" })
@@ -266,9 +269,9 @@ const valueOf = (id) => {
   return ""
 }
 const row = (p) => '<button class="row" data-act="go" data-page="' + p.id + '">' + I[p.icon] + '<span class="l">' + p.title + '</span><span class="v' + (p.id === "logs" && errors() ? " warn" : "") + '">' + valueOf(p.id) + "</span>" + I.right.replace('class="icon"', 'class="icon chev"') + "</button>"
-const tile = () => { const d = S.data; return '<div class="tile" style="background:' + esc(d ? d.color : "var(--openbelt-color-muted)") + '">' + esc(C.app.slice(0, 1)) + "</div>" }
-const byline = () => { const d = S.data; if (!d) return S.error ? "" : "Loading"; return "By " + esc(d.owner.name || d.owner.email) + (d.live ? " · Live " + esc(ago(d.live.at)) : "") }
-const copy = (url, key) => '<button class="btn" data-act="copy" data-url="' + esc(url) + '" data-key="' + key + '">' + I.copy + (S.copied === key ? "Copied" : S.fresh ? "Copy new link" : "Copy") + "</button>"
+const tile = () => { const d = S.data; return '<div class="app-tile" style="--tile:' + esc(d ? d.color : "var(--openbelt-color-muted)") + '">' + (d && d.icon ? d.icon : esc(C.app.slice(0, 1))) + "</div>" }
+const byline = () => { const d = S.data; if (!d) return S.error ? "" : "Loading"; return "By " + esc(d.owner.name || d.owner.email) }
+const copy = (url, key) => '<button class="btn btn-secondary" data-act="copy" data-url="' + esc(url) + '" data-key="' + key + '">' + I.copy + (S.copied === key ? "Copied" : S.fresh ? "Copy new link" : "Copy") + "</button>"
 const chevDown = I.right.replace('class="icon"', 'class="icon chev down"')
 /** The button that saves a change of who can view it, named for what it does from the saved choice. */
 const confirmOf = (from, to) => to === "public" ? "Make public" : to === "private" ? "Make private" : from === "public" ? "Turn off public link" : "Share with workspace"
@@ -282,13 +285,13 @@ function whoRows(d) {
   const views = ["private", "workspace"].concat(d.publicHost ? ["public"] : [])
   const opts = views.map((k) => { const c = VIEW[k]; const on = chosen === k; return '<button class="row" data-act="pick" data-value="' + k + '" aria-pressed="' + on + '"' + (S.saving ? " disabled" : "") + ">" + I[c.icon] + '<span class="l">' + esc(c.title) + '<span class="sub">' + esc(c.sub) + "</span></span>" + (on ? I.check.replace('class="icon"', 'class="icon tick"') : "") + "</button>" }).join("")
   const changing = S.pending !== null && S.pending !== d.view
-  const confirm = changing ? '<div class="who-confirm">' + (S.saveError ? '<p class="note error">' + esc(S.saveError) + "</p>" : "") + '<button class="btn ghost" data-act="cancel"' + (S.saving ? " disabled" : "") + ">Cancel</button>" + '<button class="btn primary' + (S.saving ? " busy" : "") + '" data-act="confirm"' + (S.saving ? " disabled" : "") + ">" + (S.saving ? "Saving…" : confirmOf(d.view, S.pending)) + "</button></div>" : ""
+  const confirm = changing ? '<div class="who-confirm">' + (S.saveError ? '<p class="note error">' + esc(S.saveError) + "</p>" : "") + '<button class="btn btn-ghost" data-act="cancel"' + (S.saving ? " disabled" : "") + ">Cancel</button>" + '<button class="btn btn-primary' + (S.saving ? " busy" : "") + '" data-act="confirm"' + (S.saving ? " disabled" : "") + ">" + (S.saving ? "Saving…" : confirmOf(d.view, S.pending)) + "</button></div>" : ""
   return head + '<div class="who-opts">' + opts + "</div>" + confirm
 }
 
 function root() {
   const d = S.data
-  const head = '<button class="headcard" data-act="go" data-page="about" aria-label="About ' + esc(C.app) + '">' + tile() + '<span class="l"><span class="t">' + esc(C.app) + '</span><span class="s">' + byline() + "</span></span>" + chev + "</button>"
+  const head = '<div class="headcard">' + tile() + '<span class="l"><span class="t">' + esc(C.app) + '</span><span class="s">' + byline() + "</span></span></div>"
   let body = '<p class="note">Loading</p>'
   if (S.error) body = '<p class="note error">' + esc(S.error) + "</p>"
   else if (d) {
@@ -296,7 +299,9 @@ function root() {
     const visitors = manage && d.view === "public" && d.publicUrl !== null && d.details && !S.who ? '<button class="row" data-act="go" data-page="visitors">' + I.data + '<span class="l">What visitors can use</span><span class="v">' + exposed(d) + "</span>" + chev + "</button>" : ""
     // Members get the link to share; who can view it is the owner's and admins' to see and change.
     const share = '<div><div class="glabel">Share</div><div class="sharebox"><div class="link"><input readonly value="' + esc(link) + '" aria-label="Link"' + (S.flash ? ' class="flash"' : "") + ">" + copy(link, "root") + "</div>" + (manage ? whoRows(d) : "") + visitors + "</div></div>"
-    body = share + notifyRow() + (manage ? '<div class="list">' + ["stats", "logs", "data", "history"].map((id) => row(TITLES[id])).join("") + "</div>" : "")
+    // Changing it is done by the person's own agent: the workspace's sheet copies the prompt.
+    const change = manage ? '<div class="list"><a class="row" href="/?change=' + encodeURIComponent(C.app) + '">' + I.pencil + '<span class="l one"><span class="tt">Change</span><span class="sub">With your agent, in a preview first</span></span>' + I.right.replace('class="icon"', 'class="icon chev"') + "</a></div>" : ""
+    body = change + share + notifyRow() + '<div class="list">' + (manage ? ["stats", "logs", "data", "history", "about"] : ["about"]).map((id) => row(TITLES[id])).join("") + "</div>"
   }
   return '<div class="page"><div class="ph">' + head + close + '</div><div class="pb">' + body + "</div></div>"
 }
@@ -343,9 +348,18 @@ const PAGE = {
   visitors,
   history(d) {
     const live = d.live ? d.live.version : null
-    const versions = d.details.versions.map((v) => '<div class="row"><span class="l"><span class="mono">' + esc(v.version) + '</span><span class="sub">' + esc(ago(v.deployedAt)) + " · " + esc(v.by) + " · " + esc(v.kind) + " · " + v.files + (v.files === 1 ? " file" : " files") + "</span></span>" + (v.version === live ? '<span class="pill live">Live</span>' : "") + "</div>").join("")
-    const envs = d.details.environments.map((e) => '<div class="row"><span class="l">' + esc(e.env) + '<span class="sub">' + [esc(e.note), '<span class="mono">' + esc(e.version) + "</span>", esc(ago(e.lastWrite)), esc(e.by)].filter((x) => x).join(" · ") + "</span></span></div>").join("")
-    return (versions ? '<div class="list">' + versions + "</div>" : '<p class="note">No versions yet.</p>') +
+    const who = (by) => by === d.owner.email && d.owner.name ? d.owner.name : by
+    const versions = d.details.versions.slice().sort((x, y) => y.deployedAt.localeCompare(x.deployedAt)).map((v) => {
+      const on = S.seen === v.version
+      const text = '<span class="l">' + esc(when(v.deployedAt)) + '<span class="sub">' + esc(who(v.by)) + "</span></span>"
+      if (v.version === live) return '<div class="vrow">' + (S.seen ? '<button class="row" data-act="unsee" aria-label="Back to the live version">' + text + '<span class="pill live">Live</span></button>' : '<div class="row">' + text + '<span class="pill live">Live</span></div>') + "</div>"
+      const right = on ? (S.seeing ? '<span class="spin" aria-label="Opening"></span>' : '<span class="pill seen">' + I.eye + "Viewing</span>") : ""
+      const act = on ? '<div class="vact">' + (S.versionError ? '<p class="note error">' + esc(S.versionError) + "</p>" : "") + makeButton("btn btn-primary") + "</div>" : ""
+      return '<div class="vrow' + (on ? " on" : "") + '"><button class="row" data-act="see" data-version="' + esc(v.version) + '"' + (S.making ? " disabled" : "") + ">" + text + right + "</button>" + act + "</div>"
+    }).join("")
+    const made = S.made ? '<div class="made"><span class="okdot"></span><span class="l">' + esc(S.made.label) + " is live. Open pages reloaded.</span>" + (S.made.was ? '<button class="textbtn" data-act="undo"' + (S.making ? " disabled" : "") + ">" + I.undo + (S.making ? "Undoing…" : "Undo") + "</button>" : "") + "</div>" : ""
+    const envs = d.details.environments.filter((e) => !e.env.startsWith("history-")).map((e) => '<div class="row"><span class="l">' + esc(e.env) + '<span class="sub">' + [esc(e.note), esc(ago(e.lastWrite)), esc(e.by)].filter((x) => x).join(" · ") + "</span></span></div>").join("")
+    return made + (S.versionError && !S.seen ? '<p class="note error">' + esc(S.versionError) + "</p>" : "") + (versions ? '<div class="list">' + versions + "</div>" : '<p class="note">No versions yet.</p>') +
       (envs ? '<div><div class="glabel">Preview environments</div><div class="list">' + envs + "</div></div>" : "")
   },
   data(d) {
@@ -394,8 +408,9 @@ const PAGE = {
       '<line class="grid" x1="0" x2="' + W + '" y1="' + H / 2 + '" y2="' + H / 2 + '"/>' + bars + '</svg><div class="axis"><span>' + esc(md(series[0].at)) + "</span><span>Today</span></div></div>"
     const people = u.people.filter((p) => p.opens[r] > 0)
     const shown = S.everyone ? people : people.slice(0, 5)
+    const tint = ${TINT_STYLE_JS}
     const initials = (p) => esc((p.name || p.email).split(/[\\s@.]+/).filter((x) => x).slice(0, 2).map((x) => x[0]).join(""))
-    const who = people.length ? '<div><div class="glabel">Who opens it</div><div class="list">' + shown.map((p) => '<div class="row"><span class="avatar">' + initials(p) + '</span><span class="l">' + esc(p.name) + '<span class="sub">' + plural(p.opens[r], "open", "opens") + '</span></span><span class="v">' + esc(ago(p.last)) + "</span></div>").join("") +
+    const who = people.length ? '<div><div class="glabel">Who opens it</div><div class="list">' + shown.map((p) => '<div class="row"><span class="avatar" style="' + tint(p.email) + '">' + initials(p) + '</span><span class="l">' + esc(p.name) + '<span class="sub">' + plural(p.opens[r], "open", "opens") + '</span></span><span class="v">' + esc(ago(p.last)) + "</span></div>").join("") +
       (people.length > 5 && !S.everyone ? '<button class="row" data-act="everyone">' + I.users + '<span class="l">All ' + plural(people.length, "person", "people") + "</span>" + I.right.replace('class="icon"', 'class="icon chev"') + "</button>" : "") + "</div></div>" : ""
     const sources = u.sources.filter((x) => x.visitors[r] > 0)
     const linked = sources.reduce((a, x) => a + x.visitors[r], 0)
@@ -413,6 +428,97 @@ const PAGE = {
       '<pre class="log">' + lines.map((l) => '<span class="' + esc(l.level) + '">' + esc(time(l.at)) + " " + esc(l.level.padEnd(5)) + " " + esc(l.message) + "</span>").join("\\n") + "</pre>"
   },
 }
+/** A version's date and time: Today, 9:12 AM; Yesterday, 4:30 PM; Nov 15, 2:05 PM (and the year when it isn't this one). */
+function when(iso) {
+  const at = new Date(iso)
+  const time = at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(iso).setHours(0, 0, 0, 0)) / 864e5)
+  if (days === 0) return "Today, " + time
+  if (days === 1) return "Yesterday, " + time
+  return at.toLocaleDateString(undefined, { month: "short", day: "numeric", year: at.getFullYear() === new Date().getFullYear() ? undefined : "numeric" }) + ", " + time
+}
+const makeButton = (cls) => '<button class="' + cls + (S.making ? " busy" : "") + '" data-act="make"' + (S.making || S.seeing ? " disabled" : "") + ">" + (S.making ? "Making live…" : "Make live") + "</button>"
+const versionOf = (v) => S.data && S.data.details ? S.data.details.versions.find((x) => x.version === v) : undefined
+
+/** The bar over the app while it shows a version that isn't live; on a phone, where the panel covers the app, it has Make live too. */
+function drawBar() {
+  if (!S.seen) { bar.remove(); frame.classList.remove("previewing"); return }
+  const v = versionOf(S.seen)
+  bar.innerHTML = I.eye + '<span class="l"><b>Viewing</b> · ' + esc(v ? when(v.deployedAt) : "") + ' <span class="s">· a copy of the live data</span></span>' +
+    (narrow.matches ? '<button class="pvbtn" data-act="versions">Versions</button>' + makeButton("pvbtn primary") : '<button class="pvbtn" data-act="unsee">Close</button>')
+  if (!bar.isConnected) frame.prepend(bar)
+  frame.classList.add("previewing")
+}
+
+/** POST a History change ({ preview } or { live }) with the form token: the answer, or it throws the error. */
+async function versionPost(change) {
+  const answer = await fetch("/a/" + encodeURIComponent(C.app) + "/_panel", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ form: C.form }, change)) })
+  const body = await answer.json().catch(() => null)
+  if (!answer.ok) throw new Error(body && body.error ? body.error : "Couldn't do that. Try again.")
+  return body
+}
+
+/** History's POSTs, one at a time: two quick clicks land in the order they were made, so the frame shows the last one clicked. */
+let queue = Promise.resolve()
+const queued = (change) => { const next = queue.then(() => versionPost(change)); queue = next.catch(() => {}); return next }
+
+/** The app shows a version from the viewer's own preview environment, beside the panel. */
+async function see(version) {
+  S.seen = version
+  S.seeing = true
+  S.versionError = null
+  S.made = null
+  if (narrow.matches) S.open = false
+  render()
+  try {
+    const body = await queued({ preview: version })
+    if (S.seen !== version) return
+    frame.dataset.previewing = "1"
+    inner.addEventListener("load", () => { if (S.seen === version) { S.seeing = false; render() } }, { once: true })
+    inner.src = new URL(inner.dataset.src).origin + body.previewUrl
+  } catch (e) {
+    S.seen = null
+    S.seeing = false
+    S.versionError = e.message
+    S.open = true
+    render()
+  }
+}
+
+/** Back to the live app. */
+function unsee() {
+  S.seen = null
+  S.seeing = false
+  delete frame.dataset.previewing
+  inner.src = inner.dataset.src
+  render()
+}
+
+/** A version goes live, as promote_app; with undo, the one before is put back and no note is left. */
+async function makeLive(version, undo) {
+  if (S.making) return
+  const v = versionOf(version)
+  S.making = true
+  S.versionError = null
+  render()
+  try {
+    const body = await queued({ live: version, from: S.data && S.data.live ? S.data.live.version : undefined })
+    S.making = false
+    S.made = undo ? null : { label: v ? when(v.deployedAt) : "It", was: body.previous }
+    S.seen = null
+    S.seeing = false
+    delete frame.dataset.previewing
+    inner.src = inner.dataset.src
+    S.open = true
+    S.nav = ["history"]
+    await load()
+  } catch (e) {
+    S.making = false
+    S.versionError = e.message
+    render()
+  }
+}
+
 const TITLES = { visitors: { id: "visitors", icon: "data", title: "What visitors can use" } }
 for (const p of PAGES) TITLES[p.id] = p
 
@@ -427,19 +533,14 @@ function render() {
   stage.classList.toggle("docked", S.open)
   panel.classList.toggle("open", S.open)
   panel.innerHTML = S.open ? (S.nav.length ? page(S.nav[S.nav.length - 1]) : root()) : ""
+  drawBar()
 }
-
-function move(direction, change) {
-  document.documentElement.dataset.panelMove = direction
-  const run = () => { change(); render() }
-  if (document.startViewTransition) document.startViewTransition(run)
-  else run()
-}
+narrow.addEventListener("change", () => render())
 
 async function load() {
   S.error = null
   try {
-    const answer = await fetch("/" + encodeURIComponent(C.app) + "/_panel", { headers: { accept: "application/json" } })
+    const answer = await fetch("/a/" + encodeURIComponent(C.app) + "/_panel", { headers: { accept: "application/json" } })
     const body = await answer.json().catch(() => null)
     if (!answer.ok || !body) throw new Error(body && body.error ? body.error : "Couldn't load this app's details. Reload the page to try again.")
     S.data = body
@@ -458,7 +559,7 @@ async function save(change, key) {
   S.saveError = null
   render()
   try {
-    const answer = await fetch("/" + encodeURIComponent(C.app) + "/_panel", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ form: C.form }, change)) })
+    const answer = await fetch("/a/" + encodeURIComponent(C.app) + "/_panel", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ form: C.form }, change)) })
     const body = await answer.json().catch(() => null)
     if (!answer.ok) throw new Error(body && body.error ? body.error : "Couldn't save. Try again.")
     S.saving = false
@@ -493,10 +594,10 @@ document.addEventListener("click", (event) => {
   const t = event.target.closest("[data-act]")
   if (!t) return
   const act = t.dataset.act
-  if (act === "toggle") move(S.open ? "pop" : "push", () => { S.open = !S.open; S.nav = []; S.who = false; S.pending = null; if (S.open) load() })
-  else if (act === "close") move("pop", () => { S.open = false; S.nav = [] })
-  else if (act === "back") move("pop", () => { S.nav.pop(); S.saveError = null })
-  else if (act === "go") move("push", () => { S.nav.push(t.dataset.page) })
+  if (act === "toggle") { S.open = !S.open; S.nav = []; S.who = false; S.pending = null; if (S.open) load(); render() }
+  else if (act === "close") { S.open = false; S.nav = []; render() }
+  else if (act === "back") { S.nav.pop(); S.saveError = null; render() }
+  else if (act === "go") { S.nav.push(t.dataset.page); render() }
   else if (act === "who") { S.who = !S.who; S.pending = null; S.saveError = null; render() }
   else if (act === "pick" && S.data && !S.saving) { const k = t.dataset.value; if (k === S.data.view) { S.who = false; S.pending = null } else S.pending = k; S.saveError = null; render() }
   else if (act === "cancel" && !S.saving) { S.who = false; S.pending = null; S.saveError = null; render() }
@@ -513,6 +614,11 @@ document.addEventListener("click", (event) => {
   else if (act === "bar" && S.data) { const block = JSON.parse(JSON.stringify(S.data.details.public || {})); if (block.bar === false) delete block.bar; else block.bar = false; save({ public: block }, "bar") }
   else if (act === "op" && S.data) save({ public: toggled("op", t.dataset.c, t.dataset.op) }, "op:" + t.dataset.c + ":" + t.dataset.op)
   else if (act === "fn" && S.data) save({ public: toggled("fn", t.dataset.f) }, "fn:" + t.dataset.f)
+  else if (act === "see" && !S.making) see(t.dataset.version)
+  else if (act === "unsee" && !S.making) unsee()
+  else if (act === "make" && S.seen) makeLive(S.seen, false)
+  else if (act === "undo" && S.made && S.made.was) makeLive(S.made.was, true)
+  else if (act === "versions") { S.open = true; S.nav = ["history"]; load(); render() }
   else if (act === "range") { S.range = t.dataset.value; S.everyone = false; render() }
   else if (act === "everyone") { S.everyone = true; render() }
   else if (act === "notify" && S.notify && window.openbeltNotify && !S.notifying) {
@@ -523,11 +629,14 @@ document.addEventListener("click", (event) => {
   else if (act === "copy") navigator.clipboard.writeText(t.dataset.url).then(() => { S.copied = t.dataset.key; S.fresh = false; render(); setTimeout(() => { S.copied = null; render() }, 1500) })
 })
 addEventListener("openbelt:notify", (event) => { S.notify = event.detail; render() })
+// ⌘K opens one of the panel's pages, or Who can view it on its first page (palette.ts).
+window.openbeltPanel = (id) => { S.open = true; S.who = id === "who"; S.pending = null; S.saveError = null; S.nav = id === "who" ? [] : [id]; load(); render() }
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || !S.open) return
   if (S.who && !S.saving) { S.who = false; S.pending = null; S.saveError = null; render(); return }
-  if (S.nav.length) move("pop", () => { S.nav.pop() })
-  else move("pop", () => { S.open = false })
+  if (S.nav.length) S.nav.pop()
+  else S.open = false
+  render()
 })
 })()`
 
@@ -540,7 +649,7 @@ document.addEventListener("keydown", (event) => {
 const FRAME_SCRIPT = `(() => {
   const frame = document.querySelector("iframe");
   const origin = new URL(frame.dataset.src).origin;
-  const base = "/" + location.pathname.split("/")[1];
+  const base = "/a/" + location.pathname.split("/")[2];
   const named = document.title;
   // The frame's own focus() alone leaves the keys with this page in Chrome: its window's (one of the few calls another origin's window takes) moves them in.
   const focus = () => { if (document.activeElement === document.body || document.activeElement === frame) { frame.focus(); frame.contentWindow.focus(); } };
@@ -549,6 +658,8 @@ const FRAME_SCRIPT = `(() => {
   frame.addEventListener("load", focus);
   addEventListener("message", (e) => {
     if (e.source !== frame.contentWindow || e.origin !== origin) return;
+    if (e.data && e.data.openbelt === "palette") { window.openbeltPalette && window.openbeltPalette.open(); return; }
+    if (frame.parentElement.dataset.previewing) return;
     const page = e.data && e.data.openbelt === "page" ? e.data : null;
     if (page === null) return;
     if (typeof page.title === "string") document.title = page.title.trim().slice(0, 200) || named;
@@ -558,6 +669,72 @@ const FRAME_SCRIPT = `(() => {
     if (to.origin !== location.origin || (to.pathname !== base && !to.pathname.startsWith(base + "/"))) return;
     const next = to.pathname + to.search + to.hash;
     if (next !== location.pathname + location.search + location.hash) history.replaceState(history.state, "", next);
+  });
+})()`
+
+/** The app's name in the frame's header, a menu: Fullscreen (the page in a new tab on the app's own host, without the frame) and Copy link. */
+const NAME_MENU_CSS = `
+.namemenu { position: relative; min-width: 0; margin-right: auto; }
+.namebtn { display: flex; align-items: center; gap: 4px; max-width: 100%; height: 32px; padding: 0 6px 0 8px; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+.namebtn span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.namebtn:hover, .namebtn:focus-visible, .namebtn[aria-expanded="true"] { background: var(--openbelt-color-subtle); }
+.namebtn:active, .namemenu .mi:active { transform: translateY(1px); }
+.namemenu .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; color: var(--openbelt-color-muted); }
+.namebtn .icon { width: 14px; height: 14px; }
+@media (max-width: 820px), (pointer: coarse) { .home { width: 44px; height: 44px; } .namebtn { height: 44px; } }
+.namemenu .menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; min-width: 220px; padding: 6px; background: var(--openbelt-color-neutral); box-shadow: 0 0 0 0.5px var(--openbelt-color-border-strong), 0 16px 40px rgba(0, 0, 0, 0.18); }
+.namemenu .menu[hidden] { display: none; }
+.namemenu .mi { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 10px; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; white-space: nowrap; cursor: pointer; }
+.namemenu .mi:hover, .namemenu .mi:focus-visible { background: var(--openbelt-color-subtle); outline: none; }
+@media (max-width: 560px) { .namemenu .mi { min-height: 44px; } }
+`
+
+const nameMenu = (name: string, src: string) => {
+  const page = new URL(src)
+
+  return `<div class="namemenu"><button class="namebtn" id="name-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="name-menu"><span>${escape(name)}</span>${icon("chevronDown")}</button><div class="menu" id="name-menu" role="menu" hidden><a class="mi" id="name-open" role="menuitem" href="${escape(`${page.origin}/_open?to=${encodeURIComponent(page.pathname + page.search)}`)}" target="_blank" rel="noopener">${icon("maximize")}Fullscreen</a><button class="mi" id="name-copy" role="menuitem">${icon("copy")}<span>Copy link</span></button></div></div>`
+}
+
+/**
+ * The name menu's script. Fullscreen names the page shown now: the address bar follows the app's page (FRAME_SCRIPT). The menu
+ * closes on a pick, Escape, a click outside it, or a click into the app (its frame takes the focus from this window).
+ */
+const NAME_MENU_SCRIPT = `(() => {
+  const btn = document.getElementById("name-btn");
+  const menu = document.getElementById("name-menu");
+  const open = document.getElementById("name-open");
+  const copy = document.getElementById("name-copy");
+  const said = copy.querySelector("span");
+  const origin = new URL(open.href).origin;
+  const base = "/a/" + location.pathname.split("/")[2];
+  const items = () => [...menu.querySelectorAll(".mi")];
+  const show = (on, keys) => {
+    menu.hidden = !on;
+    btn.setAttribute("aria-expanded", String(on));
+    if (!on) return;
+    const at = location.pathname.slice(base.length) || "/";
+    open.href = origin + "/_open?to=" + encodeURIComponent(at + location.search + location.hash);
+    said.textContent = "Copy link";
+    if (keys) items()[0].focus();
+  };
+  btn.addEventListener("click", (e) => show(menu.hidden, e.detail === 0));
+  open.addEventListener("click", () => show(false));
+  copy.addEventListener("click", () => {
+    navigator.clipboard.writeText(location.href).then(
+      () => { said.textContent = "Copied"; setTimeout(() => show(false), 700); },
+      () => { said.textContent = "Couldn't copy"; },
+    );
+  });
+  document.addEventListener("pointerdown", (e) => { if (!menu.hidden && !e.target.closest(".namemenu")) show(false); });
+  addEventListener("blur", () => show(false));
+  document.addEventListener("keydown", (e) => {
+    if (menu.hidden) return;
+    if (e.key === "Escape") { show(false); btn.focus(); return; }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const list = items();
+    const i = list.indexOf(document.activeElement);
+    list[(i + (e.key === "ArrowDown" ? 1 : list.length - 1)) % list.length].focus();
   });
 })()`
 
@@ -571,11 +748,13 @@ export const appFrame = (name: string, src: string, panel: FramePanel) => {
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${escape(name)} · OpenBelt</title><link rel="icon" href="/favicon.svg" type="image/svg+xml">${PWA_HEAD}
 <script>${THEME_SCRIPT}</script>
-<style>${tokensCss}${baseCss}
-${FRAME_CSS}${shown ? PANEL_CSS : ""}
+<style>${tokensCss}${baseCss}${componentsCss}${AVATAR_CSS}
+${FRAME_CSS}${NAME_MENU_CSS}${shown ? PANEL_CSS : ""}${PALETTE_CSS}${DEVICE_CSS}
 </style></head><body>
-<header class="head"><a class="home" href="/" aria-label="All apps">${markSvg.replace("<svg ", '<svg class="home-logo" aria-hidden="true" ')}</a><svg class="divider" viewBox="0 0 8 18" aria-hidden="true"><path d="M6 2 2 16" fill="none" stroke="currentColor" stroke-width="1"/></svg><span class="name">${escape(name)}</span>${shown ? `<button class="panel-toggle" id="panel-toggle" data-act="toggle" aria-expanded="false" aria-controls="panel" aria-label="App details" title="App details">${PANEL_ICONS.panel}</button>` : ""}</header>
-<main class="stage"><div class="frame"><iframe title="${escape(name)}" data-src="${escape(src)}" allow="clipboard-write; fullscreen" allowfullscreen></iframe><script>${FRAME_SCRIPT}</script></div>${shown ? `<aside class="panel" id="panel" aria-label="App details"></aside>` : ""}</main>
+<header class="head"><a class="home" href="/" aria-label="All apps">${markSvg.replace("<svg ", '<svg class="home-logo" aria-hidden="true" ')}</a><svg class="divider" viewBox="0 0 8 18" aria-hidden="true"><path d="M6 2 2 16" fill="none" stroke="currentColor" stroke-width="1"/></svg>${nameMenu(name, src)}${shown ? `<button class="panel-toggle" id="panel-toggle" data-act="toggle" aria-expanded="false" aria-controls="panel" aria-label="App details" title="App details">${PANEL_ICONS.panel}</button>` : ""}</header>
+<main class="stage"><div class="frame"><iframe title="${escape(name)}" data-src="${escape(src)}" allow="clipboard-write; fullscreen" allowfullscreen></iframe><script>${FRAME_SCRIPT}</script><script>${DEVICE_SCRIPT}</script></div>${shown ? `<aside class="side-panel" id="panel" aria-label="App details"></aside>` : ""}</main>
+<script>${NAME_MENU_SCRIPT}</script>
+<script>${paletteScript({ name, panel: shown, manage: panel.access === "manage" })}</script>
 ${shown ? `<script type="application/json" id="panel-config">${scriptJson(config)}</script><script>${PANEL_SCRIPT}</script>` : ""}
 </body></html>`
 }
@@ -610,14 +789,16 @@ export const publicFrame = (name: string, home: string, signIn: string) => `<!do
 const PUBLIC_FRAME_SCRIPT = `(() => {
   const frame = document.querySelector("iframe");
   const named = document.title;
-  // The whole address, never the path alone: a path starting "//" would read as another host.
-  frame.src = location.href;
+  // The whole address, never the path alone: a path starting "//" would read as another host. ${FRAMED_QUERY} last in its query asks
+  // for the page itself, which a CDN may keep; the page takes it off its address, and so does follow() for a page that didn't.
+  const [at, ...hash] = location.href.split("#");
+  frame.src = at + (at.includes("?") ? "&" : "?") + "${FRAMED_QUERY}" + (hash.length === 0 ? "" : "#" + hash.join("#"));
   const focus = () => { if (document.activeElement === document.body || document.activeElement === frame) { frame.focus(); frame.contentWindow.focus(); } };
   focus();
   const follow = () => {
     try {
       const page = frame.contentWindow.location;
-      const at = page.pathname + page.search + page.hash;
+      const at = page.pathname + page.search.replace(/[?&]${FRAMED_QUERY}$/, "") + page.hash;
       if (page.origin === location.origin && at !== location.pathname + location.search + location.hash) history.replaceState(history.state, "", at);
       document.title = frame.contentDocument.title.trim().slice(0, 200) || named;
     } catch {}

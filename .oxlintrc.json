@@ -22,7 +22,10 @@
     "brand/film/**",
     // The starter apps (starters.ts): OpenBelt apps as agents write them (the SDK at /sdk.js, no build), deployed into new
     // workspaces as they are. check_app proves them (bun run verify starters), not the platform's rules.
-    "packages/platform/starters/**"
+    "packages/platform/starters/**",
+    // The deterministic simulator (bun run sim): it replaces the process's timers, clock and randomness, and drives the runtime
+    // from outside, which is everything the platform's rules forbid. Spike code, not yet made to their standard.
+    "scripts/sim/**"
   ],
   "rules": {
     "oxc/no-accumulating-spread": "error",

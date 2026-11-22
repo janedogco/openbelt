@@ -1,0 +1,12 @@
+# Seeds `bun run check` replays (bun scripts/sim/run.ts --seeds-file scripts/sim/seeds.txt). Each passes on the code as it is; each
+# once failed on a bug, so it keeps that interleaving covered. A seed a nightly run (fleet.ts) finds goes here once its bug is fixed.
+# A seed is a world and a schedule only for the scenario generator it was found with (sim.ts scenarioOf): change the generator and
+# old seeds still run, but may no longer reach their bug.
+0..199  # a first range, every check
+125     # M1, prod 2026-11-22: a fan-out's second wait queued behind its own take-back (DIAGNOSIS: waits for itself)
+173     # M2: an event that ended while in line kept the turn it was handed
+67      # M3: took the turn back while another wait was still out
+0       # M4: an event that ended holding its turn never gave it up
+2       # M5: a wait gave up a turn its event didn't hold: two events at once
+6       # M6: a sandbox callback ran without the turn
+1       # M7: a transaction that never unpinned its turn

@@ -34,6 +34,8 @@ export const HOLD_UNREADABLE = { holdMs: 60 * 60 * 1000, giveUpMs: 30 * 24 * 60 
 export type Caller = Viewer & {
   readonly groups: ReadonlyArray<string>
   readonly testFor?: string
+  /** The agent that called for them (model.ts Writer): their function's caller.agent, and its writes carry it. */
+  readonly agent?: string | undefined
 }
 
 type RunContext = {
@@ -563,7 +565,7 @@ export const openFunctions = (
         ),
       ),
       Effect.catchCause((cause) => Effect.succeed(loadProblem(String(Cause.squash(cause))))),
-      Effect.timeoutOption(Duration.seconds(10)),
+      Runtime.holdingTimeout(Duration.seconds(10)),
       Effect.map((checked) =>
         Option.getOrElse(checked, () => "it took over 10s to load (a loop at its top level?)"),
       ),
@@ -708,7 +710,7 @@ export const openFunctions = (
         }),
         // The sandbox stops a run at its limit, counted from its turn (runtime/turns.ts: the wait in line isn't the run's); this
         // is the backstop over the wait, the run and a margin, should the sandbox not answer.
-        Effect.timeoutOption(Duration.millis(Runtime.LINE_MS + FUNCTION_LIMITS.ms + 10_000)),
+        Runtime.holdingTimeout(Duration.millis(Runtime.LINE_MS + FUNCTION_LIMITS.ms + 10_000)),
         Effect.ensuring(
           Effect.sync(() => {
             finished = true

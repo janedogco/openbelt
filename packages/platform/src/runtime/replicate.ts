@@ -4,8 +4,10 @@
 // This process gathers them and uploads one batch every OPENBELT_BACKUP_SECONDS (1): one PUT a second however many files changed,
 // and no listing while it runs. Litestream watched each file on its own: at 20,000 files it held 8.6 GB and 120,000 open files,
 // uploaded nothing, and listed each file's copy every 17 s (about $3,000 a month of B2 class C calls). A batch nothing needs any more
-// (every file in it has a newer snapshot) is deleted. Asynchronous: a commit never waits for the upload, so losing the machine loses
-// at most the last interval or so. `bun run data restore-backup` puts the files back (scripts/data.ts).
+// (every file in it has a newer snapshot) is deleted. Each start takes a base (backUpAll): every file once, from a copy, after which
+// every batch made before the copy is deleted, the ones an earlier process left included, so the bucket holds about the data once
+// plus what changed since. Asynchronous: a commit never waits for the upload, so losing the machine loses at most the last interval
+// or so. `bun run data restore-backup` puts the files back (scripts/data.ts).
 import {
   existsSync,
   mkdirSync,
@@ -13,16 +15,18 @@ import {
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs"
 import { hostname } from "node:os"
 import { join } from "node:path"
+import { promisify } from "node:util"
+import { gzip } from "node:zlib"
 import { Database } from "bun:sqlite"
 import { S3Client } from "bun"
 import { Schema } from "effect"
 import { say } from "./observe.ts"
 import { positive } from "./settings.ts"
+import { copyNamespaces, namespacesOf } from "./snapshot.ts"
 
 /** One piece from a database thread: a file's new WAL frames, or the file whole. */
 export type Piece = {
@@ -128,7 +132,7 @@ export const storeOf = (url: string): Store => {
 
 type Header = Omit<Piece, "data"> & { readonly seq: number }
 
-const encode = (pieces: ReadonlyArray<Piece & { readonly seq: number }>) => {
+const pack = (pieces: ReadonlyArray<Piece & { readonly seq: number }>) => {
   const parts: Array<Uint8Array> = []
 
   for (const { data, ...header } of pieces) {
@@ -144,16 +148,16 @@ const encode = (pieces: ReadonlyArray<Piece & { readonly seq: number }>) => {
     parts.push(size, data)
   }
 
-  return Bun.gzipSync(Buffer.concat(parts))
+  return Buffer.concat(parts)
 }
 
-export const decode = (batch: Uint8Array): Array<Header & { readonly data: Uint8Array }> => {
-  const raw = Buffer.from(Bun.gunzipSync(new Uint8Array(batch)))
+/** A batch's records, from the batch gunzipped: each one's data a view of `raw`. */
+export const records = (raw: Buffer): Array<Header & { readonly data: Uint8Array }> => {
   const out: Array<Header & { readonly data: Uint8Array }> = []
 
   for (let at = 0; at < raw.length;) {
     const headerLength = raw.readUInt32BE(at)
-    // SAFETY: encode wrote this JSON from a Header.
+    // SAFETY: pack wrote this JSON from a Header.
     const header = JSON.parse(raw.subarray(at + 4, at + 4 + headerLength).toString()) as Header
 
     at += 4 + headerLength
@@ -171,6 +175,13 @@ export const decode = (batch: Uint8Array): Array<Header & { readonly data: Uint8
 const batchName = (at: number, seq: number) =>
   `${String(at).padStart(14, "0")}-${hostname()}-${process.pid}-${seq}.batch`
 
+/** When a batch was made, from its name; undefined for a name batchName didn't make. */
+const madeAt = (name: string) => {
+  const found = /^(\d{14})-.+\.batch$/.exec(name)
+
+  return found === null ? undefined : Number(found[1])
+}
+
 const url = process.env["OPENBELT_BACKUP_URL"] ?? ""
 
 export const backingUp = url !== ""
@@ -181,6 +192,8 @@ const SECONDS = positive("OPENBELT_BACKUP_SECONDS", 1)
 export const SNAPSHOT_SECONDS = positive("OPENBELT_BACKUP_SNAPSHOT_SECONDS", 300)
 
 let pending: Array<Piece & { readonly seq: number }> = []
+
+const zip = promisify(gzip)
 
 let seq = 0
 
@@ -201,94 +214,123 @@ export const collect = (piece: Piece) => {
 }
 
 /**
- * Every file in the data directory once, before any process opens one (the supervisor, at start): a file only goes out when
- * opened, and most of 20,000 objects sleep for days. Again only when OPENBELT_BACKUP_URL changes (<data>/.backup-base says which it
- * was taken for). Each file is opened (what a crash left in its WAL recovered), emptied of its WAL and read; the wake files' rows
- * go with them, since an object never opened since doesn't say which object it is. Batches of about 32 MB.
+ * The base: every file in the data directory once, then every batch made before it deleted (the supervisor, at each start, beside the
+ * processes). A file only goes out when opened, and most of 20,000 objects sleep for days, so without a base their newest snapshot
+ * would stay in batches an earlier process made, which nothing else deletes. It reads a copy taken under the snapshot lock
+ * (snapshot.ts), so the processes write on meanwhile: each file's snapshot is stamped with the moment before the copy, and what a
+ * process captured after it is newer, so a restore lays it over the base (frames are pages, so one the copy already held is written
+ * again, unchanged). The wake files' rows go with it, since an object never opened since doesn't say which object it is. Batches of
+ * about 32 MB, gzipped off the event loop. Nothing is deleted unless the whole base went up: a start that fails or stops leaves the
+ * bucket as it was, and the next base deletes what it left.
  */
 export const backUpAll = async (data: string) => {
   if (!backingUp) return
 
-  const marker = join(data, ".backup-base")
-
-  if (existsSync(marker) && readFileSync(marker, "utf8") === url) return
-
   const began = performance.now()
   const store = storeOf(url)
+  const copied = join(data, `.backup-base-${process.pid}`)
   let batch: Array<Piece & { readonly seq: number }> = []
   let size = 0
   let files = 0
   let made = 0
 
+  // A copy a stopped start left, and the marker the base once kept (it was taken only once per bucket).
+  for (const left of existsSync(data) ? readdirSync(data) : [])
+    if (left.startsWith(".backup-base")) rmSync(join(data, left), { recursive: true, force: true })
+
   const flush = async () => {
     if (batch.length === 0) return
 
-    await store.put(batchName(Date.now(), made++), encode(batch))
+    const body = await zip(pack(batch))
+
+    await store.put(batchName(Date.now(), made++), body)
     batch = []
     size = 0
   }
 
-  for (const namespace of existsSync(data) ? readdirSync(data) : []) {
-    const dir = join(data, namespace)
+  const at = Date.now()
 
-    if (namespace.startsWith(".") || !statSync(dir).isDirectory()) continue
+  try {
+    copyNamespaces(data, copied)
 
-    for (const file of readdirSync(dir)) {
-      if (file.startsWith(".wakes-") && file.endsWith(".sqlite")) {
-        const wakes = new Database(join(dir, file), { readonly: true })
-        const rows = wakes.query("SELECT key, cls, name, at FROM wakes").all()
+    for (const namespace of namespacesOf(copied)) {
+      const dir = join(copied, namespace)
 
-        wakes.close()
+      for (const file of readdirSync(dir)) {
+        if (file.startsWith(".wakes-") && file.endsWith(".sqlite")) {
+          const wakes = new Database(join(dir, file), { readonly: true })
+          const rows = wakes.query("SELECT key, cls, name, at FROM wakes").all()
+
+          wakes.close()
+          batch.push({
+            db: join(namespace, file),
+            cls: "",
+            name: "",
+            kind: "wakes",
+            time: at,
+            pageSize: undefined,
+            data: new Uint8Array(Buffer.from(JSON.stringify(rows))),
+            seq: seq++,
+          })
+          continue
+        }
+
+        if (!file.endsWith(".sqlite") || file.startsWith(".")) continue
+
+        const path = join(dir, file)
+
+        // The copy of a file a process has open has a WAL: opening the copy recovers it, and the checkpoint folds it in.
+        if (existsSync(`${path}-wal`)) {
+          const db = new Database(path)
+
+          db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+          db.close()
+        }
+
+        const bytes = new Uint8Array(readFileSync(path))
+
         batch.push({
           db: join(namespace, file),
           cls: "",
           name: "",
-          kind: "wakes",
-          time: Date.now(),
+          kind: "snapshot",
+          time: at,
           pageSize: undefined,
-          data: new Uint8Array(Buffer.from(JSON.stringify(rows))),
+          data: bytes,
           seq: seq++,
         })
-        continue
+        files++
+        size += bytes.length
+
+        // oxlint-disable-next-line no-await-in-loop -- one batch at a time
+        if (size > 32 * 1024 * 1024) await flush()
       }
-
-      if (!file.endsWith(".sqlite") || file.startsWith(".")) continue
-
-      const path = join(dir, file)
-
-      // A file closed cleanly has no WAL (closing checkpointed it); one a crash left has, recovered by an open.
-      if (existsSync(`${path}-wal`)) {
-        const db = new Database(path)
-
-        db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
-        db.close()
-      }
-
-      const bytes = new Uint8Array(readFileSync(path))
-
-      batch.push({
-        db: join(namespace, file),
-        cls: "",
-        name: "",
-        kind: "snapshot",
-        time: Date.now(),
-        pageSize: undefined,
-        data: bytes,
-        seq: seq++,
-      })
-      files++
-      size += bytes.length
-
-      // oxlint-disable-next-line no-await-in-loop -- one batch at a time
-      if (size > 32 * 1024 * 1024) await flush()
     }
+
+    await flush()
+  } finally {
+    rmSync(copied, { recursive: true, force: true })
   }
 
-  await flush()
-  writeFileSync(marker, url)
-  say("info", `backup: every file once, ${files} files in ${made} batches`, {
-    ms: Math.round(performance.now() - began),
-  })
+  // Every batch made before the copy: whatever it held for a file, the base holds that or newer.
+  const before = (await store.list()).filter((name) => (madeAt(name) ?? at) < at)
+  let next = 0
+
+  await Promise.all(
+    Array.from({ length: 16 }, async () => {
+      for (let i = next++; i < before.length; i = next++)
+        // oxlint-disable-next-line no-await-in-loop -- 16 at a time
+        await store.delete(before[i] ?? "")
+    }),
+  )
+
+  say(
+    "info",
+    `backup: a base of ${files} files in ${made} batches; ${before.length} older batches deleted`,
+    {
+      ms: Math.round(performance.now() - began),
+    },
+  )
 }
 
 /** Delete the batches no file needs: each file in it has a snapshot in a later batch, and none has its newest snapshot in it. */
@@ -335,7 +377,8 @@ const startUploading = () => {
 
     try {
       const began = performance.now()
-      const batch = encode(taking)
+      // Off the event loop: a big file's snapshot took seconds to gzip, and every request to the process waited meanwhile.
+      const batch = await zip(pack(taking))
 
       await store.put(name, batch)
       sent.puts++

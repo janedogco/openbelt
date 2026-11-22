@@ -5,6 +5,10 @@ const MARKS = {
     "f06a6a",
     "M18.78 12.653c-2.882 0-5.22 2.336-5.22 5.22s2.338 5.22 5.22 5.22 5.22-2.34 5.22-5.22-2.336-5.22-5.22-5.22zm-13.56 0c-2.88 0-5.22 2.337-5.22 5.22s2.338 5.22 5.22 5.22 5.22-2.338 5.22-5.22-2.336-5.22-5.22-5.22zm12-6.525c0 2.883-2.337 5.22-5.22 5.22-2.882 0-5.22-2.337-5.22-5.22 0-2.88 2.338-5.22 5.22-5.22 2.883 0 5.22 2.34 5.22 5.22z",
   ],
+  apify: [
+    "246dff",
+    "M13.763 0H23.636C23.837 0 24 0.163 24 0.364V15.452C24 15.813 23.53 15.953 23.332 15.651L13.459 0.563C13.301 0.321 13.474 0 13.763 0ZM10.237 0H0.364C0.163 0 0 0.163 0 0.364V15.452C0 15.813 0.47 15.953 0.668 15.651L10.541 0.563C10.699 0.321 10.526 0 10.237 0ZM11.831 12.08L0.615 23.38C0.387 23.61 0.55 24 0.873 24H23.136C23.458 24 23.621 23.612 23.396 23.382L12.349 12.082C12.207 11.937 11.974 11.936 11.831 12.08Z",
+  ],
   atlassian: [
     "0052cc",
     "M7.12 11.084a.683.683 0 00-1.16.126L.075 22.974a.703.703 0 00.63 1.018h8.19a.678.678 0 00.63-.39c1.767-3.65.696-9.203-2.406-12.52zM11.434.386a15.515 15.515 0 00-.906 15.317l3.95 7.9a.703.703 0 00.628.388h8.19a.703.703 0 00.63-1.017L12.63.38a.664.664 0 00-1.196.006z",
@@ -20,6 +24,10 @@ const MARKS = {
   dropbox: [
     "0061ff",
     "M6 1.807L0 5.629l6 3.822 6.001-3.822L6 1.807zM18 1.807l-6 3.822 6 3.822 6-3.822-6-3.822zM0 13.274l6 3.822 6.001-3.822L6 9.452l-6 3.822zM18 9.452l-6 3.822 6 3.822 6-3.822-6-3.822zM6 18.371l6.001 3.822 6-3.822-6-3.822L6 18.371z",
+  ],
+  fal: [
+    "f57ec3",
+    "M15.475 0.001C15.891 0.001 16.224 0.339 16.264 0.752C16.619 4.444 19.556 7.382 23.248 7.736C23.662 7.776 24 8.109 24 8.524V15.475C24 15.891 23.662 16.224 23.248 16.264C19.556 16.618 16.619 19.556 16.264 23.247C16.224 23.661 15.891 23.999 15.475 23.999H8.525C8.109 23.999 7.776 23.661 7.736 23.247C7.381 19.556 4.443 16.618 0.752 16.264C0.338 16.224 0 15.891 0 15.475V8.524C0 8.109 0.338 7.776 0.752 7.736C4.443 7.382 7.381 4.444 7.736 0.752C7.776 0.339 8.109 0.001 8.525 0.001H15.475ZM12.041 4.75C8.052 4.75 4.819 7.987 4.819 11.98C4.819 15.973 8.052 19.21 12.041 19.21C16.03 19.209 19.263 15.973 19.263 11.98C19.263 7.987 16.03 4.75 12.041 4.75Z",
   ],
   figma: [
     "f24e1e",
@@ -60,6 +68,10 @@ const MARKS = {
   looker: [
     "4285f4",
     "M11.9475 0c-1.1598.0021-2.0982.944-2.096 2.1038a2.1 2.1 0 00.356 1.166l.895-.8959a.884.884 0 11.565.564l-.895.895c.9593.6478 2.2621.3953 2.91-.564.6478-.9593.3953-2.262-.564-2.91A2.096 2.096 0 0011.9475 0zm-.835 6.1128a3.2629 3.2629 0 00-.653-1.965l-1.164 1.162a1.667 1.667 0 01-.318 2.012l.632 1.5449a3.2819 3.2819 0 001.503-2.754zm-3.2499 1.666h-.03c-.9217.0009-1.6697-.7455-1.6707-1.6673-.001-.9217.7454-1.6697 1.6672-1.6707a1.669 1.669 0 01.9195.275l1.152-1.152c-1.4069-1.141-3.4724-.9257-4.6135.4811s-.9257 3.4723.481 4.6135a3.2799 3.2799 0 002.7275.6652l-.633-1.5439v-.001zm4.1279 1.3359c-.728 0-1.452.106-2.15.315l.922 2.2519c2.6872-.6819 5.4184.9438 6.1002 3.631.6818 2.6873-.9439 5.4184-3.6311 6.1002s-5.4184-.9439-6.1002-3.631c-.5682-2.2394.4655-4.5774 2.5041-5.6643l-.91-2.2449c-3.6908 1.808-5.2173 6.2657-3.4093 9.9567l.0005.001c1.808 3.6909 6.2657 5.2173 9.9567 3.4093l.001-.0005c3.6913-1.8071 5.2187-6.2645 3.4116-9.9558a7.4417 7.4417 0 00-6.6865-4.1696h-.008l-.001.001z",
+  ],
+  mobbin: [
+    "000000",
+    "M14.564 17.525H8.317V14.644L5.623 17.525L0 17.522V11.646L4.888 6.475H11.645V9.224L14.277 6.475H20.131V10.996H24V17.525H17.114V14.799L14.564 17.525Z",
   ],
   notion: [
     "000000",
@@ -118,6 +130,12 @@ const keysOf = (
   squash(view.connection.split("-")[0] ?? ""),
 ]
 
+/** Whether a connection gets a logo of ours, so there's no icon to look for. */
+export const hasMark = (
+  view: { readonly connection: string; readonly provider?: string },
+  label: string,
+) => keysOf(view, label).some((key) => BY_KEY.has(key))
+
 const lightness = (hex: string) => {
   const [r = 0, g = 0, b = 0] = [0, 2, 4].map((at) => {
     const v = Number.parseInt(hex.slice(at, at + 2), 16) / 255
@@ -134,7 +152,7 @@ export const markOf = (
   icon: string | undefined,
 ) => {
   if (icon !== undefined)
-    return `<span class="mark own"><img src="/_connections/${view.connection}/icon?v=${icon}" alt=""></span>`
+    return `<span class="mark own"><img src="/connections/${view.connection}/icon?v=${icon}" alt=""></span>`
 
   const found = keysOf(view, label)
     .map((key) => BY_KEY.get(key))
@@ -158,27 +176,30 @@ export const markOf = (
 }
 
 export const MARK_CSS = `
-.mark.tint { border-color: transparent; background: hsl(var(--hue) 60% 50% / 0.16); color: light-dark(hsl(var(--hue) 65% 30%), hsl(var(--hue) 70% 68%)); }
+.mark.tint { border-color: transparent; background: hsl(var(--hue) 60% 50% / 0.16); color: light-dark(hsl(var(--hue) 70% 24%), hsl(var(--hue) 70% 68%)); }
 .mark.brand { border-color: transparent; background: var(--brand); color: var(--on-brand); }
-.mark.brand.ink { background: var(--openbelt-color-primary); color: var(--openbelt-color-on-primary); }
+.mark.brand.ink { background: var(--openbelt-color-action); color: var(--openbelt-color-on-action); }
 .mark svg { width: 58%; height: 58%; fill: currentColor; }
 .mark.own { overflow: hidden; background: #fff; }
-.mark.own img { width: 100%; height: 100%; object-fit: contain; }
+.mark.own img { width: 100%; height: 100%; object-fit: contain; color-scheme: light; }
 .iconform { display: contents; }
-.mark-edit { position: relative; display: inline-grid; cursor: pointer; border-radius: var(--openbelt-radius-sm); }
+.mark-edit { position: relative; display: inline-grid; cursor: pointer; border-radius: var(--openbelt-tile-radius); }
 .mark-edit input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 0; }
 .mark-edit .edit { position: absolute; inset: 0; display: grid; place-items: center; border-radius: inherit; background: rgb(0 0 0 / 0.55); color: #fff; opacity: 0; pointer-events: none; transition: opacity var(--openbelt-duration) var(--openbelt-ease); }
 .mark-edit .edit .icon { width: 14px; height: 14px; }
 .mark-edit:hover .edit, .mark-edit:focus-within .edit { opacity: 1; }
 .mark-edit:focus-within { outline: 2px solid var(--openbelt-color-primary); outline-offset: 2px; }
 .mark-wrap { position: relative; display: inline-grid; }
-.mark-wrap .reset { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; display: grid; place-items: center; padding: 0; border: 1px solid var(--openbelt-color-border-strong); border-radius: var(--openbelt-radius-full); background: var(--openbelt-color-surface); color: var(--openbelt-color-muted); cursor: pointer; opacity: 0; transition: opacity var(--openbelt-duration) var(--openbelt-ease); }
+.mark-wrap .reset { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; display: grid; place-items: center; padding: 0; border: 1px solid var(--openbelt-color-border-strong); border-radius: var(--openbelt-radius-full); corner-shape: round; background: var(--openbelt-color-surface); color: var(--openbelt-color-muted); cursor: pointer; opacity: 0; transition: opacity var(--openbelt-duration) var(--openbelt-ease); }
 .mark-wrap .reset .icon { width: 10px; height: 10px; }
 .mark-wrap .reset:hover { color: var(--openbelt-color-primary); }
 .mark-wrap:hover .reset, .mark-wrap:focus-within .reset { opacity: 1; }
 `
 
 const MAX_ICON = 64_000
+
+/** A Windows icon file: a header saying "icon" and how many images it holds. */
+const isIco = (b: Uint8Array) => b[0] === 0 && b[1] === 0 && b[2] === 1 && b[3] === 0 && b[4] !== 0
 
 const ICON_STARTS = new Map<string, (bytes: Uint8Array) => boolean>([
   ["image/png", (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47],
@@ -191,9 +212,11 @@ const ICON_STARTS = new Map<string, (bytes: Uint8Array) => boolean>([
       new TextDecoder().decode(b.slice(8, 12)) === "WEBP",
   ],
   ["image/svg+xml", (b) => /<svg[\s>]/.test(new TextDecoder().decode(b.slice(0, 2000)))],
+  ["image/x-icon", isIco],
+  ["image/vnd.microsoft.icon", isIco],
 ])
 
-export const ICON_RULES = `an icon is a PNG, JPEG, GIF, WebP or SVG image up to ${MAX_ICON / 1000} KB; a square one looks best`
+export const ICON_RULES = `an icon is a PNG, JPEG, GIF, WebP, SVG or ICO image up to ${MAX_ICON / 1000} KB; a square one looks best`
 
 export const iconProblem = (type: string, bytes: Uint8Array) => {
   const starts = ICON_STARTS.get(type)

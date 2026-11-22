@@ -17,7 +17,7 @@ import * as Stream from "effect/Stream"
 import { recordOutbound } from "./runtime/metrics.ts"
 
 /** What a request was for: its span's openbelt.outbound, and the outbound metrics' `kind`. */
-export type Kind = "mcp" | "oauth" | "api" | "client-document" | "mail" | "cdn" | "push"
+export type Kind = "mcp" | "oauth" | "api" | "client-document" | "mail" | "cdn" | "push" | "picture"
 
 /** It didn't answer within its time, or couldn't be reached at all (no connection, a reset, a TLS failure). */
 class OutboundFailed extends Data.TaggedError("OutboundFailed")<{
@@ -47,8 +47,8 @@ export type Answer = {
   readonly stream: Stream.Stream<Uint8Array, HttpClientError.HttpClientError>
 }
 
-/** The body as text, or undefined when it is over `most` bytes (what is past it is not read). */
-export const textUpTo = Effect.fnUntraced(function* (answer: Answer, most: number) {
+/** The body, or undefined when it is over `most` bytes (what is past it is not read). */
+export const bytesUpTo = Effect.fnUntraced(function* (answer: Answer, most: number) {
   if (Number(answer.headers.get("content-length") ?? "0") > most) return undefined
 
   const chunks: Array<Uint8Array> = []
@@ -66,8 +66,14 @@ export const textUpTo = Effect.fnUntraced(function* (answer: Answer, most: numbe
     }),
   )
 
-  return size > most ? undefined : new TextDecoder().decode(Buffer.concat(chunks))
+  return size > most ? undefined : new Uint8Array(Buffer.concat(chunks))
 })
+
+/** The body as text, or undefined when it is over `most` bytes (what is past it is not read). */
+export const textUpTo = (answer: Answer, most: number) =>
+  Effect.map(bytesUpTo(answer, most), (bytes) =>
+    bytes === undefined ? undefined : new TextDecoder().decode(bytes),
+  )
 
 /** The first chunk of the body, as text (at most 2 KB): what a refusal says, without reading the rest. */
 export const firstWords = Effect.fnUntraced(function* (answer: Answer) {

@@ -242,8 +242,8 @@ export const openFlow = (
 
       if (takesNone)
         return yield* new Refused({
-          message: `${connection} asks for a sign-in (OAuth at ${issuer}) when a tool is called, and it's set up to take no token: a workspace admin adds it again taking each person's sign-in (credential "person", or "workspace"), on ${origin}/_connections/${connection}`,
-          connect: { url: `${origin}/_connections/${connection}`, why: "admin_setup" },
+          message: `${connection} asks for a sign-in (OAuth at ${issuer}) when a tool is called, and it's set up to take no token: a workspace admin adds it again taking each person's sign-in (credential "person", or "workspace"), on ${origin}/connections/${connection}`,
+          connect: { url: `${origin}/connections/${connection}`, why: "admin_setup" },
         })
 
       yield* keepSignIn(connection, found.value, undefined, {}, origin)

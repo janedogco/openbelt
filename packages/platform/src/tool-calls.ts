@@ -8,6 +8,7 @@ import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
+import { agentName, type ActivityHours } from "./activity-hours.ts"
 import type { Json } from "./model.ts"
 import type { DurableObjectStorage, SqlValue } from "./runtime/index.ts"
 
@@ -26,6 +27,8 @@ const ToolCall = Schema.Struct({
   person: Schema.String,
   client: Schema.String,
   session: Schema.String,
+  /** The API token's or OAuth sign-in's id the call came with: an agent's page lists its own calls by it. */
+  credential: Schema.String,
   tool: Schema.String,
   app: Schema.String,
   args: Schema.String,
@@ -165,6 +168,31 @@ export const callsIn = (body: string): ReadonlyArray<CallOnWire> => {
       ],
     }),
   )
+}
+
+const AgentMeta = Schema.decodeUnknownOption(
+  Schema.Struct({
+    method: Schema.Literal("tools/call"),
+    params: Schema.Struct({
+      _meta: Schema.Struct({ "openbelt/agent": Schema.Json }),
+    }),
+  }),
+)
+
+/** The agent a body's first tools/call names in its params._meta["openbelt/agent"], as text, or undefined when none does. */
+export const agentMetaIn = (body: string) => {
+  if (!body.includes('"openbelt/agent"')) return undefined
+
+  const message = parsedJson(body)
+  const messages = message === undefined ? [] : Array.isArray(message) ? message : [message]
+
+  for (const m of messages) {
+    const named = Option.getOrUndefined(AgentMeta(m))?.params["_meta"]["openbelt/agent"]
+
+    if (named !== undefined) return Predicate.isString(named) ? named : JSON.stringify(named)
+  }
+
+  return undefined
 }
 
 const Initialize = Schema.decodeUnknownOption(
@@ -481,6 +509,7 @@ type Row = {
   person: string
   client: string
   session: string
+  credential: string
   tool: string
   app: string
   args: string
@@ -491,6 +520,7 @@ type Row = {
 
 type ActivityFilter = {
   readonly person: string | undefined
+  readonly credential: string | undefined
   readonly app: string | undefined
   readonly tool: string | undefined
   readonly outcome: string | undefined
@@ -498,7 +528,10 @@ type ActivityFilter = {
 }
 
 /** The workspace's tool_calls: kept in WorkspaceDO beside connection_calls, the newest KEEP_TOOL_CALLS. */
-export const openToolCalls = Effect.fn("ToolCalls.open")(function* (storage: DurableObjectStorage) {
+export const openToolCalls = Effect.fn("ToolCalls.open")(function* (
+  storage: DurableObjectStorage,
+  hours: ActivityHours,
+) {
   const { sql } = storage
 
   const rows = <T extends Record<string, SqlValue>>(
@@ -509,17 +542,25 @@ export const openToolCalls = Effect.fn("ToolCalls.open")(function* (storage: Dur
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS tool_calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, trace TEXT NOT NULL, person TEXT NOT NULL,
     client TEXT NOT NULL, session TEXT NOT NULL, tool TEXT NOT NULL, app TEXT NOT NULL, args TEXT NOT NULL,
-    outcome TEXT NOT NULL, ms INTEGER NOT NULL, error TEXT NOT NULL)`)
+    outcome TEXT NOT NULL, ms INTEGER NOT NULL, error TEXT NOT NULL, credential TEXT NOT NULL DEFAULT '')`)
+
+  const [credentialColumn] = yield* rows<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM pragma_table_info('tool_calls') WHERE name = 'credential'",
+  )
+
+  if (credentialColumn?.n === 0)
+    yield* sql.exec("ALTER TABLE tool_calls ADD COLUMN credential TEXT NOT NULL DEFAULT ''")
 
   const record = Effect.fn("ToolCalls.record")(function* (call: ToolCall) {
     yield* sql.exec(
-      `INSERT INTO tool_calls (at, trace, person, client, session, tool, app, args, outcome, ms, error)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO tool_calls (at, trace, person, client, session, credential, tool, app, args, outcome, ms, error)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       call.at,
       call.trace,
       call.person,
       call.client.slice(0, 100),
       call.session,
+      call.credential.slice(0, 100),
       call.tool.slice(0, 100),
       call.app,
       call.args.slice(0, ARGS_MAX + 20),
@@ -531,16 +572,27 @@ export const openToolCalls = Effect.fn("ToolCalls.open")(function* (storage: Dur
       "DELETE FROM tool_calls WHERE id <= (SELECT MAX(id) FROM tool_calls) - ?",
       KEEP_TOOL_CALLS,
     )
+    yield* hours.count({
+      at: call.at,
+      source: "tools",
+      person: call.person,
+      agent: agentName("tools", call.client),
+      tool: call.tool,
+      app: call.app,
+      outcome: call.outcome,
+    })
   })
 
   const list = (filter: ActivityFilter) =>
     rows<Row>(
-      `SELECT at, trace, person, client, session, tool, app, args, outcome, ms, error FROM tool_calls
-       WHERE (? IS NULL OR person = ?) AND (? IS NULL OR app = ?) AND (? IS NULL OR tool = ?)
-         AND (? IS NULL OR outcome = ?)
+      `SELECT at, trace, person, client, session, credential, tool, app, args, outcome, ms, error FROM tool_calls
+       WHERE (? IS NULL OR person = ?) AND (? IS NULL OR credential = ?) AND (? IS NULL OR app = ?)
+         AND (? IS NULL OR tool = ?) AND (? IS NULL OR outcome = ?)
        ORDER BY id DESC LIMIT ?`,
       filter.person ?? null,
       filter.person ?? null,
+      filter.credential ?? null,
+      filter.credential ?? null,
       filter.app ?? null,
       filter.app ?? null,
       filter.tool ?? null,

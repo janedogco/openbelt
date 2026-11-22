@@ -48,7 +48,7 @@ export const connectUrl = (
 
   if (scope !== undefined) query.set("scope", scope)
 
-  return `${origin}/_connections/${connection}/connect${query.size === 0 ? "" : `?${query.toString()}`}`
+  return `${origin}/connections/${connection}/connect${query.size === 0 ? "" : `?${query.toString()}`}`
 }
 
 export const connectLink = (

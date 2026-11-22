@@ -45,9 +45,11 @@ separate test data first, where several apps can be tested together.
 ```
 one server process (the gateway)
 <workspace>.<domain>                 the workspace's host: OpenBelt's own
-  /                            the gallery of its apps
+  /                            Today, and Apps (/?tab=apps): its apps
   /mcp                         agents: deploy_app, collection_add, app_logs, ...
-  /<app>/<path>                the app's page in the workspace's frame: the address people open
+  /a/<app>/<path>              the app's page in the workspace's frame: the address people open
+  /connections, /agents        a person's own connections and agents; /settings, theirs and the workspace's pages
+  /admin/...                   what only an admin opens: people, groups, activity, the workspace's connections
 <app>--<workspace>.<domain>          each app's own host
   /...                         the app's files, its data (/_db) and realtime (/_ws); a browser's page load goes to the frame
   /_preview/<env>/             the app's version in a preview environment, over that environment's data

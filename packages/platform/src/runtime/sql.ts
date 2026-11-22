@@ -14,6 +14,8 @@ export type RawResult = {
 
 /** The object's database, asked over its thread (localdb.ts). */
 export type RawDb = {
+  /** The object's class (AppDO, WorkspaceDO, ...): its commits are counted under it. */
+  readonly cls: string
   readonly execute: (query: string, bindings?: ReadonlyArray<unknown>) => Promise<RawResult>
 }
 
@@ -166,7 +168,7 @@ const commitIfIdle = async (db: RawDb) => {
     throw error
   }
 
-  recordCommit()
+  recordCommit(db.cls)
 }
 
 /**

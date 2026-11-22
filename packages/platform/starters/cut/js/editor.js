@@ -480,13 +480,13 @@ export function openEditor(root, { onHome }) {
   }
 
   async function startRecording(kind) {
-    const feature = kind === "screen" ? "display-capture" : "camera"
     if (
+      kind === "screen" &&
       window.top !== window &&
       document.featurePolicy &&
-      !document.featurePolicy.allowsFeature(feature)
+      !document.featurePolicy.allowsFeature("display-capture")
     ) {
-      // Embedded pages may not record: open the editor in its own tab.
+      // The camera comes through OpenBelt's frame (device.media); a screen recording needs the editor in its own tab.
       await saveNow()
       open(location.href, "_blank")
       toast("Opened the editor in its own tab, where recording works")

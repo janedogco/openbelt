@@ -1,4 +1,10 @@
-import type { EventsQuery, EventsData, WorkspaceEvent } from "./events.ts"
+import {
+  chartOf,
+  matches,
+  type EventsQuery,
+  type EventsData,
+  type WorkspaceEvent,
+} from "./events.ts"
 import * as Runtime from "./runtime/index.ts"
 import { objectFileId } from "./runtime/object-id.ts"
 import * as Config from "effect/Config"
@@ -12,17 +18,15 @@ import * as Schema from "effect/Schema"
 import {
   type WhoHas,
   type AccountData,
-  type AdminAction,
   adminSaid,
   type Ask,
   type Asked,
   doneNotice,
   type AsksData,
-  isAdminAction,
   type Notice,
+  type PersonDetail,
   type WorkspaceData,
   refusedNotice,
-  type SettingsAction,
 } from "./settings.ts"
 import {
   type CallingApp,
@@ -33,11 +37,20 @@ import {
   type PageWho,
 } from "./connections.ts"
 import { SignInReturn } from "./signins/index.ts"
-import { openToolCalls } from "./tool-calls.ts"
+import { keptArgs, openToolCalls } from "./tool-calls.ts"
+import { agentName, hourOf, openActivityHours } from "./activity-hours.ts"
 import { secretValueProblem } from "./capabilities.ts"
 import { connectionLabel } from "./home.ts"
+import { bytesUpTo, exchange } from "./outbound.ts"
 import {
   AgentApps,
+  AgentLevel,
+  DEFAULT_LEVEL,
+  type Held,
+  heldFromForm,
+  HOLDS_ALL,
+  levelRefusal,
+  storedApps,
   type AppTools,
   CredentialOwner,
   type Environment,
@@ -52,14 +65,20 @@ import {
   secretNameProblem,
   decodeAgentApps,
   LIMITED_CANT_MANAGE,
-  mayUseApp,
   notInApps,
   type AppRecord,
-  type PanelAccess,
   privateApp,
   type StoredView,
   type Viewer,
+  type ViewingAs,
+  newMemberOf,
+  type AdminAction,
+  isAdminAction,
+  type SettingsAction,
 } from "./model.ts"
+import { reachedBy, reaches, seenBy, standingOf } from "./door.ts"
+import { dialsLine } from "./dials.ts"
+import type { Needs } from "./words.ts"
 import { ACCESS_PREFIX, type AuthorizeRequest, type ClientRow, openOAuth } from "./oauth.ts"
 import ApexDO, { APEX, MAX_WORKSPACE_NAMES } from "./apex.ts"
 import { type Admission, type Member, openPeople, refusalOf, type TokenCheck } from "./people.ts"
@@ -78,6 +97,12 @@ import { type DirectoryEntry, type Listed, openDirectory, type PageAsk } from ".
 type Row = { name: string; id: string; owner: string; created: string; description: string }
 
 const EVERYONE = 1000
+
+/** A list as one phrase: "GitHub, Linear and Slack". */
+const and = (items: ReadonlyArray<string>) =>
+  items.length <= 1
+    ? (items[0] ?? "")
+    : `${items.slice(0, -1).join(", ")} and ${items.at(-1) ?? ""}`
 
 /** How often the directory asks an app made before it for its entry (WorkspaceDO.fill). */
 const FILL_EVERY_MS = 2000
@@ -108,9 +133,9 @@ const failed = (message: string) => ({
 })
 
 const allowAfterSignIn = (back: string, connection: string) => {
-  if (!back.startsWith("/_connections?")) return undefined
+  if (!back.startsWith("/connections?")) return undefined
 
-  const query = new URLSearchParams(back.slice("/_connections?".length))
+  const query = new URLSearchParams(back.slice("/connections?".length))
   const app = query.get("app")
   const tools = query.get("tools")
   const env = query.get("env")
@@ -139,14 +164,6 @@ const toEnvironment = (row: EnvRow): Environment => ({
   lastWrite: new Date(row.touched).toISOString(),
   by: row.touched_by,
 })
-
-/** Whether `person` owns the app or administers the workspace: who may always open it and change who can view it. */
-const manages = (
-  person: { readonly id: string; readonly email: string; readonly role: string },
-  record: { readonly owner: string; readonly ownedBy: string | null },
-) =>
-  person.role === "admin" ||
-  (record.ownedBy === null ? person.email === record.owner : person.id === record.ownedBy)
 
 class WorkspaceObject extends Runtime.DurableObject(
   "WorkspaceDO",
@@ -193,6 +210,9 @@ class WorkspaceObject extends Runtime.DurableObject(
       )).toArray()
 
       if (reachColumn?.n === 0) yield* sql.exec("ALTER TABLE apps ADD COLUMN reach TEXT")
+
+      // As model.ts AgentApps keeps it: "every" was once no value at all.
+      yield* sql.exec(`UPDATE apps SET reach = '"every"' WHERE reach IS NULL`)
 
       // Who can view each app (StoredView): every member until its owner makes it private. It replaced "panel", which said only
       // who saw the app's panel while every member opened the app itself.
@@ -353,22 +373,83 @@ class WorkspaceObject extends Runtime.DurableObject(
        */
       const firsts = new Map<string, { id: string; deploying: number; landed: boolean }>()
 
-      /** Whether app `name` is private and `person` neither owns it nor administers the workspace, so they may not open it. */
+      /** App `name` with who owns it and who can view it: what the door (door.ts standingOf) reads. Null when there's no such app. */
+      const standable = Effect.fnUntraced(function* (name: string) {
+        const [row] = yield* (yield* sql.exec<Row & { owner_person: string | null; view: string }>(
+          "SELECT name, id, owner, created, description, owner_person, view FROM apps WHERE name = ?",
+          name,
+        )).toArray()
+
+        if (row === undefined) return null
+
+        const { owner_person: ownedBy, view: kept, ...record } = row
+        const view: StoredView = kept === "private" ? "private" : "workspace"
+
+        return { record, view, owned: { owner: record.owner, ownedBy, view } }
+      })
+
+      /** Whether app `name` is private from `person`: they may not open it, and no list names it to them. */
       const hiddenFrom = Effect.fn("WorkspaceDO.hiddenFrom")(function* (
         name: string,
         person: { readonly id: string; readonly email: string; readonly role: string },
       ) {
-        const [row] = yield* (yield* sql.exec<{
-          owner: string
-          owner_person: string | null
-          view: string
-        }>("SELECT owner, owner_person, view FROM apps WHERE name = ?", name)).toArray()
+        const found = yield* standable(name)
 
-        return (
-          row !== undefined &&
-          row.view === "private" &&
-          !manages(person, { owner: row.owner, ownedBy: row.owner_person })
-        )
+        return found !== null && standingOf(person, found.owned) === "none"
+      })
+
+      /**
+       * Which apps the lists name to `who` (a person's id or email; null for nobody signed in), or to their agent holding `apps`:
+       * door.ts seenBy and reachedBy.
+       */
+      const seenFor = Effect.fnUntraced(function* (who: string | null, apps: AgentApps = "every") {
+        const found =
+          who === null ? null : yield* people.find(who).pipe(Effect.orElseSucceed(() => null))
+
+        const person = found === null || found.status === "removed" ? null : found
+        const seen = seenBy(person)
+
+        if (apps === "every") return seen
+
+        const reached = reachedBy(apps, person ?? { id: "", email: "" })
+
+        return {
+          where: `(${seen.where}) AND (${reached.where})`,
+          bindings: [...seen.bindings, ...reached.bindings],
+        }
+      })
+
+      /** How many apps person `viewer` (an id) can use, and how many of those they own: what the agent choices count. */
+      const agentAppCounts = Effect.fnUntraced(function* (viewer: string) {
+        const count = Effect.fnUntraced(function* (apps: AgentApps) {
+          const seen = yield* seenFor(viewer, apps)
+
+          const [row] = yield* (yield* sql.exec<{ n: number }>(
+            `SELECT COUNT(*) AS n FROM apps a WHERE ${seen.where}`,
+            ...seen.bindings,
+          )).toArray()
+
+          return row?.n ?? 0
+        })
+
+        return { every: yield* count("every"), yours: yield* count("yours") }
+      })
+
+      /** The first of `names` an agent holding `apps` for `person` may not use, if any (door.ts reaches). */
+      const outsideOf = Effect.fnUntraced(function* (
+        apps: AgentApps,
+        person: { readonly id: string; readonly email: string },
+        names: ReadonlyArray<string>,
+      ) {
+        if (apps === "every") return undefined
+
+        for (const name of names) {
+          const found = yield* standable(name)
+
+          if (!reaches(apps, person, name, found?.owned ?? null)) return name
+        }
+
+        return undefined
       })
 
       /**
@@ -380,28 +461,14 @@ class WorkspaceObject extends Runtime.DurableObject(
         name: string,
         viewer: Viewer | null,
       ) {
-        const [row] = yield* (yield* sql.exec<Row & { owner_person: string | null; view: string }>(
-          "SELECT name, id, owner, created, description, owner_person, view FROM apps WHERE name = ?",
-          name,
-        )).toArray()
+        const found = yield* standable(name)
 
-        if (row === undefined) return null
+        if (found === null) return null
 
-        const { owner_person: ownedBy, view: kept, ...record } = row
-        const view: StoredView = kept === "private" ? "private" : "workspace"
         const admission = viewer === null ? null : yield* people.admit(viewer)
         const person = admission?.kind === "member" ? admission.person : null
 
-        const access: PanelAccess =
-          person === null
-            ? "none"
-            : manages(person, { owner: record.owner, ownedBy })
-              ? "manage"
-              : view === "workspace"
-                ? "view"
-                : "none"
-
-        return { record, view, access }
+        return { record: found.record, view: found.view, access: standingOf(person, found.owned) }
       })
 
       const describe = Effect.fn("WorkspaceDO.describe")(function* (
@@ -439,7 +506,63 @@ class WorkspaceObject extends Runtime.DurableObject(
         return closed.reduce((sum, n) => sum + n, 0)
       })
 
-      const toolCalls = yield* openToolCalls(state.storage)
+      const hours = yield* openActivityHours(state.storage)
+
+      const toolCalls = yield* openToolCalls(state.storage, hours)
+
+      /** The POSTs that change nothing (their questions are too long for a URL): not kept as changes. */
+      const READ_ONLY_POSTS: ReadonlySet<string> = new Set([
+        "workspace/explain",
+        "workspace/activity",
+      ])
+
+      /**
+       * A change made over HTTP, a token's POST to /_workspace/... or /_me/... (client "api") or a settings page's form (client
+       * "page", an admin's as the route it takes, a person's own as /settings/<action>): a tool_calls row like an agent's tool call, so activity lists who changed what, how, and what became of it. An
+       * agent's tool calls (McpDO) keep their own rows, so management's calls aren't kept here again.
+       */
+      const recordedChange = Effect.fnUntraced(function* <
+        A extends { readonly status: number },
+        E,
+        R,
+      >(
+        change: (
+          | { readonly client: "api"; readonly credential: string }
+          | { readonly client: "page" }
+        ) & {
+          readonly person: string
+          readonly tool: string
+          readonly text: string
+          readonly trace: string
+        },
+        run: Effect.Effect<A, E, R>,
+      ) {
+        const started = Date.now()
+        const exit = yield* Effect.exit(run)
+        const status = Exit.isSuccess(exit) ? exit.value.status : 500
+
+        const args = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(
+          change.text,
+        ).pipe(Effect.orElseSucceed((): Json => (change.text === "" ? null : "[not kept]")))
+
+        yield* toolCalls.record({
+          at: new Date(started).toISOString(),
+          trace: change.trace,
+          person: change.person,
+          client: change.client,
+          session: "",
+          credential: change.client === "api" ? change.credential : "",
+          tool: change.tool,
+          app: "",
+          args: keptArgs(change.tool, args),
+          outcome:
+            status < 300 ? "ok" : status === 400 ? "invalid" : status >= 500 ? "defect" : "refused",
+          ms: Date.now() - started,
+          error: Exit.isSuccess(exit) ? "" : "OpenBelt failed inside",
+        })
+
+        return yield* exit
+      })
 
       const connections = yield* openConnections(
         state.storage,
@@ -447,7 +570,10 @@ class WorkspaceObject extends Runtime.DurableObject(
         reach,
         outside,
         toolCalls,
+        hours,
       )
+
+      yield* hours.fill()
 
       const oauth = yield* openOAuth(state.storage, reach, accessMs, Redacted.value(secretsKey))
 
@@ -552,8 +678,9 @@ class WorkspaceObject extends Runtime.DurableObject(
         },
         how: string,
         deviceElsewhere?: string,
+        chosen?: Held,
       ) {
-        const done = yield* oauth.authorize(asked, issuer, person.id, deviceElsewhere)
+        const done = yield* oauth.authorize(asked, issuer, person.id, deviceElsewhere, chosen)
 
         if (done.kind === "consent") return yield* Effect.die("oauth: allowed, but no code made")
 
@@ -570,7 +697,13 @@ class WorkspaceObject extends Runtime.DurableObject(
         const access = yield* oauth.check(token)
 
         if (access.kind === "valid")
-          return yield* people.signedIn(access.person, access.client, access.grant, access.apps)
+          return yield* people.signedIn(
+            access.person,
+            access.client,
+            access.grant,
+            access.apps,
+            access.level,
+          )
 
         if (access.kind === "expired")
           return { kind: "access_expired", expired: access.expired } satisfies TokenCheck
@@ -648,7 +781,16 @@ class WorkspaceObject extends Runtime.DurableObject(
       const CONNECTION_ROUTES =
         /^(?:workspace\/(?:connections|access|explain|activity)|me\/connections)(?:\/|$)/
 
-      const refusalOfAnswer = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.String }))
+      const refusalOfAnswer = Schema.decodeUnknownOption(
+        Schema.Struct({ error: Schema.String, said: Schema.optionalKey(Schema.String) }),
+      )
+
+      /** What a settings page says of a refused answer: its line for people, else its error. */
+      const refusalSaid = (body: Readonly<Record<string, Json>>) =>
+        Option.match(refusalOfAnswer(body), {
+          onNone: () => "it was refused",
+          onSome: (r) => r.said ?? r.error,
+        })
 
       const Renamed = Schema.decodeUnknownOption(
         Schema.Struct({ workspace: Schema.String, from: Schema.String }),
@@ -682,17 +824,22 @@ class WorkspaceObject extends Runtime.DurableObject(
       const whoHas = Effect.fnUntraced(function* () {
         const { everyone, levels } = yield* results()
         const groups = yield* people.groups()
-        const size = new Map(groups.map((g) => [g.name, g.members.length]))
+        const byName = new Map(groups.map((g) => [g.name, g]))
 
         return Object.fromEntries(
           levels.map((l) => {
             const who: WhoHas = {
               everyone: l.everyone,
-              groups: Object.entries(l.groups).map(([name, level]) => ({
-                name,
-                members: size.get(name) ?? 0,
-                level,
-              })),
+              groups: Object.entries(l.groups).map(([name, level]) => {
+                const group = byName.get(name)
+
+                return {
+                  name,
+                  icon: group?.icon ?? null,
+                  members: group?.members.length ?? 0,
+                  level,
+                }
+              }),
               people: Object.entries(l.people).flatMap(([id, level]) => {
                 const p = everyone.find((e) => e.id === id)
 
@@ -752,7 +899,7 @@ class WorkspaceObject extends Runtime.DurableObject(
             403,
             "not_admin",
             admins.length === 0
-              ? `renaming ${workspace} is for its admins, and it has none yet: whoever runs this OpenBelt names one (POST /_admin/workspace-admins)`
+              ? `renaming ${workspace} is for its admins, and it has none yet: whoever runs this OpenBelt names one (POST /_ops/workspace-admins)`
               : `renaming ${workspace} is for its admins (${admins.join(", ")}), and ${caller.email} is a member: ask one of them`,
           )
         }
@@ -815,8 +962,9 @@ class WorkspaceObject extends Runtime.DurableObject(
       })
 
       /**
-       * An admin's or a person's route (/_workspace/..., /_me/...), from a token or a settings page. `within`: the apps the calling
-       * agent is limited to (null for every app, and for a settings page); a limited one is no admin here.
+       * An admin's or a person's route (/_workspace/..., /_me/...), from a token or a settings page. `held`: the apps the calling
+       * agent is limited to and how far it goes (HOLDS_ALL for a settings page). Only one that holds everything is an admin
+       * here or changes anything, but for making a token no wider than itself.
        */
       const act = Effect.fnUntraced(function* (
         workspace: WorkspaceName,
@@ -826,9 +974,22 @@ class WorkspaceObject extends Runtime.DurableObject(
         method: string,
         text: string,
         trace: string,
-        within: AgentApps,
+        held: Held,
       ) {
-        const caller: Member = within === null ? who : { ...who, role: "member" }
+        const within = held.apps
+
+        const caller: Member =
+          within === "every" && held.level === "all" ? who : { ...who, role: "member" }
+
+        if (method !== "GET" && held.level !== "all" && route !== "me/tokens/create")
+          return yield* new Refused({
+            message: levelRefusal(
+              held.level,
+              "all",
+              "change the workspace's people, connections, access or anyone's agents",
+              who.email,
+            ),
+          })
 
         if (route === "workspace/rename")
           return yield* rename(workspace, caller, method, text, trace)
@@ -856,7 +1017,7 @@ class WorkspaceObject extends Runtime.DurableObject(
           return done({ signins: yield* oauth.signedIn(caller.id) })
 
         if (route === "me/signins/apps" && method === "POST") {
-          if (within !== null) return yield* new Refused({ message: LIMITED_CANT_MANAGE })
+          if (within !== "every") return yield* new Refused({ message: LIMITED_CANT_MANAGE })
 
           const asked = yield* Schema.decodeUnknownEffect(
             Schema.fromJsonString(Schema.Struct({ id: Schema.String, apps: AgentApps })),
@@ -865,7 +1026,7 @@ class WorkspaceObject extends Runtime.DurableObject(
               () =>
                 new Refused({
                   message:
-                    'send {"id":"<sign-in id>","apps":["<app>"]} (or "apps": null for every app): agent_signins lists your signed-in agents',
+                    'send {"id":"<sign-in id>","apps":"every" | "yours" | ["<app>"]}: agent_signins lists your signed-in agents',
                 }),
             ),
           )
@@ -878,8 +1039,31 @@ class WorkspaceObject extends Runtime.DurableObject(
           return done({ id: asked.id, apps: asked.apps })
         }
 
+        if (route === "me/signins/level" && method === "POST") {
+          if (within !== "every") return yield* new Refused({ message: LIMITED_CANT_MANAGE })
+
+          const asked = yield* Schema.decodeUnknownEffect(
+            Schema.fromJsonString(Schema.Struct({ id: Schema.String, level: AgentLevel })),
+          )(text).pipe(
+            Effect.mapError(
+              () =>
+                new Refused({
+                  message:
+                    'send {"id":"<sign-in id>","level":"look" | "draft" | "live" | "all"}: agent_signins lists your signed-in agents',
+                }),
+            ),
+          )
+
+          if ((yield* oauth.setLevel(caller.id, asked.id, asked.level)) === 0)
+            return yield* new Refused({
+              message: `there's no agent sign-in "${asked.id}" of yours: agent_signins lists them`,
+            })
+
+          return done({ id: asked.id, level: asked.level })
+        }
+
         if (route === "me/signins/revoke" && method === "POST") {
-          if (within !== null) return yield* new Refused({ message: LIMITED_CANT_MANAGE })
+          if (within !== "every") return yield* new Refused({ message: LIMITED_CANT_MANAGE })
 
           const asked = yield* Schema.decodeUnknownEffect(
             Schema.fromJsonString(Schema.Struct({ id: Schema.String })),
@@ -945,8 +1129,8 @@ class WorkspaceObject extends Runtime.DurableObject(
             ),
           )
 
-          if (!mayUseApp(within, asked.app))
-            return yield* new Refused({ message: notInApps(within ?? [], asked.app) })
+          if (within !== "every" && (yield* outsideOf(within, caller, [asked.app])) !== undefined)
+            return yield* new Refused({ message: notInApps(within, asked.app) })
 
           const calling = yield* callingApp(asked.app, asked.preview)
           const person = yield* people.find(caller.id)
@@ -978,8 +1162,113 @@ class WorkspaceObject extends Runtime.DurableObject(
           ? yield* connections
               .act(workspace, origin, caller, route, method, text, trace, directory)
               .pipe(Effect.annotateLogs({ trace }))
-          : yield* people.act(workspace, origin, caller, route, method, text, trace, within)
+          : yield* people.act(workspace, origin, caller, route, method, text, trace, held)
       })
+
+      /** A valid token's request to /_workspace/... or /_me/... (WorkspaceDO.api), answered. */
+      const apiAnswer = Effect.fnUntraced(
+        function* (
+          workspace: WorkspaceName,
+          check: Extract<Effect.Success<ReturnType<typeof checkToken>>, { readonly kind: "valid" }>,
+          route: string,
+          method: string,
+          text: string,
+          trace: string,
+          origin: string,
+        ) {
+          const secretRoute = /^me\/apps\/([^/]+)\/secrets\/([^/]+)$/.exec(route)
+
+          if (secretRoute !== null) {
+            const [, appName = "", secret = ""] = secretRoute
+
+            const fail = (status: number, code: ErrorCode, error: string) => ({
+              check,
+              answer: { status, body: { error, code, trace } },
+            })
+
+            if (method !== "POST")
+              return fail(
+                405,
+                "method",
+                "POST /_me/apps/<app>/secrets/<NAME> with the value as the body",
+              )
+
+            if (
+              check.apps !== "every" &&
+              (yield* outsideOf(check.apps, check.person, [appName])) !== undefined
+            )
+              return fail(403, "not_allowed", notInApps(check.apps, appName))
+
+            if (check.level !== "all")
+              return fail(
+                403,
+                "not_allowed",
+                levelRefusal(check.level, "all", "set a secret", check.person.email),
+              )
+
+            const record = yield* app(appName)
+
+            if (record === null)
+              return fail(
+                404,
+                "missing",
+                `there's no app "${appName}" in ${workspace}: search({ query }) finds the ones that exist`,
+              )
+
+            const problem = secretNameProblem(secret)
+            const value = text.trim()
+
+            if (problem !== undefined) return fail(400, "invalid", problem)
+
+            const tooShortOrLong = secretValueProblem(value)
+
+            if (tooShortOrLong !== undefined) return fail(400, "invalid", tooShortOrLong)
+
+            if (record.owner !== check.person.email && check.person.role !== "admin")
+              return fail(
+                403,
+                "not_admin",
+                `only ${record.owner} (who owns ${appName}) or a workspace admin (${(yield* people.admins()).join(", ")}) may set its secrets: ask one of them`,
+              )
+
+            const said = yield* Effect.result(
+              appDOs.getByName(record.id).setSecret(secret, value, check.person.email, trace),
+            )
+
+            if (Result.isFailure(said)) return fail(400, "invalid", said.failure.message)
+
+            return {
+              check,
+              answer: {
+                status: 200,
+                body: { app: appName, name: secret, ...said.success, trace },
+              },
+            }
+          }
+
+          return {
+            check,
+            answer: yield* act(
+              workspace,
+              origin,
+              check.person,
+              route,
+              method,
+              text,
+              trace,
+              check,
+            ).pipe(
+              Effect.catchTag("Refused", (cause) =>
+                Effect.succeed({
+                  status: 400,
+                  body: { error: cause.message, code: "invalid" as const, trace },
+                }),
+              ),
+            ),
+          }
+        },
+        Effect.map((done) => done.answer),
+      )
 
       const adminAction = Effect.fnUntraced(function* (
         workspace: WorkspaceName,
@@ -997,6 +1286,7 @@ class WorkspaceObject extends Runtime.DurableObject(
             () => `workspace/connections/${field("connection")}/client`,
           ),
           Match.when("connections/icon", () => `workspace/connections/${field("connection")}/icon`),
+          Match.when("people/tokens/revoke", () => "workspace/tokens/revoke"),
           Match.when(
             "connections/icon/clear",
             () => `workspace/connections/${field("connection")}/icon/clear`,
@@ -1014,12 +1304,20 @@ class WorkspaceObject extends Runtime.DurableObject(
           Match.when("joining", () => ({ joining: field("joining") })),
           Match.when("rename", () => ({ to: field("name") })),
           Match.when("scim/token", () => ({ label: field("label") })),
-          Match.when("scim/revoke", () => ({ id: field("id") })),
-          Match.when(Match.is("groups/create", "groups/delete"), () => ({ name: field("name") })),
-          Match.when(Match.is("groups/add", "groups/remove"), () => ({
-            group: field("group"),
-            person: field("person"),
-          })),
+          Match.when(Match.is("scim/revoke", "people/tokens/revoke"), () => ({ id: field("id") })),
+          Match.when("groups/create", () =>
+            field("icon") === ""
+              ? { name: field("name") }
+              : { name: field("name"), icon: field("icon") },
+          ),
+          Match.when("groups/delete", () => ({ name: field("name") })),
+          Match.when("groups/icon", () => ({ name: field("name"), icon: field("icon") })),
+          Match.when("groups/add", () =>
+            field("people") === ""
+              ? { group: field("group"), person: field("person") }
+              : { group: field("group"), people: field("people").split(",") },
+          ),
+          Match.when("groups/remove", () => ({ group: field("group"), person: field("person") })),
           Match.when("access", () => ({
             connection: field("connection"),
             who: field("who"),
@@ -1044,12 +1342,15 @@ class WorkspaceObject extends Runtime.DurableObject(
               ? { clientId: field("clientId") }
               : { clientId: field("clientId"), secret: field("secret") },
           ),
-          Match.when("connections/icon", () => ({
-            connection: field("connection"),
-            type: field("type"),
-            base64: field("base64"),
-          })),
-          Match.when("connections/icon/clear", () => ({ connection: field("connection") })),
+          // The workspace's icon takes the same fields as a connection's, without naming one.
+          Match.when(Match.is("connections/icon", "icon"), (a) => {
+            const image = { type: field("type"), base64: field("base64") }
+
+            return a === "icon" ? image : { connection: field("connection"), ...image }
+          }),
+          Match.when(Match.is("connections/icon/clear", "icon/clear"), (a) =>
+            a === "icon/clear" ? {} : { connection: field("connection") },
+          ),
           Match.when("connections/add", () =>
             Object.fromEntries(
               ["provider", "name", "url", "credential", "everyone"].flatMap((key) =>
@@ -1063,15 +1364,17 @@ class WorkspaceObject extends Runtime.DurableObject(
         const before = yield* results()
         const text = JSON.stringify(body)
 
-        const answer = yield* act(workspace, origin, caller, route, "POST", text, trace, null)
+        // What the notice reads: the body's fields as text, a list of people joined by commas as the form sent it.
+        const told = Object.fromEntries(
+          Object.entries(body).map(([k, v]) => [k, Array.isArray(v) ? v.join(",") : v]),
+        )
 
-        if (answer.status !== 200)
-          return refusedNotice(
-            Option.match(refusalOfAnswer(answer.body), {
-              onNone: () => "it was refused",
-              onSome: (r) => r.error,
-            }),
-          )
+        const answer = yield* recordedChange(
+          { client: "page", person: caller.email, tool: `/_${route}`, text, trace },
+          act(workspace, origin, caller, route, "POST", text, trace, HOLDS_ALL),
+        )
+
+        if (answer.status !== 200) return refusedNotice(refusalSaid(answer.body))
 
         const renamed = action === "rename" ? Renamed(answer.body) : Option.none()
 
@@ -1083,8 +1386,8 @@ class WorkspaceObject extends Runtime.DurableObject(
           if (first === workspace) there.hostname = [renamed.value.workspace, ...rest].join(".")
 
           return {
-            ...doneNotice(adminSaid(action, body, answer.body, renamed.value.workspace)),
-            go: `${there.origin}/_settings/people`,
+            ...doneNotice(adminSaid(action, told, answer.body, renamed.value.workspace)),
+            go: `${there.origin}/admin/workspace`,
           }
         }
 
@@ -1112,7 +1415,7 @@ class WorkspaceObject extends Runtime.DurableObject(
 
           if (saved.status !== 200)
             return refusedNotice(
-              `${connectionLabel(named)} is added, but its app wasn't saved: ${Option.match(refusalOfAnswer(saved.body), { onNone: () => "it was refused", onSome: (r) => r.error })}. Set it with bun run workspace connections client ${named} --client-id <id> < secret.txt`,
+              `${connectionLabel(named)} is added, but its app wasn't saved: ${refusalSaid(saved.body)}. Set it again on its page.`,
             )
         }
 
@@ -1122,8 +1425,8 @@ class WorkspaceObject extends Runtime.DurableObject(
           added.value.listed.waiting !== undefined
         )
           return {
-            ...doneNotice(adminSaid(action, body, answer.body, workspace)),
-            go: `/_connections/${added.value.connection.name}`,
+            ...doneNotice(adminSaid(action, told, answer.body, workspace)),
+            go: `/connections/${added.value.connection.name}`,
           }
 
         const after = yield* results()
@@ -1139,7 +1442,7 @@ class WorkspaceObject extends Runtime.DurableObject(
           return [`${name(id)} on ${connectionLabel(connection)} ${was} → ${level}`]
         })
 
-        const said = adminSaid(action, body, answer.body, workspace)
+        const said = adminSaid(action, told, answer.body, workspace)
 
         if (action === "scim/token") {
           const token = Schema.decodeUnknownOption(
@@ -1150,7 +1453,7 @@ class WorkspaceObject extends Runtime.DurableObject(
             return {
               ok: true,
               message: said,
-              made: { kind: "scim" as const, ...token.value, expires: null },
+              made: { kind: "scim" as const, ...token.value, expires: null, label: field("label") },
             } satisfies Notice
         }
 
@@ -1184,11 +1487,7 @@ class WorkspaceObject extends Runtime.DurableObject(
         }
 
         if (existing !== null) {
-          yield* sql.exec(
-            "UPDATE apps SET reach = ? WHERE name = ?",
-            by === null ? null : JSON.stringify(by),
-            name,
-          )
+          yield* sql.exec("UPDATE apps SET reach = ? WHERE name = ?", storedApps(by), name)
 
           const first = deploying ? firsts.get(name) : undefined
           const joined = first !== undefined && first.id === existing.id
@@ -1220,7 +1519,7 @@ class WorkspaceObject extends Runtime.DurableObject(
           person,
           record.created,
           record.description,
-          by === null ? null : JSON.stringify(by),
+          storedApps(by),
         )
         yield* appDirectory.put(record.id, {
           updated: null,
@@ -1336,11 +1635,12 @@ class WorkspaceObject extends Runtime.DurableObject(
 
           return yield* new Refused({
             message: `there's already an app "${name}" (${existing.owner}'s), so the ${starter.name} starter wasn't added: add it under another name, starter_add({ starter: "${starter.name}", app: "${name}-2" })`,
+            said: `There's already an app called "${name}".`,
           })
         }
 
         const workspace = Schema.decodeUnknownSync(WorkspaceId)(state.id.toString())
-        const record = yield* claimApp(name, owner.email, owner.person, undefined, null, true)
+        const record = yield* claimApp(name, owner.email, owner.person, undefined, "every", true)
         const target = appDOs.getByName(record.id)
 
         yield* target
@@ -1355,6 +1655,8 @@ class WorkspaceObject extends Runtime.DurableObject(
               env: undefined,
               by: owner.email,
               trace,
+              // A starter is OpenBelt's own app: what it reaches was reviewed with it.
+              reach: true,
             },
             false,
             { workspace, origin },
@@ -1536,13 +1838,19 @@ class WorkspaceObject extends Runtime.DurableObject(
         panelOf,
 
         /** What an app's panel shows besides the app itself: its owner's name and its colour from the directory. */
-        panelAbout: Effect.fn("WorkspaceDO.panelAbout")(function* (id: string, owner: string) {
+        panelAbout: Effect.fn("WorkspaceDO.panelAbout")(function* (
+          id: string,
+          owner: string,
+          viewer: string | null = null,
+        ) {
           const person = yield* people.find(owner).pipe(Effect.orElseSucceed(() => null))
           const entry = yield* appDirectory.listed(id)
 
           return {
             ownerName: person?.name ?? null,
             color: entry?.color ?? null,
+            entry: entry ?? null,
+            admin: viewer !== null && (yield* people.standing(viewer)).admin,
           }
         }),
 
@@ -1654,10 +1962,13 @@ class WorkspaceObject extends Runtime.DurableObject(
 
           const record = yield* app(name)
 
+          // Nobody signed in (an open workspace, OPENBELT_SIGNIN=off) is a stranger to a private app, as no list names it to them:
+          // under sign-in off it opens only for its owner's agents (MCP, check_app, whose sessions are `checked`).
           const hidden =
             record !== null &&
-            admission.kind === "member" &&
-            (yield* hiddenFrom(name, admission.person))
+            (admission.kind === "member"
+              ? yield* hiddenFrom(name, admission.person)
+              : !checked && (yield* standable(name))?.view === "private")
 
           if (record !== null && admission.kind === "member") {
             const person = admission.person.id
@@ -1695,6 +2006,92 @@ class WorkspaceObject extends Runtime.DurableObject(
         alarm: () => expire(),
 
         admit: Effect.fn("WorkspaceDO.admit")(people.admit),
+
+        /** View as: the person `email` for the admin `by`; null for anyone but an admin, or nobody here. */
+        viewingAs: Effect.fn("WorkspaceDO.viewingAs")(function* (by: Viewer, email: string) {
+          const seen = yield* people.admit({ email, name: "", viewedBy: by.email })
+
+          if (seen.kind !== "member") return null
+
+          const of = newMemberOf(seen.person.email)
+
+          if (of === undefined)
+            return {
+              kind: "person",
+              email: seen.person.email,
+              name: seen.person.name,
+            } satisfies ViewingAs
+
+          return {
+            kind: "new_member",
+            email: seen.person.email,
+            name: seen.person.name,
+            group: of.group,
+            groups: yield* people.groups(),
+          } satisfies ViewingAs
+        }),
+
+        /** Whom the admin `by` may View as: everyone else here with their groups, and the groups (each a new member of it); null for anyone but an admin. */
+        viewAsPeople: Effect.fn("WorkspaceDO.viewAsPeople")(function* (by: Viewer) {
+          const admission = yield* people.admit(by)
+
+          if (admission.kind !== "member" || admission.person.role !== "admin") return null
+
+          return {
+            people: (yield* people.active(5000))
+              .filter((p) => p.email !== by.email)
+              .map((p) => ({ email: p.email, name: p.name, groups: p.groups })),
+            groups: yield* people.groups(),
+          }
+        }),
+
+        /**
+         * Whom the admin `by` may add to `group`: the first 20 active people whose name or email holds `q`, those already in it
+         * marked, and how many match in all; null for anyone but an admin.
+         */
+        groupCandidates: Effect.fn("WorkspaceDO.groupCandidates")(function* (
+          by: Viewer,
+          group: string,
+          q: string,
+        ) {
+          const admission = yield* people.admit(by)
+
+          if (admission.kind !== "member" || admission.person.role !== "admin") return null
+
+          const found = yield* people.search(q, 20, null)
+
+          return {
+            people: found.people.map((p) => ({
+              email: p.email,
+              name: p.name,
+              in: p.groups.includes(group),
+            })),
+            matching: found.matching,
+          }
+        }),
+
+        /**
+         * A group's people for its page, as the admin `by` sees them: the first `shown` whose name or email holds `q`, with
+         * their pictures, and how many match; null for anyone but an admin.
+         */
+        groupMembers: Effect.fn("WorkspaceDO.groupMembers")(function* (
+          by: Viewer,
+          group: string,
+          q: string,
+          shown: number,
+        ) {
+          const admission = yield* people.admit(by)
+
+          if (admission.kind !== "member" || admission.person.role !== "admin") return null
+
+          const found = yield* people.search(q, shown, group)
+          const avatars = yield* people.avatarsAll()
+
+          return {
+            people: found.people.map((p) => ({ ...p, avatar: avatars[p.id] ?? null })),
+            matching: found.matching,
+          }
+        }),
 
         loginViewer: Effect.fn("WorkspaceDO.loginViewer")(function* (session: string) {
           const parent = yield* login.parent(session)
@@ -1769,6 +2166,15 @@ class WorkspaceObject extends Runtime.DurableObject(
             ...checked,
             person: { email: person.email, name: person.name },
             handle: yield* oauth.pend(person.id, asked),
+            chosen: (yield* oauth.lastHeld(
+              person.id,
+              checked.client.name,
+              checked.redirectHost,
+            )) ?? {
+              apps: "every" as const,
+              level: DEFAULT_LEVEL,
+            },
+            counts: yield* agentAppCounts(person.id),
           }
         }),
 
@@ -1778,6 +2184,8 @@ class WorkspaceObject extends Runtime.DurableObject(
           issuer: string,
           viewer: Viewer | null,
           decision: "allow" | "deny",
+          /** What the person chose on the page; undefined, the agent's last sign-in's (or every app, Everything). */
+          chosen: Held | undefined,
         ) {
           const pending = yield* oauth.take(handle)
 
@@ -1810,7 +2218,15 @@ class WorkspaceObject extends Runtime.DurableObject(
           if (checked.userCode === null)
             yield* oauth.remember(who.person.id, checked.client.id, pending.asked.redirectUri)
 
-          return yield* allowAgent(pending.asked, issuer, who.person, checked, "allowed")
+          return yield* allowAgent(
+            pending.asked,
+            issuer,
+            who.person,
+            checked,
+            "allowed",
+            undefined,
+            chosen,
+          )
         }),
 
         oauthToken: Effect.fn("WorkspaceDO.oauthToken")(function* (
@@ -1926,86 +2342,27 @@ class WorkspaceObject extends Runtime.DurableObject(
 
           if (check.kind !== "valid") return { check, answer: null }
 
-          const secretRoute = /^me\/apps\/([^/]+)\/secrets\/([^/]+)$/.exec(route)
-
-          if (secretRoute !== null) {
-            const [, appName = "", secret = ""] = secretRoute
-
-            const fail = (status: number, code: ErrorCode, error: string) => ({
-              check,
-              answer: { status, body: { error, code, trace } },
-            })
-
-            if (method !== "POST")
-              return fail(
-                405,
-                "method",
-                "POST /_me/apps/<app>/secrets/<NAME> with the value as the body",
-              )
-
-            if (!mayUseApp(check.apps, appName))
-              return fail(403, "not_allowed", notInApps(check.apps ?? [], appName))
-
-            const record = yield* app(appName)
-
-            if (record === null)
-              return fail(
-                404,
-                "missing",
-                `there's no app "${appName}" in ${workspace}: search({ query }) finds the ones that exist`,
-              )
-
-            const problem = secretNameProblem(secret)
-            const value = text.trim()
-
-            if (problem !== undefined) return fail(400, "invalid", problem)
-
-            const tooShortOrLong = secretValueProblem(value)
-
-            if (tooShortOrLong !== undefined) return fail(400, "invalid", tooShortOrLong)
-
-            if (record.owner !== check.person.email && check.person.role !== "admin")
-              return fail(
-                403,
-                "not_admin",
-                `only ${record.owner} (who owns ${appName}) or a workspace admin (${(yield* people.admins()).join(", ")}) may set its secrets: ask one of them`,
-              )
-
-            const said = yield* Effect.result(
-              appDOs.getByName(record.id).setSecret(secret, value, check.person.email, trace),
-            )
-
-            if (Result.isFailure(said)) return fail(400, "invalid", said.failure.message)
-
-            return {
-              check,
-              answer: {
-                status: 200,
-                body: { app: appName, name: secret, ...said.success, trace },
-              },
-            }
-          }
-
-          return {
+          const answer = (status: number, body: Readonly<Record<string, Json>>) => ({
             check,
-            answer: yield* act(
-              workspace,
-              origin,
-              check.person,
-              route,
-              method,
-              text,
-              trace,
-              check.apps,
-            ).pipe(
-              Effect.catchTag("Refused", (cause) =>
-                Effect.succeed({
-                  status: 400,
-                  body: { error: cause.message, code: "invalid" as const, trace },
-                }),
-              ),
-            ),
-          }
+            answer: { status, body },
+          })
+
+          const answered = yield* method === "POST" && !READ_ONLY_POSTS.has(route)
+            ? recordedChange(
+                {
+                  client: "api",
+                  credential: check.credential,
+                  person: check.person.email,
+                  tool: `/_${route}`,
+                  // A secret's value is the whole body.
+                  text: route.startsWith("me/apps/") ? "" : text,
+                  trace,
+                },
+                apiAnswer(workspace, check, route, method, text, trace, origin),
+              )
+            : apiAnswer(workspace, check, route, method, text, trace, origin)
+
+          return answer(answered.status, answered.body)
         }),
 
         management: Effect.fn("WorkspaceDO.management")(function* (
@@ -2016,7 +2373,7 @@ class WorkspaceObject extends Runtime.DurableObject(
           text: string,
           trace: string,
           origin: string,
-          within: AgentApps,
+          held: Held,
         ) {
           const caller = yield* people.find(person)
 
@@ -2025,7 +2382,7 @@ class WorkspaceObject extends Runtime.DurableObject(
               message: `${caller.email} was removed from ${workspace}: ask its admins to invite them again`,
             })
 
-          return yield* act(workspace, origin, caller, route, method, text, trace, within)
+          return yield* act(workspace, origin, caller, route, method, text, trace, held)
         }),
 
         toolOnlyReads: Effect.fn("WorkspaceDO.toolOnlyReads")(function* (qualified: string) {
@@ -2261,7 +2618,12 @@ class WorkspaceObject extends Runtime.DurableObject(
               "Ask the workspace's admins to let you in",
             )
 
-          if (who.kind === "person" && who.person !== null && (yield* hiddenFrom(name, who.person)))
+          const hidden =
+            who.kind === "person"
+              ? who.person !== null && (yield* hiddenFrom(name, who.person))
+              : checkedBy === null && (yield* standable(name))?.view === "private"
+
+          if (hidden)
             return fail(403, "private", privateApp(name, workspace), "Ask its owner to share it")
 
           const found = yield* Effect.result(callingApp(name, env))
@@ -2455,26 +2817,89 @@ class WorkspaceObject extends Runtime.DurableObject(
           })
 
           const page: AccountData = {
-            person: { email: person.email, name: person.name, role: person.role },
+            person: {
+              email: person.email,
+              name: person.name,
+              role: person.role,
+              avatar: yield* people.avatarOf(person.email),
+            },
             connections: views,
             consents,
             asks,
             tokens: yield* people.tokensOf(person.id),
             signedIn: yield* oauth.signedIn(person.id),
-            apps: (yield* appDirectory.page({
-              q: "",
-              sort: "name",
-              offset: 0,
-              limit: AGENT_APPS_LISTED,
-            })).apps.map((a) => ({ name: a.name, owner: a.owner })),
+            counts: yield* agentAppCounts(person.id),
             ask: asking.asked,
             accounts: asking.accounts,
             admins: yield* people.admins(),
             icons: yield* connections.icons(),
+            added: yield* connections.added(),
             whoHas: person.role === "admin" ? yield* whoHas() : {},
           }
 
           return { kind: "page" as const, page }
+        }),
+
+        /** A person's picture, for someone signed in here (/_avatars/<id>). */
+        avatarImage: Effect.fn("WorkspaceDO.avatarImage")(function* (
+          viewer: Viewer | null,
+          person: string,
+        ) {
+          const who = yield* pageWho(viewer, null, null)
+
+          return who.kind === "person" ? yield* people.avatarImage(person) : undefined
+        }),
+
+        /** Where the top bar shows `email`'s picture from, or null for their initials. */
+        avatarOf: Effect.fn("WorkspaceDO.avatarOf")(people.avatarOf),
+
+        /** Where the top bar shows the workspace's icon from, or null for its first letter. */
+        iconOf: Effect.fn("WorkspaceDO.iconOf")(people.iconOf),
+
+        /** The workspace's icon, for someone signed in here (/_icon). */
+        iconImage: Effect.fn("WorkspaceDO.iconImage")(function* (viewer: Viewer | null) {
+          const who = yield* pageWho(viewer, null, null)
+
+          return who.kind === "person" ? yield* people.iconImage() : undefined
+        }),
+
+        /**
+         * Someone signed in with Google arrived (base.ts carry): keep their Google picture as their avatar, unless they uploaded one or
+         * it's the one kept already. A picture that can't be fetched leaves things as they were; signing in goes on either way.
+         */
+        adoptPicture: Effect.fn("WorkspaceDO.adoptPicture")(function* (email: string, url: string) {
+          const person = yield* people.find(email).pipe(Effect.orElseSucceed(() => null))
+
+          if (person === null || person.status === "removed") return
+
+          const source = yield* people.avatarSource(email)
+
+          if (source === "upload" || source === url) return
+
+          const got = yield* exchange(
+            { kind: "picture", url, timeoutMs: 5_000, headers: { accept: "image/*" } },
+            (answer) =>
+              Effect.map(bytesUpTo(answer, AVATAR_MOST), (bytes) => ({
+                status: answer.status,
+                type: (answer.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "",
+                bytes,
+              })),
+          ).pipe(Effect.orElseSucceed(() => null))
+
+          if (
+            got === null ||
+            got.status !== 200 ||
+            got.bytes === undefined ||
+            !AVATAR_TYPES.includes(got.type)
+          ) {
+            yield* Effect.logInfo(
+              `${email}: their Google picture wasn't kept (${got === null ? "unreachable" : `${got.status} ${got.type}`})`,
+            )
+
+            return
+          }
+
+          yield* people.setAvatar(person.id, got.type, new Uint8Array(got.bytes), url)
         }),
 
         connectionIcon: Effect.fn("WorkspaceDO.connectionIcon")(function* (
@@ -2591,6 +3016,17 @@ class WorkspaceObject extends Runtime.DurableObject(
           if (isAdminAction(action))
             return yield* adminAction(workspace, person, action, fields, trace, origin)
           const field = (name: string) => fields[name] ?? ""
+
+          /** What the person chose in the page's two lists (dials.ts); a form without them chooses everything. */
+          const chosenOf = () =>
+            fields["level"] === undefined && fields["apps"] === undefined
+              ? Effect.succeed(HOLDS_ALL)
+              : heldFromForm({
+                  level: field("level"),
+                  apps: field("apps"),
+                  picked: field("picked"),
+                })
+
           const connection = field("connection")
 
           const log = (line: string) =>
@@ -2671,13 +3107,8 @@ class WorkspaceObject extends Runtime.DurableObject(
                   }),
                 )
 
-                const labels =
-                  allowed.length === 1
-                    ? (allowed[0] ?? "")
-                    : `${allowed.slice(0, -1).join(", ")} and ${allowed.at(-1) ?? ""}`
-
                 return doneNotice(
-                  `${calling.name} may use your ${labels} when you use it yourself: on its page, or through your agent.`,
+                  `${calling.name} may use your ${and(allowed)} when you use it yourself: on its page, or through your agent.`,
                 )
               }),
             ),
@@ -2688,20 +3119,29 @@ class WorkspaceObject extends Runtime.DurableObject(
                 if (record === null)
                   return refusedNotice(`there's no app "${field("app")}" in ${workspace}`)
 
-                const gone = yield* connections.revokeConsent(person, record.id, connection)
+                // One app's row on Connections takes back every account it was allowed: "github,linear".
+                const named = [...new Set(connection.split(",").filter((n) => n !== ""))]
 
-                if (!gone)
+                const gone = yield* Effect.filter(named, (name) =>
+                  connections.revokeConsent(person, record.id, name),
+                )
+
+                if (gone.length === 0)
                   return refusedNotice(
-                    `${record.name} wasn't allowed your ${connectionLabel(connection)}`,
+                    `${record.name} wasn't allowed your ${and(named.map(connectionLabel))}`,
                   )
 
-                const line = `took back ${record.name}'s use of their ${connection} token`
+                yield* Effect.forEach(gone, (name) => {
+                  const line = `took back ${record.name}'s use of their ${name} token`
 
-                yield* log(line)
-                yield* appDOs.getByName(record.id).note("info", trace, `${person.email} ${line}`)
+                  return Effect.andThen(
+                    log(line),
+                    appDOs.getByName(record.id).note("info", trace, `${person.email} ${line}`),
+                  )
+                })
 
                 return doneNotice(
-                  `${record.name} can't use your ${connectionLabel(connection)} anymore.`,
+                  `${record.name} can't use your ${and(gone.map(connectionLabel))} anymore.`,
                 )
               }),
             ),
@@ -2778,11 +3218,7 @@ class WorkspaceObject extends Runtime.DurableObject(
                   log,
                 )
 
-                const admins = yield* people.admins()
-
-                return doneNotice(
-                  `Asked for ${asked.asked} on ${connectionLabel(connection)}. ${admins.length === 0 ? "The workspace's admins see" : `${admins.join(" and ")} ${admins.length === 1 ? "sees" : "see"}`} it on Access.`,
-                )
+                return doneNotice(`Asked for ${asked.asked} on ${connectionLabel(connection)}.`)
               }),
             ),
             Match.when("mine/unask", () =>
@@ -2800,7 +3236,8 @@ class WorkspaceObject extends Runtime.DurableObject(
                 if (days !== undefined && !(Number.isInteger(days) && days >= 1 && days <= 365))
                   return yield* new Refused({ message: "a token lasts 1 to 365 days, or never" })
 
-                const made = yield* people.makeToken(person, days, label)
+                const held = yield* chosenOf()
+                const made = yield* people.makeToken(person, days, label, held.apps, held.level)
 
                 yield* log(`made a token (${made.id})`)
 
@@ -2821,32 +3258,54 @@ class WorkspaceObject extends Runtime.DurableObject(
                 return doneNotice(`Token ${field("id")} is revoked.`)
               }),
             ),
-            Match.when("tokens/apps", () =>
+            Match.when("tokens/change", () =>
               Effect.gen(function* () {
-                const apps = yield* appsField(field("apps"))
+                const held = yield* chosenOf()
 
-                yield* people.setTokenApps(person.id, field("id"), apps)
-                yield* log(
-                  `set token ${field("id")}'s apps to ${apps === null ? "every app" : apps.join(", ") || "none"}`,
-                )
+                yield* people.setTokenApps(person.id, field("id"), held.apps)
+                yield* people.setTokenLevel(person.id, field("id"), held.level)
+                yield* log(`set token ${field("id")} to ${dialsLine(held.apps, held.level)}`)
 
-                return doneNotice(appsNotice(apps))
+                return doneNotice(`Saved: ${dialsLine(held.apps, held.level)}.`)
               }),
             ),
-            Match.when("signins/apps", () =>
+            Match.when("signins/change", () =>
               Effect.gen(function* () {
-                const apps = yield* appsField(field("apps"))
+                const held = yield* chosenOf()
 
-                if ((yield* oauth.setApps(person.id, field("id"), apps)) === 0)
+                if ((yield* oauth.setHeld(person.id, field("id"), held)) === 0)
                   return yield* new Refused({
                     message: `there's no agent "${field("id")}" signed in as you: reload the page to see the ones there are`,
                   })
 
-                yield* log(
-                  `set sign-in ${field("id")}'s apps to ${apps === null ? "every app" : apps.join(", ") || "none"}`,
-                )
+                yield* log(`set sign-in ${field("id")} to ${dialsLine(held.apps, held.level)}`)
 
-                return doneNotice(appsNotice(apps))
+                return doneNotice(`Saved: ${dialsLine(held.apps, held.level)}.`)
+              }),
+            ),
+            Match.when("avatar", () =>
+              Effect.gen(function* () {
+                const type = field("type")
+
+                const bytes = Uint8Array.fromBase64(field("base64"))
+
+                if (!AVATAR_TYPES.includes(type) || bytes.byteLength === 0)
+                  return yield* new Refused({
+                    message: "choose a picture: a JPEG, PNG, WebP or GIF",
+                  })
+
+                yield* people.setAvatar(person.id, type, bytes, "upload")
+                yield* log("changed their picture")
+
+                return { ...doneNotice("Your picture is changed."), go: backOf(field("return")) }
+              }),
+            ),
+            Match.when("avatar/clear", () =>
+              Effect.gen(function* () {
+                yield* people.clearAvatar(person.id)
+                yield* log("removed their picture")
+
+                return { ...doneNotice("Your picture is removed."), go: backOf(field("return")) }
               }),
             ),
             Match.when("signins/revoke", () =>
@@ -2874,9 +3333,24 @@ class WorkspaceObject extends Runtime.DurableObject(
             Match.exhaustive,
           )
 
-          return yield* run.pipe(
-            Effect.catchTag("Refused", (e) => Effect.succeed(refusedNotice(e.message))),
+          const answered = yield* recordedChange(
+            {
+              client: "page",
+              person: person.email,
+              tool: `/settings/${action}`,
+              // A picture's bytes aren't kept in the log, only that it changed.
+              text: JSON.stringify({ ...fields, base64: undefined }),
+              trace,
+            },
+            run.pipe(
+              Effect.map((notice) => ({ status: 200, notice })),
+              Effect.catchTag("Refused", (e) =>
+                Effect.succeed({ status: 403, notice: refusedNotice(e.said ?? e.message) }),
+              ),
+            ),
           )
+
+          return answered.notice
         }),
 
         workspacePage: Effect.fn("WorkspaceDO.workspacePage")(function* (
@@ -2896,8 +3370,11 @@ class WorkspaceObject extends Runtime.DurableObject(
             me: who.person.id,
             joining: people.joining(),
             asks: yield* joinAsks.pending(),
-            scim: yield* people.scimStatus(10),
-            people: everyone,
+            scim: yield* people.scimStatus(50),
+            seen: yield* people.seenAll(),
+            people: yield* Effect.map(people.avatarsAll(), (avatars) =>
+              everyone.map((p) => ({ ...p, avatar: avatars[p.id] ?? null })),
+            ),
             groups: yield* people.groups(),
             connections: yield* Effect.forEach(levels, (l) =>
               Effect.map(
@@ -2923,6 +3400,7 @@ class WorkspaceObject extends Runtime.DurableObject(
 
           const tools = yield* toolCalls.list({
             person: undefined,
+            credential: undefined,
             app: undefined,
             tool: undefined,
             outcome: undefined,
@@ -2930,15 +3408,21 @@ class WorkspaceObject extends Runtime.DurableObject(
           })
 
           const calls = yield* connections.activity(undefined, undefined, undefined, 500)
+          const labels = new Map((yield* people.tokenLabels()).map((t) => [t.id, t.label] as const))
 
           const all: ReadonlyArray<WorkspaceEvent> = [
-            ...tools.map((call) => ({ ...call, source: "tools" as const })),
+            ...tools.map((call) => ({
+              ...call,
+              source: "tools" as const,
+              token: labels.get(call.credential) ?? "",
+            })),
             ...calls.map((call) => ({
               source: "connections" as const,
               at: new Date(call.at).toISOString(),
               tool: `${call.connection}.${call.tool}`,
               person: call.person,
               client: call.runs_as,
+              token: "",
               app: call.app,
               trace: call.trace,
               outcome: call.outcome,
@@ -2948,24 +3432,28 @@ class WorkspaceObject extends Runtime.DurableObject(
             })),
           ]
 
-          const q = asked.q.toLowerCase()
+          const fits = matches(asked)
 
           const filtered = all
-            .filter(
-              (event) =>
-                (asked.source === "all" || event.source === asked.source) &&
-                (asked.person === "" || event.person === asked.person) &&
-                (asked.tool === "" || event.tool === asked.tool) &&
-                (asked.app === "" || event.app === asked.app) &&
-                (asked.outcome === "all" ||
-                  (asked.outcome === "errors"
-                    ? !["ok", "refused"].includes(event.outcome)
-                    : event.outcome === asked.outcome)) &&
-                [event.tool, event.person, event.client, event.app, event.trace].some((value) =>
-                  value.toLowerCase().includes(q),
-                ),
+            .filter((event) =>
+              fits({
+                ...event,
+                agent: agentName(event.source, event.client),
+                words: [
+                  event.tool,
+                  event.person,
+                  event.client,
+                  event.token,
+                  event.app,
+                  event.trace,
+                ],
+              }),
             )
             .toSorted((a, b) => b.at.localeCompare(a.at))
+
+          const now = Date.now()
+
+          const counts = yield* hours.since(hourOf(new Date(now - 7 * 86_400_000).toISOString()))
 
           const page = Math.min(asked.page, Math.max(0, Math.ceil(filtered.length / 50) - 1))
 
@@ -2977,9 +3465,94 @@ class WorkspaceObject extends Runtime.DurableObject(
             people: [...new Set(all.map((event) => event.person))],
             tools: [...new Set(all.map((event) => event.tool))],
             apps: [...new Set(all.map((event) => event.app))],
+            agents: [...new Set(all.map((event) => agentName(event.source, event.client)))],
+            chart: chartOf(counts, asked, now),
           }
 
           return { kind: "page" as const, page: data }
+        }),
+
+        /** A connection's last few uses, newest first, for its page: admins only, as Activity is. */
+        recentUses: Effect.fn("WorkspaceDO.recentUses")(function* (
+          viewer: Viewer | null,
+          connection: string,
+        ) {
+          const who = yield* pageWho(viewer, null, null)
+
+          if (who.kind !== "person" || who.person.role !== "admin") return []
+
+          const calls = yield* connections.activity(connection, undefined, undefined, 5)
+
+          return calls.map((call) => ({
+            at: new Date(call.at).toISOString(),
+            person: call.person,
+            tool: call.tool,
+            app: call.app,
+            outcome: call.outcome,
+          }))
+        }),
+
+        /** The last few calls one of the viewer's own agents made (its sign-in's or token's id), newest first, for the agent's page. */
+        agentUses: Effect.fn("WorkspaceDO.agentUses")(function* (
+          viewer: Viewer | null,
+          credential: string,
+        ) {
+          const who = yield* pageWho(viewer, null, null)
+
+          if (who.kind !== "person") return []
+
+          const calls = yield* toolCalls.list({
+            person: who.person.email,
+            credential,
+            app: undefined,
+            tool: undefined,
+            outcome: undefined,
+            limit: 8,
+          })
+
+          return calls.map((t) => ({ at: t.at, tool: t.tool, app: t.app, outcome: t.outcome }))
+        }),
+
+        /** One person's API tokens and last few uses, for their page: admins only, as Activity is. */
+        personDetail: Effect.fn("WorkspaceDO.personDetail")(function* (
+          viewer: Viewer | null,
+          email: string,
+        ) {
+          const who = yield* pageWho(viewer, null, null)
+          const none: PersonDetail = { tokens: [], uses: [] }
+
+          if (who.kind !== "person" || who.person.role !== "admin") return none
+
+          const person = yield* people.find(email).pipe(Effect.orElseSucceed(() => null))
+
+          if (person === null) return none
+
+          const tools = yield* toolCalls.list({
+            person: person.email,
+            credential: undefined,
+            app: undefined,
+            tool: undefined,
+            outcome: undefined,
+            limit: 5,
+          })
+
+          const calls = yield* connections.activity(undefined, person.email, undefined, 5)
+
+          const uses = [
+            ...tools.map((t) => ({ at: t.at, tool: t.tool, app: t.app, outcome: t.outcome })),
+            ...calls.map((c) => ({
+              at: new Date(c.at).toISOString(),
+              tool: `${c.connection}.${c.tool}`,
+              app: c.app,
+              outcome: c.outcome,
+            })),
+          ]
+            .toSorted((a, b) => b.at.localeCompare(a.at))
+            .slice(0, 5)
+
+          const detail: PersonDetail = { tokens: yield* people.tokensOf(person.id), uses }
+
+          return detail
         }),
 
         asksPage: Effect.fn("WorkspaceDO.asksPage")(function* (viewer: Viewer | null) {
@@ -3004,6 +3577,16 @@ class WorkspaceObject extends Runtime.DurableObject(
           return yield* (yield* sql.exec<Row>(`${APPS} ORDER BY name`)).toArray()
         }),
 
+        /** The workspace's apps as a page's db.apps() lists them to `viewer` (an email; null for nobody signed in): the ones they can see. */
+        appsSeenBy: Effect.fn("WorkspaceDO.appsSeenBy")(function* (viewer: string | null) {
+          const seen = yield* seenFor(viewer)
+
+          return yield* (yield* sql.exec<Row>(
+            `SELECT a.name, a.id, a.owner, a.created, a.description FROM apps a WHERE ${seen.where} ORDER BY a.name`,
+            ...seen.bindings,
+          )).toArray()
+        }),
+
         /** An app's entry in the workspace's directory, sent by the app itself (app.ts); none for a deleted app's id. */
         list: Effect.fn("WorkspaceDO.list")(function* (appId: string, entry: DirectoryEntry) {
           const [known] = yield* (yield* sql.exec<{ n: number }>(
@@ -3016,53 +3599,190 @@ class WorkspaceObject extends Runtime.DurableObject(
 
         /** A page of the home page's gallery, and for an admin viewing it (`viewer`), who asked to join (joins.ts). */
         gallery: Effect.fn("WorkspaceDO.gallery")(function* (
-          ask: PageAsk,
+          asked: Omit<PageAsk, "seen">,
           shelf: number,
           viewer: string | null,
         ) {
-          const page = yield* appDirectory.page(ask)
+          const seen = yield* seenFor(viewer)
+
+          const page = yield* appDirectory.page(
+            {
+              ...asked,
+              seen,
+            },
+            viewer,
+          )
+
           const admin = viewer !== null && (yield* people.standing(viewer)).admin
 
           return {
             ...page,
             admin,
+            /** Where the viewer's picture is shown from (the top bar), with the page's one call. */
+            avatar: viewer === null ? null : yield* people.avatarOf(viewer),
+            icon: yield* people.iconOf(),
             asks: admin ? yield* joinAsks.pending() : [],
             recent: yield* appDirectory.recent(
               shelf,
               new Date(Date.now() - 7 * 86_400_000).toISOString(),
+              seen,
             ),
-            jump: viewer === null ? [] : yield* appDirectory.openedBy(viewer, JUMP_BACK_IN),
+            jump: viewer === null ? [] : yield* appDirectory.openedBy(viewer, JUMP_BACK_IN, seen),
+            // Today's Most used and New: the apps most people opened, and the newest made.
+            popular: (yield* appDirectory.page(
+              {
+                q: "",
+                sort: "people",
+                offset: 0,
+                limit: shelf,
+                seen,
+              },
+              null,
+            )).apps,
+            newest: (yield* appDirectory.page(
+              {
+                q: "",
+                sort: "created",
+                offset: 0,
+                limit: shelf,
+                seen,
+              },
+              null,
+            )).apps,
             // The starters added here, for the Apps page's Starters tab and Just updated: in this call, not one more.
             starters: viewer === null ? {} : yield* startersHere(),
             taken: viewer === null ? {} : yield* startersTaken(),
           }
         }),
 
+        /** ⌘K (palette.ts): the apps best matching `q` for `viewer`, the ones they use most, and whether they're an admin. */
+        palette: Effect.fn("WorkspaceDO.palette")(function* (
+          q: string,
+          limit: number,
+          viewer: string | null,
+        ) {
+          const seen = yield* seenFor(viewer)
+
+          return {
+            // With nothing typed, the apps most people opened: what someone who has opened none yet sees first.
+            apps: (yield* appDirectory.page(
+              {
+                q,
+                sort: "people",
+                offset: 0,
+                limit,
+                seen,
+              },
+              viewer,
+            )).apps,
+            // Only with nothing typed: the palette keeps them while you type.
+            used:
+              viewer === null || q.trim() !== ""
+                ? []
+                : yield* appDirectory.usedBy(viewer, limit, seen),
+            admin: viewer !== null && (yield* people.standing(viewer)).admin,
+          }
+        }),
+
         /** That `person` (an email) opened one of an app's pages, sent by the app itself (app.ts): Jump back in. */
         appOpened: appDirectory.opened,
 
-        findApps: appDirectory.find,
+        /** The few apps best matching `query` (directory.ts find), among those `viewer` (a person's id) can see. */
+        findApps: Effect.fnUntraced(function* (
+          viewer: string,
+          query: string,
+          limit: number,
+          needs: Needs,
+          apps: AgentApps,
+          who?: { readonly owner: string; readonly person: string },
+        ) {
+          return yield* appDirectory.find(query, limit, yield* seenFor(viewer, apps), needs, who)
+        }),
         appUsed: appDirectory.used,
         /** McpDO's record of one call to OpenBelt's own tools (tool-calls.ts). */
         toolCalled: toolCalls.record,
         /** The `limit` latest calls `person` made to OpenBelt's own tools, newest first: what feedback_submit keeps with a report. */
         recentToolCalls: (person: string, limit: number) =>
-          toolCalls.list({ person, app: undefined, tool: undefined, outcome: undefined, limit }),
-        /** The `limit` apps updated most recently, then the ones the directory has no time for (in preview only, or not entered yet). */
-        recentApps: Effect.fn("WorkspaceDO.recentApps")(function* (limit: number) {
-          const { apps } = yield* appDirectory.page({
-            q: "",
-            sort: "updated",
-            offset: 0,
+          toolCalls.list({
+            person,
+            credential: undefined,
+            app: undefined,
+            tool: undefined,
+            outcome: undefined,
             limit,
-          })
+          }),
+        /** The `limit` apps updated most recently, then the ones the directory has no time for (in preview only, or not entered yet). */
+        recentApps: Effect.fn("WorkspaceDO.recentApps")(function* (
+          viewer: string,
+          limit: number,
+          reached: AgentApps,
+        ) {
+          const { apps } = yield* appDirectory.page(
+            {
+              q: "",
+              sort: "updated",
+              offset: 0,
+              limit,
+              seen: yield* seenFor(viewer, reached),
+            },
+            null,
+          )
 
           return apps
         }),
         ownApps: appDirectory.ownedBy,
         /** A page of the workspace's apps for an agent: matching `q`, made by `owner`, in `sort` order, with how many there are. */
-        appsPage: appDirectory.page,
-        skilledApps: appDirectory.skilled,
+        appsPage: Effect.fn("WorkspaceDO.appsPage")(function* (
+          viewer: string,
+          ask: Omit<PageAsk, "seen">,
+          reached: AgentApps,
+        ) {
+          return yield* appDirectory.page({ ...ask, seen: yield* seenFor(viewer, reached) }, null)
+        }),
+        skilledApps: Effect.fn("WorkspaceDO.skilledApps")(function* (
+          viewer: string,
+          offset: number,
+          limit: number,
+          reached: AgentApps,
+        ) {
+          return yield* appDirectory.skilled(offset, limit, yield* seenFor(viewer, reached))
+        }),
+
+        /**
+         * A page of the apps person `viewer` (an id) picks from for an agent: those they can use, or with `yours` those they own,
+         * holding `q` (directory.ts picks). With `names`, every match's name alone (up to PICK_ALL), for Pick all.
+         */
+        agentPicks: Effect.fn("WorkspaceDO.agentPicks")(function* (
+          viewer: string,
+          ask: {
+            readonly q: string
+            readonly yours: boolean
+            readonly offset: number
+            readonly limit: number
+          },
+        ) {
+          const seen = yield* seenFor(viewer, ask.yours ? "yours" : "every")
+
+          return yield* appDirectory.picks({ q: ask.q, offset: ask.offset, limit: ask.limit, seen })
+        }),
+
+        /** How many apps person `viewer` (an id) can use, and how many of them they own: the counts the agent choices show. */
+        agentAppCounts: Effect.fn("WorkspaceDO.agentAppCounts")(function* (viewer: string) {
+          return yield* agentAppCounts(viewer)
+        }),
+
+        /** The first of `names` an agent holding `apps` for person `id` may not use, if any (door.ts reaches). */
+        outsideApps: Effect.fn("WorkspaceDO.outsideApps")(function* (
+          apps: AgentApps,
+          id: string,
+          names: ReadonlyArray<string>,
+        ) {
+          if (apps === "every") return undefined
+
+          const person = yield* people.find(id).pipe(Effect.orElseSucceed(() => null))
+
+          return person === null ? names[0] : yield* outsideOf(apps, person, names)
+        }),
 
         /** Whether anyone made this workspace: it has people (the first admin, a token's) or apps. A made-up name has neither. */
         inUse: Effect.fn("WorkspaceDO.inUse")(function* () {
@@ -3082,6 +3802,30 @@ class WorkspaceObject extends Runtime.DurableObject(
         }),
 
         app,
+
+        /**
+         * App `name` and how person `id` stands to it (door.ts): they manage it, it's shared with them, or it isn't theirs to
+         * see. Null when there's no such app.
+         */
+        appStanding: Effect.fn("WorkspaceDO.appStanding")(function* (
+          name: string,
+          id: string,
+          apps: AgentApps,
+        ) {
+          const found = yield* standable(name)
+
+          if (found === null) return null
+
+          const person = yield* people.find(id).pipe(Effect.orElseSucceed(() => null))
+          const known = person === null || person.status === "removed" ? null : person
+
+          return {
+            record: found.record,
+            standing: standingOf(known, found.owned),
+            /** Whether the agent asking, holding `apps`, may use it (door.ts reaches). */
+            reached: known !== null && reaches(apps, known, name, found.owned),
+          }
+        }),
         describe,
 
         /** Room for `bytes` more of `appId`'s files, taken at once (so two uploads can't both fit in the last of it), or the workspace's use. */
@@ -3161,14 +3905,27 @@ class WorkspaceObject extends Runtime.DurableObject(
           )).toArray()
         }),
 
-        /** The apps `name`'s pages may read across: null for every app. */
-        reachOf: Effect.fn("WorkspaceDO.reachOf")(function* (name: string) {
-          const [row] = yield* (yield* sql.exec<{ reach: string | null }>(
-            "SELECT reach FROM apps WHERE name = ?",
-            name,
-          )).toArray()
+        /**
+         * Whether app `own`'s pages may read app `target` across (/a/<target>/): the apps of the agent that deployed `own` last, as
+         * its owner holds them (door.ts reaches). Undefined when they may; else those apps, for the refusal.
+         */
+        crossRead: Effect.fn("WorkspaceDO.crossRead")(function* (own: string, target: string) {
+          const [row] = yield* (yield* sql.exec<{
+            reach: string
+            owner: string
+            owner_person: string | null
+          }>("SELECT reach, owner, owner_person FROM apps WHERE name = ?", own)).toArray()
 
-          return decodeAgentApps(row?.reach ?? null)
+          if (row === undefined) return undefined
+
+          const limits = decodeAgentApps(row.reach)
+
+          if (limits === "every") return undefined
+
+          const found = yield* standable(target)
+          const owner = { id: row.owner_person ?? "", email: row.owner }
+
+          return reaches(limits, owner, target, found?.owned ?? null) ? undefined : limits
         }),
 
         /**
@@ -3193,32 +3950,12 @@ class WorkspaceObject extends Runtime.DurableObject(
 /** How many apps the home page's Jump back in shows: the ones the viewer opened last. */
 const JUMP_BACK_IN = 6
 
-/** How many apps the Agents page's picker lists (searched in the page). */
-const AGENT_APPS_LISTED = 5000
+/** The pictures a person may have, and the most one may be (a page makes an upload 256 pixels across first). */
+const AVATAR_TYPES: ReadonlyArray<string> = ["image/jpeg", "image/png", "image/webp", "image/gif"]
 
-/** The picker's apps field: "*" for every app, else the apps' names, a line each. */
-const appsField = (text: string) =>
-  text.trim() === "*"
-    ? Effect.succeed<AgentApps>(null)
-    : Schema.decodeUnknownEffect(AgentApps)(
-        text
-          .split("\n")
-          .map((n) => n.trim())
-          .filter((n) => n !== ""),
-      ).pipe(
-        Effect.mapError(
-          () =>
-            new Refused({
-              message: "those aren't the apps' names: reload the page and pick again",
-            }),
-        ),
-      )
+const AVATAR_MOST = 1_000_000
 
-const appsNotice = (apps: AgentApps) =>
-  apps === null
-    ? "It can use every app."
-    : apps.length === 0
-      ? "It can use no apps."
-      : `It can use ${apps.length === 1 ? apps[0] : `${apps.length} apps`} and nothing else.`
+/** Back to the page a form named (a path here), else Settings. */
+const backOf = (path: string) => (/^\/(?!\/)[^\s]*$/.test(path) ? path : "/settings")
 
 export default Runtime.keyedBy<WorkspaceId>()(WorkspaceObject)

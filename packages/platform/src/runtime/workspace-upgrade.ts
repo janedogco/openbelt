@@ -272,7 +272,15 @@ const migrateAppConfigs = (db: Database) => {
 export const upgradeWorkspaces = async (directory: string, master: string) => {
   const done = join(directory, ".workspace-v1")
 
-  if (!existsSync(directory) || existsSync(done)) return
+  if (existsSync(done)) return
+
+  // A new namespace starts in this layout: marked now, so its second start doesn't back up and rewrite every file.
+  if (!existsSync(directory)) {
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(done, "1\n")
+
+    return
+  }
 
   const lock = new Database(join(directory, ".workspace-upgrade.lock"))
 

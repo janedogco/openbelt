@@ -36,7 +36,14 @@ import {
 } from "./http.ts"
 import { type Json, type Workspace, WorkspaceId, WorkspaceName, type Viewer } from "./model.ts"
 import { idOfNewWorkspace } from "./workspace-names.ts"
-import { type AuthorizeRequest, challengeHeader, DEVICE_GRANT, metadataOf } from "./oauth.ts"
+import {
+  type AuthorizeRequest,
+  challengeHeader,
+  DEVICE_GRANT,
+  isMcpOf,
+  metadataOf,
+  workspaceHintOf,
+} from "./oauth.ts"
 import { deviceRoute } from "./device.ts"
 import WorkspaceDO from "./workspace.ts"
 import type { sessions } from "./session.ts"
@@ -49,7 +56,7 @@ import {
   refusedPage,
   signInPage,
 } from "./settings.ts"
-import { GOOGLE } from "./google.ts"
+import { PROVIDERS } from "./oidc.ts"
 import { TRIALS, TRIALS_PER_HOUR, trialName } from "./trials.ts"
 import { authMd, homeMd, llmsTxt, startMd, tellYourHuman, wwwFile } from "./welcome.ts"
 import { agentOfUserAgent, funnel, keepSource } from "./funnel.ts"
@@ -84,7 +91,7 @@ type BaseDeps = {
 }
 
 /** The base host's sign-in pages: email and code, and signing out (no links an admin made: those are a workspace's). */
-const SIGN_IN = /^\/(_signin(\/(code|google|google\/callback|google\/other))?|_signout)$/
+const SIGN_IN = /^\/(signin(\/code)?|_signin\/(google|sso)(\/callback|\/other)?|signout)$/
 
 const OAUTH =
   /^\/(_oauth\/(authorize|token|register|revoke|device|device_authorization)|\.well-known\/oauth-(protected-resource(\/mcp)?|authorization-server))$/
@@ -154,7 +161,7 @@ export const authorizeRequestOf = (url: URL) =>
     resource:
       q.resource === undefined
         ? undefined
-        : { url: q.resource, ours: q.resource.replace(/\/$/, "") === `${url.origin}/mcp` },
+        : { url: q.resource, ours: isMcpOf(url.origin, q.resource) },
   }))
 
 /** Whether two sign-in links ask for the same thing: the one someone allowed while signing in, and the one they came back to. */
@@ -202,7 +209,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
   const workspaces = yield* WorkspaceDO
   const apex = (yield* ApexDO).getByName(APEX)
   const trials = (yield* TRIALS) === "on"
-  const google = (yield* GOOGLE.pipe(Effect.orDie)) !== null
+  const providerNames = (yield* PROVIDERS.pipe(Effect.orDie)).map((p) => p.name)
 
   /**
    * The workspaces `email` can open (in it or invited), from the base host's index, each asked where they stand now; and the workspaces made
@@ -265,7 +272,14 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     name: string | null,
     url: URL,
   ) {
-    const choices = yield* choicesOf(viewer.email)
+    const all = yield* choicesOf(viewer.email)
+    const named = asking.kind === "agent" ? asking.named : null
+
+    // An agent whose address names a workspace is offered that one alone.
+    const choices =
+      named === null
+        ? all
+        : { open: all.open.filter((o) => o.workspace.name === named), colleagues: [] }
 
     return htmlOf(
       workspacePickPage({
@@ -400,7 +414,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     if (request.method === "GET") {
       if (viewer === null)
         return HttpServerResponse.redirect(
-          `/_signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`,
+          `/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`,
           { status: 302, headers: { "cache-control": "no-store" } },
         )
 
@@ -426,11 +440,26 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
       const allowed = url.searchParams.get(ALLOWED_PARAM)
       const was = allowed === null ? null : yield* apex.oauthTake(allowed, viewer.email)
 
+      const named = workspaceHintOf(asked.resource?.url) ?? null
+
       if (was !== null && sameRequest(was, asked)) {
         const only = yield* onlyWorkspace(viewer, trace)
 
-        if (only !== null) return yield* issue(viewer, asked, only, origin, trace)
+        if (only !== null && (named === null || only.name === named))
+          return yield* issue(viewer, asked, only, origin, trace)
       }
+
+      // The agent's address names a workspace this person can't open: nothing on the picker could let it in.
+      if (
+        named !== null &&
+        !(yield* choicesOf(viewer.email)).open.some((o) => o.workspace.name === named)
+      )
+        return refusedHere(
+          "Can't sign in this agent",
+          `Its address names the workspace ${named}, and ${viewer.email} isn't in it. Ask an admin of ${named} to invite you, or give the agent the address of a workspace you're in.`,
+          trace,
+          403,
+        )
 
       yield* funnel("authorize", url, trace, {
         email: viewer.email,
@@ -445,6 +474,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
           redirectHost: checked.redirectHost,
           userCode: checked.userCode,
           handle: yield* apex.oauthPend(viewer.email, asked),
+          named,
         },
         null,
         null,
@@ -481,6 +511,14 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         error_description: "the person didn't allow it",
       })
 
+    const hint = workspaceHintOf(asked.resource?.url)
+
+    if (hint !== undefined && fields["choice"] !== `workspace:${hint}`)
+      return backTo(asked, origin, {
+        error: "access_denied",
+        error_description: `this agent's address names ${hint}, and ${fields["choice"] ?? "nothing"} was picked: sign in again and pick ${hint}, or give the agent that workspace's address`,
+      })
+
     const decided = yield* decide(viewer, fields, trace)
 
     if (decided.kind === "again") {
@@ -497,6 +535,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
           redirectHost: checked.redirectHost,
           userCode: checked.userCode,
           handle: yield* apex.oauthPend(viewer.email, asked),
+          named: hint ?? null,
         },
         decided.problem,
         decided.name,
@@ -603,12 +642,18 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
 
     if (path.startsWith("/.well-known/")) {
       const metadata = metadataOf(origin, "every workspace")
+      const hint = workspaceHintOf(url.toString())
 
       return oauthJson(
         path === "/.well-known/oauth-authorization-server"
           ? metadata.server
           : {
               ...metadata.resource,
+              // The address an agent was given names its workspace: the sign-in carries it, so the picker offers only that one.
+              resource:
+                hint === undefined
+                  ? metadata.resource.resource
+                  : `${origin}/mcp?workspace=${encodeURIComponent(hint)}`,
               resource_name: "OpenBelt",
               resource_documentation: `${origin}/auth.md`,
             },
@@ -681,7 +726,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
 
     const resource = form["resource"]
 
-    if (resource !== undefined && resource.replace(/\/$/, "") !== `${origin}/mcp`)
+    if (resource !== undefined && !isMcpOf(origin, resource))
       return oauthJson(
         {
           error: "invalid_target",
@@ -749,6 +794,23 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     const presented = bearer(request.headers["authorization"])
     const named = presented === undefined ? undefined : workspaceToken(presented)
     const workspace = named === undefined ? undefined : yield* deps.workspaceNamed(named.label)
+    const hint = workspaceHintOf(url.toString())
+
+    // The address names one workspace and this sign-in is for another: sign in again, and the picker offers only the named one.
+    if (
+      hint !== undefined &&
+      workspace !== undefined &&
+      workspace.name !== hint &&
+      (yield* deps.workspaceExists(workspace))
+    ) {
+      const why = `this sign-in is for ${workspace.name}, but this address names ${hint}: sign in again and pick ${hint}`
+
+      return HttpServerResponse.setHeader(
+        json({ error: why, code: "unauthorized", trace }, 401),
+        "www-authenticate",
+        challengeHeader(url.origin, why, hint),
+      )
+    }
 
     if (named !== undefined && workspace !== undefined && (yield* deps.workspaceExists(workspace)))
       return yield* deps.mcp(
@@ -781,7 +843,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         401,
       ),
       "www-authenticate",
-      challengeHeader(url.origin, why),
+      challengeHeader(url.origin, why, hint),
     )
   })
 
@@ -800,13 +862,13 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
 
       if (viewer === null)
         return keepSource(
-          go(`/_signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`),
+          go(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`),
           visit,
         )
     }
 
     if (viewer === null)
-      return go(`/_signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
+      return go(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
 
     if (request.method === "GET" && !switching) {
       const choices = yield* choicesOf(viewer.email)
@@ -890,7 +952,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     const next = url.searchParams.get("next") ?? "/"
 
     if (viewer === null)
-      return go(`/_signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
+      return go(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
 
     const workspace = name === undefined ? undefined : yield* deps.workspaceNamed(name)
 
@@ -912,12 +974,19 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
       .getByName(workspace.id)
       .loginCarry(viewer.email, new URL(there).host, attempt, parent)
 
+    // Signed in with Google: the workspace keeps their account picture as their avatar (unless they uploaded one).
+    const picture = ticket === null ? null : yield* apex.pictureOf(viewer.email)
+
+    if (picture !== null)
+      yield* workspaces.getByName(workspace.id).adoptPicture(viewer.email, picture)
+
     if (ticket === null)
       return htmlOf(
         outcomePage({
           ok: false,
           title: "You don't have access",
-          message: `You're signed in as ${viewer.email}, but can't open ${workspace.name}. Ask an admin to invite you, or choose another workspace at ${url.origin}/_start?switch=1.`,
+          message: `You're signed in as ${viewer.email}, but you're not in ${workspace.name}. Ask an admin to invite you.`,
+          action: { label: "Choose another workspace", href: `${url.origin}/start?switch=1` },
         }),
         { status: 403, headers: WORKSPACE_PAGE },
       )
@@ -944,10 +1013,10 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
       return HttpServerResponse.setHeader(
         json(
           {
-            error: `${TRIALS_PER_HOUR} trial workspaces an hour from one address. Reuse the trial you have (its token and claim_url, in ./.openbelt/trial.json if you saved it). Don't build somewhere else instead: send the person you're helping ${origin}/_start to start in the browser, and stop.`,
+            error: `${TRIALS_PER_HOUR} trial workspaces an hour from one address. Reuse the trial you have (its token and claim_url, in ./.openbelt/trial.json if you saved it). Don't build somewhere else instead: send the person you're helping ${origin}/start to start in the browser, and stop.`,
             code: "invalid",
             retry_after: allowed.retryAfter,
-            start_url: `${origin}/_start`,
+            start_url: `${origin}/start`,
             trace,
           },
           429,
@@ -998,7 +1067,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     if (workspace === undefined || !(yield* deps.workspaceExists(workspace)))
       return refusedHere("No such claim link", "Check the link your agent gave you.", trace, 404)
 
-    if (viewer === null) return go(`/_signin?next=${encodeURIComponent(url.pathname)}`)
+    if (viewer === null) return go(`/signin?next=${encodeURIComponent(url.pathname)}`)
 
     if (request.method !== "POST")
       return htmlOf(
@@ -1069,16 +1138,16 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
 
     if (SIGN_IN.test(path)) return yield* deps.signIn(url, trace)
 
-    if (path === "/_signedout" && reading)
+    if (path === "/signedout" && reading)
       return htmlOf(signInPage({ step: "signed_out", workspace: "OpenBelt", door: null }), {
         headers: WORKSPACE_PAGE,
       })
 
-    if (path === "/_start") return yield* start(url, trace)
+    if (path === "/start") return yield* start(url, trace)
 
-    if (path === "/_start/carry" && request.method === "GET") return yield* carry(url, trace)
+    if (path === "/start/carry" && request.method === "GET") return yield* carry(url, trace)
 
-    if (trials && path === "/_trial" && request.method === "POST")
+    if (trials && path === "/trial" && request.method === "POST")
       return yield* startTrial(url, trace)
 
     const claiming = trials ? CLAIM.exec(path) : null
@@ -1089,7 +1158,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
 
     if (path === "/auth.md") return markdown(authMd(origin, trials))
 
-    if (path === "/start.md") return markdown(startMd(origin, google))
+    if (path === "/start.md") return markdown(startMd(origin, providerNames))
 
     if (path === "/llms.txt")
       return HttpServerResponse.text(llmsTxt(origin, trials), {

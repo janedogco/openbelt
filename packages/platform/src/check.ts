@@ -1,4 +1,5 @@
 // (a headless Chrome the platform starts itself, runtime/browser.ts),
+import { PREVIEW_HINT } from "./check-hints.ts"
 import { type Browser, type Request, type Response, type Page } from "playwright-core"
 import * as Runtime from "./runtime/index.ts"
 import { positive } from "./runtime/settings.ts"
@@ -10,7 +11,14 @@ import * as Schedule from "effect/Schedule"
 import * as Schema from "effect/Schema"
 import { type CardAsk, type CardsDrawn, renderCards } from "./cards.ts"
 import { appOfHost, inWorkspace, workspaceOfApp } from "./hosts.ts"
-import { type CheckReport, type CheckStep, type ErrorCode, Refused } from "./model.ts"
+import {
+  type CheckReport,
+  type CheckStep,
+  type ErrorCode,
+  OUTSIDE_CHECK_HEADER,
+  outsideCheck,
+  Refused,
+} from "./model.ts"
 import { INSERTED_HEADER, type Inserted, insertedOf, appLocations } from "./reporter.ts"
 import { COOKIE, SESSION_MS, SESSION_SECRET, sessions } from "./session.ts"
 import {
@@ -52,8 +60,13 @@ const ASSERT_MS = 3000
 
 type CheckTarget = {
   readonly by: string | null
-  /** The apps the checking agent may use; null for every app. */
-  readonly apps: ReadonlyArray<string> | null
+  /**
+   * What the check's sessions reach (gateway.ts onAppHost): check_app's apps, the checked app first; or a gallery picture's app,
+   * with the apps that aren't private.
+   */
+  readonly scope:
+    | { readonly kind: "apps"; readonly apps: ReadonlyArray<string> }
+    | { readonly kind: "picture"; readonly app: string }
   readonly root: string
   readonly path: string
   readonly steps: ReadonlyArray<CheckStep>
@@ -231,8 +244,11 @@ const watch = async (
   who: string,
   seen: Seen,
   requests: Array<DataRequest>,
+  scope: ReadonlyArray<string>,
 ) => {
   const home = new URL(root)
+  // The apps this tab was refused for being outside the check: each is an error once, as a page that swallows the 403 looks clean.
+  const outside = new Set<string>()
   const answered = new WeakSet<Request>()
   const data = new WeakMap<Request, DataRequest>()
   const pages = new Map<string, Inserted>()
@@ -248,7 +264,15 @@ const watch = async (
     )
 
   page.on("pageerror", (error) => {
-    add(seen.errors, error instanceof Error ? stackOf(error.stack ?? error.message) : String(error))
+    // A module's SyntaxError comes with an empty stack: its name and message say what it was.
+    const said = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+
+    add(
+      seen.errors,
+      error instanceof Error && error.stack?.includes(error.message) === true
+        ? stackOf(error.stack)
+        : said,
+    )
   })
   const protocol = await page.context().newCDPSession(page)
 
@@ -356,6 +380,15 @@ const watch = async (
   })
   page.on("response", (response: Response) => {
     const inserted = insertedOf(response.headers()[INSERTED_HEADER])
+    const refused = response.headers()[OUTSIDE_CHECK_HEADER]
+
+    if (response.status() === 403 && refused !== undefined && !outside.has(refused)) {
+      outside.add(refused)
+      add(
+        seen.errors,
+        `${response.request().method()} ${urlShown(response.url(), home)} was refused: ${outsideCheck(scope, refused)}`,
+      )
+    }
 
     if (inserted !== undefined) pages.set(response.url().split("#")[0] ?? "", inserted)
 
@@ -456,6 +489,9 @@ const phases = () => {
 
 type Lap = ReturnType<typeof phases>["lap"]
 
+/** How many failed expects a check in a preview (or readonly) goes past before it stops. */
+const SOFT_FAILS = 3
+
 const inspect = async (browser: Browser, target: Sealed, started: number, lap: Lap) => {
   const seen: Seen = {
     errors: [],
@@ -474,6 +510,9 @@ const inspect = async (browser: Browser, target: Sealed, started: number, lap: L
   const lines: Array<StepLine> = []
   const tabs: Array<Tab> = []
   const saved = new Map<string, string>()
+  const preview = target.root.includes("/_preview/")
+  let hinted = false
+  let softFails = 0
   let status: number | null = null
   let shown = ""
   const stop = new AbortController()
@@ -485,7 +524,15 @@ const inspect = async (browser: Browser, target: Sealed, started: number, lap: L
 
     const requests: Array<DataRequest> = []
 
-    await watch(page, target.root, target.blockWrites, who, seen, requests)
+    await watch(
+      page,
+      target.root,
+      target.blockWrites,
+      who,
+      seen,
+      requests,
+      target.scope.kind === "apps" ? target.scope.apps : [target.scope.app],
+    )
 
     const document: Tab["document"] = { status: undefined }
 
@@ -502,7 +549,8 @@ const inspect = async (browser: Browser, target: Sealed, started: number, lap: L
       })
 
       // A __Host- cookie: Secure, on that host alone (the browser keeps it to http://*.localhost
-      // too), sealed for that host.
+      // too), sealed for that host. SameSite=None: an app that frames another (workspace_embed_set) has the
+      // framed app's session in a preview holding both, also where the browser counts each *.localhost host apart.
       await page.context().addCookies(
         cookies.map(({ url, value }) => ({
           name: COOKIE,
@@ -511,7 +559,7 @@ const inspect = async (browser: Browser, target: Sealed, started: number, lap: L
           path: "/",
           secure: true,
           httpOnly: true,
-          sameSite: "Lax" as const,
+          sameSite: "None" as const,
         })),
       )
 
@@ -638,6 +686,24 @@ const inspect = async (browser: Browser, target: Sealed, started: number, lap: L
 
         line.state = "FAILED"
         line.detail = `: ${reason(cause)}`
+
+        const expect = step.action === "expect"
+
+        const aboutData =
+          expect && (step.count !== undefined || /\d/.test(step.text ?? step.textIncludes ?? ""))
+
+        if (aboutData && preview && !hinted) {
+          hinted = true
+          line.detail += PREVIEW_HINT
+        }
+
+        // In a preview or a readonly check, a failed expect writes nothing real, so the steps after it run too (up to
+        // SOFT_FAILS of them): one call shows every failure. On a live app it stops, before a write it was guarding.
+        if (expect && step.save === undefined && (preview || target.blockWrites)) {
+          softFails++
+
+          if (softFails < SOFT_FAILS) continue
+        }
 
         return
       }
@@ -862,26 +928,28 @@ export class Checker extends Context.Service<
           const until = started + SESSION_MS
           const urls = [new URL(target.root).origin, ...target.others]
 
-          const limited = target.apps === null ? {} : { apps: [...target.apps] }
-
           const sealFor = (who: Person | undefined) =>
             Effect.forEach(urls, (url) => {
               const host = new URL(url).host
 
+              const { scope } = target
+
               return Effect.map(
                 cookies.seal(
-                  who === undefined
-                    ? { kind: "check", host, until, by: target.by, ...limited }
-                    : {
-                        kind: "test",
-                        email: who.email,
-                        name: who.shown,
-                        groups: who.groups,
-                        host,
-                        until,
-                        by: target.by,
-                        ...limited,
-                      },
+                  scope.kind === "picture"
+                    ? { kind: "shot", host, until, app: scope.app }
+                    : who === undefined
+                      ? { kind: "check", host, until, by: target.by, apps: scope.apps }
+                      : {
+                          kind: "test",
+                          email: who.email,
+                          name: who.shown,
+                          groups: who.groups,
+                          host,
+                          until,
+                          by: target.by,
+                          apps: scope.apps,
+                        },
                 ),
                 (value) => ({ url, value }),
               )

@@ -55,12 +55,11 @@ html {
   margin-left: var(--openbelt-space-xs);
   padding: 0 18px;
   border-radius: var(--openbelt-radius-full);
-  corner-shape: squircle;
-  background: var(--openbelt-color-primary);
+  background: var(--openbelt-color-action);
   box-shadow:
     inset 0 -2px 0 color-mix(in srgb, var(--openbelt-color-neutral) 10%, transparent),
-    0 10px 30px -12px color-mix(in srgb, var(--openbelt-color-primary) 22%, transparent);
-  color: var(--openbelt-color-on-primary);
+    0 10px 30px -12px color-mix(in srgb, var(--openbelt-color-action) 22%, transparent);
+  color: var(--openbelt-color-on-action);
   font: 550 15px/1 var(--openbelt-font-body);
   text-decoration: none;
   white-space: nowrap;
@@ -70,21 +69,21 @@ html {
   .nav nav a.nav-cta:hover {
     background: color-mix(
       in srgb,
-      var(--openbelt-color-primary) 88%,
-      var(--openbelt-color-neutral)
+      var(--openbelt-color-action) 88%,
+      var(--openbelt-color-on-action)
     );
     box-shadow:
       inset 0 -2px 0 color-mix(in srgb, var(--openbelt-color-neutral) 10%, transparent),
-      0 14px 36px -12px color-mix(in srgb, var(--openbelt-color-primary) 30%, transparent);
-    color: var(--openbelt-color-on-primary);
+      0 14px 36px -12px color-mix(in srgb, var(--openbelt-color-action) 30%, transparent);
+    color: var(--openbelt-color-on-action);
     transform: translateY(-1px);
   }
 }
 
 .nav nav a.nav-cta:is(:active, .going) {
-  background: color-mix(in srgb, var(--openbelt-color-primary) 90%, var(--openbelt-color-neutral));
+  background: color-mix(in srgb, var(--openbelt-color-action) 90%, var(--openbelt-color-on-action));
   box-shadow: inset 0 2px 3px color-mix(in srgb, var(--openbelt-color-neutral) 14%, transparent);
-  color: var(--openbelt-color-on-primary);
+  color: var(--openbelt-color-on-action);
   transform: scale(0.96);
 }
 
@@ -242,12 +241,11 @@ main > section:not(.hero, .stage) {
   margin-top: var(--openbelt-space-xs);
   padding: 0 26px 0 22px;
   border-radius: var(--openbelt-radius-full);
-  corner-shape: squircle;
-  background: var(--openbelt-color-primary);
+  background: var(--openbelt-color-action);
   box-shadow:
     inset 0 -2px 0 color-mix(in srgb, var(--openbelt-color-neutral) 10%, transparent),
-    0 10px 30px -12px color-mix(in srgb, var(--openbelt-color-primary) 22%, transparent);
-  color: var(--openbelt-color-on-primary);
+    0 10px 30px -12px color-mix(in srgb, var(--openbelt-color-action) 22%, transparent);
+  color: var(--openbelt-color-on-action);
   font: 550 17px/1 var(--openbelt-font-body);
   white-space: nowrap;
   -webkit-tap-highlight-color: transparent;
@@ -352,6 +350,79 @@ main > section:not(.hero, .stage) {
   }
 }
 
+/* The CLI's install command, under the prompt: one quiet line, a click copies it. */
+.cli-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--openbelt-space-sm);
+  min-width: 0;
+  max-width: 100%;
+  margin-top: calc(var(--openbelt-space-md) * -1);
+  color: var(--openbelt-color-muted);
+  font: var(--openbelt-type-body-md);
+}
+
+.copy-command {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--openbelt-space-sm);
+  min-width: 0;
+  max-width: 100%;
+  height: 40px;
+  padding: 0 var(--openbelt-space-sm) 0 var(--openbelt-space-md);
+  border-radius: var(--openbelt-radius-md);
+  background: var(--openbelt-color-surface);
+  color: var(--openbelt-color-primary);
+  font: var(--openbelt-type-mono-md);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 0.2s var(--openbelt-ease),
+    background-color 0.15s var(--openbelt-ease);
+}
+
+.copy-command code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.copy-command .dollar {
+  color: var(--openbelt-color-muted);
+  user-select: none;
+}
+
+.copy-command .icon {
+  color: var(--openbelt-color-muted);
+  transition: color 0.15s;
+}
+
+.copy-command:hover {
+  background: var(--openbelt-color-subtle);
+}
+
+.copy-command:hover .icon-copy {
+  color: var(--openbelt-color-primary);
+}
+
+.copy-command:active {
+  transform: scale(0.97);
+}
+
+/* A copy swaps the copy icon for a green check while the button holds .copied (site.js). */
+.copy-command .icon-check,
+.copy-command.copied .icon-copy {
+  display: none;
+}
+
+.copy-command.copied .icon-check {
+  display: inline-block;
+  color: var(--openbelt-color-success);
+}
+
 /* Without the floating marks (below 960px) the hero sits at the top instead of filling the first
    screen, which left a gap above and below it. */
 @media (max-width: 960px) {
@@ -396,6 +467,26 @@ main > section:not(.hero, .stage) {
     margin-top: calc(var(--openbelt-space-2xs) * -1);
     font: var(--openbelt-type-body-sm);
     font-size: 13px;
+  }
+
+  .cli-line {
+    flex-direction: column;
+    gap: var(--openbelt-space-xs);
+    width: 100%;
+    margin-top: calc(var(--openbelt-space-xs) * -1);
+    font: var(--openbelt-type-body-sm);
+    font-size: 13px;
+  }
+
+  .copy-command {
+    width: 100%;
+    height: 44px;
+    font: var(--openbelt-type-mono-sm);
+  }
+
+  .copy-command code {
+    flex: 1;
+    text-align: left;
   }
 }
 
@@ -476,15 +567,20 @@ main > section.stage {
   width: 9px;
   height: 9px;
   border-radius: var(--openbelt-radius-full);
+  corner-shape: round;
   background: var(--openbelt-color-border-strong);
 }
 
 /* An agent's window: its name in the middle of the bar, whose machine it is on the right. */
 .agent-window {
   background: var(--openbelt-color-neutral);
-  transition:
-    border-color 0.5s var(--openbelt-ease),
-    opacity 0.5s var(--openbelt-ease);
+  transition: border-color 0.5s var(--openbelt-ease);
+}
+
+/* An idle window fades its terminal, not its bar: who's working and for whom stay readable. */
+.agent-window .terminal,
+.agent-window .lights {
+  transition: opacity 0.5s var(--openbelt-ease);
 }
 
 .agent-window .window-bar {
@@ -495,6 +591,10 @@ main > section.stage {
 
 .agent-window.idle {
   border-color: transparent;
+}
+
+.agent-window.idle .terminal,
+.agent-window.idle .lights {
   opacity: 0.4;
 }
 
@@ -613,6 +713,7 @@ main > section.stage {
   border: 1.5px solid var(--openbelt-color-border-strong);
   border-top-color: var(--openbelt-color-primary);
   border-radius: var(--openbelt-radius-full);
+  corner-shape: round;
 }
 
 .t-status.working {
@@ -642,6 +743,7 @@ main > section.stage {
   width: 5px;
   height: 5px;
   border-radius: var(--openbelt-radius-full);
+  corner-shape: round;
   background: var(--openbelt-color-border-strong);
   transition: background-color 0.4s var(--openbelt-ease);
 }
@@ -686,7 +788,7 @@ main > section.stage {
   place-items: center;
   width: 34px;
   height: 34px;
-  border-radius: var(--openbelt-radius-md);
+  border-radius: var(--openbelt-tile-radius);
   background: var(--openbelt-color-primary);
   color: var(--openbelt-color-on-primary);
 }
@@ -728,6 +830,7 @@ main > section.stage {
   padding: 0 10px 0 8px;
   border: 1px solid var(--openbelt-color-border-strong);
   border-radius: var(--openbelt-radius-full);
+  corner-shape: round;
   background: var(--openbelt-color-neutral);
   font: var(--openbelt-type-label);
   font-size: 12px;
@@ -775,6 +878,7 @@ main > section.stage {
   height: 6px;
   overflow: hidden;
   border-radius: var(--openbelt-radius-full);
+  corner-shape: round;
   background: var(--openbelt-color-subtle);
 }
 
@@ -784,6 +888,7 @@ main > section.stage {
   width: var(--w);
   height: 100%;
   border-radius: var(--openbelt-radius-full);
+  corner-shape: round;
   background: var(--openbelt-color-muted);
 }
 
@@ -1035,6 +1140,7 @@ main > section.stage {
   width: 40px;
   height: 40px;
   border-radius: var(--openbelt-radius-full);
+  corner-shape: round;
   background: var(--openbelt-color-primary);
   color: var(--openbelt-color-on-primary);
 }
@@ -1183,6 +1289,7 @@ main > section.stage {
 .film-seek::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: var(--openbelt-radius-full);
+  corner-shape: round;
   background: linear-gradient(
     to right,
     var(--openbelt-color-primary) var(--p),
@@ -1193,6 +1300,7 @@ main > section.stage {
 .film-seek::-moz-range-track {
   height: 4px;
   border-radius: var(--openbelt-radius-full);
+  corner-shape: round;
   background: linear-gradient(
     to right,
     var(--openbelt-color-primary) var(--p),
@@ -1206,6 +1314,7 @@ main > section.stage {
   margin-top: -5px;
   border: 0;
   border-radius: var(--openbelt-radius-full);
+  corner-shape: round;
   background: var(--openbelt-color-primary);
   appearance: none;
   transition: transform 0.16s var(--openbelt-ease);
@@ -1216,6 +1325,7 @@ main > section.stage {
   height: 14px;
   border: 0;
   border-radius: var(--openbelt-radius-full);
+  corner-shape: round;
   background: var(--openbelt-color-primary);
 }
 
@@ -1322,6 +1432,7 @@ main > section.stage {
   height: 9cqw;
   border: 1px solid var(--openbelt-color-border);
   border-radius: var(--openbelt-radius-full);
+  corner-shape: round;
   background: var(--openbelt-color-neutral);
   box-shadow: 0 4px 18px color-mix(in srgb, var(--openbelt-color-on-primary) 35%, transparent);
 }
@@ -1365,6 +1476,7 @@ main > section.stage {
   height: 6.4cqw;
   border: 1px solid var(--openbelt-color-border-strong);
   border-radius: var(--openbelt-radius-full);
+  corner-shape: round;
   background: var(--openbelt-color-surface);
   color: var(--openbelt-color-primary);
   rotate: calc(-1 * var(--start));
@@ -1912,7 +2024,7 @@ main > section.final {
 
 .final .mark-card {
   background: var(--openbelt-color-subtle);
-  border-radius: var(--openbelt-radius-lg);
+  border-radius: var(--openbelt-tile-radius);
 }
 
 .final .mark-card img {
@@ -1952,20 +2064,21 @@ main > section.final {
 .final .btn {
   height: 60px;
   padding: 0 26px;
-  border-radius: var(--openbelt-radius-full);
-  corner-shape: squircle;
   border-width: 0;
   font: 550 17px/1 var(--openbelt-font-body);
 }
 
+/* Outlined, so the charcoal primary beside it stays the first thing to press. */
 .final .btn-secondary,
-.final .btn-secondary:hover {
-  background: var(--raised);
+.compare-head .btn-secondary {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--openbelt-color-border-strong);
 }
 
 @media (hover: hover) {
-  .final .btn-secondary:hover {
-    background: color-mix(in srgb, var(--raised) 85%, var(--openbelt-color-primary));
+  .final .btn-secondary:hover,
+  .compare-head .btn-secondary:hover {
+    background: var(--raised);
   }
 }
 
@@ -2066,8 +2179,8 @@ main > section.final {
     margin-right: 0;
   }
 
-  /* On a phone the header keeps Sign in; the links within the page go. */
-  .nav nav a[href^="#"] {
+  /* On a phone the header keeps Sign in; the links within the page and GitHub (in the footer) go. */
+  .nav nav a:is([href^="#"], [href^="https://github.com"]) {
     display: none;
   }
 
@@ -2136,14 +2249,6 @@ main > section.final {
 }
 
 @media (hover: hover) {
-  .btn-primary:hover {
-    background: color-mix(
-      in srgb,
-      var(--openbelt-color-primary) 88%,
-      var(--openbelt-color-neutral)
-    );
-  }
-
   .copy-prompt:hover {
     box-shadow:
       inset 0 -2px 0 color-mix(in srgb, var(--openbelt-color-neutral) 10%, transparent),
@@ -2222,7 +2327,7 @@ main > section.final {
 }
 
 .copy-prompt:active {
-  background: color-mix(in srgb, var(--openbelt-color-primary) 90%, var(--openbelt-color-neutral));
+  background: color-mix(in srgb, var(--openbelt-color-action) 90%, var(--openbelt-color-on-action));
   box-shadow: inset 0 2px 3px color-mix(in srgb, var(--openbelt-color-neutral) 14%, transparent);
   transform: scale(0.96);
   transition-duration: 0.06s;
@@ -2233,7 +2338,7 @@ main > section.final {
 }
 
 .btn-primary:active {
-  background: color-mix(in srgb, var(--openbelt-color-primary) 76%, var(--openbelt-color-neutral));
+  background: color-mix(in srgb, var(--openbelt-color-action) 76%, var(--openbelt-color-on-action));
 }
 
 .btn-secondary:active {
@@ -2339,7 +2444,7 @@ main > section.final {
   width: 36px;
   height: 36px;
   background: var(--openbelt-color-subtle);
-  border-radius: var(--openbelt-radius-md);
+  border-radius: var(--openbelt-tile-radius);
 }
 
 .ask-tile img {
@@ -2630,18 +2735,7 @@ main > section.final {
   margin-top: var(--openbelt-space-xs);
   padding: 0 20px;
   border: 0;
-  border-radius: var(--openbelt-radius-full);
   font: 550 15px/1 var(--openbelt-font-body);
-}
-
-.compare-head .btn-secondary {
-  background: var(--raised);
-}
-
-@media (hover: hover) {
-  .compare-head .btn-secondary:hover {
-    background: color-mix(in srgb, var(--raised) 85%, var(--openbelt-color-primary));
-  }
 }
 
 .compare-row {

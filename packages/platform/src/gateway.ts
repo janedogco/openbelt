@@ -4,7 +4,7 @@ import { AppAnswer, PushSubscription } from "./push.ts"
 import { PageTiming, recordPageTiming, TIMING_BYTES } from "./timing.ts"
 import * as HttpBody from "effect/http/HttpBody"
 import { THEME_DATA } from "./theme.ts"
-import { AppName, RESERVED_APP_NAMES, THEME_HEADER, ThemeChange } from "./model.ts"
+import { AppName, appPath, THEME_HEADER, ThemeChange } from "./model.ts"
 import * as Runtime from "./runtime/index.ts"
 import * as Config from "effect/Config"
 import * as Redacted from "effect/Redacted"
@@ -25,6 +25,7 @@ import {
   consentPage,
   refusedPage,
   outcomePage,
+  agentPage,
   agentsPage,
   type Ask,
   connectionsPage,
@@ -32,21 +33,35 @@ import {
   type InviteAsk,
   doneNotice,
   isConnectionsPage,
+  MEMBERS_PAGE,
+  groupPage,
   type Notice,
   refusedNotice,
   type WorkspacePage,
+  personPage,
+  settingsHomePage,
   workspacePageAt,
   workspaceSettingsPage,
   pageAfter,
   Section,
-  SettingsAction,
   signInPage,
   type SignInView,
+  viewAsBand,
+  viewAsGroups,
 } from "./settings.ts"
 import { appFrame, frameSignIn, publicFrame } from "./frame.ts"
 import { Fields } from "./answers.ts"
 import { CLI_ROUTE, cliResponse } from "./cli-dist.ts"
-import { type Card, connectionLabel, galleryParts, homePage } from "./home.ts"
+import {
+  type Card,
+  connectionLabel,
+  galleryParts,
+  homePage,
+  storePage,
+  type Top,
+  WORKSPACE_PAGES,
+} from "./home.ts"
+import { appIconSvg } from "./app-icons.ts"
 import { colorOfName } from "./colors.ts"
 import { workspaceAuthMd, tellYourHuman } from "./welcome.ts"
 import { funnel, keepSource } from "./funnel.ts"
@@ -85,8 +100,10 @@ import {
 import McpDO, { UNKNOWN_SESSION } from "./mcp.ts"
 import {
   ADDRESS_HEADER,
+  asksFramed,
   type Audience,
   AUDIENCE_HEADER,
+  FRAMED_HEADER,
   PUBLIC_HOST,
   publicLabel,
   publicNameOf,
@@ -105,17 +122,23 @@ import {
   newTrace,
   type Workspace,
   WorkspaceId,
-  type ErrorCode,
   WorkspaceName,
+  AgentLevel,
+  heldFromForm,
+  OUTSIDE_CHECK_HEADER,
+  outsideCheck,
   TEST_PEOPLE_LIVE,
   type AppRecord,
-  type PanelAccess,
   AppView,
   privateApp,
   PublicBlock,
   type StoredView,
   type Viewer,
+  actionPath,
+  isAdminAction,
+  SettingsAction,
 } from "./model.ts"
+import { callerSaid, mcpNameOf, type Standing } from "./door.ts"
 import WorkspaceDO from "./workspace.ts"
 import { MISS_FRESH_MS, openWorkspaceNames } from "./workspace-names.ts"
 import { isLoopback, logOver, type OverLimit, overLimit } from "./rate.ts"
@@ -123,7 +146,14 @@ import ApexDO, { APEX } from "./apex.ts"
 import { loginKey } from "./login.ts"
 import { inboxOf } from "./inbox.ts"
 import { ALLOWED_PARAM, authorizeRequestOf, openBase } from "./base.ts"
-import { CLEARED_GOOGLE_COOKIE, GOOGLE, GOOGLE_COOKIE, googleCookie } from "./google.ts"
+import {
+  CLEARED_OIDC_COOKIE,
+  OIDC_COOKIE,
+  oidcCookie,
+  PROVIDER_SLUGS,
+  PROVIDERS,
+  type ProviderSlug,
+} from "./oidc.ts"
 import { type Admission, refusalOf, tokenRefusal } from "./people.ts"
 import { SDK_JS, SDK_VERSION } from "./sdk.ts"
 import {
@@ -144,12 +174,34 @@ import {
   sessionCookie,
   sessions,
 } from "./session.ts"
-import { UPLOADS, fileHeaders, fileUrlValid, sizeOf } from "./files.ts"
+import {
+  UPLOADS,
+  fileHeaders,
+  fileNameOf,
+  fileUrlValid,
+  sizeOf,
+  uploadLinkOf,
+  uploadTypeOf,
+} from "./files.ts"
+import { deleteUpload, storeUpload } from "./uploads.ts"
 import AppDO, { CUT_OFF, cappedBody, drainBody, MAX_WRITE_BODY } from "./app.ts"
 import { type Starter, STARTERS } from "./starters.ts"
 
+/** /_signin/<provider> starts a provider's sign-in, /callback is its answer, /other the page that asks about another email (oidc.ts). */
+const providerPathOf = (path: string) => {
+  const [, slug, step] = /^\/_signin\/([a-z]+)(?:\/(callback|other))?$/.exec(path) ?? []
+  const provider = PROVIDER_SLUGS.find((p) => p === slug)
+
+  return provider === undefined
+    ? null
+    : { slug: provider, step: step === "callback" || step === "other" ? step : "start" }
+}
+
 /** The most an MCP request may carry: a deploy's files included. */
 const MAX_MCP_BODY = 64 * 1024 * 1024
+
+/** The most names Pick all takes in one go (an agent's picker, dials.ts). */
+const PICK_ALL = 10_000
 
 /**
  * MCP request bodies this process holds at once, from before the first byte is read until the answer, in all and per person (by
@@ -205,10 +257,12 @@ const TokenRequest = Schema.fromJsonString(
     Schema.Struct({
       email: Email,
       days: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 365 }))),
+      level: Schema.optionalKey(AgentLevel),
     }),
     Schema.Struct({
       user: Email,
       days: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 365 }))),
+      level: Schema.optionalKey(AgentLevel),
     }),
   ]),
 )
@@ -222,7 +276,12 @@ const isAddress = (hostname: string) =>
   hostname.startsWith("[") || /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)
 
 const inviteAskOf = (workspace: WorkspaceName, admission: Admission): InviteAsk | undefined => {
-  if (admission.kind === "member" || admission.kind === "anonymous" || admission.kind === "trial")
+  if (
+    admission.kind === "member" ||
+    admission.kind === "anonymous" ||
+    admission.kind === "trial" ||
+    admission.kind === "stray"
+  )
     return undefined
 
   const who = admission.kind === "signed_out" ? "me" : admission.email
@@ -232,6 +291,12 @@ const inviteAskOf = (workspace: WorkspaceName, admission: Admission): InviteAsk 
     subject: `Invite me to ${workspace} on OpenBelt`,
     body: `Could you invite ${who} to ${workspace}? I'm not a member, and it's invite-only.`,
   }
+}
+
+/** A refused page's title, where it isn't "Not a member". */
+const REFUSED_TITLES: Partial<Record<Admission["kind"], string>> = {
+  trial: "This workspace is a trial until someone claims it",
+  stray: "Not part of this check",
 }
 
 const refused = (
@@ -248,9 +313,7 @@ const refused = (
     ? json({ error: message, code: "not_member", trace }, 403)
     : htmlOf(
         refusedPage(
-          admission.kind === "trial"
-            ? "This workspace is a trial until someone claims it"
-            : `Not a member of ${workspace}`,
+          REFUSED_TITLES[admission.kind] ?? `Not a member of ${workspace}`,
           message,
           trace,
           inviteAskOf(workspace, admission),
@@ -274,7 +337,7 @@ const reply = (status: number, body: Readonly<Record<string, Json>> | null) =>
 const noToken = (workspace: WorkspaceName, origin: string, what: string, trace: string) =>
   json(
     {
-      error: `${what} needs an API token for the workspace "${workspace}": send Authorization: Bearer <token>. Whoever runs this OpenBelt makes the first (POST ${origin}/_admin/tokens; see docs/mcp.md); with one, make more (bun run workspace tokens create).`,
+      error: `${what} needs an API token for the workspace "${workspace}": send Authorization: Bearer <token>. Whoever runs this OpenBelt makes the first (POST ${origin}/_ops/tokens; see docs/mcp.md); with one, make more (bun run workspace tokens create).`,
       code: "unauthorized",
       trace,
     },
@@ -285,7 +348,7 @@ const signInFirst = (workspace: WorkspaceName, origin: string, trace: string) =>
   HttpServerResponse.setHeader(
     json(
       {
-        error: `${tellYourHuman(origin, `the workspace ${workspace}`)}. A client that can't sign in sends Authorization: Bearer <API token>, made in ${origin}/_settings/agents.`,
+        error: `${tellYourHuman(origin, `the workspace ${workspace}`)}. A client that can't sign in sends Authorization: Bearer <API token>, made in ${origin}/agents.`,
         code: "unauthorized",
         trace,
       },
@@ -320,14 +383,25 @@ const HOOK_ROUTE = /^\/(?:_preview\/[^/]+\/)?_hook\/[^/]+(\/[^/]+)?$/
 const LINK_PREVIEWER =
   /Slackbot|Slack-ImgProxy|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|Discordbot|WhatsApp|TelegramBot|SkypeUriPreview|MicrosoftPreview|redditbot|Embedly|Iframely|Mastodon|Bluesky|Pinterestbot|vkShare|Google-PageRenderer/i
 
+/** /_open on an app's own host: a page that replaces itself with ?to (a path on the same host, else /), from the page itself. */
+const outsideFrame = (url: URL) => {
+  const asked = url.searchParams.get("to") ?? "/"
+  const to = URL.parse(asked, url.origin)
+
+  const at =
+    asked.startsWith("/") && to?.origin === url.origin ? to.pathname + to.search + to.hash : "/"
+
+  return `<!doctype html><meta charset="utf-8"><title>Opening</title><script>location.replace(${JSON.stringify(at).replaceAll("<", "\\u003c")})</script>`
+}
+
 const NO_FRONT_DOOR_NEEDED =
-  /^\/(mcp|auth\.md|_admin\/.*|scim\/v2(\/.*)?|_tls\/ask|_health|favicon\.(ico|svg)|\.well-known\/oauth-(protected-resource(\/mcp)?|authorization-server)|_oauth\/(token|register|revoke|device_authorization|clients\/[^/]+\.json))$/
+  /^\/(mcp|auth\.md|_ops\/.*|scim\/v2(\/.*)?|_tls\/ask|_health|favicon\.(ico|svg)|\.well-known\/oauth-(protected-resource(\/mcp)?|authorization-server)|_oauth\/(token|register|revoke|device_authorization|clients\/[^/]+\.json))$/
 
 /** The operator's routes (OPENBELT_ADMIN_TOKEN), which may name a workspace nobody made yet (its first token), and the health checks. */
 /** Sign-in codes one address may ask for in an hour, across every host: each is an email someone receives. */
 const CODES_PER_ADDRESS = 30
 
-const OPERATOR_ROUTE = /^\/(_admin\/.*|_health|_tls\/ask)$/
+const OPERATOR_ROUTE = /^\/(_ops\/.*|_health|_tls\/ask)$/
 
 /** A host whose workspace nobody made: a page says where to start, anything else is told so as JSON. */
 const noSuchWorkspace = Effect.fnUntraced(function* (
@@ -365,6 +439,19 @@ const TOKEN_ONLY_ROUTE = /^\/_(workspace|me)\/.+$/
 /** How long a process trusts the apps it read a workspace lets frame its others (workspace_embed_set). */
 const EMBED_FRESH_MS = 5_000
 
+/**
+ * How long a process trusts the app it read a public name is (WorkspaceDO.publicApp): a renamed or deleted app's old name answers for
+ * that long at most (a name deleted and made again is a 404 that long), and the app's own object still judges every request (a version
+ * that isn't public is a 404 at once).
+ */
+const PUBLIC_FRESH_MS = 5_000
+
+/** How long it trusts that a public name is no app: a name asked for just before its first deploy answers within this of it. */
+const PUBLIC_MISSING_FRESH_MS = 1_000
+
+/** The public names a process remembers at most, found or not: past it all are forgotten, so made-up names can't fill its memory. */
+const PUBLIC_NAMES_MOST = 10_000
+
 /** Where someone signs in: a workspace's host, or the base host (no workspace in its name, under email sign-in). */
 type SignInPlace =
   | { readonly kind: "workspace"; readonly workspace: Workspace }
@@ -374,10 +461,10 @@ const signInHtml = (view: SignInView, status = 200) =>
   htmlOf(signInPage(view), { status, headers: WORKSPACE_PAGE })
 
 /** The workspace host's sign-in pages under OPENBELT_SIGNIN=email: the email asked for, the code typed, an admin's link, signing out. */
-const SIGN_IN_ROUTE = /^\/(_signin(\/(code|link))?|_signout)$/
+const SIGN_IN_ROUTE = /^\/(signin(\/(code|link))?|signout)$/
 
 /** The email an agent's sign-in link hints at (login_hint on /_oauth/authorize), when next is that link: on this host, or
- *  carried here from a workspace host's sign-in (/_start/carry, whose own next is the workspace's authorize link). */
+ *  carried here from a workspace host's sign-in (/start/carry, whose own next is the workspace's authorize link). */
 const hintedEmail = (next: string, origin: string) => {
   if (!URL.canParse(next, origin)) return undefined
 
@@ -388,7 +475,7 @@ const hintedEmail = (next: string, origin: string) => {
   const inner = to.searchParams.get("next") ?? ""
 
   const link =
-    to.pathname === "/_start/carry" && URL.canParse(inner, origin) ? new URL(inner, origin) : to
+    to.pathname === "/start/carry" && URL.canParse(inner, origin) ? new URL(inner, origin) : to
 
   return link.pathname === "/_oauth/authorize"
     ? emailOf(link.searchParams.get("login_hint") ?? "")
@@ -415,7 +502,7 @@ const signedOut = Effect.fnUntraced(function* (
       {
         error:
           own === undefined
-            ? `nobody is signed in: sign in at ${workspaceOrigin}/_signin, or send an API token (Authorization: Bearer <token>). An AI agent reads ${workspaceOrigin}/auth.md (it adds ${workspaceOrigin}/mcp, and its human signs in).`
+            ? `nobody is signed in: sign in at ${workspaceOrigin}/signin, or send an API token (Authorization: Bearer <token>). An AI agent reads ${workspaceOrigin}/auth.md (it adds ${workspaceOrigin}/mcp, and its human signs in); to see an app's pages as a person does, it uses the check_app tool.`
             : `nobody is signed in: an app's pages and data are for people signed in to ${workspaceOrigin}. A person opens the app in their browser and signs in; an agent tries it with the check_app tool.`,
         code: "unauthorized",
         trace,
@@ -427,7 +514,7 @@ const signedOut = Effect.fnUntraced(function* (
 
   if (own === undefined)
     return HttpServerResponse.redirect(
-      `${workspaceOrigin}/_signin${here === "/" ? "" : `?next=${encodeURIComponent(here)}`}`,
+      `${workspaceOrigin}/signin${here === "/" ? "" : `?next=${encodeURIComponent(here)}`}`,
       { status: 302, headers: { "cache-control": "no-store" } },
     )
 
@@ -437,18 +524,36 @@ const signedOut = Effect.fnUntraced(function* (
     .toBase64({ alphabet: "base64url", omitPadding: true })
 
   return HttpServerResponse.redirect(
-    `${workspaceOrigin}/_signin?next=${encodeURIComponent(url.href)}&attempt=${attempt}`,
+    `${workspaceOrigin}/signin?next=${encodeURIComponent(url.href)}&attempt=${attempt}`,
     { status: 302, headers: { "cache-control": "no-store", "set-cookie": attemptCookie(attempt) } },
   )
 })
 
+/**
+ * A change from an app's panel: who can view it ({ view }), what visitors can use ({ public }), or from History an earlier
+ * version run in the viewer's own preview environment ({ preview: <version> }) or made live ({ live: <version> }).
+ */
 const PanelChange = Schema.fromJsonString(
   Schema.Struct({
     form: Schema.String,
     view: Schema.optionalKey(AppView),
     public: Schema.optionalKey(PublicBlock),
+    preview: Schema.optionalKey(Schema.String),
+    live: Schema.optionalKey(Schema.String),
+    /** With live: the version the panel showed as live, so a change made since (by an agent, another tab) isn't undone. */
+    from: Schema.optionalKey(Schema.String),
   }),
 )
+
+/** The preview environment History previews an app's versions in: one per person and app, so no other app's preview is in it. */
+const historyEnv = (email: string, app: string) =>
+  Effect.promise(async () => {
+    const digest = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${email}\n${app}`)),
+    )
+
+    return `history-${Array.from(digest.slice(0, 5), (b) => b.toString(16).padStart(2, "0")).join("")}`
+  })
 
 const DeleteAsk = Schema.fromJsonString(Schema.Struct({ form: Schema.String }))
 
@@ -467,18 +572,18 @@ const ToolCallBody = Schema.fromJsonString(
 
 const adminsOnly = (
   workspace: WorkspaceName,
+  top: Top,
   what: string,
   admins: ReadonlyArray<string>,
   trace: string,
-  viewer: Viewer | null,
 ) =>
   htmlOf(
     deniedPage(
       workspace,
+      top,
       "For the workspace's admins",
-      `${what} is for ${workspace}'s admins${admins.length > 0 ? ` (${admins.join(", ")})` : ""}. Your own connections are under Connections, beside Apps.`,
+      `${what} is for ${workspace}'s admins${admins.length > 0 ? ` (${admins.join(", ")})` : ""}. Your own connections and agents are in Settings.`,
       trace,
-      viewer,
     ),
     { status: 403, headers: WORKSPACE_PAGE },
   )
@@ -500,6 +605,9 @@ const HOME_PAGE_CARDS = 60
 
 const HOME_SHELF = 12
 
+/** How many apps ⌘K lists: the ones found, or the ones you use most. */
+const PALETTE_APPS = 8
+
 /** An app as the home page shows it, from the workspace's directory; `manage` when the viewer may delete it. */
 const cardOf = (app: Listed, manage: boolean): Card => ({
   name: app.name,
@@ -510,11 +618,21 @@ const cardOf = (app: Listed, manage: boolean): Card => ({
   shot: app.shot,
   // Its own colour when it gave one, else its name's: the card's tint.
   color: app.color !== null && /^#[0-9a-f]{6}$/.test(app.color) ? app.color : colorOfName(app.name),
+  icon: appIconSvg(app.icon),
   // A live app with no picture yet: one is booked when it deploys, and the page looks for it a while.
   coming: app.entered && app.updated !== null && app.shot === null,
   entered: app.entered,
   manage,
+  people: app.people,
 })
+
+/** Whom an admin is viewing the workspace as (View as): an email, honoured only while its browser's viewer is an admin. */
+const VIEW_AS_COOKIE = "__Host-openbelt_view_as"
+
+const viewAsCookie = (email: string) =>
+  `${VIEW_AS_COOKIE}=${encodeURIComponent(email)}; Path=/; Secure; HttpOnly; SameSite=Lax`
+
+const CLEARED_VIEW_AS_COOKIE = `${VIEW_AS_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`
 
 const backTo = (text: string | null | undefined, workspaceOrigin: string) => {
   if (text === null || text === undefined || !URL.canParse(text)) return null
@@ -536,7 +654,7 @@ const askOf = (connection: string | null, app: string | null, env: string | null
 const decodeAction = Schema.decodeUnknownOption(SettingsAction)
 
 /** The operator's view of the running platform (gateway.observe). */
-const OBSERVE_ROUTE = /^\/_admin\/(logs|trace|metrics|actors(\/sleep)?)$/
+const OBSERVE_ROUTE = /^\/_ops\/(logs|trace|metrics|turns(\/release)?|inflight|actors(\/sleep)?)$/
 
 const decodeLevel = Schema.decodeUnknownOption(Runtime.LogLevel)
 
@@ -571,6 +689,9 @@ const multipartFields = (bytes: Uint8Array<ArrayBuffer>, contentType: string) =>
 
     return fields
   })
+
+/** A settings change sent from somewhere other than this workspace's own pages (another origin, or a script without its headers). */
+const NOT_FROM_HERE = "This change didn't come from one of this workspace's pages."
 
 const iconResponse = (
   icon: { readonly type: string; readonly body: Uint8Array; readonly hash: string } | undefined,
@@ -621,17 +742,46 @@ const decodeFirst = Schema.decodeUnknownSync(
   Schema.Struct({ workspace: WorkspaceId, name: WorkspaceName }),
 )
 
-const MOVED = new Map([
-  ["/_settings/activity", "/_settings/events"],
-  ["/_settings/activity/requests", "/_settings/events/requests"],
-  ["/_account", "/_connections"],
-  ["/_access", "/_settings/events"],
-  ["/_settings/access", "/_settings/events"],
-  ["/_settings/access/asks", "/_settings/events/requests"],
-])
+/**
+ * Old addresses of OpenBelt's pages on the workspace and base hosts, so links, bookmarks and sign-in emails still land: each
+ * old path and everything under it, the first that fits. /_signin's provider steps, /_signin/carry and /return keep theirs.
+ */
+const MOVED: ReadonlyArray<readonly [old: string, to: string]> = [
+  ["/_settings/activity", "/admin/events"],
+  ["/_settings/access/asks", "/admin/events/requests"],
+  ["/_settings/access", "/admin/events"],
+  ["/_settings/agents", "/agents"],
+  ["/_settings", "/admin"],
+  ["/_connections", "/connections"],
+  ["/_account", "/connections"],
+  ["/_access", "/admin/events"],
+  ["/_signin/code", "/signin/code"],
+  ["/_signin/link", "/signin/link"],
+  ["/_signout", "/signout"],
+  ["/_signedout", "/signedout"],
+  ["/_start", "/start"],
+  ["/_switch", "/switch"],
+  ["/_trial", "/trial"],
+]
 
-/** An app's address on the workspace host, /<app> or /<app>/<path>: never /<app>/_..., which is OpenBelt's (the panel's). */
-const FRAMED = /^\/([^/]+)(\/(?!_).*)?$/
+const movedTo = (path: string) => {
+  if (path === "/_signin") return "/signin"
+
+  if (path === "/_settings") return "/settings"
+
+  const found = MOVED.find(([old]) => path === old || path.startsWith(`${old}/`))
+
+  return found === undefined ? undefined : `${found[1]}${path.slice(found[0].length)}`
+}
+
+/** An app's address on the workspace host, /a/<app> or /a/<app>/<path>: never /a/<app>/_..., which is OpenBelt's (the panel's). */
+const FRAMED = /^\/a\/([^/]+)(\/(?!_).*)?$/
+
+/** An old address's redirect is permanent but never kept: a browser that kept it would be stuck if this ever rolled back. */
+const OLD_ADDRESS = { "cache-control": "no-store" }
+
+/** Set on an app's host when it sends a page load to the frame: back within seconds means the browser bounces between the two. */
+const FRAME_SENT = "openbelt_frame_sent"
 
 const SHARED_ROUTE = /^(?:_preview\/[^/]+\/)?_(db|ws|fn|files|aggregates)(?:\/|$)/
 
@@ -716,7 +866,15 @@ export default class Gateway extends Runtime.Worker(
       yield* Config.Redacted("OPENBELT_SECRETS_KEY").pipe(Effect.orDie),
     )
 
-    const googleSignIn = (yield* GOOGLE.pipe(Effect.orDie)) !== null
+    // The sign-in providers set up (oidc.ts), as the sign-in page's buttons show them.
+    const providerButtons = (yield* PROVIDERS.pipe(Effect.orDie)).map(({ slug, name }) => ({
+      slug,
+      name,
+    }))
+
+    /** A provider's name for the pages and the log. */
+    const providerName = (slug: ProviderSlug) =>
+      providerButtons.find((p) => p.slug === slug)?.name ?? slug
 
     // Public apps on a registrable domain of their own (<app>--<workspace>.openbelt.page), never under or over the workspaces' or the
     // base host's: a name there would read as both, and public pages would share cookies and reputation with them again.
@@ -830,6 +988,33 @@ export default class Gateway extends Runtime.Worker(
       return named
     })
 
+    /**
+     * The app each public name is (its id, or null for none), as this process last read it from the workspace. Kept PUBLIC_FRESH_MS
+     * (PUBLIC_MISSING_FRESH_MS for none): every request to a public app would otherwise wait its turn at the one WorkspaceDO, which
+     * then limits them all.
+     */
+    const publicRead = new Map<string, { readonly at: number; readonly id: string | null }>()
+
+    const publicAppOf = Effect.fnUntraced(function* (workspace: WorkspaceId, name: string) {
+      const key = `${workspace}/${name}`
+      const known = publicRead.get(key)
+
+      if (
+        known !== undefined &&
+        Date.now() - known.at < (known.id === null ? PUBLIC_MISSING_FRESH_MS : PUBLIC_FRESH_MS)
+      )
+        return known.id
+
+      const record = yield* workspaces.getByName(workspace).publicApp(name)
+      const id = record === null ? null : record.id
+
+      if (publicRead.size >= PUBLIC_NAMES_MOST) publicRead.clear()
+
+      publicRead.set(key, { at: Date.now(), id })
+
+      return id
+    })
+
     /** Workspaces this process has seen a file for, or claimed in ApexDO: neither is undone, so each is looked for once. */
     const filed = new Set<WorkspaceId>()
 
@@ -939,7 +1124,7 @@ export default class Gateway extends Runtime.Worker(
           viewer: inPreview && person !== null ? { email: person.email, name: person.name } : null,
           person,
           checked: true,
-          checkedBy: opened.by ?? "",
+          checkedBy: opened.kind === "shot" ? "" : (opened.by ?? ""),
           session: null,
         }
       }
@@ -951,6 +1136,112 @@ export default class Gateway extends Runtime.Worker(
         checkedBy: null,
         session: null,
       }
+    })
+
+    /**
+     * Who a workspace page is for: the viewer, or, while an admin views the workspace as someone (View as, its cookie), that person,
+     * read only, with the band that says so.
+     */
+    const pageWhoOf = Effect.fnUntraced(function* (workspace: Workspace, url: URL) {
+      const who = yield* viewerOf(false, url.host)
+      const request = yield* HttpServerRequest
+      const email = emailOf(request.cookies[VIEW_AS_COOKIE] ?? "")
+
+      if (email === undefined || who.viewer === null) return { ...who, band: undefined }
+
+      const as = yield* workspaces.getByName(workspace.id).viewingAs(who.viewer, email)
+
+      if (as === null) return { ...who, band: undefined }
+
+      return {
+        ...who,
+        viewer: { email: as.email, name: as.name, viewedBy: who.viewer.email },
+        band: viewAsBand(as, yield* session.formToken(who.viewer.email, url.host), pathOf(url)),
+      }
+    })
+
+    /** Starts or ends View as: an admin's form on their own page sets the cookie, × in the band clears it. */
+    const viewAsPost = Effect.fn("gateway.viewAsPost")(function* (
+      workspace: Workspace,
+      url: URL,
+      stop: boolean,
+      trace: string,
+    ) {
+      const request = yield* HttpServerRequest
+      const from = request.headers["origin"]
+
+      /** Nothing changed: `why` in full for the log, `said` in a line for the person. */
+      const refuse = (why: string, said: string) =>
+        Effect.logWarning(`refused View as: ${why}`).pipe(
+          Effect.annotateLogs({ trace, workspace: workspace.id }),
+          Effect.andThen(topOf(workspace, url, { viewer: null, session: null })),
+          Effect.map((top) =>
+            htmlOf(deniedPage(workspace.name, top, "Nothing changed", said, trace), {
+              status: 403,
+              headers: WORKSPACE_PAGE,
+            }),
+          ),
+        )
+
+      if (
+        request.headers["sec-fetch-site"] !== "same-origin" ||
+        from === undefined ||
+        !sameHost(from, url.origin)
+      )
+        return yield* refuse("it didn't come from a page of this workspace", NOT_FROM_HERE)
+
+      const body = yield* cappedBody(request, 4_000)
+
+      if (body.kind !== "read")
+        return yield* refuse(
+          "the form is too big or was cut off",
+          "That didn't arrive whole. Try again.",
+        )
+
+      const fields = new URLSearchParams(new TextDecoder().decode(body.bytes))
+      const { viewer } = yield* viewerOf(false, url.host)
+
+      if (viewer === null) return yield* refuse("nobody is signed in", "Sign in to use View as.")
+
+      if (fields.get("form") !== (yield* session.formToken(viewer.email, url.host)))
+        return yield* refuse(
+          "the form token isn't the one this session gives",
+          "This page is out of date. Reload it and try again.",
+        )
+
+      const asked = fields.get("return") ?? ""
+      const back = asked.startsWith("/") && !asked.startsWith("//") ? asked : "/"
+
+      if (stop)
+        return HttpServerResponse.redirect(back, {
+          status: 303,
+          headers: { "cache-control": "no-store", "set-cookie": CLEARED_VIEW_AS_COOKIE },
+        })
+
+      const email = emailOf(fields.get("email") ?? "")
+
+      const as =
+        email === undefined
+          ? null
+          : yield* workspaces.getByName(workspace.id).viewingAs(viewer, email)
+
+      if (as === null)
+        return yield* refuse(
+          `only an admin can View as, and only someone in ${workspace.name}`,
+          `Only an admin can View as, and only someone in ${workspace.name}.`,
+        )
+
+      yield* Effect.logInfo(`${viewer.email} views ${workspace.name} as ${as.email}`).pipe(
+        Effect.annotateLogs({ trace, workspace: workspace.id }),
+      )
+
+      // A member's pages: where they are, if they can open it; else Connections, their first.
+      const theirs = /^\/(connections(\/|$)|agents(\/|$)|$|\?)/.test(back) ? back : "/connections"
+
+      return HttpServerResponse.redirect(theirs, {
+        status: 303,
+        headers: { "cache-control": "no-store", "set-cookie": viewAsCookie(as.email) },
+      })
     })
 
     const admit = Effect.fnUntraced(function* (
@@ -1035,7 +1326,7 @@ export default class Gateway extends Runtime.Worker(
     })
 
     /**
-     * The sign-in pages (OPENBELT_SIGNIN=email): /_signin, /_signin/code, /_signin/link and /_signout, on a workspace's host (its people,
+     * The sign-in pages (OPENBELT_SIGNIN=email): /signin, /signin/code, /signin/link and /signout, on a workspace's host (its people,
      * its sessions) or on the base host (anyone, the base host's own sessions, no links).
      */
     const signInRoute = Effect.fn("gateway.signIn")(function* (
@@ -1077,11 +1368,14 @@ export default class Gateway extends Runtime.Worker(
           : null
       })
 
-      /** What a base host sign-in page adds (settings.ts SignInExtras): the agent it allows, and whether it offers Google. */
+      /** What a base host sign-in page adds (settings.ts SignInExtras): the agent it allows, and the providers it offers. */
       const extrasOf = Effect.fnUntraced(function* (next: string) {
         const agent = yield* agentOf(next)
 
-        return { agent: agent?.shown ?? null, google: place.kind === "apex" && googleSignIn }
+        return {
+          agent: agent?.shown ?? null,
+          providers: place.kind === "apex" ? providerButtons : [],
+        }
       })
 
       /** Where someone goes on to after signing in: an agent's link they allowed there carries that (base.ts ALLOWED_PARAM). */
@@ -1119,8 +1413,8 @@ export default class Gateway extends Runtime.Worker(
               }),
             )
 
-      if (request.method === "GET" && path === "/_signin") {
-        const next = url.searchParams.get("next") ?? (place.kind === "workspace" ? "/" : "/_start")
+      if (request.method === "GET" && path === "/signin") {
+        const next = url.searchParams.get("next") ?? (place.kind === "workspace" ? "/" : "/start")
         const attempt = url.searchParams.get("attempt") ?? ""
         const who = yield* viewerOf(false, url.host)
 
@@ -1154,7 +1448,7 @@ export default class Gateway extends Runtime.Worker(
               : "not a person's session"
 
         yield* Effect.logInfo(
-          `sign-in: signed-out visitor at /_signin: ${why}; remembered email: ${remembered === undefined ? "no" : "yes"}`,
+          `sign-in: signed-out visitor at /signin: ${why}; remembered email: ${remembered === undefined ? "no" : "yes"}`,
         ).pipe(
           Effect.annotateLogs({
             trace,
@@ -1183,18 +1477,28 @@ export default class Gateway extends Runtime.Worker(
         )
       }
 
-      /** Signed in with Google (straight from Google, or after Continue as ...): the session, the remembered email, on to `went`. */
-      const googleSignedIn = Effect.fnUntraced(function* (done: {
-        readonly email: string
-        readonly session: string
-        readonly until: number
-        readonly went: { readonly next: string; readonly attempt: string; readonly allow: boolean }
-      }) {
-        yield* Effect.logInfo(`sign-in: ${done.email} signed in with Google`).pipe(
+      /** Signed in with a provider (straight from it, or after Continue as ...): the session, the remembered email, on to `went`. */
+      const providerSignedIn = Effect.fnUntraced(function* (
+        slug: ProviderSlug,
+        done: {
+          readonly email: string
+          readonly session: string
+          readonly until: number
+          readonly went: {
+            readonly next: string
+            readonly attempt: string
+            readonly allow: boolean
+          }
+        },
+      ) {
+        yield* Effect.logInfo(`sign-in: ${done.email} signed in with ${providerName(slug)}`).pipe(
           Effect.annotateLogs({ trace, workspace: logged }),
         )
 
-        yield* funnel("signed_in", undefined, trace, { email: done.email, detail: "with Google" })
+        yield* funnel("signed_in", undefined, trace, {
+          email: done.email,
+          detail: `with ${providerName(slug)}`,
+        })
 
         const sealed = yield* session.seal({
           kind: "person",
@@ -1218,31 +1522,34 @@ export default class Gateway extends Runtime.Worker(
             sameSite: "lax",
             maxAge: Duration.days(REMEMBERED_DAYS),
           }),
-          GOOGLE_COOKIE,
+          OIDC_COOKIE,
           "",
           { path: "/", secure: true, httpOnly: true, sameSite: "lax", maxAge: 0 },
         )
       })
 
-      // Google sent someone back (google.ts): signed in as the email it vouches for, like a code; or the sign-in page again, saying so.
-      if (
-        request.method === "GET" &&
-        path === "/_signin/google/callback" &&
-        place.kind === "apex"
-      ) {
-        const done = yield* apex.googleFinish({
+      // A provider's sign-in page, its answer, or the page that asks about another email: /_signin/<provider>[/callback|/other].
+      const signInWith = providerPathOf(path)
+
+      // A provider sent someone back (oidc.ts): signed in as the email it vouches for, like a code; or the sign-in page again, saying so.
+      if (request.method === "GET" && signInWith?.step === "callback" && place.kind === "apex") {
+        const slug = signInWith.slug
+        const name = providerName(slug)
+
+        const done = yield* apex.oidcFinish({
+          provider: slug,
           origin: url.origin,
           state: url.searchParams.get("state") ?? "",
-          kept: request.cookies[GOOGLE_COOKIE] ?? "",
+          kept: request.cookies[OIDC_COOKIE] ?? "",
           code: url.searchParams.get("code") ?? "",
         })
 
         if (done.kind === "refused") {
-          yield* Effect.logWarning(`sign-in: Google sign-in refused: ${done.why}`).pipe(
+          yield* Effect.logWarning(`sign-in: ${name} sign-in refused: ${done.why}`).pipe(
             Effect.annotateLogs({ trace, workspace: logged }),
           )
 
-          const next = done.went?.next ?? "/_start"
+          const next = done.went?.next ?? "/start"
 
           return HttpServerResponse.setHeader(
             page(
@@ -1253,25 +1560,26 @@ export default class Gateway extends Runtime.Worker(
                 attempt: done.went?.attempt ?? "",
                 email: "",
                 problem: url.searchParams.has("error")
-                  ? "Google sign-in was cancelled. Try again, or use your email."
-                  : "Google sign-in didn't work. Try again, or use your email.",
+                  ? `${name} sign-in was cancelled. Try again, or use your email.`
+                  : `${name} sign-in didn't work. Try again, or use your email.`,
                 ...(yield* extrasOf(next)),
               },
               400,
             ),
             "set-cookie",
-            CLEARED_GOOGLE_COOKIE,
+            CLEARED_OIDC_COOKIE,
           )
         }
 
         if (done.kind === "other") {
           yield* Effect.logInfo(
-            "sign-in: Google vouched for another email than the form's; asking before signing it in",
+            `sign-in: ${name} vouched for another email than the form's; asking before signing it in`,
           ).pipe(Effect.annotateLogs({ trace, workspace: logged }))
 
           return HttpServerResponse.setHeader(
             page({
-              step: "google_other",
+              step: "provider_other",
+              provider: { slug, name },
               workspace,
               next: done.went.next,
               attempt: done.went.attempt,
@@ -1281,17 +1589,17 @@ export default class Gateway extends Runtime.Worker(
               agent: done.went.allow ? ((yield* agentOf(done.went.next))?.shown ?? null) : null,
             }),
             "set-cookie",
-            CLEARED_GOOGLE_COOKIE,
+            CLEARED_OIDC_COOKIE,
           )
         }
 
-        return yield* googleSignedIn(done)
+        return yield* providerSignedIn(slug, done)
       }
 
-      if (linked === undefined && path === "/_signin/link")
+      if (linked === undefined && path === "/signin/link")
         return HttpServerResponse.text("Not found.\n", { status: 404 })
 
-      if (request.method === "GET" && path === "/_signin/link" && linked !== undefined) {
+      if (request.method === "GET" && path === "/signin/link" && linked !== undefined) {
         const ticket = url.searchParams.get("t") ?? ""
         const email = ticket === "" ? null : yield* linked.loginLinkFor(ticket)
 
@@ -1327,10 +1635,10 @@ export default class Gateway extends Runtime.Worker(
         return HttpServerResponse.text("The form is over 10 KB.\n", { status: 400 })
 
       const form = fieldsOf(new TextDecoder().decode(body.bytes), request.headers["content-type"])
-      const next = form["next"] ?? (place.kind === "workspace" ? "/" : "/_start")
+      const next = form["next"] ?? (place.kind === "workspace" ? "/" : "/start")
       const attempt = form["attempt"] ?? ""
 
-      if (path === "/_signout") {
+      if (path === "/signout") {
         const who = yield* viewerOf(false, url.host)
 
         const opened = yield* session.open(request.cookies[COOKIE], url.host)
@@ -1357,7 +1665,7 @@ export default class Gateway extends Runtime.Worker(
 
         if (place.kind === "workspace")
           return HttpServerResponse.redirect(
-            `${url.protocol}//${baseOf(url.hostname)}${url.port === "" ? "" : `:${url.port}`}/_signedout`,
+            `${url.protocol}//${baseOf(url.hostname)}${url.port === "" ? "" : `:${url.port}`}/signedout`,
             {
               status: 303,
               headers: { ...WORKSPACE_PAGE, "set-cookie": CLEARED_COOKIE },
@@ -1371,7 +1679,7 @@ export default class Gateway extends Runtime.Worker(
         })
       }
 
-      if (path === "/_signin/link" && linked !== undefined) {
+      if (path === "/signin/link" && linked !== undefined) {
         const redeemed = yield* linked.loginRedeemLink(form["t"] ?? "")
 
         if (redeemed.kind === "gone")
@@ -1406,15 +1714,15 @@ export default class Gateway extends Runtime.Worker(
 
       if (place.kind === "workspace")
         return HttpServerResponse.redirect(
-          `/_signin?${new URLSearchParams({ next, attempt }).toString()}`,
+          `/signin?${new URLSearchParams({ next, attempt }).toString()}`,
           { status: 303 },
         )
 
       // Allowed on this page: the agent its next is (an agent's sign-in page's forms carry allow=1, settings.ts).
       const allow = form["allow"] === "1"
 
-      if (path === "/_signin/google/other" && place.kind === "apex") {
-        const done = yield* apex.googleOther(form["t"] ?? "")
+      if (signInWith?.step === "other" && place.kind === "apex") {
+        const done = yield* apex.oidcOther(form["t"] ?? "")
 
         if (done.kind === "gone")
           return page(
@@ -1430,13 +1738,14 @@ export default class Gateway extends Runtime.Worker(
             410,
           )
 
-        return yield* googleSignedIn(done)
+        return yield* providerSignedIn(signInWith.slug, done)
       }
 
-      if (path === "/_signin/google") {
-        yield* funnel("google", undefined, trace)
+      if (signInWith?.step === "start") {
+        yield* funnel(signInWith.slug, undefined, trace)
 
-        const started = yield* apex.googleStart({
+        const started = yield* apex.oidcStart({
+          provider: signInWith.slug,
           origin: url.origin,
           next,
           attempt,
@@ -1452,16 +1761,16 @@ export default class Gateway extends Runtime.Worker(
               next,
               attempt,
               email: "",
-              problem: "Google sign-in isn't working right now: use your email.",
+              problem: `${providerName(signInWith.slug)} sign-in isn't working right now: use your email.`,
               ...(yield* extrasOf(next)),
-              google: false,
+              providers: providerButtons.filter((p) => p.slug !== signInWith.slug),
             },
             503,
           )
 
         return HttpServerResponse.redirect(started.location, {
           status: 303,
-          headers: { "cache-control": "no-store", "set-cookie": googleCookie(started.state) },
+          headers: { "cache-control": "no-store", "set-cookie": oidcCookie(started.state) },
         })
       }
 
@@ -1481,7 +1790,7 @@ export default class Gateway extends Runtime.Worker(
           400,
         )
 
-      if (path === "/_signin") {
+      if (path === "/signin") {
         const asked = yield* apex.codeAllow(
           clientAddress(request.headers, Option.getOrUndefined(request.remoteAddress)),
           CODES_PER_ADDRESS,
@@ -1588,7 +1897,7 @@ export default class Gateway extends Runtime.Worker(
 
       if (redeemed.kind === "gone")
         return HttpServerResponse.redirect(
-          `${workspaceOrigin}/_signin?next=${encodeURIComponent(`${url.origin}${to}`)}`,
+          `${workspaceOrigin}/signin?next=${encodeURIComponent(`${url.origin}${to}`)}`,
           { status: 303, headers: { "cache-control": "no-store" } },
         )
 
@@ -1640,7 +1949,7 @@ export default class Gateway extends Runtime.Worker(
       })
 
       return HttpServerResponse.redirect(
-        `${url.protocol}//${baseOf(url.hostname)}${port}/_start/carry?${asks.toString()}`,
+        `${url.protocol}//${baseOf(url.hostname)}${port}/start/carry?${asks.toString()}`,
         {
           status: 303,
           headers: { "cache-control": "no-store", "set-cookie": attemptCookie(attempt) },
@@ -1666,7 +1975,7 @@ export default class Gateway extends Runtime.Worker(
         )
 
       if (redeemed.kind === "gone")
-        return HttpServerResponse.redirect(`/_signin?next=${encodeURIComponent(to)}`, {
+        return HttpServerResponse.redirect(`/signin?next=${encodeURIComponent(to)}`, {
           status: 303,
           headers: { "cache-control": "no-store" },
         })
@@ -1736,6 +2045,12 @@ export default class Gateway extends Runtime.Worker(
         )
       }
 
+      yield* Runtime.aboutRequest({
+        workspace: workspace.id,
+        "workspace.name": workspace.name,
+        person: check.person.email,
+      })
+
       const over = yield* mcps
         .getByName(`${workspace.id}/${check.person.id}`)
         .requestLimit(!["GET", "HEAD", "OPTIONS"].includes(request.method))
@@ -1744,17 +2059,7 @@ export default class Gateway extends Runtime.Worker(
 
       const headers = Headers.merge(
         request.headers,
-        Headers.fromInput({
-          "x-openbelt-workspace": workspace.id,
-          "x-openbelt-workspace-name": workspace.name,
-          "x-openbelt-user": check.person.email,
-          "x-openbelt-person": check.person.id,
-          "x-openbelt-origin": origin,
-          "x-openbelt-trace": trace,
-          "x-openbelt-oauth-client": encodeURIComponent(check.client ?? ""),
-          "x-openbelt-apps":
-            check.apps === null ? "" : encodeURIComponent(JSON.stringify(check.apps)),
-        }),
+        Headers.fromInput(callerSaid(workspace, check, origin, trace)),
       )
 
       const bodiless = request.method === "GET" || request.method === "HEAD"
@@ -1799,13 +2104,7 @@ export default class Gateway extends Runtime.Worker(
 
         const body = capped.kind === "read" ? new TextDecoder().decode(capped.bytes) : ""
 
-        // An agent limited to some apps gets an MCP object of its own: one person's agents share one otherwise, and the
-        // caller it keeps (what each request says) must never be another credential's.
-        const theirs = mcps.getByName(
-          check.apps === null
-            ? `${workspace.id}/${check.person.id}`
-            : `${workspace.id}/${check.person.id}/${check.credential}`,
-        )
+        const theirs = mcps.getByName(mcpNameOf(workspace.id, check))
 
         const send = () =>
           theirs.fetch(
@@ -2018,9 +2317,10 @@ export default class Gateway extends Runtime.Worker(
             403,
           )
 
-        const form = yield* cappedBody(request, 20_000)
+        // Some apps sends the picked apps' names: a few thousand fit.
+        const form = yield* cappedBody(request, 400_000)
 
-        if (form.kind !== "read") return page("Refused", "The form is over 20 KB.", 400)
+        if (form.kind !== "read") return page("Refused", "The form is over 400 KB.", 400)
 
         const fields = Object.fromEntries(new URLSearchParams(new TextDecoder().decode(form.bytes)))
 
@@ -2034,6 +2334,26 @@ export default class Gateway extends Runtime.Worker(
             403,
           )
 
+        const allow = fields["decision"] === "allow"
+
+        // What the person chose on the page (dials.ts); a form without the choices changes nothing: the defaults, or what the
+        // agent's last sign-in held.
+        const chosen =
+          allow && (fields["level"] !== undefined || fields["apps"] !== undefined)
+            ? yield* heldFromForm({
+                level: fields["level"] ?? "",
+                apps: fields["apps"] ?? "",
+                picked: fields["picked"] ?? "",
+              }).pipe(Effect.orElseSucceed(() => null))
+            : undefined
+
+        if (chosen === null)
+          return page(
+            "Can't sign in an agent",
+            "Pick what the agent can do and which apps, then allow it again.",
+            400,
+          )
+
         return answer(
           yield* workspaces
             .getByName(workspace.id)
@@ -2042,7 +2362,8 @@ export default class Gateway extends Runtime.Worker(
               fields["handle"] ?? "",
               url.origin,
               viewer,
-              fields["decision"] === "allow" ? "allow" : "deny",
+              allow ? "allow" : "deny",
+              chosen,
             ),
         )
       }
@@ -2100,6 +2421,8 @@ export default class Gateway extends Runtime.Worker(
           person: next.person,
           fields: { handle: next.handle },
           formToken: yield* session.formToken(viewer.email, url.host),
+          chosen: next.chosen,
+          counts: next.counts,
         }),
         { headers: WORKSPACE_PAGE },
       )
@@ -2116,7 +2439,7 @@ export default class Gateway extends Runtime.Worker(
       if (!isAdminBearer(request.headers["authorization"], adminToken)) {
         return json(
           {
-            error: `/_admin/${route} needs Authorization: Bearer <OPENBELT_ADMIN_TOKEN>`,
+            error: `/_ops/${route} needs Authorization: Bearer <OPENBELT_ADMIN_TOKEN>`,
             code: "unauthorized",
             trace,
           },
@@ -2148,13 +2471,13 @@ export default class Gateway extends Runtime.Worker(
         const link = yield* workspaces.getByName(workspace.id).loginLink(body.value.email)
 
         yield* Effect.logInfo(
-          `sign-in: the platform admin made a sign-in link for ${body.value.email}`,
+          `sign-in: the operator made a sign-in link for ${body.value.email}`,
         ).pipe(Effect.annotateLogs({ trace, workspace: workspace.id }))
 
         return json({
           workspace: workspace.name,
           email: body.value.email,
-          url: `${origin}/_signin/link?t=${link.ticket}`,
+          url: `${origin}/signin/link?t=${link.ticket}`,
           expires: new Date(link.until).toISOString(),
           trace,
         })
@@ -2171,7 +2494,7 @@ export default class Gateway extends Runtime.Worker(
 
         const person = yield* workspaces.getByName(workspace.id).makeAdmin(body.value.email)
 
-        yield* Effect.logInfo(`the platform admin made ${person.email} an admin`).pipe(
+        yield* Effect.logInfo(`the operator made ${person.email} an admin`).pipe(
           Effect.annotateLogs({ trace, workspace: workspace.id }),
         )
 
@@ -2184,7 +2507,7 @@ export default class Gateway extends Runtime.Worker(
         return json(
           {
             error:
-              'send JSON like {"email": "ada@acme.com"} (or "user", its older name), optionally with "days": 14 to expire it',
+              'send JSON like {"email": "ada@acme.com"} (or "user", its older name), optionally with "days": 14 to expire it and "level": "look" | "draft" | "live" | "all" (how far it goes; "all" when left out)',
             code: "invalid",
             trace,
           },
@@ -2195,14 +2518,15 @@ export default class Gateway extends Runtime.Worker(
 
       return yield* workspaces
         .getByName(workspace.id)
-        .tokenFor(email, body.value.days)
+        .tokenFor(email, body.value.days, body.value.level ?? "all")
         .pipe(
-          Effect.map(({ person, token, id, expires }) =>
+          Effect.map(({ person, token, id, expires, level }) =>
             json({
               workspace: workspace.name,
               user: person.email,
               person: person.id,
               id,
+              level,
               token,
               expires: expires ?? "never",
               mcp: `${origin}/mcp`,
@@ -2250,10 +2574,11 @@ export default class Gateway extends Runtime.Worker(
     })
 
     /**
-     * What the platform is doing, for the operator (Authorization: Bearer OPENBELT_ADMIN_TOKEN): /_admin/logs (recent log lines,
-     * filtered), /_admin/trace?id= (one trace: its spans across objects, the sandbox and SQL, and its log lines), /_admin/actors (every
-     * object with data, awake or asleep), POST /_admin/actors/sleep?id= (put one to sleep), /_admin/metrics (OpenBelt's metrics, in
-     * Prometheus' text format). bun run drive logs|trace|actors|metrics reads them.
+     * What the platform is doing, for the operator (Authorization: Bearer OPENBELT_ADMIN_TOKEN): /_ops/logs (recent log lines,
+     * filtered), /_ops/trace?id= (one trace: its spans across objects, the sandbox and SQL, and its log lines), /_ops/actors (every
+     * object with data, awake or asleep), POST /_ops/actors/sleep?id= (put one to sleep), /_ops/metrics (OpenBelt's metrics, in
+     * Prometheus' text format), /_ops/turns (who has each busy object's turn, who waits), /_ops/inflight (every span under way, oldest
+     * first: what stuck requests wait in). bun run drive logs|trace|actors|metrics|turns reads them, and drive snapshot all at once.
      */
     const observe = Effect.fn("gateway.observe")(function* (path: string, url: URL, trace: string) {
       const request = yield* HttpServerRequest
@@ -2272,7 +2597,7 @@ export default class Gateway extends Runtime.Worker(
       const query = url.searchParams
       const given = (name: string) => query.get(name) ?? undefined
 
-      if (path === "/_admin/logs") {
+      if (path === "/_ops/logs") {
         const level = given("level")
         const since = given("since")
 
@@ -2291,16 +2616,16 @@ export default class Gateway extends Runtime.Worker(
         return HttpServerResponse.jsonUnsafe(lines)
       }
 
-      if (path === "/_admin/trace") {
+      if (path === "/_ops/trace") {
         const id = given("id")
 
         if (id === undefined)
-          return json({ error: "/_admin/trace needs ?id=<trace id>", code: "invalid", trace }, 400)
+          return json({ error: "/_ops/trace needs ?id=<trace id>", code: "invalid", trace }, 400)
 
         return HttpServerResponse.jsonUnsafe(yield* Effect.promise(() => Runtime.machineTrace(id)))
       }
 
-      if (path === "/_admin/metrics") {
+      if (path === "/_ops/metrics") {
         const openbelt = yield* Effect.promise(Runtime.machineMetrics)
 
         return HttpServerResponse.text(openbelt, {
@@ -2308,7 +2633,33 @@ export default class Gateway extends Runtime.Worker(
         })
       }
 
-      if (path === "/_admin/actors" && request.method === "GET") {
+      if (path === "/_ops/turns" && request.method === "GET")
+        return HttpServerResponse.jsonUnsafe(yield* Effect.promise(Runtime.machineTurns))
+
+      if (path === "/_ops/turns/release" && request.method === "POST") {
+        const id = given("id")
+
+        if (id === undefined)
+          return json(
+            {
+              error: "POST /_ops/turns/release needs ?id=<actor id> (from /_ops/turns)",
+              code: "invalid",
+              trace,
+            },
+            400,
+          )
+
+        const was = yield* Effect.promise(() => Runtime.releaseActorTurn(id))
+
+        return was === undefined
+          ? json({ error: `nobody holds ${id}'s turn`, code: "missing", trace }, 404)
+          : HttpServerResponse.jsonUnsafe({ released: id, from: was })
+      }
+
+      if (path === "/_ops/inflight" && request.method === "GET")
+        return HttpServerResponse.jsonUnsafe(yield* Effect.promise(Runtime.machineInflight))
+
+      if (path === "/_ops/actors" && request.method === "GET") {
         const state = given("state")
         const object = given("object")
 
@@ -2323,13 +2674,13 @@ export default class Gateway extends Runtime.Worker(
         )
       }
 
-      if (path === "/_admin/actors/sleep" && request.method === "POST") {
+      if (path === "/_ops/actors/sleep" && request.method === "POST") {
         const id = given("id")
 
         if (id === undefined)
           return json(
             {
-              error: "POST /_admin/actors/sleep needs ?id=<actor id> (from /_admin/actors)",
+              error: "POST /_ops/actors/sleep needs ?id=<actor id> (from /_ops/actors)",
               code: "invalid",
               trace,
             },
@@ -2342,7 +2693,7 @@ export default class Gateway extends Runtime.Worker(
           ? HttpServerResponse.jsonUnsafe({ slept: id })
           : json(
               {
-                error: `no process holds ${id} awake: is the id from /_admin/actors?`,
+                error: `no process holds ${id} awake: is the id from /_ops/actors?`,
                 code: "missing",
                 trace,
               },
@@ -2352,7 +2703,7 @@ export default class Gateway extends Runtime.Worker(
 
       return json(
         {
-          error: `no ${request.method} ${path}: /_admin/logs, /_admin/trace, /_admin/metrics, /_admin/actors, POST /_admin/actors/sleep`,
+          error: `no ${request.method} ${path}: /_ops/logs, /_ops/trace, /_ops/metrics, /_ops/turns, POST /_ops/turns/release, /_ops/inflight, /_ops/actors, POST /_ops/actors/sleep`,
           code: "missing",
           trace,
         },
@@ -2394,6 +2745,76 @@ export default class Gateway extends Runtime.Worker(
       return HttpServerResponse.jsonUnsafe(shown, { headers: { "cache-control": "no-store" } })
     })
 
+    /** An app's page in the store (home.ts storePage): to a member who may open it. */
+    const storeShown = Effect.fn("gateway.storeShown")(function* (
+      workspace: Workspace,
+      workspaceOrigin: string,
+      url: URL,
+      name: string,
+      trace: string,
+    ) {
+      const who = yield* viewerOf(false, url.host)
+      const refusal = yield* admit(workspace, who, false, trace)
+
+      if (refusal !== undefined) return refusal
+
+      const viewer = who.checked ? null : who.viewer
+      const holder = workspaces.getByName(workspace.id)
+      const panel = isSlug(name) ? yield* holder.panelOf(name, viewer) : null
+
+      if (panel === null) return HttpServerResponse.text("Not found.\n", { status: 404 })
+
+      // Signed out, a workspace app is listed on Today and Apps, so its page shows too; a private one never.
+      if (panel.access === "none" && (viewer !== null || panel.view === "private"))
+        return htmlOf(refusedPage(`${name} is private`, privateApp(name, workspace.name), trace), {
+          status: 403,
+          headers: WORKSPACE_PAGE,
+        })
+
+      const about = yield* holder.panelAbout(
+        panel.record.id,
+        panel.record.owner,
+        viewer?.email ?? null,
+      )
+
+      const shown = yield* apps.getByName(panel.record.id).panel(false)
+
+      const facts = yield* apps.getByName(panel.record.id).storeFacts(panel.access === "manage")
+
+      const app: Card =
+        about.entry === null
+          ? {
+              name: panel.record.name,
+              description: panel.record.description,
+              owner: panel.record.owner,
+              created: panel.record.created,
+              updated: null,
+              shot: null,
+              color: colorOfName(panel.record.name),
+              icon: null,
+              coming: false,
+              entered: false,
+              manage: panel.access === "manage",
+              people: 0,
+            }
+          : cardOf(about.entry, panel.access === "manage")
+
+      return htmlOf(
+        storePage({
+          workspace: workspace.name,
+          workspaceOrigin,
+          top: yield* topOf(workspace, url, who),
+          admin: about.admin,
+          app,
+          ownerName: about.ownerName,
+          live: shown.live,
+          view: shown.published ? "public" : panel.view,
+          facts,
+        }),
+        { headers: WORKSPACE_PAGE },
+      )
+    })
+
     /** What an app's panel shows its viewer (frame.ts): About and Share to a member, every page to its owner or an admin. */
     const panelShown = Effect.fn("gateway.panelShown")(function* (
       workspace: Workspace,
@@ -2401,7 +2822,7 @@ export default class Gateway extends Runtime.Worker(
       panel: {
         readonly record: AppRecord
         readonly view: StoredView
-        readonly access: PanelAccess
+        readonly access: Standing
       },
       trace: string,
     ) {
@@ -2433,6 +2854,7 @@ export default class Gateway extends Runtime.Worker(
             about.color !== null && /^#[0-9a-f]{6}$/.test(about.color)
               ? about.color
               : colorOfName(record.name),
+          icon: appIconSvg(about.entry?.icon ?? null),
           access,
           view: shown.published ? "public" : view,
           publicHost: publicHost !== "",
@@ -2502,7 +2924,11 @@ export default class Gateway extends Runtime.Worker(
       if (asked.value.form !== (yield* session.formToken(viewer.email, url.host)))
         return json({ error: "Reload the app's page and try again.", code: "denied", trace }, 403)
 
-      const { view, public: block } = asked.value
+      const { view, public: block, preview: shown, live: chosen, from } = asked.value
+
+      if (shown !== undefined || chosen !== undefined)
+        return yield* versionChanged(workspace, url, name, viewer, { shown, chosen, from }, trace)
+
       const change = view === "public" ? (block ?? "open") : view === undefined ? block : null
 
       if (view === undefined && block === undefined)
@@ -2538,6 +2964,83 @@ export default class Gateway extends Runtime.Worker(
           yield* apps.getByName(found.record.id).shootSoon(appUrl(url.origin, name))
 
         return json({ version: deployed?.version ?? null, trace })
+      }).pipe(
+        Effect.catchTags({
+          Refused: (e) => Effect.succeed(json({ error: e.message, code: "denied", trace }, 403)),
+        }),
+      )
+    })
+
+    /**
+     * From the panel's History, by the app's owner or a workspace admin: an earlier version run as it is in the viewer's own
+     * preview environment over a copy of live data (`shown`), or made live (`chosen`), as promote_app({ app, version }) does.
+     */
+    const versionChanged = Effect.fn("gateway.versionChanged")(function* (
+      workspace: Workspace,
+      url: URL,
+      name: string,
+      viewer: Viewer,
+      asked: {
+        readonly shown: string | undefined
+        readonly chosen: string | undefined
+        readonly from: string | undefined
+      },
+      trace: string,
+    ) {
+      const holder = workspaces.getByName(workspace.id)
+
+      return yield* Effect.gen(function* () {
+        const found = yield* holder.panelOf(name, viewer)
+
+        if (found === null || found.access !== "manage")
+          return json(
+            {
+              error: `Only the owner of "${name}" or a workspace admin can preview its versions or make one live.`,
+              code: "denied",
+              trace,
+            },
+            403,
+          )
+
+        const app = apps.getByName(found.record.id)
+
+        if (asked.chosen !== undefined) {
+          const live = (yield* app.panel(false)).live
+
+          if (asked.from !== undefined && live !== null && live.version !== asked.from)
+            return json(
+              {
+                error: `${live.by} made another version of "${name}" live since this panel loaded, so nothing changed. Reload to see it.`,
+                code: "conflict",
+                trace,
+              },
+              409,
+            )
+
+          const { version, previous } = yield* app.promote(asked.chosen, viewer.email, trace, true)
+          const { description } = yield* app.config()
+
+          if (description !== undefined) yield* holder.describe(name, description)
+
+          // A new live version, as promote_app's: its picture and link preview cards are taken again.
+          yield* app.shootSoon(appUrl(url.origin, name))
+
+          return json({ version, previous, trace })
+        }
+
+        const env = yield* historyEnv(viewer.email, name)
+
+        const { version, seeded } = yield* app.preview(
+          name,
+          env,
+          asked.shown ?? "",
+          viewer.email,
+          trace,
+        )
+
+        yield* holder.join(env, found.record.id, viewer.email, "Versions previewed from History")
+
+        return json({ version, previewUrl: `/_preview/${env}/`, seeded, trace })
       }).pipe(
         Effect.catchTags({
           Refused: (e) => Effect.succeed(json({ error: e.message, code: "denied", trace }, 403)),
@@ -2728,7 +3231,7 @@ export default class Gateway extends Runtime.Worker(
       if (token === undefined) {
         const refusal = scimError(
           401,
-          `send a SCIM token: Authorization: Bearer <token>, made in Settings (People, Directory sync) or with bun run workspace scim token`,
+          `send a SCIM token: Authorization: Bearer <token>, made on the People page's Sync tab or with bun run workspace scim token`,
         )
 
         return reply(refusal.status, refusal.body)
@@ -2761,9 +3264,44 @@ export default class Gateway extends Runtime.Worker(
       return reply(answer.status, answer.body)
     })
 
+    /** What a page of OpenBelt's own shows in its top bar about who is looking (home.ts topBar). */
+    /**
+     * Who is looking, with where their picture is shown from (the top bar's avatar). A session's viewer came with it (login.ts viewer);
+     * one through the front door, or viewed as, is looked up.
+     */
+    const withAvatar = Effect.fnUntraced(function* (workspace: Workspace, viewer: Viewer | null) {
+      if (viewer === null || viewer.avatar !== undefined) return viewer
+
+      return { ...viewer, avatar: yield* workspaces.getByName(workspace.id).avatarOf(viewer.email) }
+    })
+
+    const topOf = Effect.fnUntraced(function* (
+      workspace: Workspace,
+      url: URL,
+      who: {
+        readonly viewer: Viewer | null
+        readonly session: unknown
+        readonly band?: string | undefined
+      },
+    ) {
+      const [viewer, icon] = yield* Effect.all(
+        [withAvatar(workspace, who.viewer), workspaces.getByName(workspace.id).iconOf()],
+        { concurrency: 2 },
+      )
+
+      const top: Top = {
+        switcher: workspacePicker(workspace, url),
+        viewer,
+        icon,
+        signOut: who.session !== null && who.session !== undefined,
+      }
+
+      return who.band === undefined ? top : { ...top, band: who.band }
+    })
+
     const workspacePicker = (workspace: Workspace, url: URL) =>
       signIn === "email"
-        ? `${url.protocol}//${baseOf(url.hostname)}${url.port === "" ? "" : `:${url.port}`}/_start?switch=1&current=${workspace.id}`
+        ? `${url.protocol}//${baseOf(url.hostname)}${url.port === "" ? "" : `:${url.port}`}/start?switch=1&current=${workspace.id}`
         : "/"
 
     const home = Effect.fn("gateway.home")(function* (
@@ -2773,7 +3311,7 @@ export default class Gateway extends Runtime.Worker(
       url: URL,
       trace: string,
     ) {
-      const who = yield* viewerOf(false, url.host)
+      const who = yield* pageWhoOf(workspace, url)
       const refusal = yield* admit(workspace, who, false, trace)
 
       if (refusal !== undefined) return refusal
@@ -2783,11 +3321,64 @@ export default class Gateway extends Runtime.Worker(
       const sorted = asked.get("sort")
       const from = Math.max(0, Math.floor(Number(asked.get("from") ?? "0")) || 0)
 
-      const ask: PageAsk = {
-        q: (asked.get("q") ?? "").slice(0, 200),
-        sort: sorted === "created" || sorted === "name" ? sorted : "updated",
+      // Today (/), Apps (?tab=apps, the viewer's own with &mine=1), the starters (?tab=starters). A search is on Apps.
+      const tabbed = asked.get("tab")
+      const q = (asked.get("q") ?? "").slice(0, 200)
+
+      const tab =
+        tabbed === "starters" ? "starters" : tabbed === "apps" || q !== "" ? "apps" : "today"
+
+      const mine = tab === "apps" && asked.get("mine") === "1" && who.viewer !== null
+
+      const every: Omit<PageAsk, "seen"> = {
+        q,
+        sort: sorted === "created" || sorted === "name" || sorted === "updated" ? sorted : "people",
         offset: from,
         limit: HOME_PAGE_CARDS,
+      }
+
+      const ask: Omit<PageAsk, "seen"> =
+        mine && who.viewer !== null ? { ...every, owner: who.viewer.email } : every
+
+      // ⌘K's answer (palette.ts): the apps for what's typed, the ones the viewer uses most, and the workspace's pages they may open.
+      if (asked.get("palette") === "1") {
+        const got = yield* workspaces
+          .getByName(workspace.id)
+          .palette(q, PALETTE_APPS, who.viewer?.email ?? null)
+
+        const entry = (app: Listed) => {
+          const c = cardOf(app, false)
+
+          return {
+            name: c.name,
+            description: c.description,
+            owner: c.owner,
+            color: c.color,
+            icon: c.icon,
+            shot:
+              c.shot === null ? null : `${appPath(c.name)}_shot?v=${encodeURIComponent(c.shot)}`,
+            people: c.people,
+            updated: c.updated,
+          }
+        }
+
+        return HttpServerResponse.jsonUnsafe(
+          {
+            q,
+            apps: got.apps.map(entry),
+            used: got.used.map(entry),
+            pages:
+              who.viewer === null
+                ? []
+                : WORKSPACE_PAGES.filter((p) => got.admin || !p.admin).map((p) => ({
+                    name: p.name,
+                    href: p.href,
+                    glyph: p.glyph,
+                  })),
+            switcher: workspacePicker(workspace, url),
+          },
+          { headers: { "cache-control": "no-store" } },
+        )
       }
 
       const found = yield* workspaces
@@ -2809,15 +3400,10 @@ export default class Gateway extends Runtime.Worker(
       }
 
       if (asked.get("grid") === "1") {
-        const parts = galleryParts(
-          found.apps.map(card),
-          { q: ask.q, sort: ask.sort, from, total: found.total },
-          workspaceOrigin,
-          who.viewer?.email ?? null,
-        )
+        const parts = galleryParts(found.apps.map(card), workspaceOrigin)
 
         return HttpServerResponse.jsonUnsafe(
-          { html: parts.grid, hero: parts.hero, total: found.total, next },
+          { html: parts.grid, total: found.total, next },
           { headers: { "cache-control": "no-store" } },
         )
       }
@@ -2827,12 +3413,20 @@ export default class Gateway extends Runtime.Worker(
           workspace: workspace.name,
           workspaceOrigin,
           switcher: workspacePicker(workspace, url),
+          icon: found.icon,
           mcp: signingInAt(workspace, url, workspaceOrigin),
-          viewer: who.viewer,
+          viewer: who.viewer === null ? null : { ...who.viewer, avatar: found.avatar },
           form: who.viewer === null ? null : yield* session.formToken(who.viewer.email, url.host),
           signOut: who.session !== null,
+          band: who.band ?? "",
           asks: found.asks,
-          tab: asked.get("tab") === "starters" ? "starters" : "yours",
+          tab,
+          mine,
+          admin: found.admin,
+          changing:
+            who.viewer !== null && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(asked.get("change") ?? "")
+              ? (asked.get("change") ?? null)
+              : null,
           starter: asked.get("starter"),
           // Only someone signed in can add one, so only they see them.
           starters:
@@ -2859,6 +3453,8 @@ export default class Gateway extends Runtime.Worker(
             jump: found.jump.map((j) => ({ card: card(j.app), opened: j.opened })),
             q: ask.q,
             sort: ask.sort,
+            popular: found.popular.map(card),
+            newest: found.newest.map(card),
           },
         }),
         { headers: HOME_PAGE },
@@ -2875,7 +3471,9 @@ export default class Gateway extends Runtime.Worker(
       trace: string,
       open: string | null = null,
     ) {
-      const { viewer } = yield* viewerOf(false, url.host)
+      const who = yield* pageWhoOf(workspace, url)
+      const { viewer } = who
+      const top = yield* topOf(workspace, url, who)
       const query = url.searchParams
       const pick = (name: string) => fields[name] ?? query.get(name)
 
@@ -2904,11 +3502,11 @@ export default class Gateway extends Runtime.Worker(
         return htmlOf(
           deniedPage(
             workspace.name,
+            top,
             viewer === null ? "Nobody is signed in" : `Not a member of ${workspace.name}`,
             (shown.kind === "refused" ? shown.message : null) ??
-              `Settings are for whoever the workspace's front door (Tailscale) says you are, and it says nobody. Open ${workspaceOrigin}/_settings from a device signed in to the workspace.`,
+              `Settings are for whoever the workspace's front door (Tailscale) says you are, and it says nobody. Open ${workspaceOrigin}/settings from a device signed in to the workspace.`,
             trace,
-            null,
           ),
           { status: 403, headers: WORKSPACE_PAGE },
         )
@@ -2916,10 +3514,25 @@ export default class Gateway extends Runtime.Worker(
 
       const formToken = yield* session.formToken(viewer.email, url.host)
 
+      if (section === "agents" && open !== null) {
+        const made = agentPage(
+          workspace.name,
+          top,
+          shown.page,
+          open,
+          yield* workspaces.getByName(workspace.id).agentUses(viewer, open),
+          formToken,
+          notice,
+        )
+
+        return htmlOf(made.html, { status: made.status, headers: WORKSPACE_PAGE })
+      }
+
       if (section === "agents")
         return htmlOf(
           agentsPage(
             workspace.name,
+            top,
             workspaceOrigin,
             signingInAt(workspace, url, workspaceOrigin),
             shown.page,
@@ -2941,7 +3554,7 @@ export default class Gateway extends Runtime.Worker(
           connectionsPage(
             workspace.name,
             workspaceOrigin,
-            workspacePicker(workspace, url),
+            top,
             shown.page,
             formToken,
             back,
@@ -2955,7 +3568,7 @@ export default class Gateway extends Runtime.Worker(
           ? connectionsPage(
               workspace.name,
               workspaceOrigin,
-              workspacePicker(workspace, url),
+              top,
               shown.page,
               formToken,
               back,
@@ -2964,17 +3577,20 @@ export default class Gateway extends Runtime.Worker(
                 ? signedIn
                 : null,
               pick("step") === "token" ? "token" : null,
+              pick("tab") === "browse" ? "browse" : "yours",
+              { q: pick("q") ?? "", shown: Number(pick("shown") ?? "") || 0 },
             )
           : connectionPage(
               workspace.name,
               workspaceOrigin,
-              workspacePicker(workspace, url),
+              top,
               shown.page,
               view,
               formToken,
               back,
               said,
               url.searchParams.get("scope"),
+              yield* workspaces.getByName(workspace.id).recentUses(who.viewer, view.connection),
             ),
         { headers: WORKSPACE_PAGE },
       )
@@ -3000,9 +3616,9 @@ export default class Gateway extends Runtime.Worker(
 
       if (done.ok) {
         const back =
-          /^\/_connections(\/[a-z0-9-]+)?(\?|$)/.test(done.back) && !done.back.includes("//")
+          /^\/connections(\/[a-z0-9-]+)?(\?|$)/.test(done.back) && !done.back.includes("//")
             ? done.back
-            : `/_connections/${done.connection}`
+            : `/connections/${done.connection}`
 
         const there = new URL(back, workspaceOrigin)
 
@@ -3025,7 +3641,7 @@ export default class Gateway extends Runtime.Worker(
       const failed = yield* settings(
         workspace,
         workspaceOrigin,
-        new URL("/_connections", workspaceOrigin),
+        new URL("/connections", workspaceOrigin),
         "connections",
         refusedNotice(done.message),
         {},
@@ -3067,7 +3683,7 @@ export default class Gateway extends Runtime.Worker(
       const page = yield* settings(
         workspace,
         workspaceOrigin,
-        new URL(`/_connections/${connection}`, workspaceOrigin),
+        new URL(`/connections/${connection}`, workspaceOrigin),
         "connections",
         done,
         {},
@@ -3083,26 +3699,23 @@ export default class Gateway extends Runtime.Worker(
       workspaceOrigin: string,
       url: URL,
       action: string,
+      adminOnly: boolean,
       trace: string,
     ) {
       const request = yield* HttpServerRequest
       const fetched = request.headers["sec-fetch-site"]
       const from = request.headers["origin"]
 
-      const refuse = (why: string, viewer: Viewer | null) =>
-        Effect.logWarning(`refused POST /_settings/${action}: ${why}`).pipe(
+      /** Nothing changed: `why` in full for the log (and its trace), `said` in a line for the person. */
+      const refuse = (why: string, viewer: Viewer | null, said: string) =>
+        Effect.logWarning(`refused POST ${url.pathname}: ${why}`).pipe(
           Effect.annotateLogs({ trace, workspace: workspace.id }),
-          Effect.as(
-            htmlOf(
-              deniedPage(
-                workspace.name,
-                "Refused",
-                `This change was refused and nothing changed: ${why}. Changes come only from your settings pages themselves (${workspaceOrigin}/_settings): open them and do it there.`,
-                trace,
-                viewer,
-              ),
-              { status: 403, headers: WORKSPACE_PAGE },
-            ),
+          Effect.andThen(topOf(workspace, url, { viewer, session: null })),
+          Effect.map((top) =>
+            htmlOf(deniedPage(workspace.name, top, "Nothing changed", said, trace), {
+              status: 403,
+              headers: WORKSPACE_PAGE,
+            }),
           ),
         )
 
@@ -3110,21 +3723,56 @@ export default class Gateway extends Runtime.Worker(
         return yield* refuse(
           `it came from ${fetched === undefined ? "no page (no Sec-Fetch-Site)" : `a page with Sec-Fetch-Site: ${fetched}`}${from === undefined ? "" : ` (${from})`}`,
           null,
+          NOT_FROM_HERE,
         )
 
       if (from === undefined || !sameHost(from, url.origin))
-        return yield* refuse(`its Origin is ${from ?? "missing"}, not ${url.origin}`, null)
+        return yield* refuse(
+          `its Origin is ${from ?? "missing"}, not ${url.origin}`,
+          null,
+          NOT_FROM_HERE,
+        )
+
+      // Viewing as someone exactly when the pages are (pageWhoOf, its band): a cookie that names nobody here, or a member's, does nothing.
+      if ((yield* pageWhoOf(workspace, url)).band !== undefined)
+        return yield* refuse(
+          "the browser is viewing the workspace as someone else (View as)",
+          null,
+          "You're viewing as someone else. Leave View as to make changes.",
+        )
 
       const asked = decodeAction(action)
 
-      if (Option.isNone(asked)) return yield* refuse(`there's no settings action "${action}"`, null)
+      if (Option.isNone(asked))
+        return yield* refuse(
+          `there's no settings action "${action}"`,
+          null,
+          "There's no such change.",
+        )
 
-      const limit = asked.value === "connections/icon" ? 1_000_000 : 20_000
+      if (isAdminAction(asked.value) !== adminOnly)
+        return yield* refuse(
+          `"${action}" is posted to ${actionPath(asked.value)}`,
+          null,
+          "Reload the page and try again.",
+        )
+
+      const limit =
+        asked.value === "connections/icon" || asked.value === "avatar" || asked.value === "icon"
+          ? 1_000_000
+          : 20_000
+
       const form = yield* cappedBody(request, limit)
 
-      if (form.kind === "over") return yield* refuse(`the form is over ${limit / 1000} KB`, null)
+      if (form.kind === "over")
+        return yield* refuse(
+          `the form is over ${limit / 1000} KB`,
+          null,
+          `That's too big: the most is ${limit / 1000} KB.`,
+        )
 
-      if (form.kind === "cut") return yield* refuse(CUT_OFF, null)
+      if (form.kind === "cut")
+        return yield* refuse(CUT_OFF, null, "The change didn't arrive whole. Try again.")
 
       const contentType = request.headers["content-type"] ?? ""
 
@@ -3134,12 +3782,14 @@ export default class Gateway extends Runtime.Worker(
 
       const { viewer } = yield* viewerOf(false, url.host)
 
-      if (viewer === null) return yield* refuse("nobody is signed in", null)
+      if (viewer === null)
+        return yield* refuse("nobody is signed in", null, "Sign in to make changes.")
 
       if (fields["form"] !== (yield* session.formToken(viewer.email, url.host)))
         return yield* refuse(
-          "the form token isn't the one your settings page gave you (reload it)",
+          "the form token isn't the one this session gives",
           viewer,
+          "This page is out of date. Reload it and try again.",
         )
 
       const { form: _, ...rest } = fields
@@ -3173,9 +3823,42 @@ export default class Gateway extends Runtime.Worker(
 
       const after = pageAfter(asked.value, rest, done.ok)
 
+      // A change made on an agent's page shows that page again; a sign-out goes back to the list.
+      const agent = asked.value === "signins/change" ? (rest["id"] ?? null) : null
+
       return after === "connections" || after === "agents"
-        ? yield* settings(workspace, workspaceOrigin, url, after, done, rest, trace)
+        ? yield* settings(workspace, workspaceOrigin, url, after, done, rest, trace, agent)
         : yield* workspaceSettings(workspace, url, after, done, trace, rest)
+    })
+
+    /** Settings (/settings): who you are, the workspace's pages you may open, the theme, Sign out. */
+    const settingsHome = Effect.fn("gateway.settingsHome")(function* (
+      workspace: Workspace,
+      url: URL,
+      trace: string,
+    ) {
+      const who = yield* pageWhoOf(workspace, url)
+      const refusal = yield* admit(workspace, who, false, trace)
+
+      if (refusal !== undefined) return refusal
+
+      const admission = yield* workspaces.getByName(workspace.id).admit(who.viewer)
+
+      return htmlOf(
+        settingsHomePage(
+          workspace.name,
+          yield* topOf(workspace, url, who),
+          admission.kind === "member" && admission.person.role === "admin",
+          who.viewer === null || admission.kind !== "member"
+            ? null
+            : {
+                formToken: yield* session.formToken(who.viewer.email, url.host),
+                role: admission.person.role,
+                groups: admission.person.groups,
+              },
+        ),
+        { headers: WORKSPACE_PAGE },
+      )
     })
 
     const workspaceSettings = Effect.fn("gateway.workspaceSettings")(function* (
@@ -3190,14 +3873,16 @@ export default class Gateway extends Runtime.Worker(
 
       if (page.kind === "requests") return yield* asks(workspace, url, trace, notice)
 
-      const { viewer } = yield* viewerOf(false, url.host)
+      const who = yield* pageWhoOf(workspace, url)
+      const { viewer } = who
+      const top = yield* topOf(workspace, url, who)
       const shown = yield* workspaces.getByName(workspace.id).workspacePage(viewer, url.origin)
 
       if (page.kind === "connections" && url.search !== "")
-        return HttpServerResponse.redirect(`/_connections${url.search}`, { status: 301 })
+        return HttpServerResponse.redirect(`/connections${url.search}`, { status: 301 })
 
       if (isConnectionsPage(page) && shown.kind === "refused")
-        return HttpServerResponse.redirect("/_connections", {
+        return HttpServerResponse.redirect("/connections", {
           status: 302,
           headers: { "cache-control": "no-store" },
         })
@@ -3205,23 +3890,54 @@ export default class Gateway extends Runtime.Worker(
       if (shown.kind === "refused" || viewer === null)
         return adminsOnly(
           workspace.name,
+          top,
           "People and Groups",
           shown.kind === "refused" ? shown.admins : [],
           trace,
-          viewer,
         )
 
       const formToken = yield* session.formToken(viewer.email, url.host)
 
-      const made = workspaceSettingsPage(
-        workspace.name,
-        url.origin,
-        shown.page,
-        page,
-        formToken,
-        notice,
-        fields,
-      )
+      if (page.kind === "group") {
+        // A group's people come from the group, a page of them at a time, so a group of thousands lists as fast as one of three.
+        const q = (url.searchParams.get("q") ?? "").trim().slice(0, 200)
+        const asked = Math.floor(Number(url.searchParams.get("shown")))
+        const many = Math.min(Math.max(Number.isFinite(asked) ? asked : 0, MEMBERS_PAGE), 10_000)
+
+        const found = (yield* workspaces
+          .getByName(workspace.id)
+          .groupMembers(viewer, page.name, q, many)) ?? { people: [], matching: 0 }
+
+        return htmlOf(
+          groupPage(workspace.name, top, shown.page, page.name, formToken, notice, { q, ...found }),
+          {
+            status: shown.page.groups.some((g) => g.name === page.name) ? 200 : 404,
+            headers: WORKSPACE_PAGE,
+          },
+        )
+      }
+
+      const made =
+        page.kind === "person"
+          ? personPage(
+              workspace.name,
+              top,
+              shown.page,
+              page.email,
+              yield* workspaces.getByName(workspace.id).personDetail(viewer, page.email),
+              formToken,
+              notice,
+            )
+          : workspaceSettingsPage(
+              workspace.name,
+              top,
+              url.origin,
+              shown.page,
+              page,
+              formToken,
+              notice,
+              fields,
+            )
 
       return htmlOf(made.html, { status: made.status, headers: WORKSPACE_PAGE })
     })
@@ -3233,7 +3949,9 @@ export default class Gateway extends Runtime.Worker(
       notice: Notice | null = null,
       fields: Readonly<Record<string, string>> = {},
     ) {
-      const { viewer } = yield* viewerOf(false, url.host)
+      const who = yield* pageWhoOf(workspace, url)
+      const { viewer } = who
+      const top = yield* topOf(workspace, url, who)
 
       const pick = (name: string) => (fields[name] ?? url.searchParams.get(name) ?? "").trim()
 
@@ -3242,16 +3960,19 @@ export default class Gateway extends Runtime.Worker(
         person: pick("person").slice(0, 200),
         tool: pick("tool").slice(0, 200),
         app: pick("app").slice(0, 200),
+        agent: pick("agent").slice(0, 200),
         source: pick("source") || "all",
         outcome: pick("outcome") || "all",
         page: Number(pick("page")),
+        split: pick("split") || "app",
+        range: pick("range") || "7d",
       })
 
       if (Option.isNone(query))
         return htmlOf(
           refusedPage(
             "Invalid event filters",
-            "Choose a source and result from the Events page, and a page number from 0 to 110.",
+            "Choose a source, result, chart split (app, person or agent) and range (24h or 7d) from the Activity page, and a page number from 0 to 110.",
             trace,
           ),
           { status: 400 },
@@ -3259,9 +3980,11 @@ export default class Gateway extends Runtime.Worker(
       const shown = yield* workspaces.getByName(workspace.id).eventsPage(viewer, query.value)
 
       if (shown.kind === "refused")
-        return adminsOnly(workspace.name, "Events", shown.admins, trace, viewer)
+        return adminsOnly(workspace.name, top, "Events", shown.admins, trace)
 
-      return htmlOf(eventsPage(workspace.name, shown.page, notice), { headers: WORKSPACE_PAGE })
+      return htmlOf(eventsPage(workspace.name, top, shown.page, notice), {
+        headers: WORKSPACE_PAGE,
+      })
     })
 
     const asks = Effect.fn("gateway.asks")(function* (
@@ -3270,21 +3993,23 @@ export default class Gateway extends Runtime.Worker(
       trace: string,
       notice: Notice | null = null,
     ) {
-      const { viewer } = yield* viewerOf(false, url.host)
+      const who = yield* pageWhoOf(workspace, url)
+      const { viewer } = who
+      const top = yield* topOf(workspace, url, who)
       const shown = yield* workspaces.getByName(workspace.id).asksPage(viewer)
 
       if (shown.kind === "refused" || viewer === null)
         return adminsOnly(
           workspace.name,
+          top,
           "Access requests",
           shown.kind === "refused" ? shown.admins : [],
           trace,
-          viewer,
         )
 
       const formToken = yield* session.formToken(viewer.email, url.host)
 
-      return htmlOf(asksPage(workspace.name, shown.page, formToken, notice), {
+      return htmlOf(asksPage(workspace.name, top, shown.page, formToken, notice), {
         headers: WORKSPACE_PAGE,
       })
     })
@@ -3514,10 +4239,11 @@ export default class Gateway extends Runtime.Worker(
             })
       }
 
-      if (hidden && name === caller) {
+      // Private from this viewer, from its own pages and from another app's (db.app(name)) alike.
+      if (hidden) {
         const message = privateApp(name, workspace.name)
 
-        return DATA_ROUTE.test(path)
+        return DATA_ROUTE.test(path) || name !== caller
           ? json({ error: message, code: "private", trace }, 403)
           : htmlOf(refusedPage(`${name} is private`, message, trace), {
               status: 403,
@@ -3612,7 +4338,34 @@ export default class Gateway extends Runtime.Worker(
       maxAge?: number,
     ) {
       const request = yield* HttpServerRequest
-      const found = yield* Effect.promise(() => Runtime.fileStore.head(key))
+
+      // A whole-file GET asks the store once (its type and size come with the bytes); HEAD and ranges look the file up first.
+      const whole = request.method === "GET" && (request.headers["range"] ?? "") === ""
+
+      const found = yield* Effect.tryPromise((): Promise<Runtime.Stored | Runtime.Opened | null> =>
+        whole ? Runtime.fileStore.open(key) : Runtime.fileStore.head(key),
+      ).pipe(
+        Effect.catch((failed) =>
+          Effect.gen(function* () {
+            Runtime.recordFileStoreError(whole ? "open" : "head")
+            yield* apps
+              .getByName(appId)
+              .note(
+                "error",
+                trace,
+                `file read failed: ${id}: the file store (${Runtime.fileStore.kind}) said ${failed.cause instanceof Error ? failed.cause.message : String(failed.cause)}`,
+              )
+
+            return "unreadable" as const
+          }),
+        ),
+      )
+
+      if (found === "unreadable")
+        return json(
+          { error: `the file store couldn't be read for ${id}: try again`, code: "storage", trace },
+          502,
+        )
 
       if (found === null) {
         yield* apps
@@ -3664,18 +4417,23 @@ export default class Gateway extends Runtime.Worker(
       if (request.method === "GET") Runtime.recordFileDownload(found.size)
 
       return HttpServerResponse.fromWeb(
-        new Response(request.method === "HEAD" ? null : Runtime.fileStore.read(key), {
-          headers: { ...headers, "content-length": String(found.size) },
-        }),
+        new Response(
+          request.method === "HEAD"
+            ? null
+            : "body" in found
+              ? found.body
+              : Runtime.fileStore.read(key, 0, found.size - 1),
+          {
+            headers: { ...headers, "content-length": String(found.size) },
+          },
+        ),
       )
     })
 
-    /** Uploads in flight in this process (Runtime.fileLimits.inFlight at most). */
-    let uploading = 0
-
     /**
      * An app's files: POST /_files streams the body to the file store (files.ts) here in the gateway, never through an object;
-     * WorkspaceDO holds the workspace's room for it first, AppDO keeps its record. GET and HEAD answer from the store alone (no object woken).
+     * WorkspaceDO holds the workspace's room for it first, AppDO keeps its record. GET and HEAD ask AppDO which environment the file is
+     * in, then answer from the store.
      */
     const files = Effect.fn("gateway.files")(function* (
       workspaceId: WorkspaceId,
@@ -3686,11 +4444,11 @@ export default class Gateway extends Runtime.Worker(
       env: string,
       author: string,
       trace: string,
+      /** The upload link it came through (file_upload_url), which stores so many files. */
+      link?: { readonly id: string; readonly count: number },
     ) {
       const request = yield* HttpServerRequest
       const sent = request.source instanceof Request ? request.source.body : null
-      const app = apps.getByName(appId)
-      const workspace = workspaces.getByName(workspaceId)
 
       yield* Effect.annotateCurrentSpan({
         "file.method": request.method,
@@ -3720,154 +4478,49 @@ export default class Gateway extends Runtime.Worker(
         )
 
       if (request.method === "POST" && id === undefined) {
-        const length = Number(request.headers["content-length"] ?? NaN)
-        const type = request.headers["content-type"] ?? "application/octet-stream"
         const named = request.headers["x-openbelt-file-name"]
-        const name = named === undefined ? null : decodeURIComponent(named).slice(0, 255)
-        const what = `${name === null ? "a file" : `"${name}"`} (${type}, ${Number.isFinite(length) ? sizeOf(length) : "no length"})`
 
-        const refuse = Effect.fnUntraced(function* (
-          status: number,
-          code: ErrorCode,
-          outcome: string,
-          message: string,
-          headers: Record<string, string> = {},
-        ) {
-          Runtime.recordFileUpload(outcome, 0, 0)
-          yield* app.note("warn", trace, `file upload refused: ${what} by ${author}: ${message}`)
-
-          return HttpServerResponse.setHeaders(
-            json({ error: message, code, trace }, status),
-            headers,
-          )
+        const stored = yield* storeUpload(apps, workspaces, {
+          workspaceId,
+          appId,
+          appName,
+          env,
+          author,
+          trace,
+          name: fileNameOf(named),
+          type: uploadTypeOf(request.headers["content-type"], fileNameOf(named)),
+          length: Number(request.headers["content-length"] ?? NaN),
+          body: sent,
+          link,
         })
 
-        if (!Number.isFinite(length))
-          return yield* refuse(
-            411,
-            "invalid",
-            "invalid",
-            "a file upload needs its Content-Length: send a Blob or File as the body",
-          )
-
-        if (length > Runtime.fileLimits.file)
-          return yield* refuse(
-            413,
-            "file_too_large",
-            "too_large",
-            `files are limited to ${sizeOf(Runtime.fileLimits.file)}; this one is ${sizeOf(length)}. Make it smaller (resize an image, compress a video) or split it.`,
-          )
-
-        if (uploading >= Runtime.fileLimits.inFlight)
-          return yield* refuse(
-            503,
-            "busy",
-            "busy",
-            `${uploading} uploads are under way on this server, its most at once: try again in a few seconds`,
-            { "retry-after": "5", "x-openbelt-busy": "1" },
-          )
-
-        const free = yield* Effect.promise(Runtime.diskFree)
-
-        if (free !== undefined && free - length < Runtime.fileLimits.floor)
-          return yield* refuse(
-            507,
-            "disk_low",
-            "disk_low",
-            `the server's disk has ${sizeOf(free)} free, and uploads stop ${sizeOf(Runtime.fileLimits.floor)} before it fills: ask whoever runs OpenBelt to free space or move files to S3 (OPENBELT_FILES)`,
-          )
-
-        const room = yield* workspace.filesReserve(appId, length, Runtime.fileLimits.workspace)
-
-        if (!room.ok)
-          return yield* refuse(
-            507,
-            "workspace_storage_full",
-            "workspace_full",
-            `the workspace has used ${sizeOf(room.used)} of its ${sizeOf(Runtime.fileLimits.workspace)} for files, and this one is ${sizeOf(length)}: delete files it no longer needs (files.delete(id); /_settings shows which apps use the most)`,
-          )
-
-        const fileId = crypto.randomUUID()
-        const began = performance.now()
-
-        uploading++
-        Runtime.recordFilesInFlight(uploading)
-
-        const put = yield* Effect.promise(() =>
-          Runtime.fileStore.put(
-            `${workspaceId}/${appId}/${fileId}`,
-            sent ?? new Blob([]).stream(),
-            type,
-            length,
-            Runtime.fileLimits.file,
-          ),
-        ).pipe(
-          Effect.withSpan("files.put", {
-            attributes: { "file.bytes": length, "file.store": Runtime.fileStore.kind },
-          }),
-          Effect.ensuring(
-            Effect.sync(() => {
-              uploading--
-              Runtime.recordFilesInFlight(uploading)
-            }),
-          ),
-        )
-
-        const ms = Math.round(performance.now() - began)
-
-        if ("error" in put) {
-          yield* workspace.filesRelease(appId, length)
-
-          const cut = put.failed === "cut_off"
-
-          if (put.failed === "store_error") Runtime.recordFileStoreError("put")
-          Runtime.recordFileUpload(put.failed, 0, ms)
-          yield* app.note(
-            put.failed === "store_error" ? "error" : "warn",
-            trace,
-            put.failed === "store_error"
-              ? `file upload failed: ${what} by ${author}: the file store (${Runtime.fileStore.kind}) said ${put.error}`
-              : `file upload ${cut ? "cut off" : "refused"}: ${what} by ${author}: ${put.error} after ${ms} ms, so nothing was kept${cut ? " (the client stopped sending: a closed tab, a lost network)" : ""}`,
-          )
-
-          return json(
-            {
-              error:
-                put.failed === "store_error"
-                  ? `the file couldn't be stored: ${put.error}`
-                  : `${put.error}, so nothing was kept: send it again`,
-              code: put.failed === "store_error" ? "storage" : cut ? "invalid" : "file_too_large",
-              trace,
-            },
-            put.failed === "store_error" ? 502 : cut ? 400 : 413,
-          )
-        }
-
-        yield* app.fileAdded(
-          { id: fileId, env, name, type, size: put.size, sha256: put.sha256, author },
-          trace,
-          `${ms} ms on ${Runtime.fileStore.kind}`,
-        )
-        Runtime.recordFileUpload("stored", put.size, ms)
-
-        return json(
-          {
-            id: fileId,
-            url: `/a/${appName}${env === "" ? "" : `/_preview/${encodeURIComponent(env)}`}/_files/${fileId}`,
-            name,
-            type,
-            size: put.size,
-            sha256: put.sha256,
-          },
-          201,
-        )
+        return stored.ok
+          ? json(stored.file, 201)
+          : HttpServerResponse.setHeaders(
+              json({ error: stored.error, code: stored.code, trace }, stored.status),
+              stored.headers,
+            )
       }
 
-      if ((request.method === "GET" || request.method === "HEAD") && id !== undefined)
+      if ((request.method === "GET" || request.method === "HEAD") && id !== undefined) {
+        // A file is read only at its own environment's path: a preview's never at the live path, a live one never in a preview.
+        // One with no record at all goes on to the store, which says it isn't there.
+        const stored = yield* apps.getByName(appId).fileEnv(id)
+
+        if (stored !== null && stored !== env)
+          return json({ error: `there's no file ${id} in this app`, code: "missing", trace }, 404)
+
         return yield* download(`${workspaceId}/${appId}/${id}`, id, appId, trace)
+      }
 
       if (request.method === "DELETE" && id !== undefined) {
-        const removed = yield* app.fileRemoved(id, author, trace)
+        const removed = yield* deleteUpload(apps, workspaces, {
+          workspaceId,
+          appId,
+          id,
+          by: author,
+          trace,
+        })
 
         if (removed.kind === "missing")
           return json({ error: `there's no file ${id} in this app`, code: "missing", trace }, 404)
@@ -3884,16 +4537,6 @@ export default class Gateway extends Runtime.Worker(
             403,
           )
 
-        const size = removed.size
-
-        yield* Effect.tryPromise(() =>
-          Runtime.fileStore.remove(`${workspaceId}/${appId}/${id}`),
-        ).pipe(
-          Effect.tapError(() => Effect.sync(() => Runtime.recordFileStoreError("remove"))),
-          Effect.ignore,
-        )
-        yield* workspace.filesRelease(appId, size)
-
         return HttpServerResponse.empty({ status: 204 })
       }
 
@@ -3907,16 +4550,17 @@ export default class Gateway extends Runtime.Worker(
       )
     })
 
-    const oldLink = Effect.fn("gateway.oldLink")(function* (
+    /** /a/<app>/_...: the app's gallery picture, or the app's own routes, which are on its host. */
+    const appMachinePath = Effect.fn("gateway.appMachinePath")(function* (
       workspace: Workspace,
       workspaceOrigin: string,
       domainless: boolean,
-      path: string,
+      name: string,
+      rest: string,
       search: string,
       trace: string,
     ) {
       const request = yield* HttpServerRequest
-      const [, name = "", rest] = /^\/a\/([^/]+)(\/.*)?$/.exec(path) ?? []
 
       if (!isSlug(name)) return HttpServerResponse.text("Not found.\n", { status: 404 })
 
@@ -3951,10 +4595,10 @@ export default class Gateway extends Runtime.Worker(
         )
       }
 
-      const moved = `${appOrigin(workspaceOrigin, name)}${rest ?? "/"}${search}`
+      const moved = `${appOrigin(workspaceOrigin, name)}${rest}${search}`
 
       if (request.method === "GET" || request.method === "HEAD")
-        return HttpServerResponse.redirect(moved, { status: 301 })
+        return HttpServerResponse.redirect(moved, { status: 302 })
 
       return json(
         {
@@ -3980,30 +4624,40 @@ export default class Gateway extends Runtime.Worker(
       const opened = yield* session.open(request.cookies[COOKIE], request.headers["host"] ?? "")
       const target = other?.[1] ?? own
 
-      // check_app opened by an agent limited to some apps reaches only those: any other app (this host's, or /a/<app>/ on it) refuses.
+      // check_app reaches only the apps its sessions name (mcp.ts checkApp), and a gallery picture its app and the apps that aren't
+      // private, which any member opens (shots.ts): any other app (this host's, or /a/<app>/ on it) refuses.
       if (
         opened !== null &&
         opened.kind !== "person" &&
-        opened.apps !== undefined &&
-        !opened.apps.includes(target)
+        !(opened.kind === "shot"
+          ? opened.app === target ||
+            (yield* workspaces.getByName(workspace.id).panelOf(target, null))?.view !== "private"
+          : opened.apps.includes(target))
       )
-        return json(
-          {
-            error: `this check was opened by an agent that may use only ${opened.apps.join(", ") || "no apps"}, so not "${target}"`,
-            code: "not_allowed",
-            trace,
-          },
-          403,
+        return HttpServerResponse.setHeader(
+          json(
+            {
+              error:
+                opened.kind === "shot"
+                  ? `a gallery picture of "${opened.app}" shows only it and the apps that aren't private, so not "${target}"`
+                  : outsideCheck(opened.apps, target),
+              code: "not_allowed",
+              trace,
+            },
+            403,
+          ),
+          OUTSIDE_CHECK_HEADER,
+          target,
         )
 
       // An app an agent limited to some apps deployed last reads only those: its pages can't carry another app's data to it.
       if (other !== null && target !== own) {
-        const reach = yield* workspaces.getByName(workspace.id).reachOf(own)
+        const reach = yield* workspaces.getByName(workspace.id).crossRead(own, target)
 
-        if (reach !== null && !reach.includes(target))
+        if (reach !== undefined)
           return json(
             {
-              error: `${own} was last deployed by an agent that may use only ${reach.join(", ") || "no apps"}, so its pages can't read "${target}": its owner deploys it again with every app, or adds "${target}" to that agent in Settings, Agents and has it deploy again`,
+              error: `${own} was last deployed by an agent that may use only ${reach === "yours" ? "its owner's apps" : reach.join(", ") || "no apps"}, so its pages can't read "${target}": its owner deploys it again with every app, or adds "${target}" to that agent in Settings, Agents and has it deploy again`,
               code: "not_allowed",
               trace,
             },
@@ -4066,7 +4720,19 @@ export default class Gateway extends Runtime.Worker(
       const path = url.pathname
       const below = path.slice(1)
       const port = url.port === "" ? "" : `:${url.port}`
-      const notFound = HttpServerResponse.text("Not found.\n", { status: 404 })
+
+      // The bar's ask for the page it frames (public.ts FRAMED_QUERY): the page itself whoever asks, so the edge may keep it (cdn.ts).
+      const framed =
+        request.method === "GET" &&
+        asksFramed(url.search) &&
+        !below.startsWith("_") &&
+        !below.startsWith("/") &&
+        isPagePath(path)
+
+      const notFound = HttpServerResponse.text("Not found.\n", {
+        status: 404,
+        headers: framed ? { "cache-control": "no-store" } : {},
+      })
 
       const named =
         url.hostname === publicHost
@@ -4084,9 +4750,17 @@ export default class Gateway extends Runtime.Worker(
 
       if (!(yield* workspaceExists(workspace))) return notFound
 
-      const record = yield* workspaces.getByName(workspace.id).publicApp(named.app)
+      const id = yield* publicAppOf(workspace.id, named.app)
 
-      if (record === null) return notFound
+      if (id === null) return notFound
+
+      yield* Runtime.aboutRequest({
+        workspace: workspace.id,
+        "workspace.name": workspace.name,
+        app: named.app,
+      })
+
+      const record = { id }
 
       const workspaceOrigin = `${url.protocol}//${workspace.name}.${host}${port}`
 
@@ -4146,7 +4820,12 @@ export default class Gateway extends Runtime.Worker(
             ),
             {
               contentType: "text/javascript; charset=utf-8",
-              headers: { "cache-control": "no-cache", etag: `"${SDK_VERSION}"` },
+              // Kept at the edge like the app's files (cdn.ts): after a platform deploy the edge's copy is at most EDGE_SECONDS old.
+              headers: {
+                "cache-control": "no-cache",
+                "cdn-cache-control": `public, max-age=${EDGE_SECONDS}`,
+                etag: `"${SDK_VERSION}"`,
+              },
             },
           ),
         )
@@ -4156,6 +4835,25 @@ export default class Gateway extends Runtime.Worker(
           contentType: "image/svg+xml",
           headers: { "cache-control": "public, max-age=86400" },
         })
+
+      // An app whose openbelt.json has "public": { "files": true } shows its live files there too, read only: a public page can
+      // show what its people upload. A preview's files, and any app that doesn't say so, stay a 404.
+      const publicFile = /^\/a\/([^/]+)\/_files\/([A-Za-z0-9-]+)$/.exec(path)
+
+      if (
+        publicFile !== null &&
+        publicFile[1] === named.app &&
+        (request.method === "GET" || request.method === "HEAD")
+      ) {
+        const fileId = publicFile[2] ?? ""
+        const app = apps.getByName(record.id)
+
+        if (!(yield* app.filesPublic()) || (yield* app.fileEnv(fileId)) !== "") return notFound
+
+        return yield* answered(
+          yield* download(`${workspace.id}/${record.id}/${fileId}`, fileId, record.id, trace),
+        )
+      }
 
       if (path === "/_me")
         return HttpServerResponse.jsonUnsafe(null, { headers: { "cache-control": "no-store" } })
@@ -4169,7 +4867,9 @@ export default class Gateway extends Runtime.Worker(
       if (
         (request.method === "GET" || request.method === "HEAD") &&
         (path === "/_og.png" ||
-          (!path.startsWith("/_") && LINK_PREVIEWER.test(request.headers["user-agent"] ?? "")))
+          (!framed &&
+            !path.startsWith("/_") &&
+            LINK_PREVIEWER.test(request.headers["user-agent"] ?? "")))
       )
         return yield* answered(
           yield* forward(record.id, path === "/_og.png" ? "_og.png" : "_og", said, "public"),
@@ -4187,6 +4887,7 @@ export default class Gateway extends Runtime.Worker(
       // iframe), a page the app opens itself (same-origin), curl, an agent's fetch, link previews, OpenBelt's routes, a path that
       // isn't a page and one starting "//" (which a browser reads as another host) get the answer itself.
       if (
+        !framed &&
         request.method === "GET" &&
         request.headers["sec-fetch-dest"] === "document" &&
         request.headers["sec-fetch-site"] !== "same-origin" &&
@@ -4208,28 +4909,33 @@ export default class Gateway extends Runtime.Worker(
             publicFrame(
               named.app,
               `${url.protocol}//${baseHost}${port}/`,
-              `${workspaceOrigin}/_signin?next=${encodeURIComponent(`/${named.app}/`)}`,
+              `${workspaceOrigin}/signin?next=${encodeURIComponent(`/a/${named.app}`)}`,
             ),
             { headers: { "cache-control": "no-store", vary: "sec-fetch-dest" } },
           ),
         )
 
+      const told = address === undefined ? said : Headers.set(said, ADDRESS_HEADER, address)
+
       const response = yield* forward(
         record.id,
         below,
-        address === undefined ? said : Headers.set(said, ADDRESS_HEADER, address),
+        framed ? Headers.set(told, FRAMED_HEADER, "1") : told,
         "public",
       )
 
-      // A CDN in front keeps the app's files a minute (cdn.ts), and its going live purges them; browsers still ask each time.
+      // A CDN in front keeps the app's files and its framed page a minute (cdn.ts), and its going live purges them; browsers still
+      // ask each time. A framed ask the edge may not keep (no such page) says so, whatever the CDN keeps by default.
       return yield* answered(
-        edgeKept(request.method, below, response)
+        edgeKept(request.method, below, response, framed)
           ? HttpServerResponse.setHeader(
-              response,
+              framed ? HttpServerResponse.removeHeader(response, "vary") : response,
               "cdn-cache-control",
               `public, max-age=${EDGE_SECONDS}`,
             )
-          : response,
+          : framed
+            ? HttpServerResponse.setHeader(response, "cache-control", "no-store")
+            : response,
       )
     })
 
@@ -4310,6 +5016,14 @@ export default class Gateway extends Runtime.Worker(
             )
           }
 
+          const pageMoved = own === undefined ? movedTo(url.pathname) : undefined
+
+          if (pageMoved !== undefined)
+            return HttpServerResponse.redirect(`${pageMoved}${url.search}`, {
+              status: 308,
+              headers: OLD_ADDRESS,
+            })
+
           if (underPublic(url.hostname)) {
             const address = clientAddress(trusted ? request.headers : {}, remote)
             const counted = forwarded || !isLoopback(remote)
@@ -4332,6 +5046,12 @@ export default class Gateway extends Runtime.Worker(
           const workspace = yield* workspaceAt(here)
           const port = url.port === "" ? "" : `:${url.port}`
 
+          yield* Runtime.aboutRequest({
+            workspace: workspace.id,
+            "workspace.name": workspace.name,
+            app: own,
+          })
+
           if (!OPERATOR_ROUTE.test(url.pathname) && url.pathname !== "/mcp") {
             const write = !["GET", "HEAD", "OPTIONS"].includes(request.method)
             const who = yield* viewerOf(false, url.host)
@@ -4342,6 +5062,8 @@ export default class Gateway extends Runtime.Worker(
                 : yield* workspaces.getByName(workspace.id).admit(who.viewer)
 
             const member = admission?.kind === "member" ? admission.person : undefined
+
+            yield* Runtime.aboutRequest({ person: member?.email })
 
             const over =
               member === undefined
@@ -4413,7 +5135,7 @@ export default class Gateway extends Runtime.Worker(
             place.kind === "workspace" &&
             (request.method === "GET" || request.method === "HEAD")
           ) {
-            const pwa = pwaResponse(path)
+            const pwa = pwaResponse(path, url.searchParams.get("v"))
 
             if (pwa !== null) return pwa
           }
@@ -4425,6 +5147,26 @@ export default class Gateway extends Runtime.Worker(
               headers: { "cache-control": "public, max-age=86400" },
             })
           }
+
+          // check_app's browser (its OpenBeltCheck/ user agent, which a page can't change) on a host its check holds no session for
+          // is no one, not a signed-out visitor: another app's host, or the workspace's.
+          if (
+            !OPERATOR_ROUTE.test(path) &&
+            (request.headers["user-agent"] ?? "").includes("OpenBeltCheck/") &&
+            !["check", "test", "shot"].includes(
+              (yield* session.open(request.cookies[COOKIE], url.host))?.kind ?? "",
+            )
+          )
+            return HttpServerResponse.setHeader(
+              refused(
+                workspace.name,
+                { kind: "stray", host: url.host },
+                !["document", "iframe"].includes(request.headers["sec-fetch-dest"] ?? ""),
+                trace,
+              ) ?? HttpServerResponse.empty({ status: 403 }),
+              OUTSIDE_CHECK_HEADER,
+              place.kind === "app" ? place.app : url.host,
+            )
 
           if (path === "/_health")
             return json({
@@ -4477,7 +5219,7 @@ export default class Gateway extends Runtime.Worker(
             return yield* base.route(url, trace)
 
           // Under email sign-in, a name nobody made isn't offered a sign-in (which would make the workspace for whoever signs in): it's
-          // a 404 that says where to start. The operator's routes still make one (/_admin/tokens).
+          // a 404 that says where to start. The operator's routes still make one (/_ops/tokens).
           if (
             signIn === "email" &&
             !OPERATOR_ROUTE.test(path) &&
@@ -4565,7 +5307,7 @@ export default class Gateway extends Runtime.Worker(
               const stub = workspaces.getByName(named.id)
               const asked = there.place
 
-              // The default workspace's host always: it is where the first person is set up (/_admin/tokens), over HTTPS. An old name
+              // The default workspace's host always: it is where the first person is set up (/_ops/tokens), over HTTPS. An old name
               // of a renamed workspace too: it still answers.
               const known =
                 asked.kind === "workspace"
@@ -4583,7 +5325,7 @@ export default class Gateway extends Runtime.Worker(
             return HttpServerResponse.text("ok\n")
           }
 
-          if (own === undefined && path === "/_switch")
+          if (own === undefined && path === "/switch")
             return HttpServerResponse.redirect(workspacePicker(workspace, url), { status: 303 })
 
           if (signIn === "email" && own === undefined && SIGN_IN_ROUTE.test(path))
@@ -4591,6 +5333,13 @@ export default class Gateway extends Runtime.Worker(
 
           if (signIn === "email" && own !== undefined && path === "/_signin/return")
             return yield* signInReturn(workspace, workspaceOrigin, url)
+
+          // The frame's Fullscreen: this page moves to the asked page of the app itself, so that page load is same-origin and
+          // stays out of the frame (below).
+          if (own !== undefined && path === "/_open" && request.method === "GET")
+            return htmlOf(outsideFrame(url), {
+              headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" },
+            })
 
           if (signIn === "email" && own === undefined && path === "/_signin/carry")
             return yield* carryFrom(workspace, url)
@@ -4635,6 +5384,45 @@ export default class Gateway extends Runtime.Worker(
             )
           }
 
+          // An upload link (file_upload_url) is used by whoever has it, before sign-in: an agent's curl or script POSTs files'
+          // bytes to it, up to its count, until it expires. It names who uploads, the environment and the count, all signed.
+          if (
+            own !== undefined &&
+            request.method === "POST" &&
+            path === "/_files" &&
+            url.searchParams.has("sig")
+          ) {
+            const record = yield* workspaces.getByName(workspace.id).app(own)
+
+            const link =
+              record === null
+                ? undefined
+                : uploadLinkOf(secretsKey, `${workspace.id}/${record.id}`, url.searchParams)
+
+            if (record === null || link === undefined)
+              return json(
+                {
+                  error:
+                    "this upload link is wrong or has expired (each works 10 minutes): ask for a new one with file_upload_url",
+                  code: "denied",
+                  trace,
+                },
+                403,
+              )
+
+            return yield* files(
+              workspace.id,
+              record.id,
+              own,
+              own,
+              undefined,
+              link.env,
+              link.by,
+              trace,
+              { id: link.id, count: link.count },
+            )
+          }
+
           // A link previewer (Slack, iMessage, X, ...) never signs in: it gets the app's link preview (cards.ts), its card if
           // openbelt.json says "card": "public" and the workspace's private one otherwise, instead of a sign-in page to unfurl.
           if (
@@ -4670,7 +5458,7 @@ export default class Gateway extends Runtime.Worker(
             const pickerHost = `${baseOf(url.hostname)}${port}`
 
             if (opening !== (yield* session.formToken(who.viewer.email, pickerHost)))
-              return HttpServerResponse.redirect(`${url.protocol}//${pickerHost}/_start?switch=1`, {
+              return HttpServerResponse.redirect(`${url.protocol}//${pickerHost}/start?switch=1`, {
                 status: 303,
                 headers: { "cache-control": "no-store" },
               })
@@ -4688,7 +5476,7 @@ export default class Gateway extends Runtime.Worker(
             return yield* home(workspace, origin, workspaceOrigin, url, trace)
           }
 
-          // People have one address for an app, <workspace>/<app>/<path>: its page in the workspace's frame. A browser's page load of the
+          // People have one address for an app, <workspace>/a/<app>/<path>: its page in the workspace's frame. A browser's page load of the
           // app's own host goes there, unless the app opened it itself (a popup, a print view, a tab it opens for the camera) or it's
           // check_app's or the screenshots' browser; anything else that asks for the frame's address (curl, an agent's fetch, a link
           // preview's bot, whatever it sends) is sent to the app's own page, since only a person's browser shows a frame. Both come
@@ -4703,8 +5491,7 @@ export default class Gateway extends Runtime.Worker(
               if (
                 framed !== null &&
                 (dest !== "document" || LINK_PREVIEWER.test(request.headers["user-agent"] ?? "")) &&
-                isSlug(name) &&
-                !RESERVED_APP_NAMES.has(name)
+                isSlug(name)
               )
                 return HttpServerResponse.redirect(
                   `${appOrigin(workspaceOrigin, name)}${framed[2] ?? "/"}${url.search}`,
@@ -4717,11 +5504,17 @@ export default class Gateway extends Runtime.Worker(
               !path.startsWith("/_") &&
               !path.startsWith("/a/") &&
               isPagePath(path) &&
+              request.cookies[FRAME_SENT] === undefined &&
               !(yield* viewerOf(false, url.host)).checked
             )
               return HttpServerResponse.redirect(
-                `${workspaceOrigin}/${own}${path === "/" ? "" : path}${url.search}`,
-                { status: 302 },
+                `${workspaceOrigin}/a/${own}${path === "/" ? "" : path}${url.search}`,
+                {
+                  status: 302,
+                  headers: {
+                    "set-cookie": `${FRAME_SENT}=1; Max-Age=5; Path=/; HttpOnly; SameSite=Lax`,
+                  },
+                },
               )
           }
 
@@ -4739,12 +5532,64 @@ export default class Gateway extends Runtime.Worker(
               return yield* signedOut(workspaceOrigin, url, own, trace)
           }
 
-          if (path === "/_apps") {
-            const refusal = yield* admit(workspace, yield* viewerOf(false, url.host), true, trace)
+          // The apps a person picks from for an agent (dials.ts): a page at a time, or with names=1 every match's name.
+          if (path === "/_agents/apps") {
+            const asking = yield* viewerOf(false, url.host)
+            const refusal = yield* admit(workspace, asking, true, trace)
 
             if (refusal !== undefined) return refusal
 
-            const records = yield* workspaces.getByName(workspace.id).apps()
+            if (asking.viewer === null)
+              return json({ error: "Sign in to pick apps.", code: "unauthorized", trace }, 401)
+
+            const q = (url.searchParams.get("q") ?? "").slice(0, 100)
+            const yours = url.searchParams.get("yours") === "1"
+            const offset = Math.max(0, Math.trunc(Number(url.searchParams.get("offset") ?? 0)) || 0)
+            const holder = workspaces.getByName(workspace.id)
+            const me = asking.viewer.email
+
+            if (url.searchParams.get("names") === "1") {
+              const all = yield* holder.agentPicks(me, { q, yours, offset: 0, limit: PICK_ALL })
+
+              return HttpServerResponse.jsonUnsafe(
+                { names: all.apps.map((a) => a.name), total: all.total },
+                { headers: { "cache-control": "no-store" } },
+              )
+            }
+
+            const limit = Math.min(
+              100,
+              Math.max(1, Number(url.searchParams.get("limit") ?? 40) || 40),
+            )
+
+            const page = yield* holder.agentPicks(me, { q, yours, offset, limit })
+
+            return HttpServerResponse.jsonUnsafe(
+              {
+                apps: page.apps.map((a) => ({
+                  name: a.name,
+                  owner: a.owner,
+                  mine: a.owner === me,
+                  changed: a.updated ?? a.created,
+                  color: cardOf(a, false).color,
+                  icon: appIconSvg(a.icon),
+                })),
+                total: page.total,
+              },
+              { headers: { "cache-control": "no-store" } },
+            )
+          }
+
+          if (path === "/_apps") {
+            const asking = yield* viewerOf(false, url.host)
+            const refusal = yield* admit(workspace, asking, true, trace)
+
+            if (refusal !== undefined) return refusal
+
+            const records = yield* workspaces
+              .getByName(workspace.id)
+              .appsSeenBy(asking.viewer?.email ?? null)
+
             const named = url.searchParams.get("env")
 
             const env =
@@ -4890,9 +5735,9 @@ export default class Gateway extends Runtime.Worker(
           if (
             own !== undefined &&
             (path === "/mcp" ||
-              path.startsWith("/_admin/") ||
+              path.startsWith("/_ops/") ||
               managed !== undefined ||
-              /^\/_(account|access|settings|connections|oauth)(\/|$)/.test(path))
+              /^\/_oauth(\/|$)/.test(path))
           ) {
             return json(
               {
@@ -4937,16 +5782,16 @@ export default class Gateway extends Runtime.Worker(
 
           if (OAUTH_ROUTE.test(path)) return yield* oauthRoute(workspace, url, path.slice(1), trace)
 
-          if (path === "/_admin/tokens" && request.method === "POST")
+          if (path === "/_ops/tokens" && request.method === "POST")
             return yield* admin(workspace, origin, "tokens", trace)
 
-          if (path === "/_admin/workspace-admins" && request.method === "POST")
+          if (path === "/_ops/workspace-admins" && request.method === "POST")
             return yield* admin(workspace, origin, "workspace-admins", trace)
 
-          if (path === "/_admin/signin-links" && request.method === "POST")
+          if (path === "/_ops/signin-links" && request.method === "POST")
             return yield* admin(workspace, origin, "signin-links", trace)
 
-          if (path === "/_admin/inventory") return yield* inventory(workspace, trace)
+          if (path === "/_ops/inventory") return yield* inventory(workspace, trace)
 
           if (OBSERVE_ROUTE.test(path)) return yield* observe(path, url, trace)
 
@@ -4954,11 +5799,7 @@ export default class Gateway extends Runtime.Worker(
 
           if (path === "/") return yield* home(workspace, origin, workspaceOrigin, url, trace)
 
-          const moved = MOVED.get(path)
-          const sheet = (moved ?? path) === "/_connections" ? url.searchParams.get("c") : null
-
-          if (moved !== undefined && sheet === null && request.method === "GET")
-            return HttpServerResponse.redirect(`${moved}${url.search}`, { status: 301 })
+          const sheet = path === "/connections" ? url.searchParams.get("c") : null
 
           if (sheet !== null && request.method === "GET") {
             const rest = new URLSearchParams(url.search)
@@ -4966,7 +5807,7 @@ export default class Gateway extends Runtime.Worker(
             rest.delete("c")
 
             return HttpServerResponse.redirect(
-              `/_connections/${encodeURIComponent(sheet)}${rest.size === 0 ? "" : `?${rest.toString()}`}`,
+              `/connections/${encodeURIComponent(sheet)}${rest.size === 0 ? "" : `?${rest.toString()}`}`,
               { status: 301 },
             )
           }
@@ -4997,15 +5838,35 @@ export default class Gateway extends Runtime.Worker(
           )
             return yield* signInReturned(workspace, workspaceOrigin, url, trace)
 
-          if (path === "/_connections" && request.method === "GET")
+          if (path === "/connections" && request.method === "GET")
             return yield* settings(workspace, workspaceOrigin, url, "connections", null, {}, trace)
 
-          const connectingTo = /^\/_connections\/([a-z][a-z0-9-]{0,29})\/connect$/.exec(path)?.[1]
+          const connectingTo = /^\/connections\/([a-z][a-z0-9-]{0,29})\/connect$/.exec(path)?.[1]
 
           if (connectingTo !== undefined && request.method === "GET")
             return yield* connectNow(workspace, workspaceOrigin, url, connectingTo, trace)
 
-          const iconFor = /^\/_connections\/([a-z][a-z0-9-]{0,29})\/icon$/.exec(path)?.[1]
+          const avatarFor = /^\/_avatars\/(p_[0-9a-f]{1,64})$/.exec(path)?.[1]
+
+          if (avatarFor !== undefined && request.method === "GET") {
+            const { viewer } = yield* viewerOf(false, url.host)
+
+            return iconResponse(
+              yield* workspaces.getByName(workspace.id).avatarImage(viewer, avatarFor),
+              url.searchParams.get("v"),
+            )
+          }
+
+          if (path === "/_icon" && request.method === "GET") {
+            const { viewer } = yield* viewerOf(false, url.host)
+
+            return iconResponse(
+              yield* workspaces.getByName(workspace.id).iconImage(viewer),
+              url.searchParams.get("v"),
+            )
+          }
+
+          const iconFor = /^\/connections\/([a-z][a-z0-9-]{0,29})\/icon$/.exec(path)?.[1]
 
           if (iconFor !== undefined && request.method === "GET") {
             const { viewer } = yield* viewerOf(false, url.host)
@@ -5016,7 +5877,7 @@ export default class Gateway extends Runtime.Worker(
             )
           }
 
-          const connectionName = /^\/_connections\/([a-z][a-z0-9-]{0,29})$/.exec(path)?.[1]
+          const connectionName = /^\/connections\/([a-z][a-z0-9-]{0,29})$/.exec(path)?.[1]
 
           if (connectionName !== undefined && request.method === "GET")
             return yield* settings(
@@ -5030,31 +5891,111 @@ export default class Gateway extends Runtime.Worker(
               connectionName,
             )
 
-          if (path === "/_settings/events/requests" && request.method === "GET")
+          const agentId = /^\/agents\/(g_[0-9a-f]{1,64})$/.exec(path)?.[1]
+
+          if (agentId !== undefined && request.method === "GET")
+            return yield* settings(
+              workspace,
+              workspaceOrigin,
+              url,
+              "agents",
+              null,
+              {},
+              trace,
+              agentId,
+            )
+
+          if (path === "/admin/events/requests" && request.method === "GET")
             return yield* asks(workspace, url, trace)
 
-          if ((path === "/_settings" || path === "/_settings/") && request.method === "GET")
-            return HttpServerResponse.redirect(`/_settings/agents${url.search}`, {
-              status: 302,
-              headers: { "cache-control": "no-store" },
-            })
+          if (path === "/agents" && request.method === "GET")
+            return yield* settings(workspace, workspaceOrigin, url, "agents", null, {}, trace)
 
-          const below = /^\/_settings\/(.+)$/.exec(path)?.[1]
+          if ((path === "/settings" || path === "/settings/") && request.method === "GET")
+            return yield* settingsHome(workspace, url, trace)
+
+          const mine = /^\/settings\/(.+)$/.exec(path)?.[1]
+
+          if (mine !== undefined && request.method === "POST")
+            return yield* settingsPost(workspace, workspaceOrigin, url, mine, false, trace)
+
+          // What only an admin may open or change. Each page and action still checks who is asking.
+          if ((path === "/admin" || path === "/admin/") && request.method === "GET")
+            return HttpServerResponse.redirect("/settings", { status: 302 })
+
+          const below = /^\/admin\/(.+)$/.exec(path)?.[1]
+
+          if ((below === "view-as" || below === "view-as/stop") && request.method === "POST")
+            return yield* viewAsPost(workspace, url, below === "view-as/stop", trace)
+
+          if (below === "view-as/people" && request.method === "GET") {
+            const { viewer } = yield* viewerOf(false, url.host)
+
+            const found =
+              viewer === null
+                ? null
+                : yield* workspaces.getByName(workspace.id).viewAsPeople(viewer)
+
+            return found === null || viewer === null
+              ? json(
+                  { error: "View as is for a workspace's admins", code: "not_admin", trace },
+                  403,
+                )
+              : HttpServerResponse.jsonUnsafe(
+                  {
+                    form: yield* session.formToken(viewer.email, url.host),
+                    people: found.people,
+                    ...viewAsGroups(found.groups),
+                  },
+                  { headers: { "cache-control": "no-store" } },
+                )
+          }
+
+          // A group's Add people dialog searches the workspace here, so a page never carries everyone.
+          const candidatesOf = /^groups\/([a-z0-9-]{1,40})\/people$/.exec(below ?? "")?.[1]
+
+          if (candidatesOf !== undefined && request.method === "GET") {
+            const { viewer } = yield* viewerOf(false, url.host)
+
+            const found =
+              viewer === null
+                ? null
+                : yield* workspaces
+                    .getByName(workspace.id)
+                    .groupCandidates(
+                      viewer,
+                      candidatesOf,
+                      (url.searchParams.get("q") ?? "").trim().slice(0, 200),
+                    )
+
+            return found === null
+              ? json(
+                  {
+                    error: "Adding people to a group is for a workspace's admins",
+                    code: "not_admin",
+                    trace,
+                  },
+                  403,
+                )
+              : HttpServerResponse.jsonUnsafe(found, { headers: { "cache-control": "no-store" } })
+          }
 
           if (below !== undefined && request.method === "POST")
-            return yield* settingsPost(workspace, workspaceOrigin, url, below, trace)
+            return yield* settingsPost(workspace, workspaceOrigin, url, below, true, trace)
 
           const workspacePage = below === undefined ? undefined : workspacePageAt(below)
 
           if (workspacePage !== undefined && request.method === "GET")
             return yield* workspaceSettings(workspace, url, workspacePage, null, trace)
 
-          const section = below === undefined ? Option.none() : decodeSection(below)
+          // Agents is anyone's page, at /agents.
+          const section =
+            below === undefined || below === "agents" ? Option.none() : decodeSection(below)
 
           if (Option.isSome(section) && request.method === "GET")
             return yield* Match.value(section.value).pipe(
               Match.when("events", () => events(workspace, url, trace)),
-              Match.when(Match.is("people", "groups"), (kind) =>
+              Match.when(Match.is("people", "groups", "sync"), (kind) =>
                 workspaceSettings(workspace, url, { kind }, null, trace),
               ),
               Match.orElse((kind) =>
@@ -5065,8 +6006,18 @@ export default class Gateway extends Runtime.Worker(
           if (path === "/a" || path === "/a/")
             return HttpServerResponse.redirect("/", { status: 301 })
 
-          if (path.startsWith("/a/"))
-            return yield* oldLink(workspace, workspaceOrigin, domainless, path, url.search, trace)
+          const machine = /^\/a\/([^/]+)(\/_(?!panel$|delete$).*)$/.exec(path)
+
+          if (machine !== null)
+            return yield* appMachinePath(
+              workspace,
+              workspaceOrigin,
+              domainless,
+              machine[1] ?? "",
+              machine[2] ?? "",
+              url.search,
+              trace,
+            )
 
           const starterPictured = /^\/_starters\/([a-z0-9-]+)\/picture$/.exec(path)
 
@@ -5095,9 +6046,19 @@ export default class Gateway extends Runtime.Worker(
             )
           }
 
-          // An app's page in the workspace's frame, last: every platform route above is _-prefixed, has a dot or is a reserved
-          // app name (scripts/guard.ts), so none is ever an app's. /<app>/<path> frames the page at <path>; /<app>/_panel is the panel's.
-          const framed = FRAMED.exec(path) ?? /^\/([^/]+)(\/_panel|\/_delete)$/.exec(path)
+          const stored = /^\/_apps\/([^/]+)$/.exec(path)
+
+          if (stored !== null && request.method === "GET")
+            return yield* storeShown(
+              workspace,
+              workspaceOrigin,
+              url,
+              decodeURIComponent(stored[1] ?? ""),
+              trace,
+            )
+
+          // An app's page in the workspace's frame: /a/<app>/<path> frames the page at <path>; /a/<app>/_panel is the panel's.
+          const framed = FRAMED.exec(path) ?? /^\/a\/([^/]+)(\/_panel|\/_delete)$/.exec(path)
 
           if (framed !== null && isSlug(framed[1] ?? "")) {
             const name = framed[1] ?? ""
@@ -5156,6 +6117,20 @@ export default class Gateway extends Runtime.Worker(
             if (panelAsked && request.method === "POST")
               return yield* panelChanged(workspace, url, name, viewer, trace)
           }
+
+          // An app's page at its old address, /<app>/<path>, from before apps moved under /a/.
+          const old = /^\/([a-z0-9][a-z0-9-]*)(\/(?!_).*)?$/.exec(path)
+
+          if (
+            old !== null &&
+            (request.method === "GET" || request.method === "HEAD") &&
+            isSlug(old[1] ?? "") &&
+            (yield* workspaces.getByName(workspace.id).app(old[1] ?? "")) !== null
+          )
+            return HttpServerResponse.redirect(`/a/${old[1]}${old[2] ?? ""}${url.search}`, {
+              status: 301,
+              headers: OLD_ADDRESS,
+            })
 
           return HttpServerResponse.text("Not found.\n", { status: 404 })
         }).pipe(
@@ -5233,12 +6208,15 @@ export default class Gateway extends Runtime.Worker(
 
         const workspaceHost = workspaceOfApp(url)
 
+        // A name nobody made embeds nothing, and isn't given a file to say so (workspaceExists).
         const embedding =
           here === undefined
             ? []
-            : yield* embeddingOf((yield* names.named(here.name)).id).pipe(
-                Effect.orElseSucceed((): ReadonlyArray<string> => []),
-              )
+            : yield* Effect.gen(function* () {
+                const workspace = yield* names.named(here.name)
+
+                return (yield* workspaceExists(workspace)) ? yield* embeddingOf(workspace.id) : []
+              }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
 
         return HttpServerResponse.setHeader(
           named,

@@ -1,6 +1,6 @@
 // What the platform says about itself, for whoever debugs it (an agent first). Every line on stdout is one JSON object: when, level,
 // message, the trace and span it happened in, and its context (workspace, app, actor). The newest lines and every finished span are also kept
-// in memory (bounded), so a running instance answers "what happened in trace X" (/_admin/logs, /_admin/trace; bun run drive logs|trace)
+// in memory (bounded), so a running instance answers "what happened in trace X" (/_ops/logs, /_ops/trace; bun run drive logs|trace)
 // without anyone reading its files. Effects run in three places (the gateway, each HTTP request, each actor event), each with
 // Effect's default context: `observed` gives every one of them this logger and tracer, and a call into another object carries the
 // caller's span (`currentWire`, `underParent`), so one request reads back as one tree across objects, the sandbox and SQL.
@@ -47,7 +47,7 @@ export type LogRecord = {
   readonly [field: string]: unknown
 }
 
-/** A finished span, as /_admin/trace gives it. */
+/** A finished span, as /_ops/trace gives it. */
 type SpanRecord = {
   readonly trace: string
   readonly span: string
@@ -149,20 +149,42 @@ const SEVERITY = {
   fatal: "Fatal",
 } as const satisfies Record<Level, string>
 
-/** A line from code that isn't an Effect (the runtime's own: actors, sandboxes, the engine). `fields` become its keys. */
-export const say = (level: Level, msg: string, fields: Readonly<Record<string, unknown>> = {}) => {
-  write({ at: new Date().toISOString(), level, msg, ...fields })
+/**
+ * A line from code that isn't an Effect (the runtime's own: actors, sandboxes, the engine). `fields` become its keys. It belongs to
+ * `span`'s trace: the span of the Effect running now, unless the caller names one (a request's, after it ended; an event's caller's).
+ * Without one, the line was in no trace: 46% of prod's lines (every request line, every slow turn) reached Loki with no trace_id,
+ * so a trace's "Related logs" never showed them.
+ */
+export const say = (
+  level: Level,
+  msg: string,
+  fields: Readonly<Record<string, unknown>> = {},
+  span: Tracer.AnySpan | undefined = Fiber.getCurrent()?.cache.span,
+) => {
+  write({
+    at: new Date().toISOString(),
+    level,
+    msg,
+    ...(span === undefined
+      ? {}
+      : {
+          trace: span.traceId,
+          span: span.spanId,
+          ...(Predicate.isTagged(span, "Span") ? { in: span.name } : {}),
+        }),
+    ...fields,
+  })
 
   if (exporting === undefined || LEVELS.indexOf(level) < LEVELS.indexOf(minimum)) return
 
   // Effect lines reach the exporter through `loggers`; these, made outside any Effect, through a one-line Effect of their own.
-  Effect.runSync(
-    Effect.logWithLevel(SEVERITY[level])(msg).pipe(
-      Effect.annotateLogs(fields),
-      Effect.provideService(References.CurrentLoggers, exporting.loggers),
-      Effect.provideService(References.MinimumLogLevel, "Trace"),
-    ),
+  const line = Effect.logWithLevel(SEVERITY[level])(msg).pipe(
+    Effect.annotateLogs(fields),
+    Effect.provideService(References.CurrentLoggers, exporting.loggers),
+    Effect.provideService(References.MinimumLogLevel, "Trace"),
   )
+
+  Effect.runSync(span === undefined ? line : Effect.provideService(line, Tracer.ParentSpan, span))
 }
 
 const printed =
@@ -374,7 +396,7 @@ export const recordSpan = (options: {
   return span
 }
 
-/** A span still running, as /_admin/trace lists it: `ms` is how long it has run so far. */
+/** A span still running, as /_ops/trace lists it: `ms` is how long it has run so far. */
 const stillOpen = (span: Tracer.Span): SpanRecord => {
   const at = Math.round(Number(startOf(span)) / 1e6)
 
@@ -390,6 +412,16 @@ const stillOpen = (span: Tracer.Span): SpanRecord => {
     ...about(span.attributes),
   }
 }
+
+/**
+ * Every span of this process begun and not ended, oldest first: what each request under way waits in, when nobody knows its trace
+ * id yet (/_ops/inflight; a stuck object's callers are the oldest).
+ */
+export const inflight = (limit: number): ReadonlyArray<SpanRecord> =>
+  [...open]
+    .map(stillOpen)
+    .toSorted((a, b) => a.at - b.at)
+    .slice(0, limit)
 
 const loggers = new Set<Logger.Logger<unknown, unknown>>([logger])
 
@@ -476,16 +508,42 @@ export const currentWire = Effect.map(Effect.option(Effect.currentSpan), (span) 
   Option.match(span, { onNone: () => undefined, onSome: (s) => `${s.traceId}:${s.spanId}` }),
 )
 
-/** Run `effect` under the caller's span (`traceId:spanId`), when there is one. */
-export const underParent = <A, E, R>(effect: Effect.Effect<A, E, R>, wire: string | undefined) => {
+/** The caller's span a call carries (`traceId:spanId`), if it carries one. */
+export const spanOfWire = (wire: string | undefined) => {
   const [traceId = "", spanId = ""] = (wire ?? "").split(":")
 
-  return traceId === "" || spanId === ""
-    ? effect
-    : Effect.withParentSpan(effect, Tracer.externalSpan({ traceId, spanId }))
+  return traceId === "" || spanId === "" ? undefined : Tracer.externalSpan({ traceId, spanId })
 }
 
-/** What /_admin/logs filters on: each field narrows; `since` is ms since the epoch. */
+/** Run `effect` under the caller's span (`traceId:spanId`), when there is one. */
+export const underParent = <A, E, R>(effect: Effect.Effect<A, E, R>, wire: string | undefined) => {
+  const parent = spanOfWire(wire)
+
+  return parent === undefined ? effect : Effect.withParentSpan(effect, parent)
+}
+
+/** The span of the HTTP request this fiber answers (serve.ts): the one a trace search finds a request by. */
+export const RequestSpan = Context.Reference<Tracer.Span | undefined>("openbelt/observe/request", {
+  defaultValue: () => undefined,
+})
+
+/**
+ * Say on the request's span what the request was about (`openbelt.<key>`: its workspace, app, person), wherever below it the
+ * gateway learns it, so `{span.openbelt.workspace="..."}` finds a workspace's requests. An undefined value is left out; outside a
+ * request, nothing.
+ */
+export const aboutRequest = Effect.fnUntraced(function* (
+  facts: Readonly<Record<string, string | undefined>>,
+) {
+  const span = yield* RequestSpan
+
+  if (span === undefined) return
+
+  for (const [key, value] of Object.entries(facts))
+    if (value !== undefined && value !== "") span.attribute(`openbelt.${key}`, value)
+})
+
+/** What /_ops/logs filters on: each field narrows; `since` is ms since the epoch. */
 export type LogQuery = {
   readonly trace?: string | undefined
   readonly workspace?: string | undefined

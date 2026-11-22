@@ -77,3 +77,148 @@ export const fileUrlValid = (
 
   return want.length === got.length && timingSafeEqual(want, got)
 }
+
+/** How long an upload link (file_upload_url) works: long enough to start sending large files, short enough not to lie around. */
+export const UPLOAD_LINK_MS = 10 * 60 * 1000
+
+/** The most files one upload link stores. */
+export const UPLOAD_LINK_FILES = 100
+
+/** What an upload link signs: its key (workspace, app, the link's id), who uploads, the environment, how many files, when it stops. */
+const linkSig = (
+  secretsKey: string,
+  key: string,
+  by: string,
+  env: string,
+  count: number,
+  expires: number,
+) =>
+  createHmac("sha256", `openbelt upload link\n${secretsKey}`)
+    .update(`${key}\n${by}\n${env}\n${count}\n${expires}`)
+    .digest("base64url")
+
+/** The query an upload link carries: `?link=…&count=…&expires=…&by=…&env=…&sig=…` (env: "" for live, else the preview). */
+export const uploadLinkQuery = (
+  secretsKey: string,
+  workspaceAppKey: string,
+  link: string,
+  by: string,
+  env: string,
+  count: number,
+  expires: number,
+) =>
+  new URLSearchParams({
+    link,
+    count: String(count),
+    expires: String(expires),
+    by,
+    env,
+    sig: linkSig(secretsKey, `${workspaceAppKey}/${link}`, by, env, count, expires),
+  }).toString()
+
+/** The link an upload link's query names, when its signature holds for this workspace and app and it hasn't run out. */
+export const uploadLinkOf = (
+  secretsKey: string,
+  workspaceAppKey: string,
+  params: URLSearchParams,
+) => {
+  const link = params.get("link")
+  const count = params.get("count")
+  const expires = params.get("expires")
+  const sig = params.get("sig")
+  const by = params.get("by")
+  const env = params.get("env")
+
+  if (
+    link === null ||
+    count === null ||
+    expires === null ||
+    sig === null ||
+    by === null ||
+    env === null ||
+    !/^[A-Za-z0-9-]{1,64}$/.test(link) ||
+    !/^\d{1,3}$/.test(count) ||
+    !/^\d{1,12}$/.test(expires)
+  )
+    return undefined
+
+  if (Number(expires) * 1000 < Date.now()) return undefined
+
+  const want = Buffer.from(
+    linkSig(secretsKey, `${workspaceAppKey}/${link}`, by, env, Number(count), Number(expires)),
+  )
+
+  const got = Buffer.from(sig)
+
+  return want.length === got.length && timingSafeEqual(want, got)
+    ? { id: link, count: Number(count), by, env }
+    : undefined
+}
+
+/** The types a file's name says, for an upload sent without one (curl --data-binary sends application/x-www-form-urlencoded). */
+const BY_EXTENSION = new Map([
+  ["jpg", "image/jpeg"],
+  ["jpeg", "image/jpeg"],
+  ["png", "image/png"],
+  ["gif", "image/gif"],
+  ["webp", "image/webp"],
+  ["avif", "image/avif"],
+  ["svg", "image/svg+xml"],
+  ["pdf", "application/pdf"],
+  ["mp4", "video/mp4"],
+  ["webm", "video/webm"],
+  ["mov", "video/quicktime"],
+  ["mp3", "audio/mpeg"],
+  ["m4a", "audio/mp4"],
+  ["wav", "audio/wav"],
+  ["ogg", "audio/ogg"],
+  ["txt", "text/plain"],
+  ["csv", "text/csv"],
+  ["json", "application/json"],
+  ["zip", "application/zip"],
+])
+
+/** The types that say nothing about a file: none, octet-stream, and curl's form default. */
+const GENERIC = new Set(["", "application/octet-stream", "application/x-www-form-urlencoded"])
+
+/** An upload's type: the one it was sent with, or its name's when it came with a generic one. */
+export const uploadTypeOf = (sent: string | undefined, name: string | null) => {
+  const given = sent?.split(";")[0]?.trim().toLowerCase() ?? ""
+
+  if (!GENERIC.has(given)) return sent ?? "application/octet-stream"
+
+  const extension = name?.split(".").pop()?.toLowerCase() ?? ""
+
+  return BY_EXTENSION.get(extension) ?? "application/octet-stream"
+}
+
+/** Text sent as bytes, read as UTF-8 when they are UTF-8 (curl sends a header so), else as they came (one byte, one character). */
+const utf8 = new TextDecoder("utf-8", { fatal: true })
+
+/**
+ * A file's name as a sender gave it: URL-encoded (what files.put sends) or as is. A header arrives one byte to a character, so a
+ * name sent as UTF-8 ("ü" as two bytes) is read back as UTF-8; a "%" that encodes nothing stays a "%".
+ */
+export const fileNameOf = (sent: string | undefined) => {
+  if (sent === undefined) return null
+
+  const bytes = Buffer.from(sent, "latin1")
+
+  const raw = (() => {
+    try {
+      return bytes.some((b) => b > 0x7f) ? utf8.decode(bytes) : sent
+    } catch {
+      return sent
+    }
+  })()
+
+  const decoded = (() => {
+    try {
+      return decodeURIComponent(raw)
+    } catch {
+      return raw
+    }
+  })()
+
+  return decoded === "" ? null : decoded.slice(0, 255)
+}

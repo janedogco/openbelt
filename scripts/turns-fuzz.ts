@@ -1,0 +1,428 @@
+// Random schedules against the real turn code (runtime/events.ts, storage.ts's transactions, wait.ts's idle): many objects and
+// events, side-by-side waits that end in any order, nested waits, calls into other objects (and back: cycles), callbacks from
+// outside (reenter), abandoned waits, transactions (pinTurn) and interrupted idles. Three bugs of this code reached prod or nearly
+// did, each one interleaving nobody wrote a test for; this writes thousands.
+//
+//   bun scripts/turns-fuzz.ts                    the fixed set `bun run check` runs (seeds 1..N, a few seconds)
+//   bun scripts/turns-fuzz.ts --seed 1234        one schedule, its program printed: what a failure says to rerun
+//   bun scripts/turns-fuzz.ts --seconds 60 --from 1000000    a longer soak from other seeds (--keep-going: count every failing seed)
+//
+// Fails (exit 1, the seed first) when
+//   liveness: an event (or a wait it abandoned) never ends: nothing moved for HANG_MS;
+//   safety:   two events of one object both ran holding its turn (each critical section says who it is);
+//   leftover: everything ended, and an object still has a turn held, a line, or an event under way (turnsNow);
+//   invariant: events.ts said its own turn-keeping broke (turnViolations), whatever it then did about it.
+// Schedules use setImmediate hops and microtasks only, so a seed replays the same interleaving.
+/* oxlint-disable no-await-in-loop -- a schedule's steps run in order, and schedules one at a time: a seed is one interleaving */
+import * as Effect from "effect/Effect"
+import { parseArgs } from "node:util"
+
+// Before the runtime loads: its log level is read once. A violation's error line would bury the seed.
+process.env["OPENBELT_LOG_LEVEL"] ??= "fatal"
+
+const { event, outside, reenter, turnsNow, turnViolations } =
+  await import("../packages/platform/src/runtime/events.ts")
+
+const { makeStorage } = await import("../packages/platform/src/runtime/storage.ts")
+
+const { idle } = await import("../packages/platform/src/runtime/wait.ts")
+
+const { values } = parseArgs({
+  options: {
+    seed: { type: "string" },
+    from: { type: "string", default: "1" },
+    schedules: { type: "string", default: "1500" },
+    seconds: { type: "string" },
+    "keep-going": { type: "boolean" },
+  },
+})
+
+/** Nothing moved for this long, with events still under way: stuck. A schedule's events all end in a few ms. */
+const HANG_MS = 150
+
+const MAX_DEPTH = 3
+
+// ---- programs: data, so a failure can print the one it ran ----
+
+type Wait = {
+  /** Work in the event before the wait gives its turn up (callOwned wakes the object first): waits of one fan-out start apart. */
+  readonly lead: number
+  readonly pre: number
+  readonly act:
+    | { readonly t: "none" }
+    | { readonly t: "call"; readonly obj: number; readonly body: ReadonlyArray<Step> }
+    | { readonly t: "nested"; readonly waits: ReadonlyArray<Wait> }
+    | { readonly t: "callbacks"; readonly hops: ReadonlyArray<number> }
+  readonly post: number
+}
+
+type Step =
+  | { readonly t: "crit"; readonly hops: number }
+  | { readonly t: "inline"; readonly hops: number }
+  | { readonly t: "waits"; readonly waits: ReadonlyArray<Wait> }
+  | { readonly t: "txn"; readonly hops: number; readonly away: number }
+  | { readonly t: "idle"; readonly hops: number; readonly cut: number }
+  | { readonly t: "abandon"; readonly wait: Wait; readonly after: number }
+
+type Root = { readonly obj: number; readonly delay: number; readonly body: ReadonlyArray<Step> }
+
+type Program = { readonly objects: number; readonly roots: ReadonlyArray<Root> }
+
+/** mulberry32: a seed's whole schedule. */
+const prng = (seed: number) => {
+  let a = seed >>> 0
+
+  const next = () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+
+  return {
+    next,
+    int: (lo: number, hi: number) => lo + Math.floor(next() * (hi - lo + 1)),
+    chance: (p: number) => next() < p,
+  }
+}
+
+const generate = (seed: number): Program => {
+  const r = prng(seed)
+
+  // Swarm testing: each schedule leans on some features and leaves others out, so rare mixes come up.
+  const knob = () => (r.chance(0.3) ? 0 : r.next())
+
+  const p = {
+    call: knob() * 0.5,
+    nested: knob() * 0.4,
+    callbacks: knob() * 0.5,
+    txn: knob() * 0.4,
+    idle: knob() * 0.4,
+    abandon: knob() * 0.5,
+    inline: knob() * 0.3,
+    lead: knob(),
+    fan: r.int(1, 8),
+    slow: r.int(0, 6),
+  }
+
+  const objects = r.int(1, 5)
+  const hops = () => (r.chance(0.3) ? 0 : r.int(0, p.slow))
+
+  const wait = (depth: number): Wait => {
+    const roll = r.next()
+    const total = p.call + p.nested + p.callbacks + 1e-9
+    const pick = roll * Math.max(1, total)
+
+    const act: Wait["act"] =
+      pick < p.call && depth < MAX_DEPTH
+        ? { t: "call", obj: r.int(0, objects - 1), body: body(depth + 1) }
+        : pick < p.call + p.nested && depth < MAX_DEPTH
+          ? { t: "nested", waits: Array.from({ length: r.int(1, 3) }, () => wait(depth + 1)) }
+          : pick < total
+            ? { t: "callbacks", hops: Array.from({ length: r.int(1, 3) }, hops) }
+            : { t: "none" }
+
+    return { lead: r.chance(p.lead) ? r.int(1, 6) : 0, pre: hops(), act, post: hops() }
+  }
+
+  const step = (depth: number): Step => {
+    const roll = r.next()
+    let at = 0
+    const is = (q: number) => roll < (at += q * 0.25)
+
+    if (is(p.txn)) return { t: "txn", hops: hops(), away: r.chance(0.5) ? hops() + 1 : 0 }
+
+    if (is(p.idle)) return { t: "idle", hops: hops(), cut: r.chance(0.5) ? hops() : -1 }
+
+    if (is(p.inline)) return { t: "inline", hops: hops() }
+
+    if (r.chance(0.5))
+      return { t: "waits", waits: Array.from({ length: r.int(1, p.fan) }, () => wait(depth)) }
+
+    return { t: "crit", hops: hops() }
+  }
+
+  function body(depth: number): ReadonlyArray<Step> {
+    const steps = Array.from({ length: r.int(1, depth === 0 ? 5 : 3) }, () => step(depth))
+
+    // An abandoned wait ends its event: a timeout that gives up on a call ends the call that made it.
+    return r.chance(p.abandon)
+      ? [...steps, { t: "abandon", wait: wait(depth), after: hops() }]
+      : steps
+  }
+
+  return {
+    objects,
+    roots: Array.from({ length: r.int(2, 24) }, () => ({
+      obj: r.int(0, objects - 1),
+      delay: r.int(0, 4),
+      body: body(0),
+    })),
+  }
+}
+
+// ---- running one ----
+
+let progress = 0
+
+const hop = () =>
+  new Promise<void>((resolve) =>
+    setImmediate(() => {
+      progress++
+      resolve()
+    }),
+  )
+
+const hops = async (n: number) => {
+  if (n === 0) {
+    await Promise.resolve()
+    progress++
+  }
+
+  for (let i = 0; i < n; i++) await hop()
+}
+
+const runOne = async (seed: number, program: Program) => {
+  // Objects of their own: a schedule left stuck (--keep-going) doesn't hold up the next.
+  const actor = (obj: number) => `Fuzz${seed}-${obj}`
+  const mine = () => turnsNow().filter((t) => t.actorId.startsWith(`Fuzz${seed}-`))
+  const failures: Array<string> = []
+
+  const fail = (text: string) => {
+    failures.push(text)
+  }
+
+  // The safety oracle: who runs holding each object's turn right now (nested sections of one holder count up).
+  const inside = new Map<number, { who: string; depth: number }>()
+
+  const crit = async (obj: number, who: string, n: number) => {
+    const now = inside.get(obj)
+
+    if (now !== undefined && now.who !== who)
+      fail(`safety: ${who} and ${now.who} both ran holding ${actor(obj)}'s turn`)
+
+    if (now?.who === who) now.depth++
+    else inside.set(obj, { who, depth: 1 })
+
+    await hops(n)
+
+    const after = inside.get(obj)
+
+    if (after === undefined || after.who !== who)
+      fail(`safety: ${after?.who ?? "nobody"} ran in ${actor(obj)}'s turn inside ${who}'s`)
+    else if (--after.depth === 0) inside.delete(obj)
+  }
+
+  const storages = await Promise.all(
+    Array.from({ length: program.objects }, () =>
+      makeStorage({ cls: "FuzzDO", execute: async () => await Promise.resolve({}) }),
+    ),
+  )
+
+  const background: Array<Promise<unknown>> = []
+  let errors = 0
+  let ids = 0
+
+  const runEvent = (obj: number, steps: ReadonlyArray<Step>) => {
+    const id = `E${ids++}@${obj}`
+
+    return event(actor(obj), "Fuzz", String(obj), () => runSteps(obj, id, steps), undefined, id)
+  }
+
+  const runWait = async (
+    obj: number,
+    id: string,
+    w: Wait,
+    callback: (n: number) => Promise<void>,
+  ): Promise<void> => {
+    await hops(w.lead)
+    await outsideWait(obj, id, w, callback)
+  }
+
+  const outsideWait = (
+    obj: number,
+    id: string,
+    w: Wait,
+    callback: (n: number) => Promise<void>,
+  ): Promise<void> =>
+    outside(async () => {
+      // A call starts at once, as callOwned's does: the wait is for it (events.ts links the two, to find cycles).
+      const call = w.act.t === "call" ? runEvent(w.act.obj, w.act.body) : undefined
+
+      await hops(w.pre)
+
+      if (call !== undefined) await call
+      else if (w.act.t === "nested")
+        await Promise.all(w.act.waits.map((inner) => runWait(obj, id, inner, callback)))
+      else if (w.act.t === "callbacks") await Promise.all(w.act.hops.map((n) => callback(n)))
+
+      await hops(w.post)
+    })
+
+  const runSteps = async (obj: number, id: string, steps: ReadonlyArray<Step>) => {
+    let calls = 0
+    // Handed out while the event holds its turn, as functions.ts hands the sandbox its db: each call is part of the event, in its turn.
+    const callback = reenter(async (n: number) => await crit(obj, `${id}/callback${calls++}`, n))
+
+    for (const s of steps) {
+      if (s.t === "crit") await crit(obj, id, s.hops)
+      else if (s.t === "inline") await reenter(async () => await crit(obj, id, s.hops))()
+      else if (s.t === "waits") await Promise.all(s.waits.map((w) => runWait(obj, id, w, callback)))
+      else if (s.t === "txn") {
+        const storage = storages[obj]
+
+        if (storage === undefined) throw new Error("unreachable: a storage per object")
+
+        await Effect.runPromise(
+          storage.transaction(
+            Effect.promise(async () => {
+              await crit(obj, id, s.hops)
+
+              // Pinned: a wait inside a transaction keeps the turn.
+              if (s.away > 0) await outside(() => hops(s.away))
+
+              await crit(obj, id, 0)
+            }),
+          ),
+        )
+      } else if (s.t === "idle") {
+        const away = idle(Effect.promise(() => hops(s.hops)))
+
+        // An interrupted idle (a race lost, a timeout) takes its turn back on the way out.
+        await Effect.runPromise(
+          s.cut < 0
+            ? away
+            : Effect.raceFirst(
+                away,
+                Effect.promise(() => hops(s.cut)),
+              ).pipe(Effect.asVoid),
+        )
+      } else {
+        // A call that fails (the lock refused a wait that would never end) fails its event: an answer, not a hang.
+        const abandoned = runWait(obj, id, s.wait, callback).catch(() => {
+          errors++
+        })
+
+        background.push(abandoned)
+        await Promise.race([abandoned, hops(s.after)])
+
+        return
+      }
+    }
+  }
+
+  const before = JSON.stringify(turnViolations())
+
+  const roots = program.roots.map(async (root) => {
+    await hops(root.delay)
+    await runEvent(root.obj, root.body).catch(() => {
+      errors++
+    })
+  })
+
+  const state = { settled: false }
+
+  const all = (async () => {
+    await Promise.all(roots)
+
+    // An abandoned wait's own calls may abandon waits too, added while these end.
+    for (let done = 0; done < background.length;) {
+      const upTo = background.length
+
+      await Promise.all(background.slice(done, upTo))
+      done = upTo
+    }
+
+    state.settled = true
+  })()
+
+  // Liveness: a stuck schedule stops moving; one that moves is still going.
+  let seen = -1
+  let still = 0
+
+  while (!state.settled) {
+    await Promise.race([all, Bun.sleep(10)])
+
+    if (state.settled) break
+
+    if (progress === seen) still += 10
+    else still = 0
+
+    seen = progress
+
+    if (still >= HANG_MS) {
+      fail(`liveness: nothing moved for ${HANG_MS} ms with events under way`)
+      break
+    }
+  }
+
+  if (state.settled) {
+    for (let i = 0; i < 5; i++) await hop()
+
+    if (mine().length > 0) fail("leftover: everything ended, and an object's turn is still held")
+  }
+
+  const after = JSON.stringify(turnViolations())
+
+  if (after !== before) fail(`invariant: events.ts reported ${after} (was ${before})`)
+
+  if (failures.length === 0) return true
+
+  console.error(`turns-fuzz: seed ${seed} failed: ${failures[0]}`)
+
+  for (const more of failures.slice(1, 4)) console.error(`  also: ${more}`)
+
+  console.error(
+    `  ${errors} events failed with an error; rerun: bun scripts/turns-fuzz.ts --seed ${seed}`,
+  )
+  console.error(`  /_ops/turns would show: ${JSON.stringify(mine())}`)
+
+  return false
+}
+
+const started = performance.now()
+
+if (values.seed !== undefined) {
+  const seed = Number(values.seed)
+  const program = generate(seed)
+
+  console.log(JSON.stringify(program))
+
+  const ok = await runOne(seed, program)
+
+  console.log(
+    `seed ${seed}: ${ok ? "ok" : "FAILED"} in ${Math.round(performance.now() - started)} ms`,
+  )
+  process.exit(ok ? 0 : 1)
+}
+
+const from = Number(values.from)
+
+const count = values.seconds === undefined ? Number(values.schedules) : Infinity
+
+const deadline = values.seconds === undefined ? Infinity : started + Number(values.seconds) * 1000
+
+let ran = 0
+
+let failed = 0
+
+for (let seed = from; ran < count && performance.now() < deadline; seed++, ran++) {
+  if (await runOne(seed, generate(seed))) continue
+
+  if (failed++ === 0)
+    console.error(
+      `  after ${ran + 1} schedules, ${Math.round(performance.now() - started)} ms (first failure)`,
+    )
+
+  if (values["keep-going"] !== true) process.exit(1)
+}
+
+const seconds = (performance.now() - started) / 1000
+
+console.log(
+  `turns-fuzz: ${ran - failed} of ${ran} schedules ok (seeds ${from}..${from + ran - 1}) in ${seconds.toFixed(1)} s, ${Math.round(ran / seconds)}/s`,
+)
+
+if (failed > 0) process.exit(1)

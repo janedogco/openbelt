@@ -29,7 +29,7 @@ export const openJoinAsks = Effect.fn("JoinAsks.open")(function* (
     /** Who asked and isn't in the workspace's people yet, oldest first; an ask someone settled (an invite) is forgotten. */
     pending: Effect.fnUntraced(function* () {
       const asks = yield* (yield* sql.exec<{ email: string }>(
-        "SELECT email FROM join_asks ORDER BY asked LIMIT 100",
+        "SELECT email FROM join_asks ORDER BY asked, email LIMIT 100",
       )).toArray()
 
       const open: Array<string> = []

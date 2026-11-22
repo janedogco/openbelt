@@ -146,8 +146,11 @@ export const personRate = (storage: DurableObjectStorage, write: boolean): OverL
     RATE_LIMITS.writesPerMinute,
   ) ?? null
 
-/** Writes, function calls and live query runs done for anyone on the public host in one app, from every address together, per minute. */
-export const PUBLIC_WRITES = positive("OPENBELT_PUBLIC_APP_WRITES_PER_MINUTE", 120)
+/**
+ * Writes, function calls and live query runs done for anyone on the public host in one app, from every address together, per minute:
+ * half of what one app did without an error on a 4-CPU machine, so a busy public page leaves room for the app's members.
+ */
+export const PUBLIC_WRITES = positive("OPENBELT_PUBLIC_APP_WRITES_PER_MINUTE", 6000)
 
 const percent = (name: string, fallback: number) => {
   const share = positive(name, fallback)
@@ -165,7 +168,7 @@ const percent = (name: string, fallback: number) => {
 export const PUBLIC_DATA_SHARE = percent("OPENBELT_PUBLIC_DATA_SHARE", 50)
 
 /** The share of PUBLIC_WRITES one client address may use in one app, in percent: one visitor never takes all of it. */
-export const PUBLIC_ADDRESS_SHARE = percent("OPENBELT_PUBLIC_ADDRESS_SHARE", 25)
+export const PUBLIC_ADDRESS_SHARE = percent("OPENBELT_PUBLIC_ADDRESS_SHARE", 2)
 
 const PUBLIC_ADDRESS_WRITES = Math.max(1, Math.floor((PUBLIC_WRITES * PUBLIC_ADDRESS_SHARE) / 100))
 

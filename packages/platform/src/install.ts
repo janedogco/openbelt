@@ -29,9 +29,9 @@ export const INSTALL_SCRIPT = `(() => {
     .pwa-install-guide button { cursor: pointer; font: var(--openbelt-type-label); padding: 10px 12px; border-radius: var(--openbelt-radius-sm); border: 1px solid var(--openbelt-color-border); background: var(--openbelt-color-neutral); color: var(--openbelt-color-primary); }
     .pwa-install-guide button:focus-visible, .pwa-install-trigger:focus-visible { outline: 2px solid var(--openbelt-color-primary); outline-offset: 3px; }
     .pwa-install-guide button:disabled { opacity: .4; cursor: default; }
-    .pwa-install-guide .install-close { padding: 0 4px; border: 0; background: transparent; color: var(--openbelt-color-muted); font-size: 24px; line-height: 24px; }
+    .pwa-install-guide .install-close { min-width: 44px; min-height: 44px; padding: 0 4px; border: 0; background: transparent; color: var(--openbelt-color-muted); font-size: 24px; line-height: 24px; }
     .pwa-install-guide footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 24px; }
-    .pwa-install-guide .install-next { background: var(--openbelt-color-primary); color: var(--openbelt-color-on-primary); border-color: var(--openbelt-color-primary); }
+    .pwa-install-guide .install-next { background: var(--openbelt-color-action); color: var(--openbelt-color-on-action); border-color: var(--openbelt-color-action); }
     .install-progress { color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); white-space: nowrap; }
     .install-instruction { margin-top: 20px; min-height: 64px; }
     .install-instruction strong { display: block; font-weight: 600; }
@@ -69,7 +69,7 @@ export const INSTALL_SCRIPT = `(() => {
     .guide-options { display: inline-block; margin-top: 3px; padding: 2px 6px; border: 1px solid #ffffff25; border-radius: 12px; font-size: 7px; }
     .guide-contacts, .guide-apps, .guide-actions { display: flex; justify-content: space-between; gap: 5px; margin-top: 15px; text-align: center; }
     .guide-contacts > div, .guide-apps > div { width: 44px; }
-    .guide-contacts i { display: grid; place-items: center; width: 31px; height: 31px; margin: auto; border-radius: 50%; background: #7d91ac; color: #fff; }
+    .guide-contacts i { display: grid; place-items: center; width: 31px; height: 31px; margin: auto; border-radius: 50%; corner-shape: round; background: #7d91ac; color: #fff; }
     .guide-contacts > div:nth-child(2) i { background: #aa8a75; }
     .guide-contacts > div:nth-child(3) i { background: #858e7d; }
     .guide-contacts > div:nth-child(4) i { background: #8a7da8; }
@@ -80,12 +80,12 @@ export const INSTALL_SCRIPT = `(() => {
     .guide-apps .guide-app-3 { background: linear-gradient(#ffd85a 28%, #fff 28%); color: #999; }
     .guide-actions { gap: 3px; margin-top: 14px; }
     .guide-action { position: relative; width: 47px; border-radius: 12px; font-size: 6.5px; line-height: 1.25; }
-    .guide-action-circle { display: grid; place-items: center; width: 33px; height: 33px; margin: 0 auto 4px; border-radius: 50%; background: #ffffff21; }
+    .guide-action-circle { display: grid; place-items: center; width: 33px; height: 33px; margin: 0 auto 4px; border-radius: 50%; corner-shape: round; background: #ffffff21; }
     .guide-action-circle svg { width: 18px; height: 18px; }
     .guide-confirm { position: absolute; inset: 28px 0 0; padding: 10px 8px; border-radius: 22px 22px 0 0; background: var(--ios-dark); color: #f5f5f5; opacity: 0; transform: translateY(32px); pointer-events: none; transition: opacity 300ms ease, transform 500ms cubic-bezier(0.22, 0.8, 0.25, 1); }
     .guide-confirm-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 13px; font-size: 8px; }
     .guide-confirm-head > strong { font-size: 9px; font-weight: 600; }
-    .guide-cancel { display: grid; place-items: center; width: 23px; height: 23px; border: 1px solid #ffffff24; border-radius: 50%; font-size: 15px; }
+    .guide-cancel { display: grid; place-items: center; width: 23px; height: 23px; border: 1px solid #ffffff24; border-radius: 50%; corner-shape: round; font-size: 15px; }
     .guide-confirm-head > b { position: relative; padding: 6px 10px; border-radius: 20px; background: var(--ios-blue); font-size: 10px; font-weight: 500; }
     .guide-name { display: flex; align-items: center; gap: 8px; padding: 7px; border-radius: 10px; background: var(--ios-field); }
     .guide-name > div { flex: 1; min-width: 0; }
@@ -94,7 +94,7 @@ export const INSTALL_SCRIPT = `(() => {
     .guide-caret { display: inline-block; height: 10px; margin-left: 1px; border-left: 1px solid var(--ios-blue); vertical-align: middle; }
     .guide-webapp { display: flex; align-items: center; justify-content: space-between; margin-top: 15px; padding: 7px; border-radius: 10px; background: var(--ios-field); font-size: 9px; }
     .guide-switch { position: relative; width: 29px; height: 17px; border-radius: 20px; background: var(--ios-green); }
-    .guide-switch::after { content: ''; position: absolute; top: 2px; right: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; }
+    .guide-switch::after { content: ''; position: absolute; top: 2px; right: 2px; width: 13px; height: 13px; border-radius: 50%; corner-shape: round; background: #fff; }
     .guide-confirm-note { margin: 5px 0; color: var(--ios-gray); font-size: 7px; line-height: 1.3; }
     .guide-keyboard { position: absolute; left: 0; right: 0; bottom: 0; padding: 7px 3px 10px; background: var(--ios-field); }
     .guide-keyboard > div { display: flex; justify-content: center; gap: 3px; margin-top: 4px; }
@@ -115,7 +115,7 @@ export const INSTALL_SCRIPT = `(() => {
     @media (prefers-reduced-motion: reduce) { .guide-safari-menu, .guide-sheet, .guide-confirm { transition: none; } }
     .install-dots { display: flex; gap: 8px; }
     .pwa-install-guide .install-dots button { position: relative; flex: 1; height: 32px; padding: 0; border: 0; background: transparent; }
-    .install-dots button::before { content: ''; position: absolute; left: 0; right: 0; top: 14px; height: 3px; border-radius: var(--openbelt-radius-full); background: var(--openbelt-color-border); }
+    .install-dots button::before { content: ''; position: absolute; left: 0; right: 0; top: 14px; height: 3px; border-radius: var(--openbelt-radius-full); corner-shape: round; background: var(--openbelt-color-border); }
     .install-dots button[data-complete="true"]::before { background: var(--openbelt-color-primary); }
     .install-steps { display: grid; gap: 20px; margin: 0; padding: 0; list-style: none; }
     .install-steps li { display: flex; align-items: flex-start; gap: 14px; }
@@ -142,10 +142,15 @@ export const INSTALL_SCRIPT = `(() => {
   const trigger = document.createElement('button');
   trigger.type = 'button'; trigger.dataset.pwaInstall = '';
   trigger.className = menu ? 'menu-item pwa-install-trigger' : 'pwa-install-trigger';
-  trigger.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M9 10h6m-3-3v6m-1 5h2"/></svg><span></span>';
-  trigger.querySelector('span').textContent = mobile ? 'Add to Home Screen' : 'Install app';
-  if (menu) { trigger.setAttribute('role', 'menuitem'); menu.prepend(trigger); }
-  else side.append(trigger);
+  trigger.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg><span></span>';
+  trigger.querySelector('span').textContent = mobile ? 'Add to Home Screen' : 'Install OpenBelt';
+  // At the menu's foot, under Theme (its last group, data-menu-end): set up once, so not the first thing in it.
+  const place = () => {
+    const menu = document.querySelector('#you-menu');
+    if (menu) { trigger.setAttribute('role', 'menuitem'); (menu.querySelector('[data-menu-end]') ?? menu).prepend(trigger); }
+    else document.querySelector('#side')?.append(trigger);
+  };
+  place();
   const dialog = document.createElement('dialog');
   dialog.dataset.pwaInstall = ''; dialog.className = 'pwa-install-guide';
   dialog.setAttribute('aria-labelledby', 'pwa-install-title');
@@ -234,7 +239,7 @@ export const INSTALL_SCRIPT = `(() => {
     if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
   });
   dialog.addEventListener('close', () => {
-    const target = lastFocus?.isConnected && lastFocus.getClientRects().length ? lastFocus : document.querySelector('#you-button');
+    const target = lastFocus?.isConnected && lastFocus.getClientRects().length ? lastFocus : [...document.querySelectorAll('#you-button, .tabbar a[href="/settings"]')].find((b) => b.getClientRects().length);
     target?.focus();
   });
   const invite = document.createElement('aside');
@@ -244,6 +249,8 @@ export const INSTALL_SCRIPT = `(() => {
   invite.querySelector('.toast-title').textContent = mobile ? 'Add to Home Screen' : 'Install OpenBelt';
   invite.querySelector('.install-now').textContent = mobile ? 'Add' : 'Install app';
   document.body.append(invite);
+  // Today and Apps switch by swapping the body (home.ts, TAB_SWITCH): the item, the guide and the invite go into the new one.
+  addEventListener('openbelt:swap', () => { place(); document.body.append(dialog, invite); });
   function dismiss() { invite.hidden = true; remember('openbelt-install-dismissed'); }
   function hide() {
     invite.hidden = trigger.hidden = true;

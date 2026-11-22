@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import type { Theme } from "./model.ts"
+import { FRAMED_QUERY } from "./public.ts"
 import { TIMING_JS } from "./timing.ts"
 
 export type Inserted = { readonly line: number; readonly column: number; readonly length: number }
@@ -43,7 +44,7 @@ const REPORTER_JS = String.raw`(cfg) => {
       fetch(base + "/_log", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), keepalive: true }).catch(() => {});
     } catch (e) {}
   };
-  window.__openbelt = { report: (message, trace) => send("sdk", message, "", trace) };
+  window.__openbelt = { report: (message, trace) => send("sdk", message, "", trace), version: cfg.v };
   addEventListener("error", (e) => {
     const t = e.target;
     if (t && t !== window && (t.src || t.href)) return send("load", "failed to load " + short(t.src || t.href), "");
@@ -75,9 +76,10 @@ const REPORTER_JS = String.raw`(cfg) => {
 const PAGE_STYLE = `<style>/* OpenBelt: no double-tap zoom; not in your files */:where(html){touch-action:manipulation}</style>`
 
 /**
- * In the workspace's frame (<workspace>/<app>/<path>), a page tells the frame where it is and its title, so the address bar follows it
- * (paths, query, hash, history) and the tab shows its title; only the workspace's own origin is sent it. A link to the workspace or
- * another app opens in the whole window, never inside this app's frame.
+ * In the workspace's frame (<workspace>/a/<app>/<path>), a page tells the frame where it is and its title, so the address bar follows it
+ * (paths, query, hash, history) and the tab shows its title; only the workspace's own origin is sent it. ⌘K (Ctrl K) the page leaves
+ * alone opens the workspace's palette in the frame. A link to the workspace or another app opens in the whole window, never inside this
+ * app's frame.
  */
 const FRAME_JS = String.raw`() => {
   if (window.parent === window) return;
@@ -99,6 +101,11 @@ const FRAME_JS = String.raw`() => {
   addEventListener("pageshow", () => { sent = ""; page(); });
   new MutationObserver(page).observe(document.head || document.documentElement, { subtree: true, childList: true, characterData: true });
   page();
+  addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "k") return;
+    e.preventDefault();
+    parent.postMessage({ openbelt: "palette" }, location.protocol + "//" + workspace);
+  });
   addEventListener("click", (e) => {
     const a = e.target instanceof Element ? e.target.closest("a[href]") : null;
     if (a === null || (a.target !== "" && a.target !== "_self")) return;
@@ -129,6 +136,15 @@ const THEME_JS = String.raw`(chosen) => {
     if (shown !== null && root.dataset.theme === shown) root.dataset.theme = shown = theme;
     dispatchEvent(new CustomEvent("openbelt:theme", { detail: theme }));
   });
+}`
+  .split("\n")
+  .map((line) => line.trim())
+  .join(" ")
+
+/** The bar's ask for the page (public.ts FRAMED_QUERY) taken off the page's address before its own scripts read it. */
+const UNFRAMED_JS = String.raw`() => {
+  const search = location.search.replace(/[?&]${FRAMED_QUERY}$/, "");
+  if (search !== location.search) history.replaceState(history.state, "", location.pathname + search + location.hash);
 }`
   .split("\n")
   .map((line) => line.trim())
@@ -185,13 +201,22 @@ export const withPageStyle = (html: string, base: string | null) => {
   const index = headEnd(html)
   const served = servedTo(html, { theme: "system", base })
 
-  return `${html.slice(0, index)}${baseTag(served.base)}${SDK_PRELOAD}<script>(${THEME_JS})("system")</script>${PAGE_STYLE}${html.slice(index)}`
+  return `${html.slice(0, index)}${baseTag(served.base)}${SDK_PRELOAD}<script>(${UNFRAMED_JS})();(${THEME_JS})("system")</script>${PAGE_STYLE}${html.slice(index)}`
 }
 
 /** What OpenBelt adds to a page, as a tag for its ETag: a browser holding the page from before a change to them gets the new tags, not a 304. */
 export const PAGE_TAGS_VERSION = createHash("sha256")
   .update(
-    [SDK_PRELOAD, PAGE_STYLE, REPORTER_JS, THEME_JS, ROUTE_JS, FRAME_JS, TIMING_JS].join("\n"),
+    [
+      SDK_PRELOAD,
+      PAGE_STYLE,
+      REPORTER_JS,
+      THEME_JS,
+      ROUTE_JS,
+      FRAME_JS,
+      TIMING_JS,
+      UNFRAMED_JS,
+    ].join("\n"),
   )
   .digest("hex")
   .slice(0, 12)

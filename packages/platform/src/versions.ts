@@ -18,13 +18,16 @@ import { publicProblems } from "./public.ts"
 
 const KEEP = 20
 
-const MAX_FILE = 1_000_000
+const MAX_FILE = 5_000_000
 
 const MAX_EXPORT = 400_000
 
 const MAX_FILE_DIFF = 3000
 
 const MAX_DIFF = 10_000
+
+/** How much changed page text a deploy sends open pages to patch themselves with (before and after); past it they reload. */
+const MAX_PATCH = 64_000
 
 type Entry = { readonly hash: string; readonly size: number }
 
@@ -205,7 +208,7 @@ const parseWhole = (text: string, publicProblem: string | undefined) =>
       : Result.mapError(
           decodeConfig(text, { onExcessProperty: "error" }),
           (e) =>
-            `openbelt.json isn't valid: ${e.message.replaceAll("Expected no excess property", "unknown key").replaceAll(/\s*\n\s*/g, " ")}. All of it is optional; its shape is ${CONFIG_EXAMPLE} (collections: what a document in each holds; writable: collections other apps' pages may write to; rules: who may read, create, update and delete in each collection, all four when it has any, e.g. "rules": {"polls": {"read": "anyone", "create": "signedIn", "update": "doc.author == me", "delete": "doc.author == me"}}, see docs({ page: "rules" }); tools: the connection tools its pages call with tools.call, and whose credential each runs with, e.g. "tools": {"linear.list_issues": "viewer", "deepwiki.ask_wiki_question": "workspace"}; functions: each server function, functions/<name>.js, with a line on what it does, its input and result, e.g. "functions": {"vote": "records the caller's vote. input: {option}; returns {counts}"}; schedules: functions the live version runs on a cron, e.g. "schedules": {"digest": {"cron": "0 9 * * 1-5", "timezone": "America/Denver"}}; webhooks: functions outside systems POST to, e.g. "webhooks": {"build": {"verify": "hmac-sha256"}}; triggers: functions run after a change to a collection, e.g. "triggers": {"notify": {"on": "add:members"}}; secrets: API keys its functions send, set with set_secret, e.g. "secrets": {"MAPS_API_KEY": "the maps service's key"} or {"MAPS_API_KEY": {"for": "the maps service's key", "hosts": ["api.example.com"]}}; network: the hosts its functions may fetch, e.g. "network": ["api.example.com", "localhost:4599"]; uses: the workspace's connections its functions call, e.g. "uses": {"deepwiki": "answers questions about a repo"}; card: what a link preview shows to someone not signed in, "private" (the default: the workspace only) or "public" (the app's own card: its name, description and a look at its page); color: the colour of its link preview card, e.g. "color": "#2563eb"; public: the app for anyone on the public host, with what they may reach, e.g. ${PUBLIC_EXAMPLE}; a function's entry can also be {"description": "...", "kind": "query", "internal": true, "input": {JSON Schema}, "output": {JSON Schema}}, where internal: true lets only the app's own code run it). Limits: description up to ${CONFIG_LIMITS.description} characters, each collection's line up to ${CONFIG_LIMITS.collection}, each function's up to ${CONFIG_LIMITS.function}; collection names are 1-40 lowercase letters, digits, "_" and "-".`,
+            `openbelt.json isn't valid: ${e.message.replaceAll("Expected no excess property", "unknown key").replaceAll(/\s*\n\s*/g, " ")}. All of it is optional; its shape is ${CONFIG_EXAMPLE} (collections: what a document in each holds, a line or {"description": "...", "schema": {JSON Schema}} that every write there must fit (a JSON Schema here or in a function takes type, properties, required, additionalProperties, items, enum, const, anyOf, minimum, maximum, minLength, maxLength, minItems, maxItems and description, not pattern or format); writable: collections other apps' pages may write to; rules: who may read, create, update and delete in each collection, all four when it has any, e.g. "rules": {"polls": {"read": "anyone", "create": "signedIn", "update": "doc.author == me", "delete": "doc.author == me"}}, see docs({ page: "rules" }); tools: the connection tools its pages call with tools.call, and whose credential each runs with, e.g. "tools": {"linear.list_issues": "viewer", "deepwiki.ask_wiki_question": "workspace"}; functions: each server function, functions/<name>.js, with a line on what it does, its input and result, e.g. "functions": {"vote": "records the caller's vote. input: {option}; returns {counts}"}; schedules: functions the live version runs on a cron, e.g. "schedules": {"digest": {"cron": "0 9 * * 1-5", "timezone": "America/Denver"}}; webhooks: functions outside systems POST to, e.g. "webhooks": {"build": {"verify": "hmac-sha256"}}; triggers: functions run after a change to a collection, e.g. "triggers": {"notify": {"on": "add:members"}}; secrets: API keys its functions send, set with set_secret, e.g. "secrets": {"MAPS_API_KEY": "the maps service's key"} or {"MAPS_API_KEY": {"for": "the maps service's key", "hosts": ["api.example.com"]}}; network: the hosts its functions may fetch, e.g. "network": ["api.example.com", "localhost:4599"]; uses: the workspace's connections its functions call, e.g. "uses": {"deepwiki": "answers questions about a repo"}; card: what a link preview shows to someone not signed in, "private" (the default: the workspace only) or "public" (the app's own card: its name, description and a look at its page); color: its colour, behind its icon and on its link preview card, e.g. "color": "#2563eb"; icon: a Lucide icon for its tile, e.g. "icon": "scissors"; public: the app for anyone on the public host, with what they may reach, e.g. ${PUBLIC_EXAMPLE}; a function's entry can also be {"description": "...", "kind": "query", "internal": true, "input": {JSON Schema}, "output": {JSON Schema}}, where internal: true lets only the app's own code run it). Limits: description up to ${CONFIG_LIMITS.description} characters, each collection's line up to ${CONFIG_LIMITS.collection}, each function's up to ${CONFIG_LIMITS.function}; collection names are 1-40 lowercase letters, digits, "_" and "-".`,
         )
 
 const parseConfig = (text: string) => parseWhole(text, publicBlockProblem(text))
@@ -305,7 +308,8 @@ type Hooks = {
   /** The app's name: a skill can't take it (its own skill, OpenBelt's, has it). */
   readonly name: () => string
   readonly log: (level: LogLine["level"], trace: string, message: string) => Effect.Effect<void>
-  readonly wentLive: (version: string) => Effect.Effect<void>
+  /** `from`: the version live before, when there was one and open pages may patch themselves from it. */
+  readonly wentLive: (version: string, from: string | null) => Effect.Effect<void>
   readonly pinned: () => Effect.Effect<ReadonlyArray<string>>
   readonly vet: (
     functions: ReadonlyArray<{
@@ -337,7 +341,37 @@ export type DeployRequest = {
   readonly env: string | undefined
   readonly by: string
   readonly trace: string
+  /** Whether whoever asks may make live a version that reaches further than the live one (reachAdded): a person, an agent at level "all". */
+  readonly reach: boolean
 }
+
+/**
+ * What `next` adds, against the live version's openbelt.json, to what leaves OpenBelt or who gets in: a host its functions
+ * fetch, a connection they call, a connection tool its pages call, a webhook anyone outside may call, what anyone on the public
+ * host reads or runs. A secret's hosts aren't here: widening them
+ * stops the secret until it's set again.
+ */
+const reachAdded = (live: AppConfig, next: AppConfig): ReadonlyArray<string> => [
+  ...(next.network ?? [])
+    .filter((host) => !(live.network ?? []).includes(host))
+    .map((host) => `"network" host ${host}`),
+  ...Object.keys(next.uses ?? {})
+    .filter((used) => !Object.keys(live.uses ?? {}).includes(used))
+    .map((used) => `"uses" connection ${used}`),
+  ...Object.keys(next.tools ?? {})
+    .filter((tool) => !Object.keys(live.tools ?? {}).includes(tool))
+    .map((tool) => `"tools" tool ${tool}`),
+  ...Object.keys(next.webhooks ?? {})
+    .filter((hook) => !Object.keys(live.webhooks ?? {}).includes(hook))
+    .map((hook) => `"webhooks" entry ${hook}`),
+  ...(next.public !== undefined && JSON.stringify(next.public) !== JSON.stringify(live.public)
+    ? [live.public === undefined ? 'a "public" block' : 'a changed "public" block']
+    : []),
+]
+
+/** What an agent that may not add reach is told when the version it would make live does. */
+const reachRefusal = (added: ReadonlyArray<string>, by: string) =>
+  `making this version live adds to what leaves OpenBelt or who gets in (${added.join(", ")}), and this agent's level stops short of that ("all"). Deploy it into a preview environment (preview: "<name>"), then ${by} makes it live on the app's panel (History), or raises this agent's level to "all" in Settings, Agents.`
 
 export const openVersions = Effect.fn("Versions.open")(function* (
   storage: DurableObjectStorage,
@@ -657,7 +691,9 @@ export const openVersions = Effect.fn("Versions.open")(function* (
       } else if (bytes === undefined) {
         problems.push(`"${file.path}": base64 isn't valid base64`)
       } else if (bytes.length > MAX_FILE) {
-        problems.push(`"${file.path}" is ${bytes.length} bytes; files are limited to 1 MB`)
+        problems.push(
+          `"${file.path}" is ${bytes.length} bytes; files are limited to ${MAX_FILE / 1_000_000} MB`,
+        )
       } else {
         const invalid = file.path === CONFIG ? configProblem(bytes) : undefined
 
@@ -745,7 +781,7 @@ export const openVersions = Effect.fn("Versions.open")(function* (
 
       if (bytes.length > MAX_FILE) {
         return yield* new Refused({
-          message: `after your edits "${path}" is ${bytes.length} bytes; files are limited to 1 MB`,
+          message: `after your edits "${path}" is ${bytes.length} bytes; files are limited to ${MAX_FILE / 1_000_000} MB`,
         })
       }
 
@@ -853,9 +889,30 @@ export const openVersions = Effect.fn("Versions.open")(function* (
       return yield* new Refused({ message: `nothing was deployed: ${unrunnable.join("; ")}` })
     }
 
+    const preview = request.env !== undefined
+
+    if (!preview && !request.reach) {
+      const text = (bytes: Uint8Array | undefined) =>
+        bytes === undefined ? "" : (asText(bytes) ?? "")
+
+      const liveEntry = current?.files.get(CONFIG)
+
+      const added = reachAdded(
+        liveEntry === undefined
+          ? {}
+          : settingsOf(readConfig(text(yield* body(liveEntry.hash)), "live")),
+        settingsOf(readConfig(text(yield* bytesOf(result, sentBytes, CONFIG)), "new")),
+      )
+
+      if (added.length > 0) {
+        yield* hooks.log("warn", trace, `deploy refused: it adds reach (${added.join(", ")})`)
+
+        return yield* new Refused({ message: reachRefusal(added, request.by) })
+      }
+    }
+
     const version = yield* versionOf(result)
     const now = new Date().toISOString()
-    const preview = request.env !== undefined
     const kind: VersionEntry["kind"] = keepOthers ? "patch" : "full"
 
     const uploaded = yield* storage.transaction(
@@ -970,7 +1027,7 @@ export const openVersions = Effect.fn("Versions.open")(function* (
       `${preview ? `deployed version ${version} into preview ${request.env}` : `deployed version ${version}`} (${kind}): ${result.size} files, ${uploaded} new, changed vs ${base?.version ?? "nothing"}: ${shown === "" ? "nothing" : shown}, by ${request.by}`,
     )
 
-    if (!preview) yield* hooks.wentLive(version)
+    if (!preview) yield* hooks.wentLive(version, current?.version ?? null)
 
     const made = edited.files.size === 0 ? undefined : yield* get(version)
     const paths = [...edited.files.keys()].toSorted()
@@ -996,6 +1053,7 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     version: string,
     by: string,
     trace: string,
+    reach: boolean,
   ) {
     const target = yield* get(version)
 
@@ -1003,6 +1061,12 @@ export const openVersions = Effect.fn("Versions.open")(function* (
       return yield* new Refused({
         message: `this app has no version "${version}". Use the version deploy_app returned; app_info lists the last 20.`,
       })
+    }
+
+    if (!reach) {
+      const added = reachAdded(settingsOf(yield* config()), settingsOf(yield* config(version)))
+
+      if (added.length > 0) return yield* new Refused({ message: reachRefusal(added, by) })
     }
 
     const previous = liveName() ?? null
@@ -1022,7 +1086,7 @@ export const openVersions = Effect.fn("Versions.open")(function* (
       trace,
       `promoted version ${version} to live (was ${previous ?? "none"}), by ${by}`,
     )
-    yield* hooks.wentLive(version)
+    yield* hooks.wentLive(version, previous)
 
     return { version, previous }
   })
@@ -1037,7 +1101,7 @@ export const openVersions = Effect.fn("Versions.open")(function* (
       `put version ${previous ?? "none"} back live: the promote it was part of failed`,
     )
 
-    if (previous !== null) yield* hooks.wentLive(previous)
+    if (previous !== null) yield* hooks.wentLive(previous, null)
   })
 
   const movedSince = Effect.fnUntraced(function* (version: string) {
@@ -1223,11 +1287,48 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     return stored
   })
 
+  /**
+   * What an open page showing `from` needs to become `to` in place (sdk.ts): the files that differ, and each changed HTML page's
+   * text before and after. null: unknown, or a page too big or not text, so open pages reload.
+   */
+  const patch = Effect.fnUntraced(function* (from: string | null, to: string) {
+    const before = from === null ? undefined : yield* get(from)
+    const after = yield* get(to)
+
+    if (before === undefined || after === undefined) return { from, changed: null, pages: null }
+
+    const changed = differing(before.files, after.files)
+    const pages: Record<string, { before: string; after: string }> = {}
+    let room = MAX_PATCH
+
+    for (const path of changed.filter((p) => p.endsWith(".html"))) {
+      const a = before.files.get(path)
+      const b = after.files.get(path)
+
+      if (a === undefined || b === undefined || a.size + b.size > room)
+        return { from, changed, pages: null }
+
+      room -= a.size + b.size
+
+      const aBytes = yield* body(a.hash)
+      const bBytes = yield* body(b.hash)
+      const aText = aBytes === undefined ? undefined : asText(aBytes)
+      const bText = bBytes === undefined ? undefined : asText(bBytes)
+
+      if (aText === undefined || bText === undefined) return { from, changed, pages: null }
+
+      pages[path] = { before: aText, after: bText }
+    }
+
+    return { from, changed, pages }
+  })
+
   return {
     get,
     live,
     liveName,
     body,
+    patch,
     deploy: (request: DeployRequest) => Effect.ensuring(deploy(request), forget),
     promote: (...args: Parameters<typeof promote>) => Effect.ensuring(promote(...args), forget),
     restore: (...args: Parameters<typeof restore>) => Effect.ensuring(restore(...args), forget),

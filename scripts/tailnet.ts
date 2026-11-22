@@ -797,7 +797,7 @@ Nothing changed. To go ahead: bun run tailnet up ${ref} --drop (a snapshot of th
 
       if (Option.isNone(before))
         console.log(
-          `  (${short(current)} ${answering ? "predates /_admin/inventory" : "isn't running"}, so what the upgrade keeps can't be compared; the snapshot is the way back)`,
+          `  (${short(current)} ${answering ? "predates /_ops/inventory" : "isn't running"}, so what the upgrade keeps can't be compared; the snapshot is the way back)`,
         )
 
       const accidental = unexcused(lost, drops)

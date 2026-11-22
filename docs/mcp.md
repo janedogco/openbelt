@@ -77,12 +77,14 @@ sending you back to the same place goes straight back next time, until you sign 
   same page asks which workspace. Settings lists such a sign-in as made with a code.
 - A sign-in is for the workspace it was made on: its tokens mean nothing on another workspace's host, and a
   `resource` that names another workspace's `/mcp` is refused (with or without a trailing slash).
-- Signing out: Settings, Agents (`<workspace host>/_settings/agents`) lists the agents signed in as you
-  (name, the host it sends you back to, when, last used), each with Sign out; a client signs itself
+- Signing out: Settings, Agents (`<workspace host>/agents`) lists the agents signed in as you
+  (its mark, its name, when it was last used). Each opens its own page (`/agents/<id>`): what it can
+  do (Change), the calls it made lately, how and when it signed in, and Sign out; a client signs itself
   out at `/_oauth/revoke` (RFC 7009); removing a person signs out all of theirs. The next request
   is a 401 that says why, and the agent's next sign-in asks you again.
-- Limiting one to some apps: Apps on the same page picks the apps it may use (every app until you
-  do); its next sign-in keeps them. [Workspace](./workspace.md), "Limiting an agent to some apps".
+- What it can do and which apps: the consent page asks both (Everything and Every app unless you
+  pick less), and Change on the same page changes them; a sign-in that skips the consent page keeps
+  what its last one held. [Workspace](./workspace.md), "What an agent can do, and which apps".
 - Registered clients' names are their own word, so the consent page shows the host each one sends
   you back to beside it.
 
@@ -143,6 +145,20 @@ workspace, as if it had signed in on the workspace's host, and Settings, Agents 
 offer comes from the base host's index of who is in which workspace (each workspace sends its people as
 they're added), checked with each workspace when the page is made.
 
+To name the workspace in the address, add `?workspace=<name>`:
+
+```sh
+claude mcp add --transport http openbelt-initech 'https://<your domain>/mcp?workspace=initech'
+```
+
+Its 401 and protected-resource metadata carry the name, so the client's sign-in asks for that
+resource, and the page offers that workspace alone (no Create). Any other pick is refused back to
+the agent, naming the one to pick, and someone who isn't in it is told so before any picker. A sign-in for
+another workspace used at that address is a 401 (`error="invalid_token"`) that says to sign in
+again, so a client set up for one workspace never works in another. Two workspaces from one client:
+add it twice, one name each. A workspace's own host (`https://initech.<host>/mcp`) is always that
+workspace and needs no name.
+
 ### Grok Bot and other cloud clients
 
 A cloud client (Grok Bot, Cursor's cloud agents, claude.ai, ChatGPT) runs on its maker's servers,
@@ -193,14 +209,14 @@ loops. So:
 An API token suits any agent on your own machine, and anything that can't sign in (a script, a CI job), sent as
 `Authorization: Bearer <token>`.
 
-Make one in your settings (Agents, `<workspace host>/_settings/agents`, signed in through the workspace's
+Make one in your settings (Agents, `<workspace host>/agents`, signed in through the workspace's
 front door: it's shown once, with the `claude mcp add` command), or with a token, another for yourself
 (`bun run workspace tokens create --label laptop`, or `POST /_me/tokens/create`); a workspace admin lists and
 revokes anyone's. The platform's admin token
 makes one for any email, adding them to the workspace when they're new:
 
 ```sh
-curl -X POST http://acme.localhost:1337/_admin/tokens \
+curl -X POST http://acme.localhost:1337/_ops/tokens \
   -H "Authorization: Bearer $OPENBELT_ADMIN_TOKEN" -d '{"email": "ada@acme.com", "days": 30}'
 # {"workspace": "acme", "user": "ada@acme.com", "person": "p_...", "id": "t_...", "token": "pr_...", "expires": "...", "mcp": "http://acme.localhost:1337/mcp"}
 ```
@@ -244,7 +260,16 @@ its sections); `docs({ page })` is one page and `docs({ page, section })` one se
   yet under `starters`. `deploy_app` and
   `app_info` return `public`: null, or a public app's URL for anyone and what it reaches there
   ([Apps](./apps.md#public-apps-anyone-opens-them-on-the-public-host)).
-- Data: `collection_list`, `collection_add`, `collection_update` and `collection_delete`.
+- Data: `collection_list`, `collection_add`, `collection_update` and `collection_delete`. On an
+  app you own, or as a workspace admin, they read everything and write past the rules. On anyone
+  else's app they do what your page there does: the collection's rules judge each read and write
+  ([Who can change what](./rules.md#mcp-writes)), and a private app is refused on every tool.
+  `collection_changes` follows a collection (a task queue, a channel): what changed since a cursor,
+  oldest first, and with `wait` (up to 50 seconds) it holds the call until something does. Leave `since`
+  out to start from now, and pass the `cursor` it returns next time. To miss nothing written while you
+  set up, take the cursor first (a call with no `since` and no `wait`), then do the setup, then follow
+  from it. Your own writes come back too: skip them by `updatedBy`, or by `agent` when several agents share one sign-in ([Who is viewing](./viewers.md)). Each document shows once, as it
+  is now; to act on every single write, use a trigger ([Functions](./functions.md#schedules-webhooks-triggers-and-later-runs-nobody-calls)).
 - Functions: `call_function` runs any app's live function (but a webhook's, a trigger's or an
   internal one: `not_callable`); `function_runs` lists their runs, `set_secret`, `webhook_secret`, `webhook_test` and
   `preview_side_effects` serve them ([Functions](./functions.md)).
@@ -256,7 +281,8 @@ its sections); `docs({ page })` is one page and `docs({ page, section })` one se
 - Seeing it: `check_app` (a real browser), `app_picture` (the picture the home page shows on an app's
   card, as an image, for a client that shows apps without a browser of its own) and `app_logs`.
 - Who you are: `whoami` (the token's person, role and groups, the workspace, how people join it, its
-  admins).
+  admins, and `agent`: what this sign-in or token may do (`level`), which apps (`apps`), and the
+  workspace's own MCP address (`mcp_url`) to give other agents).
 - Telling OpenBelt's team about a problem: `feedback_submit` (`category` bug, not_possible, confusing
   or other, a one-line `summary`, the person's `goal`, the `details`, and the `tool` involved) keeps
   the report with your last 20 tool calls as the workspace's activity records them, and returns its

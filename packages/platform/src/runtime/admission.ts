@@ -24,7 +24,7 @@ let shed = 0
 let lastSaid = Date.now()
 
 /** Paths a busy process still answers: its health (a load balancer's question), its operator's, certificates. */
-const ALWAYS = /^\/(_health|_admin\/|_tls\/ask)/
+const ALWAYS = /^\/(_health|_ops\/|_tls\/ask)/
 
 const BUSY_HEADER = "x-openbelt-busy"
 

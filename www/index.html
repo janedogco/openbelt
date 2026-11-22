@@ -51,7 +51,7 @@
         "prefetch": [
           {
             "source": "document",
-            "where": { "href_matches": "/_signin" },
+            "where": { "href_matches": "/signin" },
             "eagerness": "moderate"
           }
         ]
@@ -67,8 +67,9 @@
         <a href="#built-in">Built in</a>
         <a href="#teams">Security</a>
         <a href="#pricing">Pricing</a>
-        <a href="/_signin">Sign in</a>
-        <a class="nav-cta" href="/_start">Start building</a>
+        <a href="https://github.com/janedogco/openbelt">GitHub</a>
+        <a href="/signin">Sign in</a>
+        <a class="nav-cta" href="/start">Start building</a>
       </nav>
     </header>
     <main>
@@ -231,16 +232,33 @@
           <span class="copy-idle"
             ><span class="copy-marks" aria-hidden="true"
               ><i class="claude" style="--mark: url(assets/agents/claude-code.svg)"></i
-              ><img class="openai" src="assets/agents/openai-on-light.svg" alt="" /><img
+              ><img class="openai" src="assets/agents/openai.svg" alt="" /><img
                 class="cursor"
-                src="assets/agents/cursor-on-light.svg"
+                src="assets/agents/cursor.svg"
                 alt="" /><i class="gemini" style="--mark: url(assets/agents/gemini.svg)"></i
-              ><img class="opencode" src="assets/agents/opencode-on-light.svg" alt="" /></span
+              ><img class="opencode" src="assets/agents/opencode.svg" alt="" /></span
             >Copy prompt</span
           >
           <span class="copy-done" aria-hidden="true">Copied</span>
         </button>
         <p class="copy-next" aria-live="polite"></p>
+        <p class="cli-line">
+          or in a terminal
+          <button
+            class="copy-command"
+            type="button"
+            data-copy="install-command"
+            aria-label="Copy the install command"
+          >
+            <span class="dollar" aria-hidden="true">$</span
+            ><code id="install-command">curl -fsSL https://openbelt.com/install | sh</code
+            ><svg class="icon icon-copy" aria-hidden="true">
+              <use href="brand/icons/sprite.svg#copy" /></svg
+            ><svg class="icon icon-check" aria-hidden="true">
+              <use href="brand/icons/sprite.svg#check" />
+            </svg>
+          </button>
+        </p>
       </section>
       <section class="stage">
         <div
@@ -1131,7 +1149,7 @@
             <span role="columnheader"></span>
             <div role="columnheader">
               <b>Personal</b><span class="compare-price">Free</span
-              ><a class="btn btn-primary" href="/_start">Start building</a>
+              ><a class="btn btn-primary" href="/start">Start building</a>
             </div>
             <div role="columnheader">
               <b>Enterprise</b><span class="compare-price">Custom</span
@@ -1409,7 +1427,7 @@
               ></span
             >
           </button>
-          <a class="btn btn-secondary btn-lg" href="/_start">Start building</a>
+          <a class="btn btn-secondary btn-lg" href="/start">Start building</a>
         </div>
       </section>
     </main>
@@ -1426,6 +1444,7 @@
             <li><a href="#built-in">Built in</a></li>
             <li><a href="#pricing">Pricing</a></li>
             <li><a href="#faq">Questions</a></li>
+            <li><a href="https://github.com/janedogco/openbelt">GitHub</a></li>
           </ul>
         </nav>
         <nav aria-label="For agents">
@@ -1439,8 +1458,8 @@
         <nav aria-label="Account">
           <h2>Account</h2>
           <ul>
-            <li><a href="/_start">Start building</a></li>
-            <li><a href="/_signin">Sign in</a></li>
+            <li><a href="/start">Start building</a></li>
+            <li><a href="/signin">Sign in</a></li>
             <li><a href="/privacy">Privacy</a></li>
           </ul>
         </nav>

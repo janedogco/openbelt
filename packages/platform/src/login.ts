@@ -48,18 +48,20 @@ type Redeemed =
   | { readonly kind: "signed_in"; readonly session: string; readonly until: number }
   | { readonly kind: "gone" }
 
-/** A Google sign-in under way (google.ts): where it goes on to, and the nonce and PKCE verifier Google's answer is checked with. */
-type GooglePending = {
+/** A provider sign-in under way (oidc.ts): which provider, where it goes on to, and the nonce and PKCE verifier its answer is checked with. */
+type OidcPending = {
+  readonly provider: string
   readonly next: string
   readonly attempt: string
   readonly allow: boolean
   readonly nonce: string
   readonly verifier: string
-  /** The email in the sign-in form when Continue with Google was pressed: Google's answer for another one is asked about first. */
+  /** The email in the sign-in form when Continue with <provider> was pressed: its answer for another one is asked about first. */
   readonly hint: string | null
 }
 
-type GoogleRow = {
+type OidcRow = {
+  provider: string
   next: string
   attempt: string
   allow: number
@@ -72,8 +74,8 @@ type GoogleRow = {
 /** Where a sign-in goes on to once it's done. */
 type Went = { readonly next: string; readonly attempt: string; readonly allow: boolean }
 
-/** A Google sign-in started here is good for 10 minutes, once. */
-const GOOGLE_MS = 10 * 60_000
+/** A provider sign-in started here is good for 10 minutes, once. */
+const OIDC_MS = 10 * 60_000
 
 type CodeRow = {
   hash: string
@@ -122,6 +124,8 @@ export const openLogin = Effect.fn("Login.open")(function* (
     /** Whether `email` may get a code here: a member, someone invited, or anyone not removed when joining is open. */
     readonly mayJoin: (email: string) => Effect.Effect<boolean>
     readonly nameOf: (email: string) => Effect.Effect<string | null>
+    /** Where their picture is shown from: a workspace's people say, the base host has none to say. */
+    readonly avatarOf?: (email: string) => Effect.Effect<string | null>
   },
 ) {
   const { sql } = storage
@@ -140,28 +144,30 @@ export const openLogin = Effect.fn("Login.open")(function* (
     hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('link', 'handoff')),
     email TEXT NOT NULL, session TEXT, host TEXT, attempt TEXT, expires INTEGER NOT NULL)`)
 
+  // The account picture Google last gave for an email (oidc.ts): each workspace they reach keeps a copy as their avatar.
+  yield* sql.exec(`CREATE TABLE IF NOT EXISTS login_pictures (
+    email TEXT PRIMARY KEY, url TEXT NOT NULL, at INTEGER NOT NULL)`)
+
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS login_parents (
     hash TEXT PRIMARY KEY, parent TEXT NOT NULL)`)
 
-  yield* sql.exec(`CREATE TABLE IF NOT EXISTS login_google (
-    hash TEXT PRIMARY KEY, next TEXT NOT NULL, attempt TEXT NOT NULL, allow INTEGER NOT NULL,
-    nonce TEXT NOT NULL, verifier TEXT NOT NULL, expires INTEGER NOT NULL)`)
+  // Google's sign-ins became any provider's (oidc.ts): what was under way then is 10 minutes old by now.
+  yield* sql.exec("DROP TABLE IF EXISTS login_google")
+  yield* sql.exec("DROP TABLE IF EXISTS login_google_others")
 
-  const [hintColumn] = yield* rows<{ n: number }>(
-    "SELECT COUNT(*) AS n FROM pragma_table_info('login_google') WHERE name = 'hint'",
-  )
+  yield* sql.exec(`CREATE TABLE IF NOT EXISTS login_oidc (
+    hash TEXT PRIMARY KEY, provider TEXT NOT NULL, next TEXT NOT NULL, attempt TEXT NOT NULL, allow INTEGER NOT NULL,
+    nonce TEXT NOT NULL, verifier TEXT NOT NULL, hint TEXT, expires INTEGER NOT NULL)`)
 
-  if (hintColumn?.n === 0) yield* sql.exec("ALTER TABLE login_google ADD COLUMN hint TEXT")
-
-  // Google vouched for another email than the form's: the sign-in waits here for a yes (Continue as ...), once, while it's good.
-  yield* sql.exec(`CREATE TABLE IF NOT EXISTS login_google_others (
+  // The provider vouched for another email than the form's: the sign-in waits here for a yes (Continue as ...), once, while it's good.
+  yield* sql.exec(`CREATE TABLE IF NOT EXISTS login_oidc_others (
     hash TEXT PRIMARY KEY, email TEXT NOT NULL, next TEXT NOT NULL, attempt TEXT NOT NULL, allow INTEGER NOT NULL,
     expires INTEGER NOT NULL)`)
 
   const sweep = (now: number) =>
     Effect.all([
-      sql.exec("DELETE FROM login_google WHERE expires < ?", now),
-      sql.exec("DELETE FROM login_google_others WHERE expires < ?", now),
+      sql.exec("DELETE FROM login_oidc WHERE expires < ?", now),
+      sql.exec("DELETE FROM login_oidc_others WHERE expires < ?", now),
       sql.exec("DELETE FROM login_codes WHERE expires < ? AND window < ?", now, now - 3_600_000),
       sql.exec("DELETE FROM login_sessions WHERE expires < ?", now),
       sql.exec("DELETE FROM login_tickets WHERE expires < ?", now),
@@ -269,8 +275,9 @@ export const openLogin = Effect.fn("Login.open")(function* (
       return yield* startSession(email, now)
     }),
 
-    /** A Google sign-in starting: the state Google is sent (and the browser keeps), with the nonce and verifier it is checked with. */
-    googleStart: Effect.fnUntraced(function* (p: {
+    /** A provider sign-in starting: the state the provider is sent (and the browser keeps), with the nonce and verifier it is checked with. */
+    oidcStart: Effect.fnUntraced(function* (p: {
+      readonly provider: string
       readonly next: string
       readonly attempt: string
       readonly allow: boolean
@@ -279,7 +286,8 @@ export const openLogin = Effect.fn("Login.open")(function* (
       const now = Date.now()
       const state = secret()
 
-      const pending: GooglePending = {
+      const pending: OidcPending = {
+        provider: p.provider,
         next: p.next,
         attempt: p.attempt,
         allow: p.allow,
@@ -290,44 +298,46 @@ export const openLogin = Effect.fn("Login.open")(function* (
 
       yield* sweep(now)
       yield* sql.exec(
-        "INSERT INTO login_google (hash, next, attempt, allow, nonce, verifier, hint, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO login_oidc (hash, provider, next, attempt, allow, nonce, verifier, hint, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         yield* loginKey(state),
+        pending.provider,
         pending.next,
         pending.attempt,
         pending.allow ? 1 : 0,
         pending.nonce,
         pending.verifier,
         pending.hint,
-        now + GOOGLE_MS,
+        now + OIDC_MS,
       )
 
       return { state, pending }
     }),
 
-    /** The Google sign-in `state` names, once, while it's good. */
-    googleTake: Effect.fnUntraced(function* (state: string) {
+    /** The provider sign-in `state` names, once, while it's good. */
+    oidcTake: Effect.fnUntraced(function* (state: string) {
       const hash = yield* loginKey(state)
-      const [row] = yield* rows<GoogleRow>("SELECT * FROM login_google WHERE hash = ?", hash)
+      const [row] = yield* rows<OidcRow>("SELECT * FROM login_oidc WHERE hash = ?", hash)
 
-      yield* sql.exec("DELETE FROM login_google WHERE hash = ?", hash)
+      yield* sql.exec("DELETE FROM login_oidc WHERE hash = ?", hash)
 
       return row === undefined || row.expires < Date.now()
         ? null
         : ({
+            provider: row.provider,
             next: row.next,
             attempt: row.attempt,
             allow: row.allow === 1,
             nonce: row.nonce,
             verifier: row.verifier,
             hint: row.hint,
-          } satisfies GooglePending)
+          } satisfies OidcPending)
     }),
 
     /**
-     * Google vouched for `email`, not the form's: a ticket the page that asks "continue as `email`?" carries, if they may sign in here
+     * The provider vouched for `email`, not the form's: a ticket the page that asks "continue as `email`?" carries, if they may sign in here
      * at all (the same rules as a code); null if they may not.
      */
-    googleOther: Effect.fnUntraced(function* (email: string, went: Went) {
+    oidcOther: Effect.fnUntraced(function* (email: string, went: Went) {
       if (!allowedBy(allow, email) || !(yield* people.mayJoin(email))) return null
 
       const now = Date.now()
@@ -335,24 +345,24 @@ export const openLogin = Effect.fn("Login.open")(function* (
 
       yield* sweep(now)
       yield* sql.exec(
-        "INSERT INTO login_google_others (hash, email, next, attempt, allow, expires) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO login_oidc_others (hash, email, next, attempt, allow, expires) VALUES (?, ?, ?, ?, ?, ?)",
         yield* loginKey(ticket),
         email,
         went.next,
         went.attempt,
         went.allow ? 1 : 0,
-        now + GOOGLE_MS,
+        now + OIDC_MS,
       )
 
       return ticket
     }),
 
-    /** Continue as the email Google vouched for: a session for it, once, while the ticket is good. */
-    redeemGoogleOther: Effect.fnUntraced(function* (ticket: string) {
+    /** Continue as the email the provider vouched for: a session for it, once, while the ticket is good. */
+    redeemOidcOther: Effect.fnUntraced(function* (ticket: string) {
       const now = Date.now()
 
       const [row] = yield* rows<{ email: string; next: string; attempt: string; allow: number }>(
-        "DELETE FROM login_google_others WHERE hash = ? AND expires > ? RETURNING email, next, attempt, allow",
+        "DELETE FROM login_oidc_others WHERE hash = ? AND expires > ? RETURNING email, next, attempt, allow",
         yield* loginKey(ticket),
         now,
       )
@@ -366,7 +376,7 @@ export const openLogin = Effect.fn("Login.open")(function* (
       return { ...started, email: row.email, went }
     }),
 
-    /** Someone Google vouched for: a session, if they may sign in here at all (the same rules as a code). */
+    /** Someone a provider vouched for: a session, if they may sign in here at all (the same rules as a code). */
     verified: Effect.fnUntraced(function* (email: string) {
       if (!allowedBy(allow, email) || !(yield* people.mayJoin(email)))
         return { kind: "wrong" } satisfies Finished
@@ -386,10 +396,33 @@ export const openLogin = Effect.fn("Login.open")(function* (
 
       const name = yield* people.nameOf(row.email)
 
-      return {
+      const viewer: Viewer = {
         email: row.email,
         name: name === null || name === "" ? (row.email.split("@")[0] ?? row.email) : name,
-      } satisfies Viewer
+      }
+
+      return people.avatarOf === undefined
+        ? viewer
+        : { ...viewer, avatar: yield* people.avatarOf(row.email) }
+    }),
+
+    rememberPicture: Effect.fnUntraced(function* (email: string, url: string) {
+      yield* sql.exec(
+        `INSERT INTO login_pictures (email, url, at) VALUES (?, ?, ?)
+         ON CONFLICT (email) DO UPDATE SET url = excluded.url, at = excluded.at`,
+        email.toLowerCase(),
+        url,
+        Date.now(),
+      )
+    }),
+
+    pictureOf: Effect.fnUntraced(function* (email: string) {
+      const [row] = yield* rows<{ url: string }>(
+        "SELECT url FROM login_pictures WHERE email = ?",
+        email.toLowerCase(),
+      )
+
+      return row?.url ?? null
     }),
 
     parent: Effect.fnUntraced(function* (session: string) {

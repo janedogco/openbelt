@@ -24,6 +24,7 @@ export type Step =
   | "signin"
   | "code"
   | "google"
+  | "sso"
   | "signed_in"
   | "workspace"
   | "mcp"

@@ -1,5 +1,5 @@
 // A handful of numbers about the platform, for a dashboard or an alert: requests, function runs, requests to the outside, how long
-// objects make their callers wait, and the sandbox's processes and boxes. Effect's metrics: /_admin/metrics answers with them
+// objects make their callers wait, and the sandbox's processes and boxes. Effect's metrics: /_ops/metrics answers with them
 // in Prometheus' text format, and with OTEL_EXPORTER_OTLP_ENDPOINT set they also go to that backend
 // (observe.ts). Labels stay few and bounded (a status class, an outcome, a kind): never a workspace, app, host or path.
 import * as Effect from "effect/Effect"
@@ -53,6 +53,11 @@ const turnWait = Metric.histogram("openbelt_object_turn_wait_seconds", {
   boundaries: SECONDS,
 })
 
+const turnViolations = Metric.counter("openbelt_turn_violations_total", {
+  description:
+    "Times the turn lock found its own rules broken, by kind (self-wait, foreign release, lost turn, held while waiting, cycle, turnless callback, pin left): any is a bug in runtime/events.ts or its callers",
+})
+
 const sandboxProcesses = Metric.gauge("openbelt_sandbox_processes", {
   description: "Sandbox processes running (a few per workspace with functions in use)",
 })
@@ -96,7 +101,7 @@ const refusals = Metric.counter("openbelt_refused_total", {
 
 const commits = Metric.counter("openbelt_object_commits_total", {
   description:
-    "Durable commits of objects' writes: under load, several events' writes share one (the output gate)",
+    "Durable commits of objects' writes, by the object's class: under load, several events' writes share one (the output gate)",
 })
 
 const boxesMade = Metric.counter("openbelt_sandbox_boxes_made_total", {
@@ -181,6 +186,9 @@ export const recordOutbound = (kind: string, outcome: string, ms: number) =>
 
 export const recordTurnWait = (ms: number) => now(Metric.update(turnWait, ms / 1000))
 
+export const recordTurnViolation = (kind: string) =>
+  now(Metric.update(Metric.withAttributes(turnViolations, { kind }), 1))
+
 export const recordSandbox = (pool: {
   readonly processes: number
   readonly boxes: number
@@ -208,7 +216,8 @@ export const recordOpen = (underWay: number, sockets: number) =>
     }),
   )
 
-export const recordCommit = () => now(Metric.update(commits, 1))
+export const recordCommit = (object: string) =>
+  now(Metric.update(Metric.withAttributes(commits, { object }), 1))
 
 export const recordShed = () => now(Metric.update(shedRequests, 1))
 
@@ -221,7 +230,7 @@ export const recordProcessEnded = (why: "idle" | "stuck" | "failed") =>
 export const prometheusText = PrometheusMetrics.format()
 
 /**
- * Several processes' Prometheus text as one, for /_admin/metrics with OPENBELT_PROCESSES > 1: each sample added up across them, but
+ * Several processes' Prometheus text as one, for /_ops/metrics with OPENBELT_PROCESSES > 1: each sample added up across them, but
  * the sandbox pool's, which every process reports whole for the machine (the supervisor sends each the pool's totals), taken once.
  * Lines keep the first text's order; a sample only another process has follows.
  */

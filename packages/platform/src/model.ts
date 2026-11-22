@@ -1,7 +1,10 @@
 import * as Effect from "effect/Effect"
+import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import * as SchemaTransformation from "effect/SchemaTransformation"
+import { APP_ICON_NAMES } from "./app-icons.ts"
 import { cronProblem } from "./cron.ts"
+import { GROUP_ICON_NAMES } from "./group-icons.ts"
 import { isWorkspaceLabel } from "./hosts.ts"
 import { type JsonSchema, JsonSchemaCodec } from "./contracts.ts"
 import { type RuleOp, ruleProblem, unstatedOps } from "./rules.ts"
@@ -42,7 +45,10 @@ export type ReconnectKind = typeof ReconnectKind.Type
 
 export class Refused extends Schema.TaggedError<Refused>()("Refused", {
   code: Schema.optionalKey(Schema.Literal("storage_full")),
+  /** What an agent reads: why, and what to call or run next. */
   message: Schema.String,
+  /** What a person reads on a settings page instead, when the message's next step is an API call or a command: why, in a line. */
+  said: Schema.optionalKey(Schema.String),
   connect: Schema.optionalKey(ConnectLink),
 }) {}
 
@@ -97,24 +103,6 @@ export class Conflict extends Schema.TaggedError<Conflict>()("Conflict", {
 export const newTrace = () => crypto.randomUUID().replaceAll("-", "").slice(0, 12)
 
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/
-
-/**
- * Names no app may take. The workspace host serves an app's page at /<app>, so each of its own routes that isn't _-prefixed
- * or dotted is here (scripts/guard.ts checks it): /mcp, /install, /scim/v2, /a (old app links). New platform routes start with _.
- */
-export const RESERVED_APP_NAMES: ReadonlySet<string> = new Set([
-  "a",
-  "install",
-  "scim",
-  "mcp",
-  "api",
-  "admin",
-  "auth",
-  "login",
-  "logout",
-  "docs",
-  "static",
-])
 
 export const isSlug = (name: string) => SLUG.test(name)
 
@@ -187,9 +175,6 @@ export const AppName = appName.schema
 
 export const appNameProblem = (name: string) =>
   appName.problem(name) ??
-  (RESERVED_APP_NAMES.has(name)
-    ? `"${name}" is reserved by the platform; pick another app name`
-    : undefined) ??
   (name.includes("--")
     ? `"${name}" can't be an app name: its skill is named after it, and a skill's name has no "--". Use single dashes, e.g. "${name.replaceAll(/-{2,}/g, "-")}"`
     : undefined)
@@ -297,7 +282,11 @@ export const AppFile = Schema.Struct({
   }),
   base64: Schema.optionalKey(Schema.String).annotate({
     description:
-      "The file's bytes in base64, instead of content: use it for binary files (images) or any text that must stay byte-exact",
+      "The file's bytes in base64, instead of content, for a binary file or text that must stay byte-exact. A model copying base64 can drop characters: for a stored file, send file instead",
+  }),
+  file: Schema.optionalKey(Schema.String).annotate({
+    description:
+      "Instead of content or base64: the id of one of this app's stored files, whose bytes become this file, with no base64",
   }),
 })
 
@@ -373,6 +362,10 @@ export const Doc = Schema.Struct({
     description:
       "Who last wrote it (created, updated or replaced it), set by the platform like author",
   }),
+  agent: Schema.optionalKey(Schema.String).annotate({
+    description:
+      'The agent that made the last write for updatedBy ("engine-architect", "claude-code"), set by the platform; missing when a page or a person wrote it',
+  }),
   created: Schema.String,
   updated: Schema.String,
   seq: Schema.Number,
@@ -391,6 +384,22 @@ export const DocPage = Schema.Struct({
   docs: Schema.Array(Doc),
   cursor: Schema.NullOr(Schema.String),
 })
+
+export const ChangePage = Schema.Struct({
+  changes: Schema.Array(Change).annotate({
+    description:
+      "Oldest first, one per document: a document written several times since `since` shows once, as it is now. A delete has data null",
+  }),
+  cursor: Schema.Number.annotate({
+    description: "Pass it as since next time: it's past everything checked, shown or not",
+  }),
+  reset: Schema.optionalKey(Schema.Literal(true)).annotate({
+    description:
+      "since is from before the data was reset (or isn't one this collection gave): changes start again from the beginning, so drop what you kept",
+  }),
+})
+
+export type ChangePage = typeof ChangePage.Type
 
 export const Deployed = Schema.Struct({
   app: Schema.String,
@@ -453,7 +462,20 @@ const VersionEntry = Schema.Struct({
 
 export type VersionEntry = typeof VersionEntry.Type
 
-export type Writer = { readonly author: string; readonly name: string }
+/** Who writes: a person, and the agent acting for them when an agent wrote it (agentNameProblem). */
+export type Writer = {
+  readonly author: string
+  readonly name: string
+  readonly agent?: string | undefined
+}
+
+const AGENT_NAME = /^[a-z0-9._-]{1,40}$/
+
+/** Why `name` can't name an agent, or undefined when it can: 1-40 lowercase letters, digits, ".", "_" and "-". */
+export const agentNameProblem = (name: string) =>
+  AGENT_NAME.test(name)
+    ? undefined
+    : `"${name.slice(0, 60)}" isn't an agent name: use 1-40 lowercase letters, digits, ".", "_" and "-" (e.g. "engine-architect")`
 
 export const ANONYMOUS: Writer = { author: "anonymous", name: "anonymous" }
 
@@ -502,7 +524,17 @@ export type BatchWrite = (
   readonly updatedBy?: string | undefined
 }
 
-export const Viewer = Schema.Struct({ email: Schema.String, name: Schema.String })
+/**
+ * Who a page is for. `viewedBy`: an admin (that email) sees the workspace as this person sees it (View as), so the person is only read:
+ * never joined, renamed or marked seen.
+ */
+export const Viewer = Schema.Struct({
+  email: Schema.String,
+  name: Schema.String,
+  viewedBy: Schema.optionalKey(Schema.String),
+  /** Where their picture is shown from in this workspace, or null with none; missing when the session didn't look (people.ts avatarOf). */
+  avatar: Schema.optionalKey(Schema.NullOr(Schema.String)),
+})
 
 export type Viewer = typeof Viewer.Type
 
@@ -577,63 +609,286 @@ export const Person = Schema.Union([
 
 export type Person = typeof Person.Type
 
+/** A group's icon (group-icons.ts, from Lucide). */
+export const GroupIcon = Schema.Literals(GROUP_ICON_NAMES)
+
+export type GroupIcon = typeof GroupIcon.Type
+
+/** The icon an admin picked for a group; without one, its pages pick one from its name. */
+const GroupIconField = { icon: Schema.optionalKey(GroupIcon) }
+
 export const Group = Schema.Union([
   Schema.Struct({
     name: Schema.String,
     source: Schema.Literal("openbelt"),
     members: Schema.Array(PersonRef),
+    ...GroupIconField,
   }),
   Schema.Struct({
     name: Schema.String,
     source: Schema.Literal("scim"),
     externalId: Schema.String,
     members: Schema.Array(PersonRef),
+    ...GroupIconField,
   }),
 ])
 
 export type Group = typeof Group.Type
 
 /**
- * The apps an agent's sign-in or API token may use: null is every app its person can use (what a new one gets); a list is those
- * apps alone, and the agent can't see, open, make or change any other.
+ * A new member (View as): a made-up person in one group, or in none (only what everyone gets), never stored. Their address is at a
+ * reserved .invalid domain (RFC 6761), so nobody signs in as one: admit refuses it outside View as.
  */
-export const AgentApps = Schema.NullOr(Schema.Array(AppName)).annotate({
-  description: "The apps it may use; null for every app",
+const NEW_MEMBER_DOMAIN = "new-member.invalid"
+
+export const newMemberEmail = (groupName: string | null) =>
+  groupName === null ? `everyone@${NEW_MEMBER_DOMAIN}` : `group-${groupName}@${NEW_MEMBER_DOMAIN}`
+
+/** The group a new member's address names (null: everyone's), or undefined for any other address. */
+export const newMemberOf = (email: string): { readonly group: string | null } | undefined => {
+  const [local = "", domain] = email.split("@")
+
+  if (domain !== NEW_MEMBER_DOMAIN) return undefined
+
+  if (local === "everyone") return { group: null }
+
+  const named = /^group-(.+)$/.exec(local)?.[1]
+
+  return named === undefined || groupNameProblem(named) !== undefined ? undefined : { group: named }
+}
+
+/** Who an admin is viewing the workspace as (View as), for the band across their pages: a person, or a new member of a group. */
+export type ViewingAs =
+  | { readonly kind: "person"; readonly email: string; readonly name: string }
+  | {
+      readonly kind: "new_member"
+      readonly email: string
+      readonly name: string
+      /** Their group; null: only what everyone gets. */
+      readonly group: string | null
+      /** Every group here, for the band's switch. */
+      readonly groups: ReadonlyArray<{ readonly name: string; readonly icon?: GroupIcon }>
+    }
+
+/**
+ * The apps an agent's sign-in or API token may use, one of three: "every" is every app its person can use, now and later (what
+ * a new one gets); "yours" is the apps its person owns, and each one they make later; a list is those apps alone. The agent
+ * can't see, open, make or change any other.
+ */
+export const AgentApps = Schema.Union([
+  Schema.Literals(["every", "yours"]),
+  Schema.Array(AppName),
+]).annotate({
+  description:
+    'Which apps it may use: "every" (every app you can use, and each one made later; the default), "yours" (the apps you own, and each one you make later), or a list of app names (those alone)',
 })
 
 export type AgentApps = typeof AgentApps.Type
 
-export const mayUseApp = (apps: AgentApps, app: string) => apps === null || apps.includes(app)
+/** An agent that may use only some apps: its own ones, or a list. */
+export type SomeApps = Exclude<AgentApps, "every">
+
+/** Branches on the three kinds of AgentApps. */
+export const onApps = <A>(
+  apps: AgentApps,
+  cases: {
+    readonly every: () => A
+    readonly yours: () => A
+    readonly some: (names: ReadonlyArray<string>) => A
+  },
+): A => {
+  if (apps === "every") return cases.every()
+
+  if (apps === "yours") return cases.yours()
+
+  return cases.some(apps)
+}
+
+/** What the person picking sees for each kind of AgentApps. */
+export const appsName = (apps: AgentApps) =>
+  onApps(apps, {
+    every: () => "Every app",
+    yours: () => "Your apps",
+    some: (names) =>
+      names.length === 1 ? "1 app" : `${names.length.toLocaleString("en-US")} apps`,
+  })
 
 /**
- * The apps a token made by an agent limited to `within` gets: what it asked for, when it has them all itself; asking for no list
- * (or every app) gets its own. An app it doesn't have is refused.
+ * The apps a token made by an agent holding `within` gets: what it asked for, when that is no more than its own; asking for none,
+ * or for every app, gets its own. Anything wider is refused.
  */
-export const narrowApps = (asked: AgentApps | undefined, within: AgentApps) =>
-  within === null
-    ? Effect.succeed(asked ?? null)
-    : asked === undefined || asked === null
-      ? Effect.succeed<AgentApps>(within)
-      : Effect.gen(function* () {
-          const outside = asked.find((app) => !within.includes(app))
+export const narrowApps = Effect.fnUntraced(function* (
+  asked: AgentApps | undefined,
+  within: AgentApps,
+) {
+  if (within === "every") return asked ?? "every"
 
-          if (outside !== undefined)
-            return yield* new Refused({ message: notInApps(within, outside) })
+  if (asked === undefined || asked === "every" || asked === within) return within
 
-          return asked
-        })
+  if (within === "yours")
+    return yield* new Refused({
+      message:
+        'this agent may use only its person\'s own apps, so a token it makes may too: leave apps out, or send "yours"',
+    })
 
-export const decodeAgentApps = (stored: string | null): AgentApps =>
-  stored === null
-    ? null
-    : Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(AppName)))(stored)
+  if (asked === "yours") return yield* new Refused({ message: notInApps(within, "your apps") })
 
-/** What a sign-in or token limited to some apps is told when it reaches for another. */
-export const notInApps = (apps: ReadonlyArray<string>, app: string) =>
-  `this agent ${apps.length === 0 ? "may use no apps" : `may use only ${apps.join(", ")}`}, so not "${app}": the person it acts for adds apps to it in Settings, Agents`
+  const outside = asked.find((app) => !within.includes(app))
+
+  if (outside !== undefined) return yield* new Refused({ message: notInApps(within, outside) })
+
+  return asked
+})
+
+const decodeStoredApps = Schema.decodeUnknownSync(Schema.fromJsonString(AgentApps))
+
+/** AgentApps as a column keeps it: JSON, "every" included. */
+export const storedApps = (apps: AgentApps) => JSON.stringify(apps)
+
+export const decodeAgentApps = (stored: string): AgentApps => decodeStoredApps(stored)
+
+/** Which apps a sign-in or token on some apps may use, as a refusal says it. */
+export const appsMay = (apps: SomeApps) =>
+  apps === "yours"
+    ? "may use only the apps its person owns"
+    : apps.length === 0
+      ? "may use no apps"
+      : `may use only ${apps.join(", ")}`
+
+/** What a sign-in or token on some apps is told when it reaches for another. */
+export const notInApps = (apps: SomeApps, app: string) =>
+  `this agent ${appsMay(apps)}, so not "${app}": the person it acts for changes its apps in Settings, Agents`
+
+/** On a response refusing check_app's browser an app outside its check: the app refused (check.ts lists it in the report's errors). */
+export const OUTSIDE_CHECK_HEADER = "x-openbelt-outside-check"
+
+/** How check_app checks a page that uses `other`: both apps in one preview environment, `other` with its live data. */
+const checkTogether = (checked: string, other: string) =>
+  `To check a page that uses "${other}", put both apps in one preview: deploy_app({ app: "${checked}", preview: "<env>", keep_others: true }) and deploy_app({ app: "${other}", preview: "<env>", keep_others: true, seed: "live" }) (by its owner, if that isn't you), then check_app({ app: "${checked}", preview: "<env>" }).`
+
+/** What check_app's browser is told when its page reaches app `app`, outside `scope` (the apps its check reaches, the checked app first). */
+export const outsideCheck = (scope: ReadonlyArray<string>, app: string) =>
+  `check_app reaches only ${scope.map((name) => `"${name}"`).join(", ")}: the app it checks, and in a preview, that preview's other apps. So "${app}" was refused, and nothing was read or changed. ${checkTogether(scope[0] ?? "<app>", app)}`
+
+/** What check_app's browser is told on a host its check holds no session for (another app's, or the workspace's). */
+export const strayCheck = (host: string) =>
+  `check_app's browser opened ${host}, which this check holds no session for, so it was refused and nothing was read or changed: check_app reaches only the app it checks, and in a preview, that preview's other apps. ${checkTogether("<app>", "<other app>")}`
 
 export const LIMITED_CANT_MANAGE =
   "an agent limited to some apps can't change any agent's or token's access: the person it acts for does that in Settings, Agents"
+
+/**
+ * What an agent's sign-in or API token can do for its person, one step including the ones before it: "look" reads what they may
+ * read; "draft" also changes preview environments (drafts); "live" also publishes, and changes live apps and their data; "all"
+ * also sets secrets and changes the workspace's people and connections. A person in a browser is "all", and so is a new sign-in
+ * or token unless its person picks less.
+ */
+export const AgentLevel = Schema.Literals(["look", "draft", "live", "all"]).annotate({
+  description:
+    'What it can do: "look" (Read only), "draft" (Write (drafts only): also change preview environments), "live" (Write: also publish, change live apps and data), "all" (Everything: also secrets, people and connections; the default)',
+})
+
+export type AgentLevel = typeof AgentLevel.Type
+
+/** The level a new sign-in or token gets, and one made before levels has. */
+export const DEFAULT_LEVEL: AgentLevel = "all"
+
+const decodeLevel = Schema.decodeUnknownOption(AgentLevel)
+
+/** A stored or sent level; anything else (none stored yet) is the default. */
+export const levelOf = (stored: string | null | undefined): AgentLevel =>
+  Option.getOrElse(decodeLevel(stored), () => DEFAULT_LEVEL)
+
+const LEVEL_RANK: Readonly<Record<AgentLevel, number>> = { look: 0, draft: 1, live: 2, all: 3 }
+
+/** Whether an agent at `level` goes as far as `needs`. */
+export const goesTo = (level: AgentLevel, needs: AgentLevel) =>
+  LEVEL_RANK[level] >= LEVEL_RANK[needs]
+
+/** Each level as people see it: its name, and what it means. */
+export const LEVELS: Readonly<
+  Record<AgentLevel, { readonly name: string; readonly about: string }>
+> = {
+  look: {
+    name: "Read only",
+    about: "It sees apps, their code and their data. It changes nothing.",
+  },
+  draft: {
+    name: "Write (drafts only)",
+    about: "It builds and changes drafts. People who use the app see no change until you publish.",
+  },
+  live: {
+    name: "Write",
+    about:
+      "It also publishes. It changes the apps people use, and adds, edits and deletes their records.",
+  },
+  all: { name: "Everything", about: "It also sets secrets, and changes people and connections." },
+}
+
+/**
+ * The level a token made by an agent at `within` gets: what it asked for, never further than its own; asking for none gets its
+ * own.
+ */
+export const narrowLevel = (asked: AgentLevel | undefined, within: AgentLevel) =>
+  asked === undefined
+    ? Effect.succeed(within)
+    : goesTo(within, asked)
+      ? Effect.succeed(asked)
+      : Effect.fail(
+          new Refused({
+            message: `this agent can do "${LEVELS[within].name}", so it can't make a token that does "${LEVELS[asked].name}": the person it acts for does that in Settings, Agents`,
+          }),
+        )
+
+/** What an agent that doesn't go far enough is told: what it can do, what it tried, and who changes that where. */
+export const levelRefusal = (level: AgentLevel, needs: AgentLevel, doing: string, person: string) =>
+  `this agent can do "${LEVELS[level].name}", so it can't ${doing}: that needs "${LEVELS[needs].name}". ${person} does it themselves, or changes what this agent can do in Settings, Agents.`
+
+/**
+ * What a sign-in or token holds for its person: the apps it may use and how far it goes. A person in a browser (a settings
+ * page, an app's panel) holds everything.
+ */
+export type Held = { readonly apps: AgentApps; readonly level: AgentLevel }
+
+export const HOLDS_ALL: Held = { apps: "every", level: "all" }
+
+/**
+ * What a person chose on a page (dials.ts): level, apps ("every", "yours" or "some") and picked (the names, a line each), as
+ * a form sends them.
+ */
+export const heldFromForm = Effect.fnUntraced(function* (sent: {
+  readonly level: string
+  readonly apps: string
+  readonly picked: string
+}) {
+  const level = yield* Schema.decodeUnknownEffect(AgentLevel)(sent.level).pipe(
+    Effect.mapError(() => new Refused({ message: "pick what the agent can do, then save again" })),
+  )
+
+  if (sent.apps === "every" || sent.apps === "yours")
+    return { level, apps: sent.apps } satisfies Held
+
+  if (sent.apps !== "some")
+    return yield* new Refused({ message: "pick which apps the agent may use, then save again" })
+
+  const picked = yield* Schema.decodeUnknownEffect(Schema.Array(AppName))(
+    [
+      ...new Set(
+        sent.picked
+          .split("\n")
+          .map((name) => name.trim())
+          .filter((name) => name !== ""),
+      ),
+    ].toSorted(),
+  ).pipe(
+    Effect.mapError(
+      () =>
+        new Refused({ message: "those aren't the apps' names: reload the page and pick again" }),
+    ),
+  )
+
+  return { level, apps: picked } satisfies Held
+})
 
 export const ApiToken = Schema.Struct({
   id: Schema.String.annotate({ description: 'The id to revoke it by, like "t_1a2b3c4d5e6f"' }),
@@ -642,6 +897,7 @@ export const ApiToken = Schema.Struct({
   created: Schema.String,
   expires: Schema.NullOr(Schema.String),
   apps: AgentApps,
+  level: AgentLevel,
 })
 
 export type ApiToken = typeof ApiToken.Type
@@ -836,6 +1092,10 @@ const CollectionSummary = Schema.Struct({
   name: Schema.String,
   about: Schema.NullOr(Schema.String).annotate({
     description: "What a document in it holds, from the app's openbelt.json (null: not described)",
+  }),
+  holds: Schema.optionalKey(Schema.String).annotate({
+    description:
+      "The TypeScript type its openbelt.json schema holds every write to (left out: no schema, any JSON)",
   }),
   docs: Schema.Number,
   lastWrite: Schema.NullOr(Schema.String).annotate({
@@ -1074,6 +1334,29 @@ const ScheduleView = Schema.Struct({
 
 export type ScheduleView = typeof ScheduleView.Type
 
+const collectionLine = atMost(
+  CONFIG_LIMITS.collection,
+  "this collection's line (what a document holds)",
+)
+
+/** A collection's line, or the line and a JSON Schema every write to it must fit. */
+const CollectionEntry = Schema.Union([
+  collectionLine,
+  Schema.Struct({ description: collectionLine, schema: JsonSchemaCodec }),
+])
+
+export type CollectionEntry = typeof CollectionEntry.Type
+
+const isCollectionLine = Schema.is(collectionLine)
+
+/** What a collection's documents hold, in words. */
+export const collectionLineOf = (entry: CollectionEntry) =>
+  isCollectionLine(entry) ? entry : entry.description
+
+/** The JSON Schema every write to the collection must fit, if its entry gives one. */
+export const collectionSchemaOf = (entry: CollectionEntry | undefined): JsonSchema | undefined =>
+  entry === undefined || isCollectionLine(entry) ? undefined : entry.schema
+
 const functionLine = atMost(
   CONFIG_LIMITS.function,
   "this function's line (what it does, its input and result)",
@@ -1189,6 +1472,8 @@ const PublicOps = Schema.Array(Schema.Literals(PUBLIC_OPS)).check(
  */
 export const PublicBlock = Schema.Struct({
   bar: Schema.optionalKey(Schema.Boolean),
+  /** true: the public host serves the app's live files (its uploads, read only), so a public page can show what its people upload. */
+  files: Schema.optionalKey(Schema.Boolean),
   collections: Schema.optionalKey(Schema.Record(Collection, PublicOps)),
   functions: Schema.optionalKey(
     Schema.Record(
@@ -1206,12 +1491,7 @@ export type PublicBlock = typeof PublicBlock.Type
 export const AppConfig = Schema.Struct({
   public: Schema.optionalKey(PublicBlock),
   description: Schema.optionalKey(atMost(CONFIG_LIMITS.description, "description")),
-  collections: Schema.optionalKey(
-    Schema.Record(
-      CollectionKey,
-      atMost(CONFIG_LIMITS.collection, "this collection's line (what a document holds)"),
-    ),
-  ),
+  collections: Schema.optionalKey(Schema.Record(CollectionKey, CollectionEntry)),
   writable: Schema.optionalKey(Schema.Array(Collection)),
   rules: Schema.optionalKey(Rules),
   aggregates: Schema.optionalKey(
@@ -1317,6 +1597,15 @@ export const AppConfig = Schema.Struct({
           description: 'a hex colour, e.g. "#2563eb"',
           message: 'color is a hex colour like "#2563eb"',
         }),
+      ),
+    ),
+  ),
+  icon: Schema.optionalKey(
+    Schema.String.check(
+      Schema.makeFilter(
+        (name: string) =>
+          APP_ICON_NAMES.has(name) ||
+          `icon is the name of a Lucide icon (lucide.dev/icons), like "scissors" or "calendar-days"; there's no "${name}"`,
       ),
     ),
   ),
@@ -1586,9 +1875,6 @@ export const privateApp = (app: string, workspace: string) =>
 /** What the workspace keeps of an app's view: public comes from its openbelt.json. */
 export type StoredView = Exclude<AppView, "public">
 
-/** What the person viewing an app's frame may do with its panel: every page and who can view it (the owner, an admin), the link and who can view it (a member who may open it), or nothing. */
-export type PanelAccess = "manage" | "view" | "none"
-
 export const KEYS = [
   "Enter",
   "Tab",
@@ -1608,7 +1894,7 @@ export const KEYS = [
 
 export const MODIFIERS = ["Shift", "Control", "Alt", "Meta"] as const
 
-const CHECK_ACTIONS = [
+export const CHECK_ACTIONS = [
   "click",
   "fill",
   "type",
@@ -1665,7 +1951,7 @@ export const CheckStep = Schema.Struct({
   }),
   selector: Schema.optionalKey(Schema.String).annotate({
     description:
-      'Which element: CSS as document.querySelectorAll takes it (e.g. "#list li:nth-child(2) button", ".card:has(.badge)"), or text=Label for the innermost element whose text contains Label (e.g. "text=Save"). Nothing else: Playwright and jQuery extensions (:has-text(), :text-is(), :visible, :contains(), >>, role=) are refused. Actions and expect use the first visible match.',
+      'Which element: CSS as document.querySelectorAll takes it (e.g. "#list li:nth-child(2) button", ".card:has(.badge)"), or text=Label for the innermost element whose text contains Label (e.g. "text=Save"). Playwright\'s forms work too: :has-text("Buy") and :text-is("Buy") on a part ("li:has-text(\'Milk\') .del"), >> to look inside what the part before found ("#list >> text=Milk >> nth=0"), role=button[name="Save"], label=Email, placeholder=Search. Actions and expect use the first visible match; a match that only shows on hover is hovered into view first.',
   }),
   value: Schema.optionalKey(Schema.String).annotate({
     description:
@@ -1765,7 +2051,7 @@ export const CheckReport = Schema.Struct({
   }),
   steps: Schema.Array(Schema.String).annotate({
     description:
-      '"ok: <step>" (an eval\'s ends "→ <its JSON result>"), "FAILED: <step>: <why>" (the check stops there), or "not run: <step>"; with people, each starts with whose it was, "[bob] "',
+      '"ok: <step>" (an eval\'s ends "→ <its JSON result>"), "FAILED: <step>: <why>" (the check stops there, except after a failed expect in a preview or a readonly check, which goes on to the next step, stopping at the third), or "not run: <step>"; with people, each starts with whose it was, "[bob] "',
   }),
   blocked: Schema.Array(Schema.String).annotate({
     description:
@@ -1781,6 +2067,10 @@ export const CheckReport = Schema.Struct({
   controls: Schema.Array(Schema.String).annotate({
     description:
       "Visible buttons, links and fields: tag#id, label, current value, and a <select>'s options",
+  }),
+  notes: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
+    description:
+      'What check_app read differently from what was sent, and keys it ignored, e.g. "step 2: read timeout as ms" or "step 3 (wait): ignored until; did you mean assert?". Absent when it read everything as sent',
   }),
   incomplete: Schema.NullOr(Schema.String).annotate({
     description:
@@ -1823,3 +2113,63 @@ export const Fix = Schema.Union([
 ])
 
 export type Fix = typeof Fix.Type
+
+/** The changes anyone may make to their own settings. */
+const OwnAction = Schema.Literals([
+  "avatar",
+  "avatar/clear",
+  "token",
+  "token/clear",
+  "connect",
+  "disconnect",
+  "allow",
+  "revoke",
+  "asks/dismiss",
+  "mine/level",
+  "mine/tool",
+  "mine/ask",
+  "mine/unask",
+  "tokens/create",
+  "tokens/revoke",
+  "tokens/change",
+  "signins/revoke",
+  "signins/change",
+])
+
+const AdminAction = Schema.Literals([
+  "people/invite",
+  "people/remove",
+  "people/role",
+  "joining",
+  "rename",
+  "icon",
+  "icon/clear",
+  "scim/token",
+  "scim/revoke",
+  "groups/create",
+  "groups/icon",
+  "groups/delete",
+  "groups/add",
+  "groups/remove",
+  "people/tokens/revoke",
+  "access",
+  "access/tool",
+  "access/asks/grant",
+  "access/asks/close",
+  "connections/add",
+  "connections/client",
+  "connections/icon",
+  "connections/icon/clear",
+])
+
+export type AdminAction = typeof AdminAction.Type
+
+export const isAdminAction = Schema.is(AdminAction)
+
+export const SettingsAction = Schema.Union([OwnAction, AdminAction])
+
+export type SettingsAction = typeof SettingsAction.Type
+
+/** Where a settings form posts: a change only an admin may make under /admin, anyone's change to their own under /settings. */
+export const actionPath = (action: string) =>
+  `${isAdminAction(action) ? "/admin" : "/settings"}/${action}`

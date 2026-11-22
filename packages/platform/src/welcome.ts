@@ -38,9 +38,11 @@ ${clients(`${workspaceOrigin}/mcp`)}
 - The CLI: \`curl -fsSL ${workspaceOrigin}/install | sh\` (it signs in and adds OpenBelt to the agents it finds)
 
 A client that can't sign in sends \`Authorization: Bearer <token>\` instead, with a token the person you're helping
-makes at ${workspaceOrigin}/_settings/agents.
+makes at ${workspaceOrigin}/agents.
 
-Start with the \`docs\` tool; \`deploy_app\` publishes an app and returns its URL.
+Start with the \`docs\` tool; \`deploy_app\` publishes an app and returns its URL. An app's pages are for
+people signed in, and a token doesn't open them in a browser: to see one as a person does (and test it with
+two people), use the \`check_app\` tool, a real browser with test people signed in.
 `
 
 /** What an agent with no credential is told to tell the person it works for (an MCP client with OAuth starts it by itself). */
@@ -64,21 +66,24 @@ ${clients(`${origin}/mcp`)}
 - The CLI: \`curl -fsSL ${origin}/install | sh\` (it signs in and adds OpenBelt to the agents it finds)
 
 If your client can't add an MCP server by itself, give the person you're helping the steps for it
-above and wait. They can also start in the browser: ${origin}/_start.
+above and wait. They can also start in the browser: ${origin}/start.
 ${trials ? trialSection(origin) : ""}
-Start with the \`docs\` tool; \`deploy_app\` publishes an app and returns its URL.
+Start with the \`docs\` tool; \`deploy_app\` publishes an app and returns its URL. An app's pages are for
+people signed in, and a token doesn't open them in a browser: to see one as a person does (and test it with
+two people), use the \`check_app\` tool, a real browser with test people signed in.
 `
 
 /** The base host's /start.md: what an agent a person sent here from the home page's Copy prompt does first. Every section of
  * docs/start.md (the docs tool's start page), so a connected agent asked for a first tool does the same, with how to connect
- * after the pick. `google`: the sign-in page offers Continue with Google (google.ts), so the person needn't wait for a code. */
-export const startMd = (origin: string, google: boolean) => {
+ * after the pick. `providers`: the sign-in page offers Continue with each (oidc.ts), so the person needn't wait for a code. */
+export const startMd = (origin: string, providers: ReadonlyArray<string>) => {
   const [title = "", ...rest] = allSections(firstToolMd)
   const said = title.split("\n").slice(1).join("\n").trim()
 
-  const signIn = google
-    ? "click Continue, then Continue with Google (or sign in with your email)"
-    : "click Continue, then sign in with your email (a code is mailed to you)"
+  const signIn =
+    providers.length > 0
+      ? `click Continue, then ${providers.map((name) => `Continue with ${name}`).join(" or ")} (or sign in with your email)`
+      : "click Continue, then sign in with your email (a code is mailed to you)"
 
   if (!rest.some((s) => s.startsWith("## Offer a pick\n")))
     throw new Error(
@@ -126,7 +131,7 @@ const trialSection = (origin: string) => `
 
 Start a **trial workspace**, once per person. Never call it from a script you re-run.
 
-    mkdir -p .openbelt && curl -s -X POST ${origin}/_trial > .openbelt/trial.json && cat .openbelt/trial.json
+    mkdir -p .openbelt && curl -s -X POST ${origin}/trial > .openbelt/trial.json && cat .openbelt/trial.json
 
 Save that JSON to \`./.openbelt/trial.json\` before anything else: it holds the only copy of the token
 and the claim link (\`workspace\`, \`mcp_url\`, \`token\`, \`claim_url\`, \`expires_at\`). Keep
@@ -134,7 +139,7 @@ and the claim link (\`workspace\`, \`mcp_url\`, \`token\`, \`claim_url\`, \`expi
 claimed, and its apps open only in \`check_app\` (your test browser). Unclaimed, it stops working
 after a day. At most 5 trials an hour from one address: reuse the one you have.
 
-If /_trial answers 429: send the person you're helping ${origin}/_start (start in the browser) and stop.
+If /trial answers 429: send the person you're helping ${origin}/start (start in the browser) and stop.
 
 Add \`mcp_url\` as an MCP server with the header \`Authorization: Bearer <token>\`, or, if you can't
 add one mid-session, speak MCP over HTTP yourself: POST JSON-RPC \`initialize\` to it, keep the
@@ -161,7 +166,7 @@ export const llmsTxt = (origin: string, trials: boolean) => `# OpenBelt
 ## For people
 
 - [OpenBelt](${origin}/): what it is
-- [Start building](${origin}/_start): sign in with your email and create your workspace
+- [Start building](${origin}/start): sign in with your email and create your workspace
 `
 
 /** The base host's home asked for as markdown (an agent fetching the page it was pointed at). */
@@ -173,12 +178,12 @@ is open to everyone in it and can use the others' data; workspaces never see eac
 
 ## If you're an AI agent
 
-Read ${origin}/auth.md. In short: add the MCP server \`${origin}/mcp\` and let the person you're helping sign in${trials ? `, or \`curl -X POST ${origin}/_trial\` for a trial workspace they claim later` : ""}.
+Read ${origin}/auth.md. In short: add the MCP server \`${origin}/mcp\` and let the person you're helping sign in${trials ? `, or \`curl -X POST ${origin}/trial\` for a trial workspace they claim later` : ""}.
 
 ## If you're a person
 
 Paste into your agent: "Read ${origin}/start.md, then help me build a tool". Or start in your
-browser: ${origin}/_start.
+browser: ${origin}/start.
 `
 
 /** The marketing pages: www/ in the repository (and the image), beside packages/. */
@@ -227,7 +232,7 @@ const ANALYTICS = (() => {
 
 /** The header's Sign in and Start building, which someone signed in on this host sees as one Dashboard. */
 const SIGNED_OUT_NAV =
-  /<a href="\/_signin">Sign in<\/a>\s*<a class="nav-cta" href="\/_start">Start building<\/a>/
+  /<a href="\/signin">Sign in<\/a>\s*<a class="nav-cta" href="\/start">Start building<\/a>/
 
 /**
  * A file of the marketing pages by its URL path, or null; index.html names the host it's served on, not openbelt.com,
@@ -258,7 +263,7 @@ export const wwwFile = (path: string, origin: string, signedIn: boolean) => {
   const page = text
     .replaceAll("https://openbelt.com", origin)
     .replace(SIGNED_OUT_NAV, (links) =>
-      signedIn ? '<a class="nav-cta" href="/_start">Dashboard</a>' : links,
+      signedIn ? '<a class="nav-cta" href="/start">Dashboard</a>' : links,
     )
 
   return { bytes: new TextEncoder().encode(page), type }

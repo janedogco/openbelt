@@ -16,12 +16,13 @@ description: The commands for working on OpenBelt: dev, try, verify, check, the 
 | `bun run www`                                                      | The marketing site (`www/`) at `http://localhost:4321`. The platform serves it only on a domain, so `bun run dev` doesn't.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `bun run drive doctor\|tools\|call\|oauth\|scim\|as\|trace`        | One MCP call, a browserless OAuth sign-in (`oauth <email>`, 0.1 s), a directory's SCIM request (`scim <METHOD> <path>`), or a person's page request, against a running OpenBelt (`--run <dir>`, or `--mcp`/`--token`); `trace <id>` puts OpenBelt's side of one trace beside the test providers' (below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `bun run world`                                                    | An isolated OpenBelt with test OAuth providers shaped like Linear, Notion, Google and GitHub, each connected and called once, in about 5 seconds. See [Iterating on connections](#iterating-on-connections).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `bun run e2e:oidc`                                                 | OpenID Connect sign-in for real: Keycloak in Docker (one realm whose ID tokens say `email_verified`, one shaped like Entra ID's), a fresh platform for each with `OPENBELT_SSO_*` pointed at it, and a browser that presses Continue, types a password on Keycloak's page and comes back signed in, or refused for an unverified email. Screenshots in `.verify/e2e-oidc/`; `--keep` leaves Keycloak running. See [viewers.md](./viewers.md#email-sign-in).                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `bun run providers list\|probe [id]`                               | OpenBelt's catalog of connections (`packages/platform/providers/`): `list` prints each provider's sign-in and defaults; `probe` asks each live server, without an account, how it signs in today and prints where its file no longer matches (exits 1 on drift).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `bun run verify [name...] [--all]`                                 | The checks this checkout's change needs: its commits since `--base` (default `origin/main`) and what's uncommitted, picked by `scripts/verify/select.ts` (a changed checks file; `docs/` → `doc-examples`; code → the checks that share its rare words; the harness, dependencies, or code no check matches → all; `www/`, `brand/`, skills → none). With names, the checks files whose name contains one; `--all`, every one. Each against its own fresh platform, in its own namespace of the verify data (`.verify/data`); evidence in `.verify/<run>/`. `--shard 2/4` runs the second of four shares, balanced by each file's time in `scripts/verify/durations.json` (CI's, as each share prints them in its log: refresh it from there when a share grows long). CI runs a PR's picks on as few machines as fit (`--plan`), and everything on every push to main, in four shares, one check at a time on each. |
 | `bun run verify:list [words] [--changed]`                          | What each checks file proves (its `about` export and its behaviors), searched by words, best first; `--changed`: what `bun run verify` would pick for this change, why, and the closer calls.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `bun run check`                                                    | Format, lint, typecheck, guard, brand, dead code.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `bun run verify:upgrade [base]`                                    | The base commit (default: where this branch left `origin/main`) given an app and data, then this checkout started on the same namespace: fails when anything is lost that `packages/platform/storage.json` doesn't drop on purpose. CI runs it on every PR.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `bun run verify:before-after <pr>`                                 | The PR's base and head, each launched by its own scripts, driven by one scenario; evidence published into the PR.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `bun run shots:diff [--pr <pr>]`                                   | Which screens a change moved: every scene on the base and this checkout, compared pixel by pixel; `--pr` publishes them into the PR.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ## Iterating on connections
 
@@ -180,7 +181,11 @@ alone and wake no object.
   `OPENBELT_FILES=s3://<key>:<secret>@<host>/<bucket>` (`?region=us-east-1`; `auto` by default, as
   R2 wants; `?tls=off` for plain HTTP, a local MinIO or RustFS). As it starts, each process writes,
   reads and deletes a file there; if it can't, it stops with a line saying which part is wrong
-  (the key or secret, the bucket, the host), not each upload later.
+  (the key or secret, the bucket, the host), not each upload later. A bucket's files aren't in the
+  data directory, so the backups don't carry them. `bun run deploy` passes `OPENBELT_FILES` from the
+  stage's env file; its canary always stores on its own disk, since its network reaches no bucket.
+- **The store down.** A read the store can't answer (unreachable, refused) is a 502 `storage`, with
+  a line in `app_logs`, never a 404: only a file the store says isn't there is `missing`.
 - **Memory.** An upload streams through: on disk as it arrives, to S3 as 8 MB parts (3 in flight).
   A download reads 8 MB ranges, 4 ahead. One upload or download holds at most about 32 MB, so 16
   at once per process (`OPENBELT_FILES_IN_FLIGHT`) is about 512 MB.
@@ -197,7 +202,7 @@ alone and wake no object.
 - **Watching it.** `openbelt_file_uploads_total{outcome}` (stored, too_large, workspace_full, disk_low,
   busy, cut_off, store_error), `openbelt_file_bytes_total{direction}`,
   `openbelt_file_upload_seconds`, `openbelt_file_uploads_in_flight` and
-  `openbelt_file_store_errors_total{op}` and `openbelt_files_swept_total` at `/_admin/metrics`; an
+  `openbelt_file_store_errors_total{op}` and `openbelt_files_swept_total` at `/_ops/metrics`; an
   upload's trace has its `files.put` span; the app's log (`app_logs`) has a line for each upload,
   refusal and delete, the sweep's included.
 
@@ -219,7 +224,7 @@ OPENBELT_HOST=openbelt.example.com docker compose up -d
   token protects administrative routes, not anonymous app reads and writes.
 - **Keep the keys** (in a `.env` beside `compose.yaml`, which compose reads). `OPENBELT_SECRETS_KEY`
   seals connection tokens, apps' secrets and webhook secrets: what's sealed under one doesn't open
-  under another. `OPENBELT_ADMIN_TOKEN` mints API tokens (`/_admin/tokens`).
+  under another. `OPENBELT_ADMIN_TOKEN` mints API tokens (`/_ops/tokens`).
 - **Hosts.** Workspaces are `<workspace>.<OPENBELT_HOST>` and apps `<app>--<workspace>.<OPENBELT_HOST>`: point
   `OPENBELT_HOST` and a wildcard DNS record (`*.<OPENBELT_HOST>`) at the machine. Every workspace and
   app is one label under `OPENBELT_HOST` (neither name holds `--`, and the two together fit a DNS
@@ -228,7 +233,7 @@ OPENBELT_HOST=openbelt.example.com docker compose up -d
   Under email sign-in the base host itself (`OPENBELT_HOST`, no workspace in it) is where someone without
   a workspace starts: the marketing pages (`www/`, in the image), `/auth.md` and `/llms.txt` for agents,
   one MCP address for every workspace, and Start building in the browser ([MCP](./mcp.md)); its
-  `/_admin/*`, `/_health` and `/install` answer as before.
+  `/_ops/*`, `/_health` and `/install` answer as before.
 - **The base host on a domain of its own.** `OPENBELT_BASE_HOST` (under email sign-in) moves the
   base host off `OPENBELT_HOST`: `openbelt.com` for the marketing pages, sign-in and the one MCP
   address, beside workspaces and apps under `openbelt.app`. An app is HTML its workspace's agents wrote, and on
@@ -299,7 +304,7 @@ is up (...)`.
   proxy in front needs no `encode` of its own. Caddy's `encode` would also compress a 206, whose
   `Content-Range` counts the plain bytes.
 - **Trial workspaces** (`OPENBELT_TRIALS=on`, under email sign-in; off by default). An agent with no
-  account starts one on the base host (`POST /_trial`; `/auth.md` then says how) and builds in it
+  account starts one on the base host (`POST /trial`; `/auth.md` then says how) and builds in it
   with the admin API token it gets; the person it works for opens the claim link it hands them,
   signs in on the base host, and claims it: they become that admin, and the agent's token goes on
   working, as them. Unclaimed, a trial lets nobody in: its token can't invite anyone or open
@@ -313,8 +318,8 @@ is up (...)`.
   who is viewing, run `OPENBELT_SIGNIN=email`, where people sign in with a code sent to their email
   ([viewers.md](./viewers.md#email-sign-in); it's emailed with `OPENBELT_MAIL_TOKEN` and
   `OPENBELT_MAIL_ACCOUNT` set, else it's in `docker compose logs openbelt`, and
-  `bun run workspace signin-link <email>` makes a link instead; with `OPENBELT_GOOGLE_CLIENT_ID` and
-  `OPENBELT_GOOGLE_CLIENT_SECRET` set, they can also continue with Google), or put
+  `bun run workspace signin-link <email>` makes a link instead; with Google's or a company's own OpenID
+  Connect provider set up, `OPENBELT_GOOGLE_*` or `OPENBELT_SSO_*`, they can also continue with it), or put
   OpenBelt behind something that sets Tailscale's identity headers (`tailscale serve` does, on a
   tailnet) and run `OPENBELT_SIGNIN=tailscale`, where OpenBelt must be reachable only through it;
   [viewers.md](./viewers.md#who-says-so) says what each mode trusts.
@@ -377,7 +382,7 @@ A deploy:
    token, `deploy_app` with a function, its page, `call_function`, `check_app` writing through the
    SDK and seeing it live, `search` finding it), then checked to hold every workspace's apps, live
    versions, live files, documents, environments and tokens as the stage held them just before the
-   copy (`scripts/deploy/carried.ts`, reading `/_admin/inventory`). A change that breaks on data an
+   copy (`scripts/deploy/carried.ts`, reading `/_ops/inventory`). A change that breaks on data an
    older version wrote stops here; an empty data directory would have let it through. The copy is
    real data, so the canary does nothing outside: an internal Docker network (its schedules, OAuth
    refreshes, webhooks and fetches reach nobody), no backups (its writes never mix into the stage's
@@ -426,7 +431,7 @@ With a secret set, the platform believes only requests that carry it, loopback o
 whatever else runs on the machine reaches loopback too.
 A stage with no sign-in is refused, prod too (`OPENBELT_PUBLIC=yes` if it's meant to be public).
 
-**The operator's routes** (`/_admin/*`: tokens, sign-in links, logs, the inventory) answer through
+**The operator's routes** (`/_ops/*`: tokens, sign-in links, logs, the inventory) answer through
 the front only from the server itself and the tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`,
 which CI joins to deploy): anyone else gets a 403 from Caddy before the platform sees the request,
 the admin token or not. The token itself is compared in constant time. Sessions are signed with
@@ -465,8 +470,9 @@ Prod itself has no sign-in at the front, so it sends to a Grafana on another mac
   they differ), and copied to the server by each deploy; Grafana reads them every 30 s. A change
   made in Grafana's UI can't be saved: export its JSON, and make the change in code.
 - **Finding a request.** Explore, Tempo, TraceQL:
-  `{resource.deployment.environment.name="prod" && duration > 500ms}`; a trace's "Related
-  logs" shows its lines. Loki: `{deployment_environment_name="prod"}`. Prometheus:
+  `{resource.deployment.environment.name="prod" && duration > 500ms}`, or one workspace's failures,
+  `{span.openbelt.workspace.name="acme" && span.openbelt.status=~"5.."}`; a trace's "Related
+  logs" shows its lines, its request line and slow turns among them. Loki: `{deployment_environment_name="prod"}`. Prometheus:
   `sum by (deployment_environment_name) (rate(openbelt_http_requests_total[5m]))`. A gauge's name ends in
   `_ratio` there (`openbelt_sandbox_wasm_bytes_ratio`), and the `openbelt_sandbox_` ones come once from each
   platform process and the supervisor, the same numbers: take `max`, not `sum`.
@@ -482,7 +488,7 @@ To send elsewhere instead (Grafana Cloud, Honeycomb), leave `OPENBELT_TELEMETRY`
 
 ### The tailnet
 
-Prod has a public address for its names, and is on the tailnet for SSH, deploys and `/_admin` only:
+Prod has a public address for its names, and is on the tailnet for SSH, deploys and `/_ops` only:
 
 - **The tailnet policy** lets CI reach only the prod machine, and only to deploy:
 
@@ -545,16 +551,20 @@ Prod is one VM of its own with a public address (4 vCPUs and 8 GB, with the prov
    Cloudflare's ranges (`scripts/deploy/proxy.ts`, `CLOUDFLARE`) and passes on that one address as
    `X-Forwarded-For`, so the per-address limits count each visitor, not each Cloudflare server.
    Update `CLOUDFLARE` when https://www.cloudflare.com/ips/ changes.
-   **Public apps behind a CDN:** a public app's files other than its pages (not `text/html`, not `/_...`)
+   **Public apps behind a CDN:** a public app's files (not `/_...`), `/sdk.js` and the page the OpenBelt
+   bar frames (the page's address with `_framed=1` last in its query: the same answer whoever asks)
    answer with `CDN-Cache-Control: public, max-age=60`, so the edge keeps them a minute while browsers
-   still ask each time (`Cache-Control: no-cache`); pages, `/sdk.js` and data always reach the platform.
-   Cloudflare keeps only the file types it caches by default (scripts, styles, images, fonts), and the
-   zone's Browser Cache TTL is "Respect Existing Headers". Each time a public app goes live (or stops
+   still ask each time (`Cache-Control: no-cache`). A page at its own address (the bar, which counts
+   the visit, or the page of an app with `"bar": false`) and data always reach the platform.
+   Cloudflare keeps only the file types it caches by default (scripts, styles, images, fonts), so the
+   framed page needs one Cache Rule on the zone: when the query string ends with `_framed=1`
+   (`ends_with(http.request.uri.query, "_framed=1")`), Eligible for cache, Edge TTL "Use cache-control
+   header if present, bypass cache if not". The zone's Browser Cache TTL is "Respect Existing Headers". Each time a public app goes live (or stops
    being public) the platform purges its name there, with `OPENBELT_CDN_TOKEN` (a token with Cache
    Purge on the public host's zone) and `OPENBELT_CDN_ZONE` (that zone's id) in `prod.env`; without
    them a file at the edge is at most a minute old. A purge that fails is a warning in the log.
 4. **`~/.config/openbelt/prod.env`**: `OPENBELT_DEPLOY_SSH` (`deploy@<tailnet address>`),
-   `OPENBELT_FRONT_ADDRESS` (the tailnet address: `/_admin` answers only from the tailnet),
+   `OPENBELT_FRONT_ADDRESS` (the tailnet address: `/_ops` answers only from the tailnet),
    `OPENBELT_HOST`, `OPENBELT_BASE_HOST`, `OPENBELT_PUBLIC_HOST=openbelt.page`, `OPENBELT_SIGNIN=email`, `OPENBELT_SIGNIN_ALLOW`,
    `OPENBELT_MAIL_TOKEN` and `OPENBELT_MAIL_ACCOUNT`, optionally `OPENBELT_GOOGLE_CLIENT_ID` and
    `OPENBELT_GOOGLE_CLIENT_SECRET` ([viewers.md](./viewers.md#email-sign-in)), `OPENBELT_ADMIN_TOKEN` and
@@ -616,7 +626,9 @@ outside GitHub. It loads three pages: a workspace's `/_health` (`acme.openbelt.a
 checks paperbot too (`app.paperbot.ca/v1/ping`), which connects its owners to OpenBelt, as a service of its own.
 A page that fails is loaded again 20 seconds later. A page that fails twice makes its service "down".
 When a service goes down, the Worker emails `hello@openbelt.com` (Email Sending, from `uptime@openbelt.com`;
-Email Routing forwards it). When it is back, it emails again. It keeps each service's last state in the KV
+Email Routing forwards it). When it is back, it emails again. For OpenBelt prod it also posts both to the phone
+(ntfy.sh, the topic in its secret `NTFY_TOPIC`, the same one the ops machine's alerts use; only a title and a count, since
+anyone who knows a topic can read it), so the phone hears that prod is down when the ops machine is down too. It keeps each service's last state in the KV
 namespace `openbelt-uptime`. Change the pages in `worker.ts`, then deploy:
 
 ```sh
@@ -624,6 +636,11 @@ bunx wrangler@4 deploy -c scripts/uptime/wrangler.jsonc
 ```
 
 Its runs and errors are in the Cloudflare dashboard (Workers > `openbelt-uptime` > Logs).
+
+`/_health` doesn't reach a workspace's object, so it stayed green through prod's 2026-11-22 hang (a workspace answered no signed-in
+request for 19 minutes). `scripts/uptime/probe.ts` asks as a signed-in agent: an MCP session and one cheap tool per workspace
+(`OPENBELT_PROBE_TARGETS`, a JSON list of `{name, url, token}`; a token of a test person of its own, never a real person's), and
+says `DOWN` within its timeout. It isn't scheduled anywhere yet.
 
 ### Alerts
 
@@ -640,26 +657,30 @@ in the ops repo (`grafana/alerting.yaml`), each a Loki query over `{service_name
 | A public app went live              | every `public app: <host> is live at version <v>` line: a version with `"public"` went live, so a page anyone can open is up. Open it |
 | OpenBelt is rate-limiting a lot     | over 50 `rate limit:` refusals in 15 minutes                                                                                          |
 
+Rules on the turn lock are in this repo, `deploy/grafana/alerts/turns.yaml`, ready to copy into that group: any
+`openbelt_turn_violations_total` (the turn lock caught a bug in itself and went on: a phone alert) and requests under way
+staying 3x their usual count (something holds them).
+
 Each mails once, then again every 6 hours while it lasts; "resolved" isn't mailed. The ops machine also mails a
 digest every morning (15:00 UTC): new workspaces, public apps that went live, sign-ins, deploys, errors and limits hit.
 Whether prod is up at all is the Worker's own check: when the ops machine is down, these alerts and the digest stop
-with it, and the uptime mails don't.
+with it, and the uptime mails and the Worker's "prod is down" on the phone don't.
 
 ### The sign-up funnel
 
 Each step towards using OpenBelt logs one `funnel: <step>` line (`funnel.ts`), for the ops machine's Glance page and digest:
 
-| Step              | When                                                                                    |
-| ----------------- | --------------------------------------------------------------------------------------- |
-| `landing`         | the marketing home page (`/` as HTML)                                                   |
-| `start`           | `/_start` (Start building)                                                              |
-| `signin`          | the base host's sign-in page                                                            |
-| `code`, `google`  | a code mailed, or Continue with Google                                                  |
-| `signed_in`       | a person signed in on the base host, by code or Google                                  |
-| `workspace`       | a person made a workspace on the base host (the picker, or an agent's sign-in)          |
-| `mcp`             | an agent reached the base host's `/mcp` with no token (the 401 that starts its sign-in) |
-| `authorize`       | the page that asks a person to let an agent in                                          |
-| `agent_signed_in` | a person let an agent in                                                                |
+| Step                    | When                                                                                    |
+| ----------------------- | --------------------------------------------------------------------------------------- |
+| `landing`               | the marketing home page (`/` as HTML)                                                   |
+| `start`                 | `/start` (Start building)                                                               |
+| `signin`                | the base host's sign-in page                                                            |
+| `code`, `google`, `sso` | a code mailed, Continue with Google, or Continue with the company's provider            |
+| `signed_in`             | a person signed in on the base host, by code or a provider                              |
+| `workspace`             | a person made a workspace on the base host (the picker, or an agent's sign-in)          |
+| `mcp`                   | an agent reached the base host's `/mcp` with no token (the 401 that starts its sign-in) |
+| `authorize`             | the page that asks a person to let an agent in                                          |
+| `agent_signed_in`       | a person let an agent in                                                                |
 
 After that, an agent's `tool call:` lines (with `agent`) are its steps. Each line carries:
 
@@ -695,16 +716,22 @@ in its `platform.log`; compose keeps each container's in rotated files (`docker 
 A running instance also keeps its newest lines and every finished span in memory, and answers for
 them with the admin token (`Authorization: Bearer $OPENBELT_ADMIN_TOKEN`, on the workspace host):
 
-| Ask                               | What                                                                                                                                                                                       |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `bun run drive logs`              | `GET /_admin/logs`: the newest lines, filtered by `--trace`, `--workspace`, `--app`, `--level warn` (that and worse), `--since 5m` (or an ISO time), `--text`, `--limit`                   |
-| `bun run drive trace <id>`        | `GET /_admin/trace?id=`: one trace's spans as a tree (a span still running says so: what a stuck request waits in), with its log lines (and connection calls, and test providers' ledgers) |
-| `bun run drive actors`            | `GET /_admin/actors`: every object with data, `awake` (held by one of this machine's processes) or `asleep`, with its id; `--state`, `--object`                                            |
-| `bun run drive actors sleep <id>` | `POST /_admin/actors/sleep?id=`: put one object to sleep; its next call wakes it                                                                                                           |
-| `bun run drive metrics`           | `GET /_admin/metrics`: the metrics below, in Prometheus' text format; `--text` filters                                                                                                     |
+| Ask                                | What                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bun run drive logs`               | `GET /_ops/logs`: the newest lines, filtered by `--trace`, `--workspace`, `--app`, `--level warn` (that and worse), `--since 5m` (or an ISO time), `--text`, `--limit`                                                                                                                                                                  |
+| `bun run drive trace <id>`         | `GET /_ops/trace?id=`: one trace's spans as a tree (a span still running says so: what a stuck request waits in), with its log lines (and connection calls, and test providers' ledgers)                                                                                                                                                |
+| `bun run drive actors`             | `GET /_ops/actors`: every object with data, `awake` (held by one of this machine's processes) or `asleep`, with its id; `--state`, `--object`                                                                                                                                                                                           |
+| `bun run drive actors sleep <id>`  | `POST /_ops/actors/sleep?id=`: put one object to sleep; its next call wakes it                                                                                                                                                                                                                                                          |
+| `bun run drive metrics`            | `GET /_ops/metrics`: the metrics below, in Prometheus' text format; `--text` filters                                                                                                                                                                                                                                                    |
+| `bun run drive turns`              | `GET /_ops/turns`: each object with an event under way or in line: who has its turn and for how long, its events (holding the turn or waiting outside), and the first in line. A stuck object is one whose line grows while its owner never changes                                                                                     |
+| `bun run drive turns release <id>` | `POST /_ops/turns/release?id=`: break glass: give a stuck object's turn to the next in line, whoever holds it. It answers again without a restart (putting it to sleep doesn't: its lock outlives it)                                                                                                                                   |
+| `bun run drive snapshot`           | All of the above at once into one folder (`.verify/snapshots/<host>-<time>/`, or `--out`): turns, actors, metrics, the newest 5,000 lines, `GET /_ops/inflight` (every span under way, oldest first) and the oldest requests' traces, with `summary.md` naming each stuck object and which known shape it is. Run it before any restart |
 
 Each takes `--run <dir>` (a launched instance), `--url <workspace url> --admin-token <token>` (any
-instance), or neither (this checkout's `bun run dev`); `--json` prints the JSON. A trace id is
+instance), `--prod` (`~/.config/openbelt/prod.env`: its admin token, over the tailnet to `OPENBELT_FRONT_ADDRESS` while naming
+the workspace host, as `curl --resolve` does; `--env <file>` reads another), or neither (this checkout's `bun run dev`); `--json`
+prints the JSON. The turn lock checks its own rules as it goes: a broken one is an `error` line starting `turns:` with the object's
+turns, and `openbelt_turn_violations_total{kind}`. A trace id is
 either OpenBelt's (`x-openbelt-trace`, the `trace` in a tool's result, `function_runs`) or the span
 trace's: both find the same request. When the instance has stopped, `logs` and `trace` read its
 log file instead (lines, no spans).
@@ -715,7 +742,7 @@ and 50,000). Every setting the platform reads is checked when it starts: one tha
 can use (`OPENBELT_SANDBOX_PROCESSES=eight`, `OPENBELT_LOG_LEVEL=verbose`) stops it with a line naming the
 setting; unset or empty is the default.
 
-Metrics (`/_admin/metrics`), each with few labels and never a workspace, app or path:
+Metrics (`/_ops/metrics`), each with few labels and never a workspace, app or path:
 
 | Metric                                                                  | What                                                                                                                                                                       |
 | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -724,7 +751,7 @@ Metrics (`/_admin/metrics`), each with few labels and never a workspace, app or 
 | `openbelt_mcp_tool_calls_total`, `openbelt_mcp_tool_call_seconds`       | agents' calls to OpenBelt's MCP tools, by `tool` (a name that isn't one: `unknown`) and `outcome` (below), and how long                                                    |
 | `openbelt_outbound_requests_total`, `openbelt_outbound_request_seconds` | requests to the outside, by `kind` (`mcp`, `oauth`, `api`, `client-document`, a function's `function`) and `outcome` (a status class, `timeout`, `unreachable`, `refused`) |
 | `openbelt_object_turn_wait_seconds`                                     | how long an event waited for its object's turn                                                                                                                             |
-| `openbelt_object_commits_total`                                         | durable commits of objects' writes: under load, several events' writes share one                                                                                           |
+| `openbelt_object_commits_total`                                         | durable commits of objects' writes, by the `object`'s class (`AppDO`, `WorkspaceDO`, ...): under load, several events' writes share one                                    |
 | `openbelt_sandbox_processes`, `openbelt_sandbox_boxes`                  | sandbox processes running, and the boxes (a QuickJS instance each) they hold, busy or idle                                                                                 |
 | `openbelt_sandbox_boxes_made_total`                                     | sandbox boxes made: a burst that finds them warm makes none                                                                                                                |
 | `openbelt_sandbox_processes_ended_total`                                | processes ended, by `why`: `idle`, `stuck` (didn't stop a run when told), `failed`                                                                                         |
@@ -778,11 +805,18 @@ of CPU, at most 140 MB` (with `cpu_seconds` and `peak_mb`) as it exits, however 
 
 ### Agents' tool calls
 
-Workspace admins open **Events** in the settings sidebar (`/_settings/events`) to browse
+Workspace admins open **Activity** in the settings sidebar (`/admin/events`) to browse
 OpenBelt MCP calls and connection calls together, newest first. Each row shows the person,
 client, result and duration. Expand it for the trace, exact time, error and shortened arguments.
-Search by tool, person, app, client or trace; filter by source, result, person, tool and app. Pages show 50 events;
-Refresh loads new calls. The page keeps the latest 5,000 MCP calls and 500 connection calls,
+Search by tool, person, app, client or trace; filter by source, result, person, tool, app and agent (the client's agent,
+`claude-code 2.1.3` is Claude Code). Pages show 50 events; Refresh loads new calls.
+
+Above the list, a chart shows the same matching calls over the last 7 days (2-hour bars, `range=7d`) or 24 hours (hourly,
+`range=24h`), stacked by app, person or agent (`split=app|person|agent`): the top 4 and the rest as Other. Its legend
+filters the list. The chart reads the workspace's hourly counts (`activity_hours`: one row per hour, source, person,
+agent, tool, app and result, kept 8 days, counted as each call is kept), so it covers the whole range however many calls
+the list keeps; a workspace from before them starts with the calls it kept. Its search looks at tool, person, agent and
+app, not trace or the client's version. The page keeps the latest 5,000 MCP calls and 500 connection calls,
 across restarts. A connection call made through MCP appears in both sources, showing each
 call's own duration. Scheduled function runs and ordinary HTTP requests are not included.
 Expand a refused call for its recorded reason. Change access on People, Groups or Connections.
@@ -855,9 +889,13 @@ Then every span, log line and metric also goes there, batched in the background 
 costs requests nothing), and what is still batched is sent when the platform is sent SIGTERM. One
 request is one trace, across the objects it calls, with a span for each request OpenBelt or a function
 sends outside (`POST mcp.linear.app`, `fetch api.github.com`, with
-`openbelt.outbound` and `openbelt.status`). Only OpenBelt's
+`openbelt.outbound` and `openbelt.status`). A request's own span says what it was about: `openbelt.status`
+(its answer's), `openbelt.workspace` (the id), `openbelt.workspace.name`, `openbelt.app` and `openbelt.person`
+(the signed-in email, or the agent's token's), each once the gateway knows it. Only OpenBelt's
 own span attributes (`openbelt.function`, `openbelt.workspace`, ...) leave the process; a log line goes as it
-is, with its fields, its span trace (`trace_id`) and OpenBelt's (`trace`). `/_admin/*` and
+is, with its fields, its span trace (`trace_id`) and OpenBelt's (`trace`). The runtime's own lines carry
+the trace they happened in too: a request's line, written once its answer is out, is in its request's trace,
+and a `slow:` turn's in its caller's. `/_ops/*` and
 `bun run drive` answer as before.
 
 On one machine, compose runs Grafana for it (Tempo for traces, Loki for logs, Prometheus), kept in
@@ -913,6 +951,41 @@ finds a page's loads, and `{span.openbelt.browser.ms > 3000}` the slow ones. Onl
 from someone the workspace admits, is kept: anything else is answered 204 and dropped. The public host
 (`openbelt.page`) has no report. WebSockets aren't files, so a socket's opening isn't in it.
 
+The page's span ends at its last file, and Today fetches the Apps tab ahead 300 ms after `load`, so
+its `openbelt.browser.ms` reads about 500 ms when the page was ready in about 150: read the paint and
+`load` events, not the span's length.
+
+### Moving between pages
+
+`bun run nav --run <dir>` clicks between OpenBelt's own pages in a real Chrome (Today and Apps, an
+app, its About page, every settings page) on a platform `launch.ts` started with
+`OPENBELT_SIGNIN=email` and `seed.ts` filled, signed in with a session cookie as a person is, and
+prints each move's medians from the click: the document's first byte, first paint,
+`DOMContentLoaded`, `load` and ready, the bytes, the main thread's time, and the server's time for
+the document (its trace).
+
+- `--rtt 30` puts a 30 ms round trip under every connection (prod's people see about 30 to 100 ms);
+  without it every file looks free.
+- `--waterfall` prints each file of a move with its timing, its server time and trace, what
+  speculation rules did (prefetched and used, or failed and why), and anything that failed.
+- `--profile` keeps a Chrome trace of each move (open it in DevTools or ui.perfetto.dev) and prints
+  where the main threads spent the time between the click and ready.
+- `--block '*client.js*'` asks what a file costs by leaving it out; `--cpu 4` and `--size phone` act
+  like a phone; `--only settings,agents` picks moves; `--app lunch` picks the app the app moves open.
+- An app move is ready once the app's page has loaded and painted and its own requests and socket
+  messages have stopped (its data), not at the frame's `load`.
+- `--host openbelt.test` runs against a platform launched with `OPENBELT_HOST=openbelt.test`: https
+  through the proxy (its own certificate in `<run>/nav/tls.*`), and an app's host under one
+  registrable domain with its workspace's, as on prod (on `*.localhost` the browser treats them as
+  strangers, so an app's cookie never reaches its frame). The proxy is the front door, naming the person on every request, a prefetch's and a
+  prerender's too.
+
+Chrome turns speculation rules' prerendering off while DevTools is attached, so `nav` (and any
+Playwright script) can't time a prerender: its `--waterfall` says `PrerenderingDisabledByDevTools`.
+
+To compare two versions, launch a platform from each checkout and run `nav` against each in turn,
+several rounds, alternating.
+
 ## Abuse
 
 ### Storage caps
@@ -941,8 +1014,8 @@ commits nothing. A failed transaction can leave a conservative reservation; the 
 actual size on its next write. Existing apps are accounted as they are used. `openbelt_refused_total{why="storage"}` counts refusals. Uploads have
 their own caps (`OPENBELT_FILES_*`, [Files](#files)).
 
-Public apps have three more: `OPENBELT_PUBLIC_APP_WRITES_PER_MINUTE` (120) writes, function calls and live query runs a
-minute to one app from the public host, every address together (429); `OPENBELT_PUBLIC_ADDRESS_SHARE` (25): the percent
+Public apps have three more: `OPENBELT_PUBLIC_APP_WRITES_PER_MINUTE` (6000) writes, function calls and live query runs a
+minute to one app from the public host, every address together (429); `OPENBELT_PUBLIC_ADDRESS_SHARE` (2): the percent
 of that one client address may use (by the address the per-address request limit counts; a request straight to the port,
 with no `x-forwarded-for`, counts toward the app's limit only); and `OPENBELT_PUBLIC_DATA_SHARE` (50): past that percent
 of `OPENBELT_DATA_APP_MB`, the public host adds and changes no documents in the app (507), while its members still
@@ -991,7 +1064,8 @@ person can't take the machine's memory, at any number of workspaces:
 | `OPENBELT_CHECKS_AT_ONCE`            | 4       | check_app browsers at once (about 150 MB each), half per workspace; a check waits up to 20 s |
 
 A page in check_app's browser (or a deploy's picture) holds at most 512 MB of JavaScript heap; past
-it the page crashes and the check says so.
+it the page crashes and the check says so. Chrome runs with core files off, so a crashed page leaves no
+dump of what it held on the machine, and no core handler (systemd-coredump) holds the crash up while it writes one.
 
 Each run may hold `OPENBELT_SANDBOX_RUN_MB` (128) of heap, so `OPENBELT_SANDBOX_RUNS` plus
 `OPENBELT_SANDBOX_PARKED` times that, plus the processes and browsers, bounds the container's memory
@@ -1079,16 +1153,22 @@ holding every write made before the backup. `--data` defaults to `OPENBELT_DATA`
 gained, and each process uploads all of it as one gzipped object every `OPENBELT_BACKUP_SECONDS` (1),
 whatever the number of files; a changed file is also uploaded whole when it opens, when it closes and
 every `OPENBELT_BACKUP_SNAPSHOT_SECONDS` (300), and older batches are deleted once every file in them has
-a newer snapshot. It lists nothing while it runs and never holds up a commit. Losing the machine loses
-about the last second or two: the `replication` check kills the platform mid-write, restores from the
-bucket alone into an empty directory, and finds every write acknowledged more than 3 s before the kill
-(measured: the losses, when any, all within 0.41 s of it). On a laptop with 20,000 files: about one PUT
+a newer snapshot. Each start (a deploy, a restart) also takes a base beside the processes: every file
+once, from a copy made under the snapshot lock, then every batch from before the copy is deleted, the
+ones a stopped process left included. So the bucket holds about the data once plus what changed since
+the last start, however many deploys came before. It lists nothing while it runs (the base lists once)
+and never holds up a commit or the start. Losing the machine loses about the last second or two: the
+`replication` check restarts the platform as a deploy does, kills it mid-write while its base goes up,
+restores from the bucket alone into an empty directory, and finds every write acknowledged more than
+3 s before the kill (measured: the losses, when any, all within 0.41 s of it). On a laptop with 20,000 files: about one PUT
 a second per process, no LIST or GET, and a restore in 35 to 64 seconds.
 
 - **On a server.** `bun run deploy` passes `OPENBELT_BACKUP_URL`, `OPENBELT_BACKUP_KEY_ID` and
   `OPENBELT_BACKUP_SECRET` to the stage (from its env file, or CI's variables and secrets), never
   to the canary. On Cloudflare R2, with a token for that bucket alone:
-  `s3://<bucket>/<prefix>?endpoint=https://<account>.r2.cloudflarestorage.com`.
+  `s3://<bucket>/<prefix>?endpoint=https://<account>.r2.cloudflarestorage.com`. Give each platform a
+  prefix of its own: a start deletes every batch from before its base under its prefix, another
+  platform's too.
 - **Nightly, with history.** The continuous copy keeps only the newest state. `deploy/nightly.sh`
   (installed on the server as its header says, run from `deploy`'s crontab) takes `bun run data backup`
   in a container of the stage's image, tars it and puts it in a bucket of its own as
@@ -1098,10 +1178,11 @@ a second per process, no LIST or GET, and a restore in 35 to 64 seconds.
   process, per-request billing (AWS S3, Cloudflare R2) costs little either way.
 - **Restore.** On a new machine: `bun run data restore-backup <url> <dir>` makes the data directory
   (the newest snapshot of each file and what came after it, each file checked), then start OpenBelt on it
-  and point DNS at it.
-- **Not yet.** A new bucket gets every file once before the platform serves (12 to 18 s at 20,000
-  files); an object deleted from OpenBelt comes back on a restore; batches a restarted process left
-  behind aren't cleaned up; what waits for upload isn't capped while the bucket can't be reached.
+  and point DNS at it. Each batch is unzipped to disk beside `<dir>` as it arrives and only where each
+  piece is stays in memory, so it needs free disk of about twice the bucket, not memory; a GET that fails
+  is tried again.
+- **Not yet.** An object deleted from OpenBelt comes back on a restore until the next start's base;
+  what waits for upload isn't capped while the bucket can't be reached.
 - **Not Litestream.** It was measured for this and doesn't fit: it watches each file on its own, and at
   20,000 files it held 8.6 GB and 120,000 open files, uploaded nothing, and listed the bucket about
   360 times a second (on Backblaze B2, about $3,000 a month in list calls).
@@ -1138,7 +1219,7 @@ Every checkout of the repo runs on its own, side by side: the main one, a `git w
   Each checkout has its own data (its namespace) and its own tokens. `bun run dev --email` uses
   email sign-in on the tailnet's HTTPS listener, so you can preview sign-in, workspace switching and
   sign-out. The local owner door still names you without sign-in.
-- **`bun run verify`**, `bun run try:pi` and `bun run verify:before-after` already use a free port
+- **`bun run verify`**, `bun run try:pi` and `bun run shots:diff` already use a free port
   and their own folders and namespaces per run.
 - **Cleanup**: a `bun run dev` that didn't stop cleanly (kill -9, a crash, its worktree removed
   while it ran) is cleaned up by the next `bun run dev` anywhere: an orphaned dev server whose
@@ -1194,11 +1275,12 @@ The platform serves marketing assets with ETags and `Cache-Control: no-cache`: u
 return 304, while edits are checked on the next visit. `bun run brand sync` bundles the brand
 stylesheet's imports into `www/brand/css/openbelt.css`. The homepage preloads its two main fonts
 and waits until the story is near the viewport to load its poster; distant logos load lazily.
-The homepage uses Speculation Rules to prefetch `/_signin` on hover or pointer press in supporting
+The homepage uses Speculation Rules to prefetch `/signin` on hover or pointer press in supporting
 browsers. Other browsers follow the Sign in link normally. The rule covers only that destination.
-Workspace pages also hover-prefetch Connections, Settings and its tabs, and the connection catalog.
-These rules match exact links, excluding query strings, OAuth actions and app cards. They prefetch
-HTML without running the destination's scripts; browsers without support navigate normally.
+Workspace pages also hover-prefetch Connections, Settings and its tabs, the connection catalog and
+app cards. An app card's prefetch is the workspace's frame page only, so it wakes no app and counts no
+open. These rules match exact links, excluding query strings and OAuth actions. They prefetch HTML
+without running the destination's scripts; browsers without support navigate normally.
 
 Keep third-party artwork in `www/assets/` separate from OpenBelt's own `brand/` assets.
 Record the owner's source, permitted treatment and any required attribution in

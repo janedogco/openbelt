@@ -1,4 +1,5 @@
 import type { SqlValue } from "./runtime/index.ts"
+import type { ActivityHours } from "./activity-hours.ts"
 import type { DurableObjectStorage } from "./runtime/index.ts"
 import { KEEP_TOOL_CALLS, type ToolCalls } from "./tool-calls.ts"
 import * as Effect from "effect/Effect"
@@ -42,7 +43,8 @@ import {
   type Role,
   type RunsAs,
 } from "./model.ts"
-import { fromBase64, ICON_RULES, iconProblem } from "./marks.ts"
+import { findIcon } from "./connection-icon.ts"
+import { fromBase64, hasMark, ICON_RULES, iconProblem } from "./marks.ts"
 import {
   type ApiAuth,
   type ApiTool,
@@ -179,7 +181,7 @@ const settingsUrl = (origin: string, connection: string, app: CallingApp) => {
 
   if (app.env !== undefined) query.set("env", app.env)
 
-  return `${origin}/_connections?${query.toString()}`
+  return `${origin}/connections?${query.toString()}`
 }
 
 const refusalFor = (
@@ -222,7 +224,7 @@ const refusalFor = (
       return {
         code: "not_allowed",
         fix: `You chose less for yourself on ${connection}: change it on its Connections page`,
-        url: `${origin}/_connections/${connection}`,
+        url: `${origin}/connections/${connection}`,
       }
     default:
       return { code: "not_allowed", fix: `Ask ${ask} if you need it`, url: undefined }
@@ -534,6 +536,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
   reach: Reach,
   outside: boolean,
   toolCalls: ToolCalls,
+  hours: ActivityHours,
 ) {
   const { sql } = storage
   const sealer = yield* sealing(key)
@@ -633,6 +636,32 @@ export const openConnections = Effect.fn("Connections.open")(function* (
   yield* sql.exec("DROP TABLE IF EXISTS access_checks")
 
   const commit = <A, E>(effect: Effect.Effect<A, E>) => storage.transaction(effect)
+
+  /** A connection's icon, an admin's upload or the one OpenBelt found (set_by `openbelt:<url>`); its version is its hash. */
+  const storeIcon = Effect.fnUntraced(function* (
+    connection: string,
+    type: string,
+    bytes: Uint8Array<ArrayBuffer>,
+    setBy: string,
+  ) {
+    const hash = yield* Effect.promise(() => crypto.subtle.digest("SHA-256", bytes)).pipe(
+      Effect.map((digest) => new Uint8Array(digest).toHex().slice(0, 16)),
+    )
+
+    yield* sql.exec(
+      `INSERT INTO connection_icons (connection, type, body, hash, set_by, set_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (connection) DO UPDATE SET type = excluded.type, body = excluded.body,
+         hash = excluded.hash, set_by = excluded.set_by, set_at = excluded.set_at`,
+      connection,
+      type,
+      bytes,
+      hash,
+      setBy,
+      new Date().toISOString(),
+    )
+
+    return hash
+  })
 
   const connectionRow = Effect.fnUntraced(function* (name: string, role: Role) {
     const [row] = yield* rows<ConnectionRow>("SELECT * FROM connections WHERE name = ?", name)
@@ -1179,6 +1208,35 @@ export const openConnections = Effect.fn("Connections.open")(function* (
       "DELETE FROM connection_calls WHERE id <= (SELECT MAX(id) FROM connection_calls) - ?",
       KEEP_CALLS,
     )
+    yield* hours.count({
+      at: call.at,
+      source: "connections",
+      person: call.person,
+      agent: "",
+      tool: `${call.connection}.${call.tool}`,
+      app: call.app,
+      outcome: call.outcome,
+    })
+  })
+
+  /** Who added each connection and when, and when it last refreshed itself: a connection page's line under its name. */
+  const addedBy = Effect.fnUntraced(function* () {
+    const found = yield* rows<{
+      name: string
+      created: string
+      created_by: string
+      refreshed: string | null
+    }>("SELECT name, created, created_by, refreshed FROM connections")
+
+    const byName: Record<
+      string,
+      { readonly by: string; readonly at: string; readonly refreshed: string | null }
+    > = {}
+
+    for (const r of found)
+      byName[r.name] = { by: r.created_by, at: r.created, refreshed: r.refreshed }
+
+    return byName
   })
 
   const activity = Effect.fnUntraced(function* (
@@ -1215,7 +1273,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
 
     if (signIn === undefined)
       return yield* new Refused({
-        message: `${name} doesn't sign in with OAuth: its token is pasted, ${whose === "workspace" ? "the workspace's by a workspace admin" : "yours by you"}, on ${origin}/_connections/${name} (never in a chat with an agent)`,
+        message: `${name} doesn't sign in with OAuth: its token is pasted, ${whose === "workspace" ? "the workspace's by a workspace admin" : "yours by you"}, on ${origin}/connections/${name} (never in a chat with an agent)`,
       })
 
     if (whose === "workspace" && !takesWorkspace(credential))
@@ -1248,7 +1306,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
       for: whose === "workspace" ? "the workspace" : person.email,
       url: started.url,
       expires: started.expires,
-      note: `Open the url in a browser signed in to OpenBelt as ${person.email} within 10 minutes, sign in to ${name} there and allow OpenBelt; it comes back to ${origin}/_connections/${name}.`,
+      note: `Open the url in a browser signed in to OpenBelt as ${person.email} within 10 minutes, sign in to ${name} there and allow OpenBelt; it comes back to ${origin}/connections/${name}.`,
     }
   })
 
@@ -1469,7 +1527,9 @@ export const openConnections = Effect.fn("Connections.open")(function* (
       want: string
       note: string
       asked: string
-    }>("SELECT person, connection, want, note, asked FROM level_asks ORDER BY asked DESC")
+    }>(
+      "SELECT person, connection, want, note, asked FROM level_asks ORDER BY asked DESC, person, connection",
+    )
 
     const byId = new Map<string, Person>(everyone.map((p) => [p.id, p]))
     const policies = new Map<string, Policy | undefined>()
@@ -1600,9 +1660,13 @@ export const openConnections = Effect.fn("Connections.open")(function* (
     trace: string,
     directory: Directory,
   ) {
-    const fail = (status: number, code: ErrorCode, error: string): Answer => ({
+    /** A refusal: `error` for an agent, and `said` for a person's page when it has one (Refused's said). */
+    const fail = (status: number, code: ErrorCode, error: string, said?: string): Answer => ({
       status,
-      body: { error: redact(error, tokenOf(text)), code, trace },
+      body:
+        said === undefined
+          ? { error: redact(error, tokenOf(text)), code, trace }
+          : { error: redact(error, tokenOf(text)), code, trace, said },
     })
 
     const done = (answer: Readonly<Record<string, Json>>): Answer => ({
@@ -1636,6 +1700,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
       if (person.status === "removed")
         return yield* new Refused({
           message: `${person.email} was removed from the workspace, so nothing set for them counts: invite them again first (bun run workspace people invite ${person.email})`,
+          said: `${person.email} was removed. Invite them again first.`,
         })
 
       return person
@@ -1989,6 +2054,42 @@ export const openConnections = Effect.fn("Connections.open")(function* (
                 }
               : yield* refresh(row, lister, origin)
 
+          const [hasIcon] = yield* rows<{ n: number }>(
+            "SELECT COUNT(*) AS n FROM connection_icons WHERE connection = ?",
+            asked.name,
+          )
+
+          const label =
+            (asked.provider === undefined || asked.provider === null
+              ? undefined
+              : providerById(asked.provider)?.name) ?? asked.name
+
+          // After the rest, one request at a time: a wait outside the object gives its turn up only from the event's own fiber, and
+          // sign-in discovery forked beside the lookup failed to reach its server (oauth-connections).
+          const icon =
+            hasIcon?.n === 0 &&
+            !hasMark(
+              asked.provider === undefined || asked.provider === null
+                ? { connection: asked.name }
+                : { connection: asked.name, provider: asked.provider },
+              label,
+            )
+              ? yield* findIcon(row.url, reach)
+              : undefined
+
+          if (icon !== undefined) {
+            const hash = yield* storeIcon(
+              asked.name,
+              icon.type,
+              icon.bytes,
+              `openbelt:${icon.from}`,
+            )
+
+            yield* log(
+              `found ${asked.name}'s icon at ${icon.from} (${icon.type}, ${icon.bytes.length} bytes, ${hash})`,
+            )
+          }
+
           yield* log(
             `${existing === undefined ? "added" : "changed"} the connection ${asked.name} (${asked.url}, credential ${asked.credential}${signIn === undefined ? "" : `, signs in with OAuth at ${signIn.server.issuer}`})${moved ? "; it moved to a new host, so its tokens and apps' consents were cleared" : ""}`,
           )
@@ -2002,6 +2103,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
             added: existing === undefined,
             tokensCleared: moved,
             listed,
+            icon: icon === undefined ? null : { from: icon.from, type: icon.type },
           })
         }
 
@@ -2087,26 +2189,13 @@ export const openConnections = Effect.fn("Connections.open")(function* (
           if (problem !== undefined || bytes === undefined)
             return yield* new Refused({ message: `${problem ?? ""}: ${ICON_RULES}` })
 
-          const hash = yield* Effect.promise(() => crypto.subtle.digest("SHA-256", bytes)).pipe(
-            Effect.map((digest) => new Uint8Array(digest).toHex().slice(0, 16)),
-          )
+          const hash = yield* storeIcon(row.name, asked.type, bytes, caller.email)
 
-          yield* sql.exec(
-            `INSERT INTO connection_icons (connection, type, body, hash, set_by, set_at) VALUES (?, ?, ?, ?, ?, ?)
-             ON CONFLICT (connection) DO UPDATE SET type = excluded.type, body = excluded.body,
-               hash = excluded.hash, set_by = excluded.set_by, set_at = excluded.set_at`,
-            row.name,
-            asked.type,
-            bytes,
-            hash,
-            caller.email,
-            new Date().toISOString(),
-          )
           yield* log(`set ${row.name}'s icon (${asked.type}, ${bytes.length} bytes, ${hash})`)
 
           return done({
             connection: row.name,
-            icon: `${origin}/_connections/${row.name}/icon?v=${hash}`,
+            icon: `${origin}/connections/${row.name}/icon?v=${hash}`,
             type: asked.type,
             bytes: bytes.length,
           })
@@ -2141,7 +2230,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
             clientId,
             secret: secret === undefined ? "none" : "set",
             redirect,
-            connect: `${origin}/_connections/${name}`,
+            connect: `${origin}/connections/${name}`,
           })
         }
 
@@ -2244,6 +2333,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
         if (!known && (asked.change === "disable" || asked.change === "read")) {
           return yield* new Refused({
             message: `${row.name} has no tool "${tool}" in its list (bun run workspace access ${row.name} shows them; refresh it if the server added one)`,
+            said: `${row.name} has no tool "${tool}". Refresh its tools, then try again.`,
           })
         }
 
@@ -2296,6 +2386,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
           if (theirs.length === 0)
             return yield* new Refused({
               message: `there's no open ask for ${asked.want} on ${asked.connection}${named.length === 0 ? "" : ` from ${named.join(", ")}`}: GET /_workspace/asks lists the open ones`,
+              said: "That request is already closed. Reload the page.",
             })
 
           for (const a of theirs) {
@@ -2393,6 +2484,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
             asked.connection === undefined
               ? yield* toolCalls.list({
                   person,
+                  credential: undefined,
                   app: asked.app,
                   tool: asked.tool,
                   outcome: asked.outcome,
@@ -2410,7 +2502,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
     })
 
     return yield* run.pipe(
-      Effect.catchTag("Refused", (e) => Effect.succeed(fail(400, "invalid", e.message))),
+      Effect.catchTag("Refused", (e) => Effect.succeed(fail(400, "invalid", e.message, e.said))),
     )
   })
 
@@ -2759,6 +2851,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
     }),
 
     activity,
+    added: addedBy,
 
     find: Effect.fnUntraced(function* (
       person: Person,
@@ -3498,7 +3591,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
 
     asks: Effect.fnUntraced(function* (person: string) {
       return yield* rows<{ app: string; connection: string; asked: string }>(
-        "SELECT app, connection, asked FROM app_asks WHERE person = ? ORDER BY asked DESC",
+        "SELECT app, connection, asked FROM app_asks WHERE person = ? ORDER BY asked DESC, app, connection",
         person,
       )
     }),

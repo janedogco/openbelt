@@ -30,11 +30,7 @@ brand guide deprecates this artwork; it is no longer listed as an approved repla
 
 Devin uses the official transparent PNG instead of the SVG with an opaque black background.
 
-The Copy prompt button uses the official light-background variants in
-`agents/openai-on-light.svg` (`OpenAI-black-monoblossom.svg`),
-`agents/cursor-on-light.svg` (`CUBE_2D_LIGHT.svg`) and
-`agents/opencode-on-light.svg` ([supplied SVG](https://opencode.ai/brand/files/opencode-logo-light.svg)).
-The dark-page variants remain in the logo rows.
+The Copy prompt button is charcoal, so it uses the same dark-page variants as the logo rows.
 
 The resolved hero marks use their actual SVG colors, without CSS masking or rotation.
 Wide lockups retain their aspect ratios. Windsurf was subsequently removed at the owner's request. Stripe and Proxmox were restored to

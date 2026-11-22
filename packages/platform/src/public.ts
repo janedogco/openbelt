@@ -36,6 +36,19 @@ export const AUDIENCE_HEADER = "x-openbelt-audience"
 /** The client's address the gateway counts a public request by (as its per-address limit does); absent: one straight to this machine's port. */
 export const ADDRESS_HEADER = "x-openbelt-address"
 
+/**
+ * How the OpenBelt bar asks for the page it frames (frame.ts publicFrame): the page's own address with this last in its query. That
+ * address answers with the page whoever asks, so a CDN may keep it (cdn.ts); the page takes it off its address before its scripts run.
+ */
+export const FRAMED_QUERY = "_framed=1"
+
+/** Whether a request's query (URL.search) ends with FRAMED_QUERY, as the bar puts it. */
+export const asksFramed = (search: string) =>
+  search === `?${FRAMED_QUERY}` || search.endsWith(`&${FRAMED_QUERY}`)
+
+/** The gateway saying a public request asked with FRAMED_QUERY: the page itself, counted as no visit (the bar's own answer counted it). */
+export const FRAMED_HEADER = "x-openbelt-framed"
+
 export const audienceOf = (said: string | undefined): Audience =>
   said === "workspace" ? "workspace" : "public"
 

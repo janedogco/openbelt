@@ -3,6 +3,7 @@
 // machine). --one-workspace: the
 // target has only its own workspace, so there's no second workspace to seed.
 /* oxlint-disable no-await-in-loop -- the seed's steps run in order: each reads what the last one changed */
+import { actionPath } from "../packages/platform/src/model.ts"
 import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
@@ -20,6 +21,17 @@ import {
 } from "./seed/apps.ts"
 import type { SeedApp } from "./seed/apps.ts"
 import { CATALOG } from "./seed/catalog.ts"
+import {
+  EDGE_APPS,
+  EDGE_ASKS,
+  EDGE_CALLS,
+  EDGE_CONNECTIONS,
+  EDGE_GROUPS,
+  EDGE_PEOPLE,
+  EDGE_TOKENS,
+  EDGE_WORKSPACES,
+  POLLY,
+} from "./seed/edge.ts"
 import {
   SCALE_ASKS,
   SCALE_CALLS,
@@ -42,6 +54,7 @@ const { values, positionals } = parseArgs({
     via: { type: "string" },
     fakes: { type: "string" },
     "one-workspace": { type: "boolean" },
+    edge: { type: "boolean" },
     quiet: { type: "boolean" },
   },
   allowPositionals: true,
@@ -312,9 +325,13 @@ const githubToken = (email: string) =>
     .replace(/[^a-z0-9-]/g, "-")
     .slice(0, 38)}`
 
+/** A header carries Latin-1 alone, so a name in any other script goes as an RFC 2047 encoded word, as session.ts reads it. */
+const headerName = (name: string) =>
+  /^[\x20-\x7e]*$/.test(name) ? name : `=?utf-8?b?${Buffer.from(name).toString("base64")}?=`
+
 const asPerson = (email: string, name: string) => ({
   "tailscale-user-login": email,
-  "tailscale-user-name": name,
+  "tailscale-user-name": headerName(name),
 })
 
 const PeopleList = Schema.decodeUnknownSync(
@@ -424,6 +441,15 @@ const answers = (url: string) =>
     () => false,
   )
 
+/** Whether a running fake serves the whole catalog (one started before catalog.ts changed doesn't). */
+const servesCatalog = (url: string) =>
+  fetch(url.replace(/\/mcp$/, `/catalog/${[...CATALOG.keys()].at(-1) ?? ""}/mcp`), {
+    signal: AbortSignal.timeout(2000),
+  }).then(
+    (r) => r.status !== 404,
+    () => false,
+  )
+
 const github = async (dir: string) => {
   const file = join(dir, "dummy.json")
 
@@ -431,7 +457,14 @@ const github = async (dir: string) => {
     ? Option.getOrUndefined(Held(readFileSync(file, "utf8")))
     : undefined
 
-  if (held !== undefined && alive(held.pid) && (await answers(held.url))) return held.url
+  if (held !== undefined && alive(held.pid) && (await answers(held.url))) {
+    if (await servesCatalog(held.url)) return held.url
+
+    // Started before the catalog grew: start it again on its port, so the connections pointing at it still do.
+    process.kill(held.pid, "SIGTERM")
+
+    while (alive(held.pid)) await Bun.sleep(50)
+  }
 
   const port = held === undefined ? "0" : new URL(held.url).port
   const log = join(dir, "dummy.log")
@@ -487,14 +520,14 @@ const run = async (t: Target) => {
   const temporary: Array<{ url: string; token: string; id: string }> = []
 
   const mint = async (email: string, url = t.url) => {
-    const made = Minted(await call(url, "/_admin/tokens", t.admin, { email, days: 1 }))
+    const made = Minted(await call(url, "/_ops/tokens", t.admin, { email, days: 1 }))
 
     temporary.push({ url, token: made.token, id: made.id })
 
     return made
   }
 
-  await call(t.url, "/_admin/workspace-admins", t.admin, { email: ADA })
+  await call(t.url, "/_ops/workspace-admins", t.admin, { email: ADA })
 
   const ada = await mint(ADA)
   const me = WhoAmI(await call(t.url, "/_me/whoami", t.token)).person
@@ -512,13 +545,18 @@ const run = async (t: Target) => {
     )
 
   const nameOf = (email: string) =>
-    email === me.email ? me.name : (PEOPLE.find((p) => p.email === email)?.name ?? email)
+    email === me.email
+      ? me.name
+      : (PEOPLE.find((p) => p.email === email)?.name ??
+        EDGE_PEOPLE.find((p) => p.email === email)?.name ??
+        email)
 
   const visit = (email: string) =>
     send(`${t.url}/`, { headers: asPerson(email, nameOf(email)) }).then((r) => r.text())
 
   const settingsPage = async (email: string, section: string, query = "") => {
-    const path = section === "connections" ? "/_connections" : `/_settings/${section}`
+    const path =
+      section === "connections" || section === "agents" ? `/${section}` : `/admin/${section}`
 
     const html = await send(`${t.url}${path}${query}`, {
       headers: asPerson(email, nameOf(email)),
@@ -534,7 +572,7 @@ const run = async (t: Target) => {
   ) => {
     const { form } = await settingsPage(email, "agents")
 
-    const response = await send(`${t.url}/_settings/${action}`, {
+    const response = await send(`${t.url}${actionPath(action)}`, {
       method: "POST",
       headers: {
         ...asPerson(email, nameOf(email)),
@@ -737,75 +775,83 @@ const seedConnections = async (r: Run) => {
       ? await github(r.target.dir)
       : `${values.fakes.replace(/\/$/, "")}/mcp`
 
-  for (const w of wantedConnections(githubUrl)) {
-    const listed = async () =>
-      ConnectionList(await r.admin("/_workspace/connections")).connections.find(
-        (c) => c.name === w.name,
-      )
-
-    let c = await listed()
-
-    if (c !== undefined && (c.url !== w.url || c.credential !== w.credential)) {
-      await r.admin("/_workspace/connections/remove", { name: w.name })
-      c = undefined
-    }
-
-    if (c === undefined)
-      await r.admin("/_workspace/connections/add", {
-        name: w.name,
-        url: w.url,
-        credential: w.credential,
-        everyone: w.everyone,
-      })
-
-    if (w.workspaceToken !== undefined && (await listed())?.workspaceToken !== "set")
-      await r.admin(
-        `/_workspace/connections/${w.name}/token`,
-        { token: w.workspaceToken },
-        [200, 400, 502],
-      )
-
-    if (w.credential === "person" && (await listed())?.tools.length === 0) {
-      if (w.name === "github") await setGithub(r, ADA, true)
-      else await r.admin(`/_me/connections/${w.name}/token`, { token: "tok-ada" })
-
-      await r.admin("/_workspace/connections/refresh", { name: w.name })
-    }
-
-    c = (await listed()) ?? fail(`the connection ${w.name} didn't stick`)
-
-    const level = (who: string, to: string) =>
-      r.admin("/_workspace/access", { connection: w.name, who, level: to })
-
-    if (c.everyone !== w.everyone) await level("everyone", w.everyone)
-
-    for (const [g, l] of Object.entries(w.groups))
-      if (c.groups[g] !== l) await level(`group:${g}`, l)
-
-    for (const g of Object.keys(c.groups))
-      if (w.groups[g] === undefined) await level(`group:${g}`, "unset")
-
-    for (const [p, l] of Object.entries(w.people))
-      if (c.people[p] !== l) await level(`person:${p}`, l)
-
-    for (const p of Object.keys(c.people))
-      if (w.people[p] === undefined) await level(`person:${p}`, "unset")
-
-    const tool = (name: string, change: string) =>
-      r.admin("/_workspace/access/tool", { connection: w.name, tool: name, change })
-
-    const has = new Set(c.tools.map((x) => x.name))
-
-    for (const x of w.disabled) if (has.has(x) && !c.disabled.includes(x)) await tool(x, "disable")
-
-    for (const x of c.disabled) if (!w.disabled.includes(x)) await tool(x, "enable")
-
-    for (const x of w.markedRead) if (has.has(x) && !c.markedRead.includes(x)) await tool(x, "read")
-
-    for (const x of c.markedRead) if (!w.markedRead.includes(x)) await tool(x, "unread")
-  }
+  for (const w of wantedConnections(githubUrl)) await ensureConnection(r, w)
 
   return githubUrl
+}
+
+/** One connection as wanted: added (again, when its server or credential changed), its token, levels and tools set. */
+const ensureConnection = async (r: Run, w: Wanted, refusable = false) => {
+  const listed = async () =>
+    ConnectionList(await r.admin("/_workspace/connections")).connections.find(
+      (c) => c.name === w.name,
+    )
+
+  let c = await listed()
+
+  if (c !== undefined && (c.url !== w.url || c.credential !== w.credential)) {
+    await r.admin("/_workspace/connections/remove", { name: w.name })
+    c = undefined
+  }
+
+  if (c === undefined) {
+    const added = await r.admin(
+      "/_workspace/connections/add",
+      { name: w.name, url: w.url, credential: w.credential, everyone: w.everyone },
+      refusable ? [200, 400, 502] : [200],
+    )
+
+    if ((await listed()) === undefined) {
+      say(`seed: ${w.name} wasn't added, on purpose or not: ${JSON.stringify(added).slice(0, 200)}`)
+
+      return
+    }
+  }
+
+  if (w.workspaceToken !== undefined && (await listed())?.workspaceToken !== "set")
+    await r.admin(
+      `/_workspace/connections/${w.name}/token`,
+      { token: w.workspaceToken },
+      [200, 400, 502],
+    )
+
+  if (w.credential === "person" && (await listed())?.tools.length === 0) {
+    if (w.name === "github") await setGithub(r, ADA, true)
+    else await r.admin(`/_me/connections/${w.name}/token`, { token: "tok-ada" })
+
+    await r.admin("/_workspace/connections/refresh", { name: w.name })
+  }
+
+  c = (await listed()) ?? fail(`the connection ${w.name} didn't stick`)
+
+  const level = (who: string, to: string) =>
+    r.admin("/_workspace/access", { connection: w.name, who, level: to })
+
+  if (c.everyone !== w.everyone) await level("everyone", w.everyone)
+
+  for (const [g, l] of Object.entries(w.groups)) if (c.groups[g] !== l) await level(`group:${g}`, l)
+
+  for (const g of Object.keys(c.groups))
+    if (w.groups[g] === undefined) await level(`group:${g}`, "unset")
+
+  for (const [p, l] of Object.entries(w.people))
+    if (c.people[p] !== l) await level(`person:${p}`, l)
+
+  for (const p of Object.keys(c.people))
+    if (w.people[p] === undefined) await level(`person:${p}`, "unset")
+
+  const tool = (name: string, change: string) =>
+    r.admin("/_workspace/access/tool", { connection: w.name, tool: name, change })
+
+  const has = new Set(c.tools.map((x) => x.name))
+
+  for (const x of w.disabled) if (has.has(x) && !c.disabled.includes(x)) await tool(x, "disable")
+
+  for (const x of c.disabled) if (!w.disabled.includes(x)) await tool(x, "enable")
+
+  for (const x of w.markedRead) if (has.has(x) && !c.markedRead.includes(x)) await tool(x, "read")
+
+  for (const x of c.markedRead) if (!w.markedRead.includes(x)) await tool(x, "unread")
 }
 
 const WANTED_APIS = [
@@ -868,6 +914,7 @@ const deploy = async (r: Run, app: SeedApp, preview?: string) => {
 
   const by =
     apps.find((a) => a.app === app.app)?.owner ??
+    (app.by.includes("@") ? app.by : undefined) ??
     PEOPLE.find((p) => p.email.startsWith(`${app.by}@`))?.email ??
     ADA
 
@@ -915,7 +962,7 @@ const setAllowed = async (r: Run, email: string, app: string, on: boolean) => {
   const { html } = await r.settingsPage(email, "connections", `?connect=github&app=${app}`)
   const allowed = html.includes(`data-consent="${app}/github"`)
 
-  const tools = /action="\/_settings\/allow"[\s\S]*?name="tools:github" value="([^"]*)"/.exec(
+  const tools = /action="\/settings\/allow"[\s\S]*?name="tools:github" value="([^"]*)"/.exec(
     html,
   )?.[1]
 
@@ -1076,8 +1123,135 @@ const seedScale = async (r: Run) => {
   return { asks: SCALE_ASKS.length, own: SCALE_OWN.length }
 }
 
+/**
+ * `--edge`: the extremes (scripts/seed/edge.ts) on top of the seeded workspace. Like the rest, running it again changes
+ * nothing: what's there is kept, what's missing is made. The people it removes are signed in first, so the apps they own
+ * stay behind them.
+ */
+const seedEdge = async (r: Run, githubUrl: string) => {
+  const before = await r.people()
+
+  for (const p of EDGE_PEOPLE) {
+    const found = before.find((x) => x.email === p.email)
+
+    if (p.status === "removed" && found?.status === "removed") continue
+
+    const role = p.status === "removed" ? "member" : p.role
+
+    if (found === undefined || found.status === "removed")
+      await r.admin(
+        "/_workspace/people/invite",
+        p.name === undefined ? { email: p.email, role } : { email: p.email, role, name: p.name },
+      )
+    else if (found.role !== role)
+      await r.admin("/_workspace/people/role", { person: p.email, role })
+
+    if (p.status !== "invited") await r.visit(p.email)
+  }
+
+  const now = await r.people()
+
+  for (const g of EDGE_GROUPS) {
+    await r.admin("/_workspace/groups/create", { name: g.name })
+
+    for (const email of g.members)
+      if (!(now.find((p) => p.email === email)?.groups.includes(g.name) ?? true))
+        await r.admin("/_workspace/groups/add", { group: g.name, person: email })
+
+    for (const p of now)
+      if (
+        p.groups.includes(g.name) &&
+        !g.members.includes(p.email) &&
+        EDGE_PEOPLE.some((x) => x.email === p.email)
+      )
+        await r.admin("/_workspace/groups/remove", { group: g.name, person: p.email })
+  }
+
+  await setTokens(
+    r,
+    POLLY,
+    EDGE_TOKENS,
+    EDGE_TOKENS.map((k) => k.label),
+  )
+
+  for (const c of EDGE_CONNECTIONS)
+    await ensureConnection(
+      r,
+      {
+        name: c.name,
+        url: githubUrl.replace(/\/mcp$/, `/catalog/${c.catalog}/mcp`),
+        credential: c.credential,
+        everyone: c.everyone,
+        groups: c.groups,
+        people: c.people,
+        disabled: c.disabled,
+        markedRead: c.markedRead,
+        workspaceToken: `tok-workspace-${c.name}`,
+      },
+      true,
+    )
+
+  const live = new Set(
+    Apps(
+      await send(`${r.target.url}/_apps`, { headers: asPerson(ADA, "Ada Lovelace") }).then((x) =>
+        x.text(),
+      ),
+    ).map((a) => a.app),
+  )
+
+  for (const app of EDGE_APPS.filter((a) => !live.has(a.app))) await deploy(r, app)
+
+  for (const p of EDGE_PEOPLE.filter((x) => x.status === "removed"))
+    if (now.find((x) => x.email === p.email)?.status !== "removed")
+      await r.admin("/_workspace/people/remove", { person: p.email })
+
+  for (const [email, connection, note] of EDGE_ASKS)
+    await call(
+      r.target.url,
+      `/_me/connections/${connection}/ask`,
+      await r.tokenOf(email),
+      { note },
+      [200, 400],
+    )
+
+  const { calls } = Calls(await r.admin("/_workspace/activity", { limit: 500 }))
+  const [first = ""] = EDGE_CALLS[0] ?? []
+
+  if (!calls.some((c) => c.person === first))
+    for (const [email, tool] of EDGE_CALLS)
+      await (await r.agent(email)).call("connection_call", { tool, input: {} })
+
+  for (const workspace of EDGE_WORKSPACES) {
+    const url = r.target.url.replace(`//${r.workspace}.`, `//${workspace}.`)
+
+    await call(url, "/_ops/workspace-admins", r.target.admin, { email: ADA })
+
+    const theirs = await r.mint(ADA, url)
+
+    await call(
+      url,
+      "/_workspace/people/invite",
+      theirs.token,
+      {
+        email: r.me.email,
+        name: r.me.name,
+      },
+      [200, 400],
+    )
+  }
+
+  const everyone = await r.people()
+
+  return {
+    people: everyone.length,
+    groups: EDGE_GROUPS.length,
+    apps: EDGE_APPS.length,
+    calls: EDGE_CALLS.length,
+  }
+}
+
 const seedOtherWorkspace = async (r: Run) => {
-  await call(r.otherUrl, "/_admin/workspace-admins", r.target.admin, { email: ADA })
+  await call(r.otherUrl, "/_ops/workspace-admins", r.target.admin, { email: ADA })
 
   const theirs = await r.mint(ADA, r.otherUrl)
 
@@ -1199,9 +1373,9 @@ const STATES = {
     you: { role: "member", groups: [], github: false, allowed: false, tokens: false },
     look: (b) => [
       [`${b.app("my-prs")}/`, "Connect GitHub, and OpenBelt's sheet asking for your token"],
-      [`${b.workspace}/_connections`, "GitHub without your token; no apps allowed"],
-      [`${b.workspace}/_settings/agents`, "your one token; make another (shown once)"],
-      [`${b.workspace}/_settings/events`, "admins only: a 403 naming which admins to ask"],
+      [`${b.workspace}/connections`, "GitHub without your token; no apps allowed"],
+      [`${b.workspace}/agents`, "your one token; make another (shown once)"],
+      [`${b.workspace}/admin/events`, "admins only: a 403 naming which admins to ask"],
     ],
   },
   "needs-consent": {
@@ -1210,7 +1384,7 @@ const STATES = {
     look: (b) => [
       [`${b.app("my-prs")}/`, "OpenBelt's sheet: my-prs wants to use your GitHub"],
       [
-        `${b.workspace}/_connections?connect=github&app=my-prs`,
+        `${b.workspace}/connections?connect=github&app=my-prs`,
         "exactly the tools it asks for, and Allow",
       ],
     ],
@@ -1220,8 +1394,8 @@ const STATES = {
     you: CONNECTED,
     look: (b) => [
       [`${b.app("my-prs")}/`, "your pull requests; Ask DeepWiki runs as the workspace"],
-      [`${b.workspace}/_connections`, "my-prs under the apps you allowed (Revoke)"],
-      [`${b.workspace}/_settings/agents`, "your tokens, with labels and when each expires"],
+      [`${b.workspace}/connections`, "my-prs under the apps you allowed (Revoke)"],
+      [`${b.workspace}/agents`, "your tokens, with labels and when each expires"],
     ],
   },
   contractor: {
@@ -1230,8 +1404,8 @@ const STATES = {
     look: (b) => [
       [`${b.app("my-prs")}/`, "GitHub is off for you here, naming the admins to ask"],
       [
-        `${b.workspace}/_connections/github`,
-        "GitHub: not given to you (contractors), with Ask for read only",
+        `${b.workspace}/connections/github`,
+        "GitHub: not given to you (contractors): its tools, and Add to ask for it",
       ],
     ],
   },
@@ -1240,36 +1414,27 @@ const STATES = {
       "a workspace admin (Settings has People, Groups and Events); nothing else is seeded again",
     you: ADMIN,
     look: (b) => [
+      [`${b.workspace}/admin/people`, "everyone, invite, roles; open Bob for his GitHub exception"],
+      [`${b.workspace}/admin/groups`, "eng, contractors and support, what each can use in a line"],
       [
-        `${b.workspace}/_settings/people`,
-        "everyone, invite, roles; open Bob for his GitHub exception",
-      ],
-      [
-        `${b.workspace}/_settings/groups`,
-        "eng, contractors and support, what each can use in a line",
-      ],
-      [
-        `${b.workspace}/_settings/groups/contractors`,
+        `${b.workspace}/admin/groups/contractors`,
         "GitHub off for contractors, with Carol's result under it",
       ],
-      [`${b.workspace}/_settings/groups/support`, "a group with nobody in it yet"],
+      [`${b.workspace}/admin/groups/support`, "a group with nobody in it yet"],
+      [`${b.workspace}/admin/events`, "every agent's and app's call; open a refused one for why"],
       [
-        `${b.workspace}/_settings/events`,
-        "every agent's and app's call; open a refused one for why",
-      ],
-      [
-        `${b.workspace}/_settings/events/requests`,
+        `${b.workspace}/admin/events/requests`,
         "asks for more, grouped, each with the change that answers most",
       ],
       [
-        `${b.workspace}/_settings/events?person=carol%40acme.test&tool=github.get_me`,
+        `${b.workspace}/admin/events?person=carol%40acme.test&tool=github.get_me`,
         "Carol's GitHub get_me calls, filtered by person and tool",
       ],
       [
-        `${b.workspace}/_connections/github`,
+        `${b.workspace}/connections/github`,
         "who has access to GitHub: everyone, groups, exceptions",
       ],
-      [`${b.workspace}/_connections`, "Linear's refresh failed: its token expired"],
+      [`${b.workspace}/connections`, "Linear's refresh failed: its token expired"],
       [`${b.app("ship-it")}/`, "merging is off: a disabled tool (its deploy warned)"],
     ],
   },
@@ -1284,7 +1449,7 @@ const STATES = {
     },
     look: (b) => [
       [`${b.app("pr-digest")}/`, "OpenBelt's sheet again: it asks for get_me too"],
-      [`${b.workspace}/_connections?connect=github&app=pr-digest`, "the tools it asks for now"],
+      [`${b.workspace}/connections?connect=github&app=pr-digest`, "the tools it asks for now"],
     ],
   },
   "invited-only-workspace": {
@@ -1391,6 +1556,14 @@ const seed = async (t: Target) => {
 
     await seedDirectory(r)
 
+    if (values.edge === true) {
+      const edge = await seedEdge(r, githubUrl)
+
+      say(
+        `seed: the edge cases: ${edge.people} people in all, ${edge.groups} more groups, ${edge.apps} more apps, ${edge.calls} more calls, ${EDGE_WORKSPACES.length} more workspaces you're in`,
+      )
+    }
+
     const inOther = values["one-workspace"] === true ? false : await seedOtherWorkspace(r)
     const everyone = await r.people()
     const { connections } = ConnectionList(await r.admin("/_workspace/connections"))
@@ -1483,5 +1656,5 @@ else if (command === "stop" && t !== undefined) {
   else await switchTo(t, stateName)
 } else
   fail(
-    `usage: bun run seed [stop] [--run <dir> | --url <workspace url> --token <t> --admin-token <a>]; bun run qa [<state>]`,
+    `usage: bun run seed [stop] [--edge] [--run <dir> | --url <workspace url> --token <t> --admin-token <a>]; bun run qa [<state>]`,
   )

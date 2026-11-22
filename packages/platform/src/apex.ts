@@ -14,7 +14,14 @@ import { loginKey, openLogin } from "./login.ts"
 import { isWorkspaceName, WorkspaceId, type WorkspaceName, PersonId, type Viewer } from "./model.ts"
 import { type AuthorizeRequest, openOAuth } from "./oauth.ts"
 import { MAILER, sendCode } from "./mail.ts"
-import { authorizeLink, emailFromGoogle, endpointsOf, GOOGLE } from "./google.ts"
+import {
+  authorizeLink,
+  emailFromProvider,
+  type Endpoints,
+  endpointsOf,
+  type ProviderSlug,
+  PROVIDERS,
+} from "./oidc.ts"
 import { REACH } from "./upstream.ts"
 
 /** How many feedback reports one workspace may send in 24 hours. */
@@ -109,7 +116,7 @@ export default class ApexDO extends Runtime.DurableObject(
     const secretsKey = yield* Config.Redacted("OPENBELT_SECRETS_KEY").pipe(Effect.orDie)
     const reach = yield* REACH.pipe(Effect.orDie)
     const mailer = yield* MAILER.pipe(Effect.orDie)
-    const google = yield* GOOGLE.pipe(Effect.orDie)
+    const providers = yield* PROVIDERS.pipe(Effect.orDie)
 
     // The default workspace (a host with no workspace label answers as it) exists before anyone touches it: its name is never free.
     const defaultWorkspace = yield* Config.String("OPENBELT_DEFAULT_WORKSPACE").pipe(
@@ -174,8 +181,23 @@ export default class ApexDO extends Runtime.DurableObject(
 
       const oauth = yield* openOAuth(state.storage, reach, accessMs, Redacted.value(secretsKey))
 
-      /** Google's endpoints, read on the first Google sign-in (google.ts). */
-      let endpoints: Effect.Success<ReturnType<typeof endpointsOf>> | undefined
+      /** Each provider's endpoints, read on its first sign-in (oidc.ts). */
+      const endpoints = new Map<ProviderSlug, Endpoints>()
+
+      /** A provider set up here, and its endpoints (read once); null if it isn't set up or its discovery document can't be read. */
+      const providerAt = Effect.fnUntraced(function* (slug: ProviderSlug) {
+        const provider = providers.find((p) => p.slug === slug)
+
+        if (provider === undefined) return null
+
+        const known = endpoints.get(slug) ?? (yield* endpointsOf(provider))
+
+        if (known === undefined) return null
+
+        endpoints.set(slug, known)
+
+        return { provider, endpoints: known }
+      })
 
       /** How many times the directory changed: a process's copy (workspace-names.ts) is re-read when it is behind. */
       const version = () => kv.get<number>(DIRECTORY_VERSION) ?? 0
@@ -292,21 +314,20 @@ export default class ApexDO extends Runtime.DurableObject(
 
         loginFinish: Effect.fn("ApexDO.loginFinish")(login.finish),
 
-        /** Google sign-in starting: the link to Google, and the state this browser keeps; null without Google sign-in (google.ts). */
-        googleStart: Effect.fn("ApexDO.googleStart")(function* (p: {
+        /** A provider sign-in starting: the link to the provider, and the state this browser keeps; null without that provider (oidc.ts). */
+        oidcStart: Effect.fn("ApexDO.oidcStart")(function* (p: {
+          readonly provider: ProviderSlug
           readonly origin: string
           readonly next: string
           readonly attempt: string
           readonly allow: boolean
           readonly hint: string | null
         }) {
-          if (google === null) return null
+          const at = yield* providerAt(p.provider)
 
-          endpoints ??= yield* endpointsOf(google)
+          if (at === null) return null
 
-          if (endpoints === undefined) return null
-
-          const { state: sent, pending } = yield* login.googleStart(p)
+          const { state: sent, pending } = yield* login.oidcStart(p)
 
           const challenge = new Uint8Array(
             yield* Effect.promise(() =>
@@ -316,7 +337,7 @@ export default class ApexDO extends Runtime.DurableObject(
 
           return {
             state: sent,
-            location: authorizeLink(endpoints, google, {
+            location: authorizeLink(at.endpoints, at.provider, {
               origin: p.origin,
               state: sent,
               nonce: pending.nonce,
@@ -327,35 +348,47 @@ export default class ApexDO extends Runtime.DurableObject(
         }),
 
         /**
-         * Google sent someone back: the sign-in their browser started (its cookie's state, the same as Google's), the code traded for
+         * A provider sent someone back: the sign-in their browser started (its cookie's state, the same as the provider's), the code traded for
          * their verified email, and a session for it. Where they were going either way, so a refusal goes back to that sign-in page.
          */
-        googleFinish: Effect.fn("ApexDO.googleFinish")(function* (p: {
+        oidcFinish: Effect.fn("ApexDO.oidcFinish")(function* (p: {
+          readonly provider: ProviderSlug
           readonly origin: string
           readonly state: string
           readonly kept: string
           readonly code: string
         }) {
-          if (google === null || p.state === "" || p.state !== p.kept)
+          if (p.state === "" || p.state !== p.kept)
             return {
               kind: "refused" as const,
               why: "not a sign-in this browser started",
               went: null,
             }
 
-          const taken = yield* login.googleTake(p.state)
+          const taken = yield* login.oidcTake(p.state)
 
           if (taken === null)
             return { kind: "refused" as const, why: "used, or over 10 minutes old", went: null }
 
+          if (taken.provider !== p.provider)
+            return {
+              kind: "refused" as const,
+              why: `a sign-in started with ${taken.provider}, come back from ${p.provider}`,
+              went: null,
+            }
+
           const pending = { next: taken.next, attempt: taken.attempt, allow: taken.allow }
 
-          endpoints ??= yield* endpointsOf(google)
+          const at = yield* providerAt(p.provider)
 
-          if (endpoints === undefined)
-            return { kind: "refused" as const, why: "Google's discovery document", went: pending }
+          if (at === null)
+            return {
+              kind: "refused" as const,
+              why: `${p.provider} isn't set up, or its discovery document can't be read`,
+              went: pending,
+            }
 
-          const said = yield* emailFromGoogle(endpoints, google, {
+          const said = yield* emailFromProvider(at.endpoints, at.provider, {
             origin: p.origin,
             code: p.code,
             verifier: taken.verifier,
@@ -364,9 +397,11 @@ export default class ApexDO extends Runtime.DurableObject(
 
           if (!said.ok) return { kind: "refused" as const, why: said.why, went: pending }
 
-          // The form named one email and Google vouched for another (another account picked at Google): ask before signing that one in.
+          if (said.picture !== null) yield* login.rememberPicture(said.email, said.picture)
+
+          // The form named one email and the provider vouched for another (another account picked there): ask before signing that one in.
           if (taken.hint !== null && taken.hint !== said.email.toLowerCase()) {
-            const ticket = yield* login.googleOther(said.email, pending)
+            const ticket = yield* login.oidcOther(said.email, pending)
 
             return ticket === null
               ? {
@@ -400,10 +435,13 @@ export default class ApexDO extends Runtime.DurableObject(
               }
         }),
 
-        /** Continue as the email Google vouched for, after the page asked (googleFinish's "other"). */
-        googleOther: Effect.fn("ApexDO.googleOther")(login.redeemGoogleOther),
+        /** Continue as the email a provider vouched for, after the page asked (oidcFinish's "other"). */
+        oidcOther: Effect.fn("ApexDO.oidcOther")(login.redeemOidcOther),
 
         loginViewer: Effect.fn("ApexDO.loginViewer")(login.viewer),
+
+        /** The account picture Google gave for `email` when they last signed in with it, or null. */
+        pictureOf: Effect.fn("ApexDO.pictureOf")(login.pictureOf),
 
         browserActive: Effect.fn("ApexDO.browserActive")(function* (parent: string) {
           const [row] = yield* rows<{ hash: string }>(

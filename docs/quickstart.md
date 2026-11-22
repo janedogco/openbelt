@@ -50,7 +50,8 @@ public host). Start building there makes a workspace of your own, and an agent p
 
 The agent reads the `docs` tool, calls `deploy_app` with the app's files, and `collection_add` for
 the posts. Open the URL `deploy_app` returned, `https://standup--acme.<your domain>:8445/`: the page lists the posts, and a post added
-by an agent or another tab shows up without a reload. A redeploy reloads the open page.
+by an agent or another tab shows up without a reload. A redeploy that changes only styles or text updates the
+open page in place; any other redeploy reloads it.
 
 ## 4. When something's off
 

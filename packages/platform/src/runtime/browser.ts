@@ -51,28 +51,39 @@ const root = process.getuid?.() === 0
 
 let wrapperPath: string | undefined
 
+/** How root's Chrome becomes CHROME_UID: hands Playwright's profile directory to it and starts Chrome with nothing of the platform's environment. */
+const asChromeUser = () => {
+  const home = mkdtempSync(join(tmpdir(), "openbelt-chrome-home-"))
+
+  chownSync(home, CHROME_UID, CHROME_UID)
+
+  return `for a in "$@"; do case "$a" in --user-data-dir=*) chown -R ${CHROME_UID}:${CHROME_UID} "\${a#--user-data-dir=}";; esac; done
+exec setpriv --reuid=${CHROME_UID} --regid=${CHROME_UID} --clear-groups --inh-caps=-all --bounding-set=-all env -i HOME=${home} PATH=/usr/bin:/bin LANG=C.UTF-8 "${chromePath()}" "$@"`
+}
+
 /**
- * Under root (a container), Chrome starts through a wrapper that hands Playwright's profile directory to CHROME_UID and becomes
- * CHROME_UID with nothing of the platform's environment. Chrome's own sandbox then works where the container's seccomp profile allows user namespaces (deploy/seccomp.json),
- * and a renderer that broke out of it is a user without the platform's secrets, its data directory (localdb.ts) or its processes'
- * internal servers (internal-key.ts).
+ * Chrome starts through a wrapper that turns core files off: a page past its heap (PAGE_HEAP_MB) crashes its renderer, and on Linux
+ * with Chrome's own sandbox the kernel handed the machine's core handler (systemd-coredump) a dump of it first, which took 50-58 s
+ * and up to 18 GB, all the while the page neither loaded nor crashed: check_app timed out instead of saying the page crashed. A core
+ * file would also hold what the page held (its data, its cookies).
+ *
+ * Under root (a container), the wrapper also becomes CHROME_UID. Chrome's own sandbox then works where the container's seccomp
+ * profile allows user namespaces (deploy/seccomp.json), and a renderer that broke out of it is a user without the platform's
+ * secrets, its data directory (localdb.ts) or its processes' internal servers (internal-key.ts).
  */
 const wrapper = (): string => {
   if (wrapperPath !== undefined) return wrapperPath
 
-  // Root's alone (0700): nothing else on the machine can change what root runs.
+  // Its user's alone (0700): nothing else on the machine can change what the platform runs.
   const dir = mkdtempSync(join(tmpdir(), "openbelt-chrome-"))
-  const home = mkdtempSync(join(tmpdir(), "openbelt-chrome-home-"))
-
-  chownSync(home, CHROME_UID, CHROME_UID)
 
   const path = join(dir, "chrome")
 
   writeFileSync(
     path,
     `#!/bin/sh
-for a in "$@"; do case "$a" in --user-data-dir=*) chown -R ${CHROME_UID}:${CHROME_UID} "\${a#--user-data-dir=}";; esac; done
-exec setpriv --reuid=${CHROME_UID} --regid=${CHROME_UID} --clear-groups --inh-caps=-all --bounding-set=-all env -i HOME=${home} PATH=/usr/bin:/bin LANG=C.UTF-8 "${chromePath()}" "$@"
+ulimit -c 0
+${root ? asChromeUser() : `exec "${chromePath()}" "$@"`}
 `,
     { mode: 0o700 },
   )
@@ -92,7 +103,7 @@ const launchChrome = (proxy: number, sandbox: boolean) =>
   chromium.launchServer({
     host: "127.0.0.1",
     timeout: 10_000,
-    executablePath: root ? wrapper() : chromePath(),
+    executablePath: wrapper(),
     headless: true,
     chromiumSandbox: sandbox,
     env: { PATH: "/usr/bin:/bin", HOME: tmpdir() },

@@ -1,5 +1,5 @@
 // Media: import (upload to OpenBelt files), probe, thumbnails, filmstrips, waveforms.
-import { files } from "/sdk.js"
+import { device, files } from "/sdk.js"
 import {
   Input,
   BlobSource,
@@ -354,10 +354,7 @@ export async function record(kind) {
   const stream =
     kind === "screen"
       ? await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true })
-      : await navigator.mediaDevices.getUserMedia({
-          video: { width: 1280, height: 720 },
-          audio: true,
-        })
+      : await device.media({ video: { width: 1280, height: 720 }, audio: true })
   const mime = [
     "video/webm;codecs=vp9,opus",
     "video/webm;codecs=vp8,opus",

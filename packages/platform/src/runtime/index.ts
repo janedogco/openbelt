@@ -3,9 +3,12 @@
 export {
   hasFile,
   localActors,
+  machineInflight,
   machineLogs,
   machineMetrics,
+  machineTurns,
   machineTrace,
+  releaseActorTurn,
   sleepActor,
   startHost,
 } from "./actor.ts"
@@ -28,7 +31,15 @@ export {
 
 export { LINE_MS, refusedTurn } from "./turns.ts"
 
-export { captureConsole, LogLevel, observed, startExport, say, tracedHere } from "./observe.ts"
+export {
+  aboutRequest,
+  captureConsole,
+  LogLevel,
+  observed,
+  startExport,
+  say,
+  tracedHere,
+} from "./observe.ts"
 
 export {
   checkFileStore,
@@ -39,6 +50,8 @@ export {
   fileStore,
   sweepStoreEvery,
 } from "./files.ts"
+
+export type { Opened, Stored } from "./files.ts"
 
 export {
   recordFileDownload,
@@ -58,7 +71,7 @@ export { takeSlot } from "./slots.ts"
 
 export { port, text } from "./settings.ts"
 
-export { idle, yieldOnFetch } from "./wait.ts"
+export { holdingTimeout, idle, yieldOnFetch } from "./wait.ts"
 
 export { type Socket, upgrade } from "./socket.ts"
 

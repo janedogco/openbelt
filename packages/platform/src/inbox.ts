@@ -4,6 +4,7 @@
 import { resolveMx } from "node:dns/promises"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
+import { holdingTimeout } from "./runtime/wait.ts"
 
 export type Inbox = "gmail" | "outlook" | "outlook-work"
 
@@ -35,7 +36,7 @@ export const inboxOf = Effect.fn("inbox.of")(function* (email: string) {
   if (known !== undefined) return known
 
   const records = yield* Effect.tryPromise(() => resolveMx(domain)).pipe(
-    Effect.timeoutOption(LOOKUP_MS),
+    holdingTimeout(LOOKUP_MS),
     Effect.map(Option.getOrElse(() => [])),
     Effect.orElseSucceed(() => []),
   )

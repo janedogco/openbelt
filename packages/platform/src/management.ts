@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema"
 import { McpSchema } from "effect/ai"
 import {
   AgentApps,
-  AppName,
+  AgentLevel,
   CredentialOwner,
   Email,
   Level,
@@ -242,11 +242,12 @@ export const openManagement = (call: Call) => {
     operation({
       name: "token_create",
       description:
-        "Create an API token acting as you in this workspace. Its value is returned once with mcp_url, the only address that accepts it (this workspace's host, not the base host's one MCP address); keep both in a credential store. Without days it does not expire. apps limits it to those apps: an agent using it can't see, open, make or change any other (without apps it may use every app; a token made by an agent limited to some apps gets at most those).",
+        'Create an API token acting as you in this workspace. Its value is returned once with mcp_url, the only address that accepts it (this workspace\'s host, not the base host\'s one MCP address); keep both in a credential store. Without days it does not expire. apps: "every" (the default), "yours" (the apps you own, and each one you make later) or a list of names; an agent using it can\'t see, open, make or change any other. level, what it can do: "look" (Read only), "draft" (Write (drafts only)), "live" (Write), "all" (Everything, the default). A token gets no more apps or level than the agent that makes it.',
       parameters: {
         label: Schema.optionalKey(Schema.String),
         days: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 365 }))),
-        apps: Schema.optionalKey(Schema.Array(AppName)),
+        apps: Schema.optionalKey(AgentApps),
+        level: Schema.optionalKey(AgentLevel),
       },
       request: (params) => post("me/tokens/create", params),
       usage: "token create",
@@ -254,10 +255,18 @@ export const openManagement = (call: Call) => {
     operation({
       name: "token_apps_set",
       description:
-        "Limit one of your API tokens (by id from token_list) to some apps, or give it every app again with apps: null. It takes effect on its next request.",
+        'Set which apps one of your API tokens (by id from token_list) may use: "every", "yours" (the apps you own, and each one you make later) or a list of names. It takes effect on its next request.',
       parameters: { id: Schema.String, apps: AgentApps },
       request: (params) => post("me/tokens/apps", params),
       usage: "token apps <id> <apps...>",
+    }),
+    operation({
+      name: "token_level_set",
+      description:
+        'Set what one of your API tokens (by id from token_list) can do: "look" (Read only), "draft" (Write (drafts only)), "live" (Write) or "all" (Everything). It takes effect on its next request. Only an agent at Everything changes it; a person does it in Settings, Agents.',
+      parameters: { id: Schema.String, level: AgentLevel },
+      request: (params) => post("me/tokens/level", params),
+      usage: "token level <id> <level>",
     }),
     operation({
       name: "token_revoke",
@@ -279,10 +288,18 @@ export const openManagement = (call: Call) => {
     operation({
       name: "agent_apps_set",
       description:
-        "Limit one of your signed-in agents (by grant id from agent_signins) to some apps, or give it every app again with apps: null. Its next sign-in keeps the same apps.",
+        'Set which apps one of your signed-in agents (by grant id from agent_signins) may use: "every", "yours" (the apps you own, and each one you make later) or a list of names. Its next sign-in keeps the same apps.',
       parameters: { id: Schema.String, apps: AgentApps },
       request: (params) => post("me/signins/apps", params),
       usage: "agent apps <id> <apps...>",
+    }),
+    operation({
+      name: "agent_level_set",
+      description:
+        'Set what one of your signed-in agents (by grant id from agent_signins) can do: "look" (Read only), "draft" (Write (drafts only)), "live" (Write) or "all" (Everything). Its next sign-in keeps the same. Only an agent at Everything changes it; a person does it in Settings, Agents.',
+      parameters: { id: Schema.String, level: AgentLevel },
+      request: (params) => post("me/signins/level", params),
+      usage: "agent level <id> <level>",
     }),
     operation({
       name: "agent_signout",
@@ -401,6 +418,24 @@ export const openManagement = (call: Call) => {
       parameters: { to: Schema.String },
       request: (params) => post("workspace/rename", params),
       usage: "workspace rename <to>",
+      admin: true,
+    }),
+    operation({
+      name: "workspace_icon_set",
+      description:
+        "Set the workspace's icon, shown beside its name in the top bar, from a base64 image, at most 64 KB. type is its image MIME type. Workspace admin only.",
+      parameters: { type: Schema.String, base64: Schema.String },
+      request: (params) => post("workspace/icon", params),
+      usage: "workspace icon set",
+      admin: true,
+    }),
+    operation({
+      name: "workspace_icon_clear",
+      description:
+        "Remove the workspace's icon: its first letter shows instead. Workspace admin only.",
+      parameters: {},
+      request: () => post("workspace/icon/clear"),
+      usage: "workspace icon clear",
       admin: true,
     }),
     operation({

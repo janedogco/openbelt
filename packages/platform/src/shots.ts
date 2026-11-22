@@ -207,7 +207,8 @@ export const openShots = Effect.fn("Shots.open")(function* (
     const checked = yield* hooks
       .check({
         by: null,
-        apps: null,
+        // Its host, <app>--<workspace>, names the app.
+        scope: { kind: "picture", app: new URL(root).hostname.split(APP_SEPARATOR)[0] ?? "" },
         root,
         path: "",
         steps: [],

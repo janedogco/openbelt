@@ -557,13 +557,13 @@ const controlBorderProblems = (path: string) => {
     const last = (m[1] ?? "").split(",").map((s) => s.trim().split(/\s+/).at(-1) ?? "")
 
     if (
-      last.some((s) => /^\.(seg|input|select|btn-secondary)\b/.test(s)) &&
+      last.some((s) => /^\.(seg|input|select)\b/.test(s)) &&
       /border(-color)?\s*:[^;]*var\(--openbelt-color-border\)/.test(m[2] ?? "")
     ) {
       const line = text.slice(0, m.index).split("\n").length + (m[1] ?? "").split("\n").length - 1
 
       problems.push(
-        `${rel}:${line}: ${(m[1] ?? "").trim()} is a control outlined in border: controls (inputs, selects, .seg, secondary buttons) take border-strong, the same as the controls beside them; border is for containers and read-only fields`,
+        `${rel}:${line}: ${(m[1] ?? "").trim()} is a control outlined in border: what you type in or pick from (inputs, selects, .seg) takes border-strong, the same as the controls beside it; border is for containers and read-only fields`,
       )
     }
   }
@@ -731,13 +731,93 @@ const noteProblems = () => {
   return problems
 }
 
+/** Classes components.css defines that brand/book.html has no example of. */
+const unshown = () => {
+  const book = readFileSync(join(BRAND, "book.html"), "utf8")
+
+  const shown = new Set(
+    [...book.matchAll(/class="([^"]+)"/g)].flatMap((m) => (m[1] ?? "").split(/\s+/)),
+  )
+
+  const defined = new Set(
+    [
+      ...readFileSync(join(BRAND, "css/components.css"), "utf8").matchAll(/^\.([a-z][a-z0-9-]*)/gm),
+    ].map((m) => m[1] ?? ""),
+  )
+
+  return [...defined].filter((c) => !shown.has(c))
+}
+
+/** The kit's classes whose shape and fill a page takes as they are (brand/DESIGN.md, Shapes). */
+const KIT_OWNED =
+  /\.(btn|btn-primary|btn-secondary|btn-ghost|input|seg|list|notice|sheet|menu|badge|find|pills|chips)(?![\w-])/
+
+// The thing a selector styles: its last compound, and a segment's own buttons (.seg > a).
+const styledBy = (selector: string) => {
+  const parts = selector.split(/\s*[>+~]\s*|\s+/)
+
+  return /^(a|button)\b/.test(parts.at(-1) ?? "") ? parts.slice(-2).join(" ") : (parts.at(-1) ?? "")
+}
+
+/**
+ * A page's CSS that reshapes a kit component: its own corner on a button, a segment, a list, or its own fill or
+ * outline on a field. Each one is how two of the same thing came to look different (a search field filled in the
+ * top bar and outlined on the page; a list boxed on one page and not the next).
+ */
+const kitRestyleProblems = (path: string) => {
+  const rel = relative(ROOT, path)
+  const text = readFileSync(path, "utf8")
+  const problems: Array<string> = []
+
+  for (const m of text.matchAll(/([^{}`;]+)\{([^{}]*)\}/g)) {
+    // What a selector leaves out (:not(.btn)) isn't what it styles.
+    const selectors = (m[1] ?? "")
+      .replace(/:not\([^)]*\)/g, "")
+      .split(",")
+      .map((s) => s.trim())
+
+    const body = m[2] ?? ""
+
+    const kit = selectors.map(styledBy).find((s) => KIT_OWNED.test(s))
+
+    if (kit === undefined) continue
+
+    const line = text.slice(0, m.index).split("\n").length + (m[1] ?? "").split("\n").length - 1
+    const at = `${rel}:${line}: ${(m[1] ?? "").trim()}`
+
+    if (/(^|[;\s])border-radius\s*:/.test(body) || /corner-shape\s*:\s*(?!round)/.test(body))
+      problems.push(
+        `${at} sets a corner on a kit component: the kit shapes it (brand/css/components.css); change it there for every page, or give the page's own thing its own class`,
+      )
+
+    if (
+      /\.input(?![\w-])/.test(kit) &&
+      /(^|[;\s])(background(-color)?|border(-color)?)\s*:/.test(body)
+    )
+      problems.push(
+        `${at} sets a fill or an outline on a field: every field looks the same (brand/DESIGN.md, an outline is something to type in). The page sets a field's size and place only`,
+      )
+  }
+
+  return problems
+}
+
 const check = () => {
   const problems: Array<string> = [...lintDesign(), ...noteProblems()]
+
+  for (const c of unshown())
+    problems.push(
+      `brand/book.html: no example of .${c} (brand/css/components.css): add one, so the book shows every component`,
+    )
 
   for (const dir of STYLED) {
     for (const f of walk(join(ROOT, dir))) {
       if (/\.(css|html|ts)$/.test(f) && !f.startsWith(`${join(ROOT, COPY)}/`))
-        problems.push(...railProblems(f), ...controlBorderProblems(f))
+        problems.push(
+          ...railProblems(f),
+          ...controlBorderProblems(f),
+          ...(dir === "brand/css" ? [] : kitRestyleProblems(f)),
+        )
     }
   }
 
@@ -1197,6 +1277,38 @@ const film = (args: ReadonlyArray<string>) => {
   )
 }
 
+/** What `tailscale status --json` says this machine is called on the tailnet. */
+const TailnetStatus = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ Self: Schema.Struct({ DNSName: Schema.String }) })),
+)
+
+/** The brand book (brand/book.html) on this machine and, when Tailscale is up, the tailnet. */
+const show = () => {
+  const port = Number(process.env.PORT ?? 4331)
+  Bun.serve({
+    port,
+    hostname: "0.0.0.0",
+    fetch: (request) => {
+      const path = decodeURIComponent(new URL(request.url).pathname)
+      const file = join(BRAND, path === "/" ? "book.html" : path)
+
+      return file.startsWith(BRAND) && existsSync(file)
+        ? new Response(Bun.file(file))
+        : new Response("Not found", { status: 404 })
+    },
+  })
+  const tailnet = Bun.spawnSync(["tailscale", "status", "--json"], { stderr: "ignore" })
+
+  const name = tailnet.success
+    ? TailnetStatus(tailnet.stdout.toString()).Self.DNSName.replace(/\.$/, "")
+    : undefined
+
+  console.log(
+    `brand book: http://localhost:${port}${name === undefined ? "" : `\n            http://${name}:${port}`}`,
+  )
+  Bun.spawn(["open", `http://localhost:${port}`], { stdout: "ignore", stderr: "ignore" })
+}
+
 const [command, ...rest] = process.argv.slice(2)
 
 if (command === "sync") sync()
@@ -1204,9 +1316,10 @@ else if (command === "check") check()
 else if (command === "icon" && rest[0] === "add" && rest.length > 1) await iconAdd(rest.slice(1))
 else if (command === "card") await card()
 else if (command === "film") film(rest)
+else if (command === "show") show()
 else {
   console.error(
-    "usage: bun run brand sync | check | icon add <name...> | card | film [--page]   (see brand/AGENTS.md)",
+    "usage: bun run brand sync | check | show | icon add <name...> | card | film [--page]   (see brand/AGENTS.md)",
   )
   process.exitCode = 1
 }

@@ -5,8 +5,9 @@ description: The /sdk.js module every page can import: mutable JSON documents in
 
 # SDK
 
-Every page on OpenBelt can import `/sdk.js`. It works on the app the page belongs to (the first
-segment of the page's path), with no keys or setup:
+Every page on OpenBelt can import `/sdk.js` (from the root, so the same line works in a page in
+any folder). It works on the app the page belongs to (the first segment of the page's path), with no
+keys or setup:
 
 ```html
 <script type="module">
@@ -30,14 +31,15 @@ segment of the page's path), with no keys or setup:
   gap between the read and the live changes. `watch(listener, { onError })` returns a stop
   function. Render from `docs` on every call: when a write lands while the page is still
   connecting, watch() reads again and calls once more with `change` null.
-- A document is `{ id, collection, data, author, authorName, updatedBy, created, updated, seq }`.
+- A document is `{ id, collection, data, author, authorName, updatedBy, agent, created, updated, seq }`.
   `author` and `authorName` say who created it, `updatedBy` who wrote it last
-  ([Who is viewing](./viewers.md)). `seq` is the app-wide write that last changed it, so it rises
+  ([Who is viewing](./viewers.md)), and `agent` the agent that made that write for them (missing
+  when a page or a person did). `seq` is the app-wide write that last changed it, so it rises
   on every update. Lists are newest first by creation: an edited document keeps its place.
 - `get(id)` resolves to the document or null. A miss is a 200 with null, not a failed request, so
   `check_app` doesn't list it (a plain HTTP GET of a missing id is still a 404). `set(id, data)`
   creates or replaces it; ids are 1-100 letters, digits and `_ . : @ + -`. `update(id, patch)`
-  merges fields (shallow). `update` and `delete` of a missing id are a 404.
+  merges fields (shallow: a field holding an object is replaced whole, not merged). `update` and `delete` of a missing id are a 404.
 - `set(id, data, { ifSeq: doc.seq })`, `update(id, patch, { ifSeq })` and `delete(id, { ifSeq })`
   are refused with a 409 if someone changed the document since you read it; the error's `seq` is
   the current one. `{ ifSeq: 0 }` on set and update means "must not exist yet": it creates the
@@ -102,6 +104,9 @@ await db.app("lunch").collections() // [{ name, about, docs, lastWrite, writable
 - In a preview environment, `db.app(other)` uses other's data there when other is in it, else its
   live data, read-only (a page in an environment never changes live data). Link with
   `appUrl(other, path)`, which stays in the environment when other is in it.
+- In `check_app`, `db.app(other)` works only when other is in the check's preview with the checked
+  app; otherwise it's refused (403 `not_allowed`). See
+  [Debugging](./debugging.md#check-your-work).
 - After a reconnect, another app's `subscribe` and `watch` replay what they missed, like your own.
   Another app going live doesn't reload your page.
 - Which app a call comes from is the host it's sent to: each app is on its own host, and
@@ -133,6 +138,30 @@ db.collection("photos").watch((docs) => {
 await files.delete(file.id) // the bytes and the record; the workspace gets the room back
 ```
 
+An agent adds files the same way without a page, in this order: deploy the app (files belong to an
+app, so it must exist), upload the files, then write the documents that name them (`collection_add`,
+each with the answer or its `url`, which is what an `<img>` or a link uses):
+
+- `file_upload_url({ app, count })` gives one link that stores up to `count` files from your
+  computer (1 by default, 100 at most) in the next 10 minutes: POST each file's bytes to it with its
+  name, one request per file
+  (`for f in *.jpg; do curl -sS --data-binary @"$f" -H "x-openbelt-file-name: $f" '<upload>'; done`);
+  its type comes from the name (`photo.jpg`, `plan.pdf`) unless you send a Content-Type.
+  Never base64 a file into a tool call: a model copying it drops characters, and the file is stored
+  broken.
+- `file_from_url({ app, url })` copies a file at a public https URL.
+- Both answer what `files.put` gives, and the file is the agent's person's upload.
+- `file_delete({ app, id })` deletes a file your person uploaded, as `files.delete` does in a page;
+  take it out of the documents that name it too.
+- No shell to send a file from? A file only the person has goes in through the page: give it an
+  upload button (`files.put`) and ask them to use it.
+- A preview's files stay in the preview: `promote_app` makes its code live, not its data or files,
+  so upload the files again on live and write their documents there.
+
+What the app shows or opens as content (photos, receipts, PDFs, screenshots to review, whether a
+person or you add them) goes in `files`: it comes back with its type, so a PDF opens in the browser.
+What makes the app itself (its logo, icons, fonts) is deployed with its files.
+
 - `files.put(blob, { name, onProgress, signal })` streams a `File` or `Blob` (its `type` is the
   file's type; a `File` keeps its name). `onProgress({ loaded, total })` is called as the bytes go
   out, for a progress bar; `signal` (an `AbortController`'s) cancels it, rejecting with code
@@ -151,8 +180,9 @@ await files.delete(file.id) // the bytes and the record; the workspace gets the 
   a line in `app_logs`: one whose page closed before the document was written, or whose document
   was deleted without it. A copy of its `url` in another app's data doesn't keep it.
 - Files come back with their type, ranges (a `<video>` seeks) and a cache that never expires. Images,
-  video, audio, PDF and plain text show in the page; any other type (HTML, SVG, a script, a zip)
-  downloads instead, and nothing a file holds ever runs as the app.
+  video, audio, PDF and plain text open in the browser; any other type (HTML, SVG, a script, a zip)
+  downloads when its url is opened (an `<img>` still shows an SVG), and nothing a file holds ever runs
+  as the app.
 - Limits: 100 MB a file and 10 GB for the workspace's files together, unless whoever runs OpenBelt
   set others (`uploads.fileLimit` and `uploads.workspaceLimit` in `app_info`, in bytes; a MB here is
   1,048,576 bytes). Each refusal says what to do: `file_too_large` (413), `workspace_storage_full` (507, with
@@ -163,7 +193,7 @@ await files.delete(file.id) // the bytes and the record; the workspace gets the 
   signing in, until it expires (`ctx.files.url`), for a service that fetches the file itself:
   [Functions](./functions.md#ctx-what-a-function-gets).
 - `app_info` lists an app's uploads (`uploads`: how many, their bytes, the workspace's use and limit,
-  the newest 20), and `app_logs` has a line for each upload, refusal, cut-off upload and delete.
+  the newest 20: all of them for the app's owner and admins, else only yours), and `app_logs` has a line for each upload, refusal, cut-off upload and delete.
 
 ## Maintained counts and integer totals: db.aggregate
 
@@ -249,7 +279,7 @@ its openbelt.json `"tools"`, and whose credential it runs with:
 ```
 
 - `"viewer"`: the signed-in viewer's own token, at their level. The first time, they connect
-  theirs and allow the app on Connections (`<workspace host>/_connections`), which lists
+  theirs and allow the app on Connections (`<workspace host>/connections`), which lists
   exactly the tools the app binds to `"viewer"`; a deploy that binds more asks them again. Each person
   sees their own data: Carol's page shows Carol's issues.
 - `"workspace"`: the workspace's token (or none, for a server that takes none, like DeepWiki), at the
@@ -291,7 +321,7 @@ await tools.list() // [{ tool, binding, usable, description, input, runsAs | cod
 - Test people in `check_app` have no tokens of their own: a tool bound to `"viewer"` is refused
   with `test_person` (expect it: `assert: "result.code == 'test_person'"`; the report lists it in
   `refusedTools`, not `failedRequests`), and one bound to `"workspace"` runs. To see a `"viewer"`
-  tool's answer, call it yourself with `connection_call` (your own token, the same tool). Signed out (`check_app` on a live app without people, the gallery's picture),
+  tool's answer, call it yourself with `connection_call` (your own token, the same tool). Signed out (`check_app` on a live app without people, an app's picture),
   only a tool that takes no token runs; `readonly: true` blocks every call (423).
 
 ## Errors
@@ -382,8 +412,11 @@ The cursor is opaque: pass it back as it came. A limit over 1000 is a 400, not a
 The SDK keeps one WebSocket to the app (`/_ws` on its host), and one to each other app a page
 subscribes to or watches. When it drops, it reconnects within a second and first replays what it
 missed, in order: each changed document's latest version once (an `add` if it's new, else an
-`update`), and each delete. When a new version of the page's own app goes live, the page reloads,
-and so does a page whose viewer was removed from the workspace (it then shows why: [People and groups](./people.md)).
+`update`), and each delete. When a new version of the page's own app goes live, the page updates in
+place if only its linked stylesheets or the text of its `<title>`, `<style>` or elements with an `id`
+changed, keeping what was typed, its scripts' state and the scroll. Anything else (a script, an element
+added or moved, another file) reloads it, and so does a page whose viewer was removed from the workspace
+(it then shows why: [People and groups](./people.md)). Give text an agent may edit an `id` to keep it in place.
 It also reloads, once, when it reconnects after OpenBelt itself was updated with a new `/sdk.js`.
 A tab hidden for 5 minutes closes its sockets, so an app nobody is looking at can sleep; shown
 again, it reconnects and replays what it missed the same way. Live updates pause while it's hidden:
@@ -400,8 +433,8 @@ link.href = appUrl("home") // "https://home.acme.../_preview/triage/" if home is
 ```
 
 There the SDK first asks which apps are in the environment (one request as the module loads), so
-`appUrl()` answers at once. The page reloads when its app gets a new version in the environment,
-or the environment's data is reset (`preview_reset`) or deleted. See
+`appUrl()` answers at once. The page updates in place or reloads, as above, when its app gets a new
+version in the environment, and reloads when the environment's data is reset (`preview_reset`) or deleted. See
 [Apps](./apps.md#preview-environments).
 
 On the public host (`<app>--<workspace>.<public host>`) the same page works for anyone, with what its
@@ -424,6 +457,35 @@ OpenBelt also puts it on the page's root before it paints, `<html data-theme="da
 page has its own `data-theme`: CSS can use `:root[data-theme="dark"]` with no script. See
 [Apps](./apps.md#in-the-frame).
 
+## Device
+
+The device's location, camera and microphone, share sheet, and keeping the screen on. Use `device`, not
+the browser's own calls: in the workspace's app frame the browser gives an app none of them
+([Who is viewing](./viewers.md)), and `device` works there and everywhere else.
+
+```js
+import { device } from "/sdk.js"
+
+const here = await device.location() // { latitude, longitude, accuracy, altitude, heading, speed, timestamp }
+video.srcObject = await device.media({ video: { facingMode: "environment" } }) // a MediaStream
+await device.share({ title: "Lunch", url: location.href }) // from a tap: the device's share sheet
+const awake = await device.wakeLock() // the screen stays on while the app shows, again after you come back; awake.release()
+```
+
+- The first time an app asks for location, the camera or the microphone, OpenBelt asks the person,
+  naming the app: "Let Lunch use your location?". Allow is kept for that app on that device; Not
+  now fails the call with `NotAllowedError` and holds until the page is left. Each app asks for
+  itself: allowing one allows no other. The browser may ask once more, naming the workspace.
+- `device.media(constraints)` takes `getUserMedia`'s `{ video, audio }`. Stop every track when done
+  (`stream.getTracks().forEach((t) => t.stop())`): that turns the camera off. Leaving the page does too.
+- `device.share` needs a tap just before it, as `navigator.share` does. Share and the screen lock ask no
+  one.
+- A failure rejects with the browser's error names: `NotAllowedError` (the person said no),
+  `NotFoundError` (no camera, no location fix), `TimeoutError`, `NotSupportedError` (the page is in a
+  frame OpenBelt doesn't run).
+- To take a photo or pick one, a plain `<input type="file" accept="image/*">` needs no permission at
+  all: phones offer the camera and the library. Upload it with `files.put`.
+
 ## Under the hood
 
 The SDK is plain HTTP and WebSocket on the app's host (`<app>--<workspace>.<domain>`), so anything can
@@ -431,6 +493,11 @@ use it. Another app's routes are the same under `/a/<other>/` on your app's host
 
 - `/_db`: `GET` lists the collections (`[{ name, about, docs, lastWrite, writable, rules }]`).
 - `/_db/<collection>`: `GET` lists (`?limit=&cursor=`), `POST` with a JSON body adds.
+- `/_changes?collection=<name>&since=<cursor>&wait=<seconds>`: `GET` what changed in a collection
+  after `since` (left out: from now), `{ changes: [{ op, doc }], cursor, reset? }`, holding the request
+  up to `wait` seconds (at most 50) until something does. The rules judge each document as the viewer,
+  so it shows only what `read` lets them see; a delete has `data` null. For a script or an agent with a
+  token, not a page: a page watches with `subscribe` and `watch`.
 - `/_db/<collection>/<id>`: `GET` reads, `PUT` sets, `PATCH` merges, `DELETE` deletes;
   `PUT`, `PATCH` and `DELETE` take `?ifSeq=<seq>`. A `GET` for a missing document is a 404;
   `get(id)` sends `x-openbelt-missing: null`, which turns it into a 200 with the body `null` (and the
@@ -454,7 +521,9 @@ use it. Another app's routes are the same under `/a/<other>/` on your app's host
 - `/_ws?since=<seq>` replays changes after `seq` (or sends `{"type": "reload"}` when the
   data was reset since), then sends `{"type": "hello", "seq": ...}`, then live
   `{"type": "change", "op": "add" | "update" | "delete", "doc": ...}` and
-  `{"type": "reload", "version": ...}` messages.
+  `{"type": "reload", "version": ...}` messages. A new version's message also has `from` (the version
+  it replaced), `changed` (the paths that differ) and `pages` (each changed HTML file's text, before and
+  after, up to 64 KB in all, or `null`), which the SDK patches the page with.
 
 Signed-in browser requests share a per-person/workspace request allowance with that person's agents.
 A 429 includes `Retry-After`; wait before retrying. Other people behind the same office address

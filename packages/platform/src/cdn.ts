@@ -1,6 +1,6 @@
-// A CDN in front of the public host (docs/running.md, "Public apps behind a CDN"): a public app's files other than its pages are kept at the
-// edge for EDGE_SECONDS (CDN-Cache-Control; browsers still ask each time, by Cache-Control), and each time the app goes live its public
-// name is purged, so a deploy shows at once. The purge is Cloudflare's (purge_cache by host) when OPENBELT_CDN_TOKEN and
+// A CDN in front of the public host (docs/running.md, "Public apps behind a CDN"): a public app's files, its /sdk.js and the page the
+// OpenBelt bar frames (public.ts FRAMED_QUERY) are kept at the edge for EDGE_SECONDS (CDN-Cache-Control; browsers still ask each time, by
+// Cache-Control), and each time the app goes live its public name is purged, so a deploy shows at once. The purge is Cloudflare's (purge_cache by host) when OPENBELT_CDN_TOKEN and
 // OPENBELT_CDN_ZONE are set; without them, nothing is purged and a file can be up to EDGE_SECONDS old. OPENBELT_CDN_API is Cloudflare's API
 // unless a check points it at a stand-in.
 import * as Config from "effect/Config"
@@ -44,18 +44,20 @@ export const PURGER = Config.all({
 )
 
 /**
- * A public file the edge may keep: an answer of 200 to a GET or HEAD for one of the app's own files (not /_...), and not a page, whose
- * answer depends on who asks (a link previewer gets the card, a page open is counted, an old name moves).
+ * A public answer the edge may keep: a 200 to a GET or HEAD for one of the app's own files (not /_...). Not a page at its own address,
+ * whose answer depends on who asks (a link previewer gets the card, a page open is counted, an old name moves); the page as the bar
+ * asks for it (`framed`) is the same for everyone, and is kept.
  */
 export const edgeKept = (
   method: string,
   below: string,
   response: HttpServerResponse.HttpServerResponse,
+  framed: boolean,
 ) =>
   (method === "GET" || method === "HEAD") &&
   response.status === 200 &&
   !below.startsWith("_") &&
-  !(response.headers["content-type"] ?? "").startsWith("text/html")
+  (framed || !(response.headers["content-type"] ?? "").startsWith("text/html"))
 
 /** Every copy the edge keeps of `host`'s files dropped. Never fails: a purge that doesn't take leaves files at most EDGE_SECONDS old. */
 export const purgeHost = Effect.fn("cdn.purgeHost")(function* (purger: Purger, host: string) {

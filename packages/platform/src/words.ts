@@ -54,13 +54,50 @@ export const wordsIn = (text: string) =>
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
     .split(/[^a-z0-9]+/)
-    .flatMap((w) => (w.length > 1 ? [singular(w)] : []))
+    // One letter alone says nothing; one digit does ("depot 3", "3D").
+    .flatMap((w) => (w.length > 1 || /[0-9]/.test(w) ? [singular(w)] : []))
 
 export const queryWords = (query: string) => {
   const words = [...new Set(wordsIn(query))]
   const meant = words.filter((w) => !FILLER.has(w))
 
   return meant.length === 0 ? words : meant
+}
+
+/**
+ * How many edits (a letter added, dropped, changed, or two side by side swapped) turn `a` into `b`, or `max + 1` once it is sure
+ * to be more than `max`: a search finds "paino" as "piano".
+ */
+export const typos = (a: string, b: string, max: number) => {
+  if (Math.abs(a.length - b.length) > max) return max + 1
+
+  let before = Array.from({ length: b.length + 1 }, () => 0)
+  let last = Array.from({ length: b.length + 1 }, (_, j) => j)
+  let row = Array.from({ length: b.length + 1 }, () => 0)
+
+  for (let i = 1; i <= a.length; i++) {
+    row[0] = i
+    let least = i
+
+    for (let j = 1; j <= b.length; j++) {
+      const swapped = i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]
+
+      const edits = Math.min(
+        (last[j] ?? 0) + 1,
+        (row[j - 1] ?? 0) + 1,
+        (last[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1),
+        swapped ? (before[j - 2] ?? 0) + 1 : Infinity,
+      )
+
+      row[j] = edits
+      least = Math.min(least, edits)
+    }
+
+    if (least > max) return max + 1
+    ;[before, last, row] = [last, row, before]
+  }
+
+  return last[b.length] ?? max + 1
 }
 
 export type Searched<T> = {
@@ -70,10 +107,11 @@ export type Searched<T> = {
   readonly lines: ReadonlySet<string>
 }
 
-const RARE_IN = 20
+/** A word fewer than 1 in RARE_IN documents hold is rare: a search for it lists the few that fit. */
+export const RARE_IN = 20
 
 /** How much a document holds a word: 3 in its own name or description, 2 in a field's name, 1 in a field's first line, 0 not. */
-export type Weight = 0 | 1 | 2 | 3
+type Weight = 0 | 1 | 2 | 3
 
 const weightIn = <T>(d: Searched<T>, w: string): Weight =>
   d.said.has(w) ? 3 : d.names.has(w) ? 2 : d.lines.has(w) ? 1 : 0
@@ -89,7 +127,7 @@ export type Needs = "rare" | "any"
  * candidate holding one word of three still ranks below one holding all three. `candidates` may be only the documents that hold some word
  * (an index's), as long as `holding` and `total` count all of them.
  */
-export const rankWeighted = <T>(
+const rankWeighted = <T>(
   candidates: ReadonlyArray<{
     readonly item: T
     readonly weight: (w: string) => Weight

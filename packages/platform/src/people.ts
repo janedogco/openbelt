@@ -4,10 +4,20 @@ import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
+import { fromBase64, ICON_RULES, iconProblem } from "./marks.ts"
 import {
   AgentApps,
+  AgentLevel,
   type ApiToken,
   decodeAgentApps,
+  DEFAULT_LEVEL,
+  type Held,
+  LEVELS,
+  levelOf,
+  appsName,
+  onApps,
+  storedApps,
+  narrowLevel,
   Email,
   emailOf,
   type ErrorCode,
@@ -23,9 +33,13 @@ import {
   Refused,
   type Role,
   Role as RoleSchema,
+  strayCheck,
   type WorkspaceName,
   type Viewer,
   type WhoAmI,
+  GroupIcon,
+  newMemberEmail,
+  newMemberOf,
 } from "./model.ts"
 
 import {
@@ -65,6 +79,8 @@ const decodePersonId = Schema.decodeUnknownSync(PersonId)
 
 const decodeRole = Schema.decodeUnknownSync(RoleSchema)
 
+const isGroupIcon = Schema.is(GroupIcon)
+
 const decodeJoining = Schema.decodeUnknownSync(JoiningSchema)
 
 /** The apps a workspace lets frame its other apps (a builder showing what it builds): at most a few, by name. */
@@ -75,6 +91,16 @@ const EmbedSchema = Schema.Array(
 const decodeEmbed = Schema.decodeUnknownOption(Schema.fromJsonString(EmbedSchema))
 
 const newPersonId = () => decodePersonId(`p_${hex(8)}`)
+
+/** A new member's id (View as), the same every time for the same group: p_ffff then twelve hex digits of the group's name. */
+const newMemberId = (group: string | null) => {
+  let h = 0xcbf29ce484222325n
+
+  for (const c of new TextEncoder().encode(group ?? ""))
+    h = BigInt.asUintN(64, (h ^ BigInt(c)) * 0x100000001b3n)
+
+  return decodePersonId(`p_ffff${h.toString(16).padStart(16, "0").slice(-12)}`)
+}
 
 export type Member = {
   readonly id: PersonId
@@ -98,11 +124,13 @@ export type Admission =
   | { readonly kind: "signed_out"; readonly admins: ReadonlyArray<string> }
   /** A trial nobody has claimed (trials.ts): no person gets in, only check_app's sealed sessions (the gateway lets those by). */
   | { readonly kind: "trial" }
+  /** check_app's browser (its OpenBeltCheck/ user agent, which a page can't change) on a host its check holds no session for. */
+  | { readonly kind: "stray"; readonly host: string }
 
 export type TokenCheck =
   /**
    * client: the OAuth client the token was given to, by the name its metadata document or registration gave; null for an API token.
-   * credential: the API token's or sign-in's id. apps: the apps it may use (null: every app).
+   * credential: the API token's or sign-in's id. apps: the apps it may use. level: what it can do.
    */
   | {
       readonly kind: "valid"
@@ -110,6 +138,7 @@ export type TokenCheck =
       readonly client: string | null
       readonly credential: string
       readonly apps: AgentApps
+      readonly level: AgentLevel
     }
   | { readonly kind: "unknown" }
   | { readonly kind: "expired"; readonly expired: string }
@@ -118,11 +147,13 @@ export type TokenCheck =
 
 const askAdmins = (admins: ReadonlyArray<string>, what: string) =>
   admins.length === 0
-    ? `It has no admins yet: whoever runs this OpenBelt names one (POST /_admin/workspace-admins), who can ${what}.`
+    ? `It has no admins yet: whoever runs this OpenBelt names one (POST /_ops/workspace-admins), who can ${what}.`
     : `Ask ${admins.join(" or ")} to ${what}.`
 
 export const refusalOf = (workspace: string, admission: Admission) => {
   if (admission.kind === "member" || admission.kind === "anonymous") return undefined
+
+  if (admission.kind === "stray") return strayCheck(admission.host)
 
   if (admission.kind === "trial")
     return `${workspace} is a trial until someone claims it: the agent that made it has the claim link, for the person it works for. Until then its apps open only in the agent's check_app.`
@@ -137,7 +168,7 @@ export const refusalOf = (workspace: string, admission: Admission) => {
 }
 
 export const tokenRefusal = (workspace: string, check: TokenCheck) => {
-  const another = `Ask whoever runs this OpenBelt for one (POST /_admin/tokens), or make another with a token of yours that works (bun run workspace tokens create).`
+  const another = `Ask whoever runs this OpenBelt for one (POST /_ops/tokens), or make another with a token of yours that works (bun run workspace tokens create).`
 
   if (check.kind === "valid") return undefined
 
@@ -161,6 +192,18 @@ const legacyEmail = (user: string) =>
       .replaceAll(/[^a-z0-9._+-]/g, "-")
       .slice(0, 64) || "user"
   }@legacy.invalid`
+
+/** The address a person's picture is shown from; its hash versions it, so a browser keeps it until it changes. */
+const avatarPath = (person: string, hash: string) => `/_avatars/${person}?v=${hash}`
+
+const workspaceIconPath = (hash: string) => `/_icon?v=${hash}`
+
+/** A refusal's reason as a person reads it: a sentence, capital first and a full stop last. */
+const sentence = (text: string) => {
+  const said = text.trim().replace(/[.:;,]$/, "")
+
+  return said === "" ? "That wasn't accepted." : `${said.charAt(0).toUpperCase()}${said.slice(1)}.`
+}
 
 const defaultName = (email: string) => email.split("@")[0] ?? email
 
@@ -217,7 +260,8 @@ type TokenRow = {
   expires: string | null
   person: string
   email: string
-  apps: string | null
+  apps: string
+  level: string
 }
 
 const toToken = (row: TokenRow): ApiToken => ({
@@ -227,6 +271,7 @@ const toToken = (row: TokenRow): ApiToken => ({
   created: row.created,
   expires: row.expires,
   apps: decodeAgentApps(row.apps),
+  level: levelOf(row.level),
 })
 
 type ScimAnswer = {
@@ -253,9 +298,12 @@ const TokenRequest = Schema.Struct({
   days: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 365 }))),
   label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(60))),
   apps: Schema.optionalKey(AgentApps),
+  level: Schema.optionalKey(AgentLevel),
 })
 
 const AppsRequest = Schema.Struct({ id: Schema.String, apps: AgentApps })
+
+const LevelRequest = Schema.Struct({ id: Schema.String, level: AgentLevel })
 
 const Who = Schema.String.check(Schema.isMinLength(1))
 
@@ -297,6 +345,12 @@ export const openPeople = Effect.fn("People.open")(function* (
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS scim_log (
     n INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL,
     status INTEGER NOT NULL, note TEXT NOT NULL, body TEXT NOT NULL, trace TEXT NOT NULL)`)
+
+  // Which SCIM token made each request, so the Sync tab says which directory sent it; null on requests logged before.
+  if (
+    !(yield* rows<{ name: string }>("PRAGMA table_info(scim_log)")).some((c) => c.name === "token")
+  )
+    yield* sql.exec("ALTER TABLE scim_log ADD COLUMN token TEXT")
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS api_tokens (
     hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, person TEXT NOT NULL, label TEXT NOT NULL,
     created TEXT NOT NULL, expires TEXT, revoked TEXT, revoked_why TEXT)`)
@@ -306,24 +360,104 @@ export const openPeople = Effect.fn("People.open")(function* (
     !(yield* rows<{ name: string }>("PRAGMA table_info(api_tokens)")).some((c) => c.name === "apps")
   )
     yield* sql.exec("ALTER TABLE api_tokens ADD COLUMN apps TEXT")
+
+  // Which apps each token may use (model.ts AgentApps), as JSON: "every" was once no value at all.
+  yield* sql.exec(`UPDATE api_tokens SET apps = '"every"' WHERE apps IS NULL`)
+
+  // What each token can do (model.ts AgentLevel). A token made before levels does everything, as it did.
+  if (
+    !(yield* rows<{ name: string }>("PRAGMA table_info(api_tokens)")).some(
+      (c) => c.name === "level",
+    )
+  )
+    yield* sql.exec(
+      `ALTER TABLE api_tokens ADD COLUMN level TEXT NOT NULL DEFAULT '${DEFAULT_LEVEL}'`,
+    )
+
+  // The icon an admin picked for a group (model.ts GroupIcon); NULL picks one from its name.
+  if (!(yield* rows<{ name: string }>("PRAGMA table_info(groups)")).some((c) => c.name === "icon"))
+    yield* sql.exec("ALTER TABLE groups ADD COLUMN icon TEXT")
+
+  // When each person last opened anything in the workspace (People's Last seen), to the hour.
+  if (!(yield* rows<{ name: string }>("PRAGMA table_info(people)")).some((c) => c.name === "seen"))
+    yield* sql.exec("ALTER TABLE people ADD COLUMN seen TEXT")
+  // Each person's picture: one they uploaded (source 'upload') or their Google account's (source, its address there).
+  yield* sql.exec(`CREATE TABLE IF NOT EXISTS avatars (
+    person TEXT PRIMARY KEY, type TEXT NOT NULL, body BLOB NOT NULL, hash TEXT NOT NULL, source TEXT NOT NULL,
+    set_at TEXT NOT NULL)`)
+  // The workspace's icon, an admin's upload (one row at most); none: its first letter stands in.
+  yield* sql.exec(`CREATE TABLE IF NOT EXISTS workspace_icon (
+    id INTEGER PRIMARY KEY CHECK (id = 1), type TEXT NOT NULL, body BLOB NOT NULL, hash TEXT NOT NULL,
+    set_by TEXT NOT NULL, set_at TEXT NOT NULL)`)
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS visits (
     person TEXT NOT NULL, app TEXT NOT NULL, PRIMARY KEY (person, app))`)
   yield* sql.exec("DROP TABLE IF EXISTS views")
 
   const seen = new Set<string>()
 
+  /** When this process last wrote each person's seen time: at most one write an hour each. */
+  const seenWritten = new Map<string, number>()
+
   const commit = <A, E>(effect: Effect.Effect<A, E>) => storage.transaction(effect)
+
+  /** A new member of a group here (or of none), made up for View as and never stored: see model.ts newMemberOf. */
+  const newMember = Effect.fnUntraced(function* (email: string) {
+    const of = newMemberOf(email)
+
+    if (of === undefined) return null
+
+    if (
+      of.group !== null &&
+      (yield* rows("SELECT 1 FROM groups WHERE name = ?", of.group)).length === 0
+    )
+      return null
+
+    return {
+      id: newMemberId(of.group),
+      email,
+      name: "New member",
+      role: "member",
+      created: "",
+      groups: of.group === null ? [] : [of.group],
+      status: "active",
+      joined: "",
+    } satisfies Person
+  })
 
   const byEmail = Effect.fnUntraced(function* (email: string) {
     const [row] = yield* rows<PersonRow>(`${PEOPLE} WHERE p.email = ?`, email)
 
-    return row === undefined ? null : toPerson(row)
+    return row === undefined ? yield* newMember(email) : toPerson(row)
+  })
+
+  /** An admin's View as: the person as they are, read only. Anyone else, or someone not here, is turned away as signed out. */
+  const viewedAs = Effect.fnUntraced(function* (email: string, by: string) {
+    const admin = yield* byEmail(by)
+    const found = yield* byEmail(email)
+
+    if (
+      admin === null ||
+      admin.status === "removed" ||
+      admin.role !== "admin" ||
+      found === null ||
+      found.status === "removed"
+    )
+      return { kind: "signed_out", admins: yield* admins() } satisfies Admission
+
+    return { kind: "member", person: toMember(found) } satisfies Admission
   })
 
   const byId = Effect.fnUntraced(function* (id: string) {
     const [row] = yield* rows<PersonRow>(`${PEOPLE} WHERE p.id = ?`, id)
 
-    return row === undefined ? null : toPerson(row)
+    if (row !== undefined) return toPerson(row)
+
+    if (id === newMemberId(null)) return yield* newMember(newMemberEmail(null))
+
+    const groups = yield* rows<{ name: string }>("SELECT name FROM groups")
+    const group = groups.find((g) => newMemberId(g.name) === id)
+
+    return group === undefined ? null : yield* newMember(newMemberEmail(group.name))
   })
 
   const add = Effect.fnUntraced(function* (
@@ -416,6 +550,7 @@ export const openPeople = Effect.fn("People.open")(function* (
     if (person === null) {
       return yield* new Refused({
         message: `there's nobody "${who}" in this workspace: GET /_workspace/people (bun run workspace people list) shows who there is, and people/invite adds someone`,
+        said: `There's nobody "${who}" in this workspace.`,
       })
     }
 
@@ -430,6 +565,7 @@ export const openPeople = Effect.fn("People.open")(function* (
     if (person.role === "admin" && person.status !== "removed" && (row?.n ?? 0) <= 1) {
       yield* new Refused({
         message: `${person.email} is the workspace's only admin, so they can't be ${doing}: make someone else an admin first (people/role with role "admin")`,
+        said: `${person.email} is the only admin. Make someone else an admin first.`,
       })
     }
   })
@@ -443,10 +579,12 @@ export const openPeople = Effect.fn("People.open")(function* (
   })
 
   const groupOf = Effect.fnUntraced(function* (name: string) {
-    const [row] = yield* rows<{ name: string; source: string; external_id: string | null }>(
-      "SELECT name, source, external_id FROM groups WHERE name = ?",
-      name,
-    )
+    const [row] = yield* rows<{
+      name: string
+      source: string
+      external_id: string | null
+      icon: string | null
+    }>("SELECT name, source, external_id, icon FROM groups WHERE name = ?", name)
 
     if (row === undefined) {
       const names = (yield* rows<{ name: string }>("SELECT name FROM groups ORDER BY name")).map(
@@ -463,10 +601,12 @@ export const openPeople = Effect.fn("People.open")(function* (
       email: m.email,
     }))
 
+    const icon = isGroupIcon(row.icon) ? { icon: row.icon } : {}
+
     const group: Group =
       row.source === "scim" && row.external_id !== null
-        ? { name: row.name, source: "scim", externalId: row.external_id, members }
-        : { name: row.name, source: "openbelt", members }
+        ? { name: row.name, source: "scim", externalId: row.external_id, members, ...icon }
+        : { name: row.name, source: "openbelt", members, ...icon }
 
     return group
   })
@@ -490,6 +630,7 @@ export const openPeople = Effect.fn("People.open")(function* (
     if (group.source !== "openbelt") {
       return yield* new Refused({
         message: `the group "${name}" is synced from your directory (SCIM), so change it there`,
+        said: `"${name}" comes from your directory. Change it there.`,
       })
     }
 
@@ -497,7 +638,7 @@ export const openPeople = Effect.fn("People.open")(function* (
   })
 
   const tokens = Effect.fnUntraced(function* (person: PersonId | undefined) {
-    const query = `SELECT t.id, t.label, t.created, t.expires, t.person, p.email, t.apps FROM api_tokens t
+    const query = `SELECT t.id, t.label, t.created, t.expires, t.person, p.email, t.apps, t.level FROM api_tokens t
       JOIN people p ON p.id = t.person WHERE t.revoked IS NULL`
 
     const found = yield* person === undefined
@@ -512,10 +653,12 @@ export const openPeople = Effect.fn("People.open")(function* (
     days: number | undefined,
     label: string | undefined,
     apps: AgentApps,
+    level: AgentLevel,
   ) {
     if (person.status === "removed") {
       return yield* new Refused({
         message: `${person.email} was removed from the workspace on ${person.removed.slice(0, 10)}, so they can't have a token: invite them again first (people/invite)`,
+        said: `${person.email} was removed. Invite them again first.`,
       })
     }
 
@@ -527,17 +670,36 @@ export const openPeople = Effect.fn("People.open")(function* (
       days === undefined ? null : new Date(now.getTime() + days * 86_400_000).toISOString()
 
     yield* sql.exec(
-      "INSERT INTO api_tokens (hash, id, person, label, created, expires, apps) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO api_tokens (hash, id, person, label, created, expires, apps, level) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       yield* hashToken(token),
       id,
       person.id,
       label ?? "",
       now.toISOString(),
       expires,
-      apps === null ? null : JSON.stringify(apps),
+      storedApps(apps),
+      level,
     )
 
-    return { token, id, expires, apps }
+    return { token, id, expires, apps, level }
+  })
+
+  const setTokenLevel = Effect.fnUntraced(function* (of: PersonId, id: string, level: AgentLevel) {
+    const [row] = yield* rows<{ id: string }>(
+      "SELECT id FROM api_tokens WHERE id = ? AND person = ? AND revoked IS NULL",
+      id,
+      of,
+    )
+
+    if (row === undefined)
+      return yield* new Refused({
+        message: `there's no token "${id}" of yours: token_list lists them`,
+        said: "That token is already gone. Reload the page.",
+      })
+
+    yield* sql.exec("UPDATE api_tokens SET level = ? WHERE id = ?", level, id)
+
+    return level
   })
 
   const setTokenApps = Effect.fnUntraced(function* (of: PersonId, id: string, apps: AgentApps) {
@@ -550,13 +712,10 @@ export const openPeople = Effect.fn("People.open")(function* (
     if (row === undefined)
       return yield* new Refused({
         message: `there's no token "${id}" of yours: token_list lists them`,
+        said: "That token is already gone. Reload the page.",
       })
 
-    yield* sql.exec(
-      "UPDATE api_tokens SET apps = ? WHERE id = ?",
-      apps === null ? null : JSON.stringify(apps),
-      id,
-    )
+    yield* sql.exec("UPDATE api_tokens SET apps = ? WHERE id = ?", storedApps(apps), id)
 
     return apps
   })
@@ -655,11 +814,14 @@ export const openPeople = Effect.fn("People.open")(function* (
     method: string,
     text: string,
     trace: string,
-    within: AgentApps,
+    held: Held,
   ) {
-    const fail = (status: number, code: ErrorCode, error: string): Answer => ({
+    const within = held.apps
+
+    /** A refusal: `error` for an agent, and `said` for a person's page when it has one (Refused's said). */
+    const fail = (status: number, code: ErrorCode, error: string, said?: string): Answer => ({
       status,
-      body: { error, code, trace },
+      body: said === undefined ? { error, code, trace } : { error, code, trace, said },
     })
 
     const body = <S extends Schema.Top & { readonly DecodingServices: never }>(
@@ -673,6 +835,7 @@ export const openPeople = Effect.fn("People.open")(function* (
             Effect.fail(
               new Refused({
                 message: `send JSON like ${usage} (${issue.message.split("\n")[0]})`,
+                said: sentence(issue.message.split("\n")[0] ?? ""),
               }),
             ),
           onSuccess: (value: S["Type"]) => Effect.succeed(value),
@@ -702,9 +865,9 @@ export const openPeople = Effect.fn("People.open")(function* (
         case "GET me/tokens":
           return done({ tokens: yield* tokens(caller.id) })
         case "POST me/tokens/create": {
-          const { days, label, apps } = yield* body(
+          const { days, label, apps, level } = yield* body(
             TokenRequest,
-            '{"label": "laptop", "days": 30, "apps": ["standup"]}',
+            '{"label": "laptop", "days": 30, "apps": "yours", "level": "draft"}',
           )
 
           const made = yield* mint(
@@ -712,6 +875,7 @@ export const openPeople = Effect.fn("People.open")(function* (
             days,
             label,
             yield* narrowApps(apps, within),
+            yield* narrowLevel(level, held.level),
           )
 
           yield* log(`made a token (${made.id})`)
@@ -722,25 +886,46 @@ export const openPeople = Effect.fn("People.open")(function* (
             expires: made.expires ?? "never",
             workspace_url: origin,
             mcp_url: `${origin}/mcp`,
-            next: `Send it as "Authorization: Bearer <token>" to mcp_url (${origin}/mcp), the only address that accepts it.${made.apps === null ? "" : ` It may use only ${made.apps.join(", ") || "no apps"} (making them, if they don't exist yet), and no other app; token_apps_set changes that.`}`,
+            next: `Send it as "Authorization: Bearer <token>" to mcp_url (${origin}/mcp), the only address that accepts it. It can do "${LEVELS[made.level].name}" (token_level_set changes that).${onApps(
+              made.apps,
+              {
+                every: () => "",
+                yours: () =>
+                  " It may use only your own apps, and each one you make later (token_apps_set changes that).",
+                some: (names) =>
+                  ` It may use only ${names.join(", ") || "no apps"} (making them, if they don't exist yet), and no other app; token_apps_set changes that.`,
+              },
+            )}`,
           })
         }
 
-        case "POST me/tokens/apps": {
-          if (within !== null) return yield* new Refused({ message: LIMITED_CANT_MANAGE })
+        case "POST me/tokens/level": {
+          if (within !== "every") return yield* new Refused({ message: LIMITED_CANT_MANAGE })
 
-          const { id, apps } = yield* body(AppsRequest, '{"id": "t_...", "apps": ["standup"]}')
+          const { id, level } = yield* body(LevelRequest, '{"id": "t_...", "level": "draft"}')
+
+          yield* setTokenLevel(caller.id, id, level)
+          yield* log(`set token ${id}'s level to ${level}`)
+
+          return done({ id, level })
+        }
+
+        case "POST me/tokens/apps": {
+          if (within !== "every") return yield* new Refused({ message: LIMITED_CANT_MANAGE })
+
+          const { id, apps } = yield* body(
+            AppsRequest,
+            '{"id": "t_...", "apps": "every" | "yours" | ["standup"]}',
+          )
 
           yield* setTokenApps(caller.id, id, apps)
-          yield* log(
-            `set token ${id}'s apps to ${apps === null ? "every app" : apps.join(", ") || "none"}`,
-          )
+          yield* log(`set token ${id}'s apps to ${appsName(apps)}`)
 
           return done({ id, apps })
         }
 
         case "POST me/tokens/revoke": {
-          if (within !== null) return yield* new Refused({ message: LIMITED_CANT_MANAGE })
+          if (within !== "every") return yield* new Refused({ message: LIMITED_CANT_MANAGE })
 
           const { id } = yield* body(Schema.Struct({ id: Schema.String }), '{"id": "t_..."}')
 
@@ -803,13 +988,8 @@ export const openPeople = Effect.fn("People.open")(function* (
             return done({ person: yield* find(existing.id), invited: true })
           }
 
-          if (asked.role !== undefined && asked.role !== existing.role) {
-            yield* keepAnAdmin(existing, "made a member")
-            yield* sql.exec("UPDATE people SET role = ? WHERE id = ?", asked.role, existing.id)
-            yield* log(`made ${existing.email} ${asked.role}`)
-          }
-
-          return done({ person: yield* find(existing.id), invited: false })
+          // Already here: nothing changes (a role changes only through people/role, never as a side effect of an invite).
+          return done({ person: existing, invited: false })
         }
 
         case "POST workspace/people/remove": {
@@ -838,6 +1018,7 @@ export const openPeople = Effect.fn("People.open")(function* (
           if (person.status === "removed") {
             return yield* new Refused({
               message: `${person.email} was removed from the workspace: invite them again (people/invite with a role) instead`,
+              said: `${person.email} was removed. Invite them again instead.`,
             })
           }
 
@@ -883,6 +1064,46 @@ export const openPeople = Effect.fn("People.open")(function* (
           return done({ joining: asked.joining })
         }
 
+        case "POST workspace/icon": {
+          const asked = yield* body(
+            Schema.Struct({ type: Schema.String, base64: Schema.String }),
+            '{"type": "image/png", "base64": "iVBORw0..."}',
+          )
+
+          const bytes = fromBase64(asked.base64)
+
+          const problem =
+            bytes === undefined ? "base64 isn't base64" : iconProblem(asked.type, bytes)
+
+          if (problem !== undefined || bytes === undefined)
+            return yield* new Refused({ message: `${problem ?? ""}: ${ICON_RULES}` })
+
+          const hash = yield* Effect.promise(() => crypto.subtle.digest("SHA-256", bytes)).pipe(
+            Effect.map((digest) => new Uint8Array(digest).toHex().slice(0, 16)),
+          )
+
+          yield* sql.exec(
+            `INSERT INTO workspace_icon (id, type, body, hash, set_by, set_at) VALUES (1, ?, ?, ?, ?, ?)
+             ON CONFLICT (id) DO UPDATE SET type = excluded.type, body = excluded.body, hash = excluded.hash,
+               set_by = excluded.set_by, set_at = excluded.set_at`,
+            asked.type,
+            bytes,
+            hash,
+            caller.email,
+            new Date().toISOString(),
+          )
+          yield* log(`set the workspace's icon (${asked.type}, ${bytes.length} bytes, ${hash})`)
+
+          return done({ icon: workspaceIconPath(hash), type: asked.type, bytes: bytes.length })
+        }
+
+        case "POST workspace/icon/clear": {
+          yield* sql.exec("DELETE FROM workspace_icon")
+          yield* log("removed the workspace's icon")
+
+          return done({ icon: null })
+        }
+
         case "GET workspace/groups": {
           const names = yield* rows<{ name: string }>("SELECT name FROM groups ORDER BY name")
 
@@ -890,9 +1111,9 @@ export const openPeople = Effect.fn("People.open")(function* (
         }
 
         case "POST workspace/groups/create": {
-          const { name } = yield* body(
-            Schema.Struct({ name: Schema.String }),
-            '{"name": "support"}',
+          const { name, icon } = yield* body(
+            Schema.Struct({ name: Schema.String, icon: Schema.optionalKey(GroupIcon) }),
+            '{"name": "support"} (and "icon": "headset" to pick its icon)',
           )
 
           const problem = groupNameProblem(name)
@@ -901,14 +1122,38 @@ export const openPeople = Effect.fn("People.open")(function* (
 
           const made =
             (yield* (yield* sql.exec(
-              "INSERT INTO groups (name, source, external_id, created) VALUES (?, 'openbelt', NULL, ?) ON CONFLICT (name) DO NOTHING",
+              "INSERT INTO groups (name, source, external_id, created, icon) VALUES (?, 'openbelt', NULL, ?, ?) ON CONFLICT (name) DO NOTHING",
               name,
               new Date().toISOString(),
+              icon ?? null,
             )).rowsWritten) > 0
 
           if (made) yield* log(`made the group ${name}`)
 
           return done({ group: yield* groupOf(name), created: made })
+        }
+
+        case "POST workspace/groups/icon": {
+          const asked = yield* body(
+            Schema.Struct({
+              name: Schema.String,
+              icon: Schema.NullOr(Schema.Union([GroupIcon, Schema.Literal("")])),
+            }),
+            '{"name": "support", "icon": "headset"} (or "icon": null to pick it from the name again)',
+          )
+
+          const { name } = asked
+          const icon = asked.icon === "" ? null : asked.icon
+
+          yield* groupOf(name)
+          yield* sql.exec("UPDATE groups SET icon = ? WHERE name = ?", icon, name)
+          yield* log(
+            icon === null
+              ? `set the group ${name}'s icon back to the one its name picks`
+              : `set the group ${name}'s icon to ${icon}`,
+          )
+
+          return done({ group: yield* groupOf(name) })
         }
 
         case "POST workspace/groups/delete": {
@@ -937,7 +1182,52 @@ export const openPeople = Effect.fn("People.open")(function* (
           return done({ deleted: name })
         }
 
-        case "POST workspace/groups/add":
+        case "POST workspace/groups/add": {
+          const asked = yield* body(
+            Schema.Union([
+              Schema.Struct({ group: Schema.String, person: Who }),
+              Schema.Struct({
+                group: Schema.String,
+                people: Schema.Array(Who).check(Schema.isMinLength(1)),
+              }),
+            ]),
+            '{"group": "support", "person": "dave@acme.com"} or {"group": "support", "people": ["dave@acme.com", "erin@acme.com"]}',
+          )
+
+          yield* openbelt(asked.group)
+
+          const people: Array<Person> = []
+
+          // Everyone is found before anyone is added, so a bad name adds nobody.
+          for (const who of "person" in asked ? [asked.person] : asked.people) {
+            const person = yield* find(who)
+
+            if (person.status === "removed") {
+              return yield* new Refused({
+                message: `${person.email} was removed from the workspace, so they can't join a group: invite them again first`,
+              })
+            }
+
+            people.push(person)
+          }
+
+          for (const person of people) {
+            yield* sql.exec(
+              "INSERT INTO group_members (grp, person) VALUES (?, ?) ON CONFLICT DO NOTHING",
+              asked.group,
+              person.id,
+            )
+            yield* log(`added ${person.email} to ${asked.group}`)
+          }
+
+          yield* regrouped(
+            people.map((p) => p.id),
+            `added to ${asked.group}`,
+          )
+
+          return done({ group: yield* groupOf(asked.group) })
+        }
+
         case "POST workspace/groups/remove": {
           const asked = yield* body(
             Schema.Struct({ group: Schema.String, person: Who }),
@@ -948,32 +1238,13 @@ export const openPeople = Effect.fn("People.open")(function* (
 
           const person = yield* find(asked.person)
 
-          if (route === "workspace/groups/add") {
-            if (person.status === "removed") {
-              return yield* new Refused({
-                message: `${person.email} was removed from the workspace, so they can't join a group: invite them again first`,
-              })
-            }
-
-            yield* sql.exec(
-              "INSERT INTO group_members (grp, person) VALUES (?, ?) ON CONFLICT DO NOTHING",
-              asked.group,
-              person.id,
-            )
-            yield* log(`added ${person.email} to ${asked.group}`)
-          } else {
-            yield* sql.exec(
-              "DELETE FROM group_members WHERE grp = ? AND person = ?",
-              asked.group,
-              person.id,
-            )
-            yield* log(`took ${person.email} out of ${asked.group}`)
-          }
-
-          yield* regrouped(
-            [person.id],
-            `${route === "workspace/groups/add" ? "added to" : "taken out of"} ${asked.group}`,
+          yield* sql.exec(
+            "DELETE FROM group_members WHERE grp = ? AND person = ?",
+            asked.group,
+            person.id,
           )
+          yield* log(`took ${person.email} out of ${asked.group}`)
+          yield* regrouped([person.id], `taken out of ${asked.group}`)
 
           return done({ group: yield* groupOf(asked.group) })
         }
@@ -1016,6 +1287,7 @@ export const openPeople = Effect.fn("People.open")(function* (
           if ((yield* revoked.rowsWritten) === 0)
             return yield* new Refused({
               message: `there's no SCIM token ${id} that works: workspace scim lists them`,
+              said: "That directory token is already gone. Reload the page.",
             })
 
           yield* log(`revoked the SCIM token ${id}`)
@@ -1038,12 +1310,12 @@ export const openPeople = Effect.fn("People.open")(function* (
       return fail(
         404,
         "missing",
-        `there's no ${method} /_${route}. /_workspace takes GET people, groups, tokens, joining, embed; POST people/invite, people/remove, people/role, groups/create, groups/delete, groups/add, groups/remove, tokens/revoke, joining, embed. /_me takes GET whoami, tokens; POST tokens/create, tokens/revoke. Connections: /_workspace/connections, /_workspace/access, /_workspace/explain, /_workspace/activity and /_me/connections (docs/connections.md). bun run workspace does each.`,
+        `there's no ${method} /_${route}. /_workspace takes GET people, groups, tokens, joining, embed; POST people/invite, people/remove, people/role, groups/create, groups/icon, groups/delete, groups/add, groups/remove, tokens/revoke, joining, embed, icon, icon/clear. /_me takes GET whoami, tokens; POST tokens/create, tokens/revoke. Connections: /_workspace/connections, /_workspace/access, /_workspace/explain, /_workspace/activity and /_me/connections (docs/connections.md). bun run workspace does each.`,
       )
     })
 
     return yield* run.pipe(
-      Effect.catchTag("Refused", (e) => Effect.succeed(fail(400, "invalid", e.message))),
+      Effect.catchTag("Refused", (e) => Effect.succeed(fail(400, "invalid", e.message, e.said))),
     )
   })
 
@@ -1075,8 +1347,9 @@ export const openPeople = Effect.fn("People.open")(function* (
       note: string
       body: string
       trace: string
+      token: string | null
     }>(
-      "SELECT n, at, method, path, status, note, body, trace FROM scim_log ORDER BY n DESC LIMIT ?",
+      "SELECT n, at, method, path, status, note, body, trace, token FROM scim_log ORDER BY n DESC LIMIT ?",
       recent,
     )
 
@@ -1233,8 +1506,8 @@ export const openPeople = Effect.fn("People.open")(function* (
       return scimError(
         401,
         known === undefined
-          ? `that isn't a SCIM token of ${workspace}: make one in Settings (People, Directory sync) or with bun run workspace scim token`
-          : `this SCIM token of ${workspace} was revoked on ${known.revoked?.slice(0, 10)}: make another in Settings (People, Directory sync)`,
+          ? `that isn't a SCIM token of ${workspace}: make one on the People page's Sync tab or with bun run workspace scim token`
+          : `this SCIM token of ${workspace} was revoked on ${known.revoked?.slice(0, 10)}: make another on the People page's Sync tab`,
       )
     }
 
@@ -1625,7 +1898,7 @@ export const openPeople = Effect.fn("People.open")(function* (
     const shown = loggable(text)
 
     yield* sql.exec(
-      "INSERT INTO scim_log (at, method, path, status, note, body, trace) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO scim_log (at, method, path, status, note, body, trace, token) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       now,
       method,
       query.size === 0 ? path : `${path}?${query.toString()}`,
@@ -1633,6 +1906,7 @@ export const openPeople = Effect.fn("People.open")(function* (
       answer.note,
       shown,
       trace,
+      known.id,
     )
     yield* sql.exec(`DELETE FROM scim_log WHERE n <= (SELECT MAX(n) FROM scim_log) - ${SCIM_KEPT}`)
     yield* sql.exec("UPDATE scim_tokens SET last_used = ? WHERE id = ?", now, known.id)
@@ -1717,7 +1991,10 @@ export const openPeople = Effect.fn("People.open")(function* (
 
           kv.put("joining", "invite")
 
-          return { person, token: (yield* mint(person, days, "trial agent", null)).token }
+          return {
+            person,
+            token: (yield* mint(person, days, "trial agent", "every", DEFAULT_LEVEL)).token,
+          }
         }),
       )
     }),
@@ -1783,6 +2060,101 @@ export const openPeople = Effect.fn("People.open")(function* (
       return (yield* byEmail(email))?.name ?? null
     }),
 
+    /** Each person's picture, as the address a page shows it at (person id to address), for those who have one. */
+    avatarsAll: Effect.fnUntraced(function* () {
+      const all = yield* rows<{ person: string; hash: string }>("SELECT person, hash FROM avatars")
+
+      return Object.fromEntries(all.map((row) => [row.person, avatarPath(row.person, row.hash)]))
+    }),
+
+    /** Where `email`'s picture is shown from, or null when they have none (their initials stand in). */
+    avatarOf: Effect.fnUntraced(function* (email: string) {
+      const [row] = yield* rows<{ person: string; hash: string }>(
+        "SELECT a.person, a.hash FROM avatars a JOIN people p ON p.id = a.person WHERE p.email = ? AND p.removed IS NULL",
+        email.toLowerCase(),
+      )
+
+      return row === undefined ? null : avatarPath(row.person, row.hash)
+    }),
+
+    avatarImage: Effect.fnUntraced(function* (person: string) {
+      const [row] = yield* rows<{ type: string; body: ArrayBuffer; hash: string }>(
+        "SELECT type, body, hash FROM avatars WHERE person = ?",
+        person,
+      )
+
+      return row === undefined
+        ? undefined
+        : { type: row.type, body: new Uint8Array(row.body), hash: row.hash }
+    }),
+
+    /** Where `email`'s picture came from: 'upload', a Google address, or null with none. */
+    avatarSource: Effect.fnUntraced(function* (email: string) {
+      const [row] = yield* rows<{ source: string }>(
+        "SELECT a.source FROM avatars a JOIN people p ON p.id = a.person WHERE p.email = ?",
+        email.toLowerCase(),
+      )
+
+      return row?.source ?? null
+    }),
+
+    setAvatar: Effect.fnUntraced(function* (
+      person: PersonId,
+      type: string,
+      bytes: Uint8Array<ArrayBuffer>,
+      source: string,
+    ) {
+      const hash = yield* Effect.promise(() => crypto.subtle.digest("SHA-256", bytes)).pipe(
+        Effect.map((digest) => new Uint8Array(digest).toHex().slice(0, 16)),
+      )
+
+      yield* sql.exec(
+        `INSERT INTO avatars (person, type, body, hash, source, set_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (person) DO UPDATE SET type = excluded.type, body = excluded.body, hash = excluded.hash,
+           source = excluded.source, set_at = excluded.set_at`,
+        person,
+        type,
+        bytes,
+        hash,
+        source,
+        new Date().toISOString(),
+      )
+    }),
+
+    /** Where the workspace's icon is shown from, or null when it has none (its first letter stands in). */
+    iconOf: Effect.fnUntraced(function* () {
+      const [row] = yield* rows<{ hash: string }>("SELECT hash FROM workspace_icon")
+
+      return row === undefined ? null : workspaceIconPath(row.hash)
+    }),
+
+    iconImage: Effect.fnUntraced(function* () {
+      const [row] = yield* rows<{ type: string; body: ArrayBuffer; hash: string }>(
+        "SELECT type, body, hash FROM workspace_icon",
+      )
+
+      return row === undefined
+        ? undefined
+        : { type: row.type, body: new Uint8Array(row.body), hash: row.hash }
+    }),
+
+    clearAvatar: Effect.fnUntraced(function* (person: PersonId) {
+      yield* sql.exec("DELETE FROM avatars WHERE person = ?", person)
+    }),
+
+    /** Each person's last visit (email to time), for People's Last seen. */
+    seenAll: Effect.fnUntraced(function* () {
+      const found = yield* rows<{ email: string; seen: string | null }>(
+        "SELECT email, seen FROM people WHERE removed IS NULL",
+      )
+
+      const seenAt: Record<string, string> = {}
+
+      for (const r of found) if (r.seen !== null) seenAt[r.email] = r.seen
+
+      return seenAt
+    }),
+
     admit: Effect.fnUntraced(function* (viewer: Viewer | null) {
       if (shut() !== undefined) return { kind: "trial" } satisfies Admission
 
@@ -1793,6 +2165,12 @@ export const openPeople = Effect.fn("People.open")(function* (
           ? ({ kind: "anonymous" } satisfies Admission)
           : ({ kind: "signed_out", admins: yield* admins() } satisfies Admission)
       }
+
+      if (viewer.viewedBy !== undefined) return yield* viewedAs(viewer.email, viewer.viewedBy)
+
+      // A new member is only ever viewed as: nobody signs in as one.
+      if (newMemberOf(viewer.email) !== undefined)
+        return { kind: "signed_out", admins: yield* admins() } satisfies Admission
 
       const found = yield* byEmail(viewer.email)
 
@@ -1836,6 +2214,15 @@ export const openPeople = Effect.fn("People.open")(function* (
         )
       }
 
+      if (Date.now() - (seenWritten.get(found.id) ?? 0) > 3_600_000) {
+        seenWritten.set(found.id, Date.now())
+        yield* sql.exec(
+          "UPDATE people SET seen = ? WHERE id = ?",
+          new Date().toISOString(),
+          found.id,
+        )
+      }
+
       return {
         kind: "member",
         person: { ...toMember(found), name: viewer.name },
@@ -1849,9 +2236,10 @@ export const openPeople = Effect.fn("People.open")(function* (
         expires: string | null
         revoked: string | null
         revoked_why: string | null
-        apps: string | null
+        apps: string
+        level: string
       }>(
-        "SELECT id, person, expires, revoked, revoked_why, apps FROM api_tokens WHERE hash = ?",
+        "SELECT id, person, expires, revoked, revoked_why, apps, level FROM api_tokens WHERE hash = ?",
         yield* hashToken(token),
       )
 
@@ -1885,6 +2273,7 @@ export const openPeople = Effect.fn("People.open")(function* (
         client: null,
         credential: row.id,
         apps: decodeAgentApps(row.apps),
+        level: levelOf(row.level),
       } satisfies TokenCheck
     }),
 
@@ -1893,6 +2282,7 @@ export const openPeople = Effect.fn("People.open")(function* (
       client: string,
       credential: string,
       apps: AgentApps,
+      level: AgentLevel,
     ) {
       const person = yield* byId(id)
 
@@ -1911,6 +2301,7 @@ export const openPeople = Effect.fn("People.open")(function* (
         client,
         credential,
         apps,
+        level,
       } satisfies TokenCheck
     }),
 
@@ -1920,7 +2311,11 @@ export const openPeople = Effect.fn("People.open")(function* (
       return person !== null && person.status !== "removed"
     }),
 
-    tokenFor: Effect.fnUntraced(function* (email: string, days: number | undefined) {
+    tokenFor: Effect.fnUntraced(function* (
+      email: string,
+      days: number | undefined,
+      level: AgentLevel,
+    ) {
       const person =
         (yield* byEmail(email)) ??
         (yield* add(email, {
@@ -1930,7 +2325,10 @@ export const openPeople = Effect.fn("People.open")(function* (
           joined: new Date().toISOString(),
         }))
 
-      return { person, ...(yield* mint(person, days, "made by the platform admin", null)) }
+      return {
+        person,
+        ...(yield* mint(person, days, "made by the platform admin", "every", level)),
+      }
     }),
 
     makeAdmin: Effect.fnUntraced(function* (email: string) {
@@ -1981,10 +2379,18 @@ export const openPeople = Effect.fn("People.open")(function* (
     }),
 
     tokensOf: (person: PersonId) => tokens(person),
+    /** Every API token's label by its id, revoked ones too: Activity names the token a call came with. */
+    tokenLabels: () => rows<{ id: string; label: string }>("SELECT id, label FROM api_tokens"),
 
-    makeToken: (person: Person, days: number | undefined, label: string) =>
-      mint(person, days, label, null),
+    makeToken: (
+      person: Person,
+      days: number | undefined,
+      label: string,
+      apps: AgentApps,
+      level: AgentLevel,
+    ) => mint(person, days, label, apps, level),
     setTokenApps,
+    setTokenLevel,
 
     revokeToken: (person: Person, id: string) =>
       revoke(id, `${person.email} revoked it`, person.id),
@@ -1994,6 +2400,28 @@ export const openPeople = Effect.fn("People.open")(function* (
         `${PEOPLE} WHERE p.removed IS NULL ORDER BY p.email LIMIT ?`,
         limit,
       )).map(toPerson)
+    }),
+
+    /**
+     * The active people whose name or email holds `q`, in `group` when one is named: the first `limit` of them by email,
+     * and how many match in all. However many people the workspace has, a page asks only for what it shows.
+     */
+    search: Effect.fnUntraced(function* (q: string, limit: number, group: string | null) {
+      const like = `%${q.toLowerCase().replaceAll(/[\\%_]/g, (c) => `\\${c}`)}%`
+      const where = `p.removed IS NULL AND (lower(p.name) LIKE ? ESCAPE '\\' OR lower(p.email) LIKE ? ESCAPE '\\')${group === null ? "" : " AND EXISTS (SELECT 1 FROM group_members WHERE grp = ? AND person = p.id)"}`
+      const bound = group === null ? [like, like] : [like, like, group]
+
+      const [counted] = yield* rows<{ n: number }>(
+        `SELECT count(*) AS n FROM people p WHERE ${where}`,
+        ...bound,
+      )
+
+      const found = yield* rows<PersonRow>(
+        `${PEOPLE} WHERE ${where} ORDER BY p.email LIMIT ${Math.max(0, Math.floor(limit))}`,
+        ...bound,
+      )
+
+      return { people: found.map(toPerson), matching: counted?.n ?? 0 }
     }),
   }
 })

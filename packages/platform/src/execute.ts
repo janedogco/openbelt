@@ -9,6 +9,7 @@ import { transform } from "sucrase"
 import type { Thrown } from "./functions.ts"
 import type { Json } from "./model.ts"
 import { member } from "./contracts.ts"
+import { holdingTimeout } from "./runtime/wait.ts"
 
 const EXECUTE_LIMITS = {
   ms: 60_000,
@@ -470,7 +471,7 @@ export const openExecute = (loader: Runtime.SandboxLoader) =>
         Effect.catchCause((cause) =>
           Effect.succeed({ returned: Option.none(), problem: String(Cause.squash(cause)) }),
         ),
-        Effect.timeoutOption(Duration.millis(EXECUTE_LIMITS.ms)),
+        holdingTimeout(Duration.millis(EXECUTE_LIMITS.ms)),
         Effect.ensuring(
           Effect.sync(() => {
             finished = true

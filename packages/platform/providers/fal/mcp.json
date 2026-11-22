@@ -1,0 +1,17 @@
+{
+  "id": "fal",
+  "name": "fal",
+  "about": "Image, video and audio generation with 1,000+ models",
+  "url": "https://mcp.fal.ai/mcp-relay",
+  "docs": "https://fal.ai/docs/documentation/setting-up/mcp",
+  "signIn": "oauth",
+  "issuer": "https://authkit.fal.ai",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["openid", "offline_access"],
+  "credential": "person",
+  "level": "all",
+  "probed": "2026-11-19",
+  "note": "Each generation is billed to the fal account that signs in."
+}

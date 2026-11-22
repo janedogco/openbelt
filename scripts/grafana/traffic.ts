@@ -7,7 +7,7 @@ import { Schema } from "effect"
 import { connect, type Json } from "../verify/drive/mcp.ts"
 import { appOrigin } from "../../packages/platform/src/hosts.ts"
 
-/** What /_admin/tokens answers (docs/mcp.md). */
+/** What /_ops/tokens answers (docs/mcp.md). */
 const Minted = Schema.Struct({ token: Schema.String })
 
 const PEOPLE = ["ada@example.com", "grace@example.com", "linus@example.com", "margaret@example.com"]
@@ -89,7 +89,7 @@ export const traffic = async (url: string, admin: string, minutes: number) => {
   const outside = `localhost:${service.port}`
 
   const mint = async (email: string) => {
-    const response = await fetch(`${url}/_admin/tokens`, {
+    const response = await fetch(`${url}/_ops/tokens`, {
       method: "POST",
       headers: { authorization: `Bearer ${admin}`, "content-type": "application/json" },
       body: JSON.stringify({ email }),

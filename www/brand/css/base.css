@@ -126,3 +126,39 @@ button {
     scroll-behavior: auto !important;
   }
 }
+
+/* Every control answers a press, and a disclosure row a hover, unless its component says otherwise
+   (:where() keeps these weaker than any class). */
+:where(button, [role="button"], [role="tab"], [role^="menuitem"]):not(:disabled):active {
+  translate: 0 1px;
+}
+
+:where(details > summary) {
+  cursor: pointer;
+}
+
+:where(details > summary):hover {
+  background-color: var(--openbelt-color-subtle);
+}
+
+:where(details > summary):active {
+  background-color: var(--openbelt-color-border);
+}
+
+/* Corners. Where the browser draws squircles (corner-shape: Chrome, Safari), every corner is one, and the scale is 1.6x
+   bigger, because a squircle looks sharper than a round corner of the same radius. Elsewhere corners are round at
+   tokens.css's sizes. A full radius gives a squircle capsule (buttons); what must stay a circle takes
+   corner-shape: round (components.css, .round). */
+@supports (corner-shape: squircle) {
+  :root {
+    --openbelt-radius-sm: 10px;
+    --openbelt-radius-md: 16px;
+    --openbelt-radius-lg: 20px;
+  }
+
+  *,
+  *::before,
+  *::after {
+    corner-shape: squircle;
+  }
+}

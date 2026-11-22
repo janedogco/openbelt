@@ -33,8 +33,8 @@ type Grant = "code" | "refresh"
 
 const appNeeded = (connection: string, issuer: string, redirect: string, origin: string) =>
   new Refused({
-    message: `${connection}'s sign-in server (${issuer}) doesn't let OpenBelt register itself, so a workspace admin registers an OAuth app for OpenBelt there once, with the callback URL ${redirect}, then gives OpenBelt its client id and secret on ${connection}'s page: send a workspace admin this link, ${origin}/_connections/${connection}`,
-    connect: { url: `${origin}/_connections/${connection}`, why: "admin_setup" },
+    message: `${connection}'s sign-in server (${issuer}) doesn't let OpenBelt register itself, so a workspace admin registers an OAuth app for OpenBelt there once, with the callback URL ${redirect}, then gives OpenBelt its client id and secret on ${connection}'s page: send a workspace admin this link, ${origin}/connections/${connection}`,
+    connect: { url: `${origin}/connections/${connection}`, why: "admin_setup" },
   })
 
 const storedOf = (row: ClientRow): StoredClient => ({
@@ -180,10 +180,10 @@ export const openRegistrations = Effect.fnUntraced(function* (ctx: Context) {
     )
 
     if (elsewhere !== undefined) {
-      const there = `${new URL(elsewhere.redirect).origin}/_connections/${connection}`
+      const there = `${new URL(elsewhere.redirect).origin}/connections/${connection}`
 
       return yield* new Refused({
-        message: `OpenBelt's app at ${issuer} calls back to ${elsewhere.redirect}, so connect from ${there} (or a workspace admin adds ${redirect} to the app's callback URLs and gives it to OpenBelt on ${origin}/_connections/${connection} too)`,
+        message: `OpenBelt's app at ${issuer} calls back to ${elsewhere.redirect}, so connect from ${there} (or a workspace admin adds ${redirect} to the app's callback URLs and gives it to OpenBelt on ${origin}/connections/${connection} too)`,
         connect: { url: there, why: "admin_setup" },
       })
     }

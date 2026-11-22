@@ -1,0 +1,17 @@
+{
+  "id": "higgsfield",
+  "name": "Higgsfield",
+  "about": "Image and video generation with Kling, Seedance and Wan",
+  "url": "https://mcp.higgsfield.ai/mcp",
+  "docs": "https://higgsfield.ai/mcp",
+  "signIn": "oauth",
+  "issuer": "https://higgsfield.ai/_clerk",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["openid", "email", "offline_access"],
+  "credential": "person",
+  "level": "all",
+  "probed": "2026-11-20",
+  "note": "Each generation uses the credits of the Higgsfield account that signs in."
+}

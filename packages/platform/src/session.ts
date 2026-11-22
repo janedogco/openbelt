@@ -1,12 +1,12 @@
 // (bun run dev, bun run tailnet, verify), or nobody. The gateway reads it and tells a
 import { createHash, timingSafeEqual } from "node:crypto"
-import { ADDRESS_HEADER, AUDIENCE_HEADER } from "./public.ts"
+import { ADDRESS_HEADER, AUDIENCE_HEADER, FRAMED_HEADER } from "./public.ts"
 import * as Config from "effect/Config"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Redacted from "effect/Redacted"
 import * as Schema from "effect/Schema"
-import { THEME_HEADER, Viewer } from "./model.ts"
+import { AppName, THEME_HEADER, Viewer } from "./model.ts"
 
 /**
  * __Host-: the browser keeps it to the one host that set it (Secure, Path=/, no Domain), so a page
@@ -42,15 +42,22 @@ const Session = Schema.Union([
     host: Schema.String,
     until: Schema.Number,
     by: Schema.NullOr(Schema.String),
-    /** The apps the agent that opened it may use (absent: every app): elsewhere it's a stranger. */
-    apps: Schema.optionalKey(Schema.Array(Schema.String)),
+    /** The apps its check reaches, the checked app first (mcp.ts checkApp): any other app refuses it (gateway.ts onAppHost). */
+    apps: Schema.Array(AppName),
   }),
   Schema.Struct({
     kind: Schema.Literal("check"),
     host: Schema.String,
     until: Schema.Number,
     by: Schema.NullOr(Schema.String),
-    apps: Schema.optionalKey(Schema.Array(Schema.String)),
+    apps: Schema.Array(AppName),
+  }),
+  // OpenBelt taking app `app`'s gallery picture (shots.ts): that app, and the apps that aren't private (gateway.ts onAppHost).
+  Schema.Struct({
+    kind: Schema.Literal("shot"),
+    host: Schema.String,
+    until: Schema.Number,
+    app: AppName,
   }),
   // Someone who signed in with an email code (OPENBELT_SIGNIN=email): `session` names the workspace's record of it (login.ts), which is
   // asked on every request, together with its originating base-host sign-in, so signing out ends the browser session across workspaces.
@@ -101,7 +108,7 @@ export const isAdminBearer = (header: string | undefined, adminToken: Redacted.R
  *   from a person's device and replaces any a client sent (bun run dev, bun run tailnet), or an identity-aware proxy that sets
  *   it the same way (deploy/signin). A request that didn't come through it names nobody, and is refused but on the paths
  *   that carry their own credentials.
- * - "email": people sign in at /_signin with a code sent to their email, and the workspace keeps their session (login.ts). The front
+ * - "email": people sign in at /signin with a code sent to their email, and the workspace keeps their session (login.ts). The front
  *   door still names whoever it names (bun run dev's owner door: you, with no sign-in), but a request that skipped it isn't
  *   refused: it is signed out, and a page sends it to sign in.
  * - "off": nothing: nobody is signed in, /_me is null, writes are anonymous.
@@ -161,6 +168,7 @@ export const GATEWAY_HEADERS = [
   "x-openbelt-body",
   AUDIENCE_HEADER,
   ADDRESS_HEADER,
+  FRAMED_HEADER,
 ]
 
 const SAYS_WHO =

@@ -15,7 +15,7 @@ import { Refused } from "./model.ts"
 const INSTRUCTIONS =
   'OpenBelt builds and runs small web apps for a workspace (pages, data, functions, connections to other services). Two tools: search({ query }) finds the operations for a task, each with its input schema, and the workspace\'s apps and connections that match; call({ tool, args }) runs one operation. An operation named in docs or a refusal (deploy_app, check_app, app_info…) is run with call. Personal settings and workspace policy are separate; every call checks your current permissions. For an app: search existing apps and connections, then read the docs pages apps and sdk (call({ tool: "docs", args: { page: "apps" } })) before deploying. Use preview data for browser writes; check_app proves the result. For an app anyone opens without signing in: docs page apps, section Public apps. For management: read docs page workspace only when needed. Never ask for credentials in chat. For a trial, return its claim_url. When OpenBelt fails you (a bug, something it can\'t do, docs or a refusal that misled you), report it once with call({ tool: "feedback_submit", args: { category: "bug" | "not_possible" | "confusing" | "other", summary, goal, details } }) and carry on.'
 
-export const PAGE_NAMES = [
+const PAGE_NAMES = [
   "start",
   "apps",
   "sdk",
@@ -29,6 +29,31 @@ export const PAGE_NAMES = [
 ] as const
 
 type PageName = (typeof PAGE_NAMES)[number]
+
+/** What the docs tool's page takes: a page, or a name agents reach for that means one (check_app's actions are on debugging). */
+const PAGE_OF = {
+  start: "start",
+  apps: "apps",
+  sdk: "sdk",
+  functions: "functions",
+  code: "code",
+  rules: "rules",
+  viewers: "viewers",
+  debugging: "debugging",
+  connections: "connections",
+  workspace: "workspace",
+  check_app: "debugging",
+  check: "debugging",
+  testing: "debugging",
+  files: "sdk",
+  uploads: "sdk",
+  public: "apps",
+  people: "workspace",
+} as const satisfies Record<string, PageName>
+
+type DocPage = keyof typeof PAGE_OF
+
+export const DOC_PAGES = Object.keys(PAGE_OF).filter((name): name is DocPage => name in PAGE_OF)
 
 const page = (markdown: string, sections: ReadonlyArray<string>) => ({
   about: /^description: (.*)$/m.exec(markdown)?.[1] ?? "",
@@ -68,6 +93,14 @@ if (!CTX_FILES.test(functionsMd))
     "guide.ts: docs/functions.md no longer has its `files` bullet in ctx: update CTX_FILES",
   )
 
+/** The apps page's bullet on files the app shows as content, left out with uploads off. Like UPLOAD_MENTIONS, checked at start. */
+const APPS_FILES = /^- Pictures, PDFs, audio and video the app shows as content[^]*?(?=^- )/m
+
+if (!APPS_FILES.test(appsMd))
+  throw new Error(
+    "guide.ts: docs/apps.md no longer has its bullet on content files: update APPS_FILES",
+  )
+
 const pagesFor = (uploads: boolean): Record<PageName, ReturnType<typeof page>> => {
   if (uploads) return PAGES
 
@@ -76,6 +109,10 @@ const pagesFor = (uploads: boolean): Record<PageName, ReturnType<typeof page>> =
 
   return {
     ...PAGES,
+    apps: {
+      ...PAGES.apps,
+      sections: PAGES.apps.sections.map((text) => text.replace(APPS_FILES, "")),
+    },
     functions: {
       ...functions,
       sections: functions.sections.map((text) => text.replace(CTX_FILES, "")),
@@ -179,7 +216,12 @@ const build = (uploads: boolean) => {
     }),
   ].join("\n")
 
-  const docsFor = (asked: { readonly page?: PageName; readonly section?: string }) => {
+  const docsFor = (sent: { readonly page?: DocPage; readonly section?: string }) => {
+    const asked = {
+      page: sent.page === undefined ? undefined : PAGE_OF[sent.page],
+      section: sent.section,
+    }
+
     if (asked.section === undefined)
       return Effect.succeed(
         asked.page === undefined ? index : pages[asked.page].sections.join("\n\n"),

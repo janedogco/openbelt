@@ -1,0 +1,81 @@
+# Grafana alert rules on OpenBelt's turn lock (runtime/events.ts) and on requests piling up behind a stuck object. In the shape of the
+# ops repo's grafana/alerting.yaml (its contact points and policies: notify: ntfy goes to a phone, the rest by mail): copy these rules
+# into its openbelt-prod group to turn them on. Prod, 2026-11-22: a workspace's WorkspaceDO answered no signed-in request for 19 minutes
+# while /_health stayed green.
+apiVersion: 1
+
+groups:
+  - name: openbelt-turns
+    folder: OpenBelt
+    interval: 1m
+    rules:
+      # The turn lock found its own rules broken (a self-wait, a lost turn, a foreign release, a cycle...) and went on safely: a bug in
+      # the turn code. To a phone: the "turns:" error line holds the object, the kind and /_ops/turns' view of it then.
+      - uid: openbelt-turn-violation
+        title: OpenBelt's turn lock caught a bug
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: "sum by (kind) (increase(openbelt_turn_violations_total[10m])) or vector(0)"
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              {
+                refId: C,
+                type: threshold,
+                expression: B,
+                conditions: [{ evaluator: { type: gt, params: [0] } }],
+              }
+        noDataState: OK
+        execErrState: Error
+        for: 0m
+        labels:
+          notify: ntfy
+        annotations:
+          summary: 'The turn lock caught "{{ $labels.kind }}" and went on. Search the logs for "turns:"; bun run drive turns --prod.'
+
+      # Requests piling up: requests under way stayed at least 3x their usual count (and over 50) for 3 minutes. A stuck object
+      # holds every request that needs it open until its caller gives up.
+      - uid: openbelt-open-requests-climbing
+        title: OpenBelt requests are piling up
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 7200, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                (
+                  max(min_over_time(openbelt_http_requests_open[3m]))
+                  / clamp_min(max(avg_over_time(openbelt_http_requests_open[1h] offset 10m)), 1)
+                ) and (max(min_over_time(openbelt_http_requests_open[3m])) > 50)
+                or vector(0)
+          - refId: B
+            datasourceUid: __expr__
+            model: { refId: B, type: reduce, expression: A, reducer: last }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              {
+                refId: C,
+                type: threshold,
+                expression: B,
+                conditions: [{ evaluator: { type: gt, params: [3] } }],
+              }
+        noDataState: OK
+        execErrState: Error
+        for: 0m
+        labels:
+          notify: ntfy
+        annotations:
+          summary: "Requests under way stayed 3x their usual count for 3 minutes: something holds them. Check /_ops/turns."

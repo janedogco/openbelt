@@ -3,6 +3,7 @@
   "tables": [
     "__jobs",
     "__kv",
+    "activity_hours",
     "aggregate_defs_*",
     "aggregate_values_*",
     "apex_members",
@@ -15,6 +16,7 @@
     "app_users",
     "app_words",
     "apps",
+    "avatars",
     "blobs",
     "browser_workspaces",
     "call_tree_settled",
@@ -44,9 +46,10 @@
     "laters",
     "level_asks",
     "login_codes",
-    "login_google",
-    "login_google_others",
+    "login_oidc",
+    "login_oidc_others",
     "login_parents",
+    "login_pictures",
     "login_sessions",
     "login_tickets",
     "logs",
@@ -73,13 +76,15 @@
     "signin_clients",
     "tool_calls",
     "trial_starts",
+    "upload_links",
     "usage_days",
     "usage_openers",
     "usage_people",
     "usage_sources",
     "versions",
     "visits",
-    "wakes"
+    "wakes",
+    "workspace_icon"
   ],
   "moved": [
     {
@@ -150,6 +155,14 @@
     {
       "name": "directory.tags",
       "why": "App tags were removed. Directory.open drops this column on startup; existing version files stay content-addressed and unchanged, and new openbelt.json files reject tags as an unknown key."
+    },
+    {
+      "name": "login_google",
+      "why": "Google sign-in became any OpenID Connect provider's (oidc.ts): sign-ins under way are login_oidc, with their provider. Rows lived 10 minutes; ApexDO drops the table on start"
+    },
+    {
+      "name": "login_google_others",
+      "why": "became login_oidc_others (oidc.ts), for any provider. Rows lived 10 minutes; ApexDO drops the table on start"
     }
   ]
 }

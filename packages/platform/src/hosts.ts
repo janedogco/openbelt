@@ -78,9 +78,9 @@ export const isPagePath = (path: string) => {
   return last === "" || last.endsWith(".html") || !last.includes(".")
 }
 
-/** Where people open an app: its page in the workspace's frame, `<workspace>.<domain>/<app>`. */
+/** Where people open an app: its page in the workspace's frame, `<workspace>.<domain>/a/<app>`. */
 export const frameUrl = (workspaceOrigin: string, app: string) =>
-  `${new URL(workspaceOrigin).origin}/${app}`
+  `${new URL(workspaceOrigin).origin}/a/${app}`
 
 export const appUrl = (workspaceOrigin: string, app: string, env?: string) =>
   `${appOrigin(workspaceOrigin, app)}/${env === undefined ? "" : `_preview/${env}/`}`

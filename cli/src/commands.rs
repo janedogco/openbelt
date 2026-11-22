@@ -275,6 +275,11 @@ fn local_flags(tool: &str) -> &'static [(&'static str, &'static str, &'static st
             "boolean",
             "every document: follows the cursor page by page",
         )],
+        "collection_changes" => &[(
+            "follow",
+            "boolean",
+            "keep going: print each change as one JSON line as it happens, until stopped",
+        )],
         _ => &[],
     }
 }
@@ -356,6 +361,7 @@ pub fn run(
         "deploy_app" => deploy(session, cmd, &p)?,
         "app_files" => return pull(session, &p),
         "collection_list" if p.flags.contains_key("all") => every_page(session, cmd, &p)?,
+        "collection_changes" if p.flags.contains_key("follow") => return follow(session, cmd, &p),
         tool => {
             let mut input = build_input(cmd, &p)?;
             match tool {
@@ -420,6 +426,31 @@ pub fn run(
         _ => output::show(&result, json, cmds),
     }
     Ok(())
+}
+
+/// `data changes --follow`: each change as one JSON line as it happens (from now, or from --since), waiting up to the
+/// longest wait each call, until stopped. Pipe it into a loop: `openbelt data changes board/tasks --follow | while read -r c; do …`.
+fn follow(session: &mut Session, cmd: &Command, p: &Parsed) -> Result<(), Error> {
+    use std::io::Write;
+    let mut input = build_input(cmd, p)?;
+    input.remove("follow");
+    input.entry("wait").or_insert(json!(50));
+    let mut out = std::io::stdout();
+    loop {
+        let page = session.call("collection_changes", Value::Object(input.clone()))?;
+        if page["reset"].as_bool() == Some(true) && writeln!(out, "{{\"reset\":true}}").is_err() {
+            return Ok(());
+        }
+        for change in page["changes"].as_array().cloned().unwrap_or_default() {
+            let line = serde_json::to_string(&change).unwrap_or_default();
+            if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+                return Ok(());
+            }
+        }
+        if let Some(c) = page["cursor"].as_i64() {
+            input.insert("since".into(), json!(c));
+        }
+    }
 }
 
 /// `data list --all`: every page, as one list.
@@ -655,7 +686,7 @@ pub fn help_all(cmds: &[Command]) {
     println!(
         "\n{}",
         output::dim(
-            "Values are words, numbers or JSON ('{\"a\": 1}', @file, or - for stdin). Output is JSON when piped, or with --json.\nopenbelt <command> --help shows a command's flags."
+            "Values are words, numbers or JSON ('{\"a\": 1}', @file, or - for stdin). Output is JSON when piped, or with --json.\n--agent <name> (or OPENBELT_AGENT) names the agent acting for you: what it writes says so.\nopenbelt <command> --help shows a command's flags."
         )
     );
 }

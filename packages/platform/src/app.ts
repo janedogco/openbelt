@@ -83,6 +83,9 @@ import {
   BrowserReport,
   type AppTools,
   type Change,
+  type ChangePage,
+  collectionLineOf,
+  collectionSchemaOf,
   type CollectionDetail,
   type CollectionSummary,
   type Conflict,
@@ -157,6 +160,7 @@ import {
   AUDIENCE_HEADER,
   audienceOf,
   exposes,
+  FRAMED_HEADER,
   grantedNow,
   maskedFor,
   publicFunction,
@@ -281,6 +285,7 @@ const TYPES = new Map([
   ["gif", "image/gif"],
   ["webp", "image/webp"],
   ["ico", "image/x-icon"],
+  ["pdf", "application/pdf"],
   ["txt", "text/plain; charset=utf-8"],
   ["md", "text/markdown; charset=utf-8"],
 ])
@@ -561,11 +566,12 @@ type Asker =
   | { readonly audience: "public"; readonly address: string | undefined }
 
 /** A page someone opens (in a tab or a frame), not a script, image or fetch: what usage.ts counts. */
-/** A browser opening a page: in its tab or window, or in a frame. */
+/** A browser opening a page: in its tab or window, or in a frame (the public host's bar says so itself, FRAMED_HEADER). */
 const navigates = (request: HttpServerRequest) =>
   request.method === "GET" &&
   (request.headers["sec-fetch-dest"] === "document" ||
-    request.headers["sec-fetch-dest"] === "iframe")
+    request.headers["sec-fetch-dest"] === "iframe" ||
+    request.headers[FRAMED_HEADER] !== undefined)
 
 const opensPage = (type: string, request: HttpServerRequest) =>
   type.startsWith("text/html") && navigates(request)
@@ -578,7 +584,11 @@ const opensPage = (type: string, request: HttpServerRequest) =>
 const servedAt = (path: string, has: (file: string) => boolean, navigating: boolean) => {
   const filename = path === "" || path.endsWith("/") ? `${path}index.html` : path
 
-  if (has(filename)) return { file: filename, base: null }
+  // A browser sends a name with a space or an accent percent-encoded ("Leave%20request.pdf"), and macOS may spell an accent in two
+  // code points: the file is found by the name it was deployed as. Only names in the manifest match, so decoding reaches no other file.
+  const named = [filename, decoded(filename), decoded(filename).normalize("NFC")].find(has)
+
+  if (named !== undefined) return { file: named, base: null }
 
   const parts = path.split("/")
 
@@ -616,10 +626,14 @@ const openerOf = (asker: Asker, request: HttpServerRequest): Opener | undefined 
       ? undefined
       : { kind: "person", email: asker.writer.author, name: asker.writer.name }
 
+  // Under the OpenBelt bar (frame.ts publicFrame) the gateway counted the visit as it served the bar, with where it came from: the
+  // bar's own load of the page (FRAMED_QUERY, which the gateway says as FRAMED_HEADER) isn't counted again.
+  if (request.headers[FRAMED_HEADER] !== undefined) return undefined
+
   const referrer = URL.parse(request.headers["referer"] ?? "")
 
-  // Under the OpenBelt bar (frame.ts publicFrame) the gateway counted the visit as it served the bar, with where it came from: the
-  // bar's own load of the page names the bar, at this same address, as where it came from, and isn't counted again.
+  // Nor is the framed page loading again at its own address (its reload, the SDK's after a deploy): the frame's request then names
+  // the bar, at this same address, as where it came from.
   if (
     request.headers["sec-fetch-dest"] === "iframe" &&
     referrer !== null &&
@@ -674,7 +688,7 @@ const previewOf = (path: string) => {
   return match === null ? undefined : { env: decoded(match[1] ?? ""), rest: match[2] }
 }
 
-const DATA_ROUTE = /^_(db|ws|log|fn|aggregates)(\/|$)/
+const DATA_ROUTE = /^_(db|ws|log|fn|aggregates|changes)(\/|$)/
 
 type Target =
   | { readonly kind: "live" }
@@ -704,6 +718,9 @@ type SocketTag = typeof SocketTag.Type
 type Reader =
   | { readonly audience: "workspace"; readonly me: string | null }
   | { readonly audience: "public" }
+
+/** How many of a collection's newest documents app_info looks through for one its caller may read, as its sample. */
+const SAMPLE_SCAN = 20
 
 /** Whether openbelt.json "public" lets anyone read `collection` (a version this OpenBelt can't read lets nobody). */
 const publicReads = (stored: StoredConfig, collection: string) =>
@@ -801,6 +818,13 @@ const QUERY_MAY_NOT: Partial<Record<Op["op"], string>> = {
  * A change as pages get it: a delete says which document and when, never its last content. The rules are checked against that
  * content first, but anyone they let read it could ask for the delete again with ?since=0, long after it was gone.
  */
+/** collection_changes and GET /_changes: the longest wait, and a page's size. */
+export const CHANGES_WAIT_MAX_S = 50
+
+export const CHANGES_DEFAULT_LIMIT = 100
+
+const CHANGES_BYTES = 100_000
+
 const toPage = (change: Change): Change =>
   change.op === "delete" ? { ...change, doc: { ...change.doc, data: null } } : change
 
@@ -848,6 +872,100 @@ type Asked = {
 const TRIGGER_WRITERS: ReadonlySet<string> = new Set(TRIGGERS)
 
 const MAX_ATTEMPTS = 6
+
+/** The longest a first attempt waits for a re-run, and a re-run for the first attempts in flight: past it, each goes on. */
+const RERUN_WAIT_MS = 2000
+
+/** Waits for a latch of the re-runs' gate, off its event's turn, RERUN_WAIT_MS at most. */
+const gateWait = (latch: Deferred.Deferred<void>) =>
+  Runtime.idle(Deferred.await(latch).pipe(Runtime.holdingTimeout(Duration.millis(RERUN_WAIT_MS))))
+
+/** A first attempt's place among those a re-run waits for: not while it waits on its own ctx.calls (`away` of them). */
+type Seat = { away: number; left: boolean }
+
+/**
+ * What lets a re-run commit. A run that read what another run changed runs again (execute), one re-run at a time, and
+ * lost again to any first attempt that committed meanwhile: under steady calls on one document, one run in 150 used up
+ * MAX_ATTEMPTS and failed. So first attempts make way for a re-run. `first` seats an attempt, after the re-run going;
+ * `alone` holds new attempts back, waits for the seated ones, then runs the re-run; `away` unseats an attempt while it
+ * waits on a ctx.call, whose own re-run would otherwise wait for it. Every wait gives up its event's turn and ends by
+ * itself after RERUN_WAIT_MS: a slow run delays the others that long at most, and what goes on anyway can only cost
+ * the re-run another attempt.
+ */
+const rerunGate = () => {
+  let seated = 0
+  let held: Deferred.Deferred<void> | undefined
+  let emptied: Deferred.Deferred<void> | undefined
+
+  const unseat = () => {
+    seated -= 1
+
+    if (seated === 0 && emptied !== undefined) Deferred.doneUnsafe(emptied, Exit.void)
+  }
+
+  return {
+    first: <A, E, R>(attempt: (seat: Seat) => Effect.Effect<A, E, R>) =>
+      Effect.acquireUseRelease(
+        Effect.gen(function* () {
+          if (held !== undefined) yield* gateWait(held)
+
+          const seat: Seat = { away: 0, left: false }
+
+          seated += 1
+
+          return seat
+        }),
+        attempt,
+        (seat) =>
+          Effect.sync(() => {
+            seat.left = true
+
+            if (seat.away === 0) unseat()
+          }),
+      ),
+    away: <A, E, R>(seat: Seat, call: Effect.Effect<A, E, R>) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          seat.away += 1
+
+          if (seat.away === 1 && !seat.left) unseat()
+        }),
+        () => call,
+        () =>
+          Effect.sync(() => {
+            seat.away -= 1
+
+            if (seat.away === 0 && !seat.left) seated += 1
+          }),
+      ),
+    alone: <A, E, R>(rerun: Effect.Effect<A, E, R>) =>
+      Effect.acquireUseRelease(
+        Effect.gen(function* () {
+          const mine = Deferred.makeUnsafe<void>()
+
+          held = mine
+
+          if (seated > 0) {
+            const empty = Deferred.makeUnsafe<void>()
+
+            emptied = empty
+            yield* gateWait(empty)
+
+            if (emptied === empty) emptied = undefined
+          }
+
+          return mine
+        }),
+        () => rerun,
+        (mine) =>
+          Effect.sync(() => {
+            if (held === mine) held = undefined
+
+            Deferred.doneUnsafe(mine, Exit.void)
+          }),
+      ),
+  }
+}
 
 const MAX_CHAIN = 4
 
@@ -1197,6 +1315,11 @@ export default class AppDO extends Runtime.DurableObject(
         id TEXT PRIMARY KEY, env TEXT NOT NULL, name TEXT, type TEXT NOT NULL, size INTEGER NOT NULL,
         sha256 TEXT NOT NULL, author TEXT NOT NULL, created TEXT NOT NULL)`)
 
+      // How many files each upload link (file_upload_url) has stored or is storing: a link stores its count, then refuses.
+      yield* sql.exec(
+        "CREATE TABLE IF NOT EXISTS upload_links (id TEXT PRIMARY KEY, used INTEGER NOT NULL, created INTEGER NOT NULL)",
+      )
+
       yield* state.setWebSocketAutoResponse("ping", "pong")
 
       const name = () => kv.get<string>("name") ?? "?"
@@ -1308,6 +1431,10 @@ export default class AppDO extends Runtime.DurableObject(
             updated: current === undefined ? null : (current.promotedAt ?? current.deployedAt),
             shot: (yield* shots.taken()) ?? null,
             color: (yield* shots.own()) ?? null,
+            icon:
+              current === undefined
+                ? null
+                : (settingsOf(yield* versions.config(current.version)).icon ?? null),
             tools: Object.keys((yield* toolsOf(undefined)) ?? {}),
             functions: (yield* functionsOf(undefined)).map((f) => ({
               name: f.name,
@@ -1463,6 +1590,22 @@ export default class AppDO extends Runtime.DurableObject(
           yield* socket.send(text).pipe(Effect.catchDefect(() => watched.closed(socket)))
       })
 
+      // Who waits in collection_changes or GET /_changes for a collection to change, by dataset: woken by the next change there.
+      const changeWaiters = new Set<{
+        readonly dataset: string
+        readonly collection: string
+        readonly wake: () => void
+      }>()
+
+      const wakeWaiters = (dataset: string, collection: string) => {
+        for (const waiter of changeWaiters) {
+          if (waiter.dataset !== dataset || waiter.collection !== collection) continue
+
+          changeWaiters.delete(waiter)
+          waiter.wake()
+        }
+      }
+
       const announce = Effect.fnUntraced(function* (
         env: string | undefined,
         change: Change,
@@ -1508,6 +1651,7 @@ export default class AppDO extends Runtime.DurableObject(
             yield* socket.send(message).pipe(Effect.catchDefect(() => watched.closed(socket)))
         }
 
+        wakeWaiters(dataset, change.doc.collection)
         yield* watched.changed(env, change, origin.kind === "public")
       })
 
@@ -1763,11 +1907,13 @@ export default class AppDO extends Runtime.DurableObject(
         checkStorage: () => storageCommit(),
         name,
         log,
-        wentLive: (version): Effect.Effect<void> =>
+        wentLive: (version, from): Effect.Effect<void> =>
           Effect.andThen(
             Effect.andThen(
               Effect.andThen(
-                broadcast("live", { type: "reload", version }),
+                Effect.flatMap(versions.patch(from, version), (patch) =>
+                  broadcast("live", { type: "reload", version, ...patch }),
+                ),
                 watched.aggregatesChanged(undefined),
               ),
               schedules.sync(newTrace()),
@@ -1776,6 +1922,29 @@ export default class AppDO extends Runtime.DurableObject(
           ),
         pinned: () => Effect.map(environments(), (rows) => rows.map((r) => r.version)),
         vet: functions.vet,
+      })
+
+      /** A write's data against its collection's openbelt.json schema, if it has one: refused, naming each field that doesn't fit. */
+      const fitSchema = Effect.fnUntraced(function* (
+        env: string | undefined,
+        collection: string,
+        data: Json,
+      ) {
+        const stored = yield* configOf(env)
+
+        if (stored.kind === "unreadable") return
+
+        const schema = collectionSchemaOf(
+          matchKey(stored.config.collections ?? {}, collection)?.value,
+        )
+
+        const problem = schema === undefined ? undefined : misfit(schema, data, collection)
+
+        if (problem === undefined) return
+
+        yield* new Refused({
+          message: `${problem}. openbelt.json "collections".${collection}.schema says what a document there holds: change the data to fit it, or the schema (app_info shows it as a type).`,
+        })
       })
 
       const configOf = Effect.fnUntraced(function* (env: string | undefined) {
@@ -1891,6 +2060,75 @@ export default class AppDO extends Runtime.DurableObject(
         return (yield* decide(asked, reader)) === undefined
       })
 
+      /**
+       * What changed in a collection after `since` (leave it out: from now), waiting up to waitMs for a change when there's none
+       * yet. The wait gives the object's turn up, so writes go on meanwhile. A reader sees only what the rules let it read; null
+       * (an agent over MCP, like collection_list) sees everything.
+       */
+      const changesFor = Effect.fnUntraced(function* (
+        env: string | undefined,
+        ask: {
+          readonly collection: string
+          readonly since: number | undefined
+          readonly waitMs: number
+          readonly limit: number
+        },
+        reader: Reader | null,
+      ) {
+        const data = yield* dataOf(env)
+        const dataset = env === undefined ? "live" : envDataset(env)
+
+        const reset =
+          ask.since !== undefined &&
+          (ask.since > data.seq() || (ask.since > 0 && ask.since < data.resetAt()))
+
+        const deadline = Date.now() + ask.waitMs
+
+        let since = reset ? 0 : (ask.since ?? data.seq())
+
+        for (;;) {
+          const page = yield* data.changes(ask.collection, since, {
+            limit: ask.limit,
+            maxBytes: CHANGES_BYTES,
+          })
+
+          const shown =
+            reader === null
+              ? page.changes
+              : yield* Effect.filter(page.changes, (change) => mayRead(env, reader, change.doc))
+
+          const left = deadline - Date.now()
+
+          if (shown.length > 0 || left <= 0) {
+            const result: ChangePage = { changes: shown.map(toPage), cursor: page.cursor }
+
+            return reset ? { ...result, reset: true as const } : result
+          }
+
+          since = page.cursor
+
+          // Registered before the turn is given up, so a change committed while this waits for its turn back still wakes it.
+          const woken = Promise.withResolvers<void>()
+          const waiter = { dataset, collection: ask.collection, wake: () => woken.resolve() }
+
+          changeWaiters.add(waiter)
+
+          yield* Runtime.idle(
+            Effect.promise(async () => {
+              let timer: ReturnType<typeof setTimeout> | undefined
+
+              await Promise.race([
+                woken.promise,
+                new Promise<void>((resolve) => {
+                  timer = setTimeout(resolve, left)
+                }),
+              ])
+              clearTimeout(timer)
+            }),
+          ).pipe(Effect.ensuring(Effect.sync(() => changeWaiters.delete(waiter))))
+        }
+      })
+
       const readable = Effect.fnUntraced(function* (
         env: string | undefined,
         reader: Reader,
@@ -1994,6 +2232,8 @@ export default class AppDO extends Runtime.DurableObject(
         if (write.op !== "add") yield* checkSeq(collection, id, before, write.ifSeq)
 
         yield* sized(next)
+
+        yield* fitSchema(env, collection, next)
 
         const planned: PlannedWrite = { op: "put", id, data: next, before, stamp }
 
@@ -2365,30 +2605,43 @@ export default class AppDO extends Runtime.DurableObject(
         return names.map((collection): CollectionSummary => {
           const ruled = matchKey(rules, collection)
 
-          return {
+          const entry = matchKey(described, collection)?.value
+          const schema = collectionSchemaOf(entry)
+
+          const summary: CollectionSummary = {
             name: collection,
-            about: matchKey(described, collection)?.value ?? null,
+            about: entry === undefined ? null : collectionLineOf(entry),
             docs: counts.get(collection)?.docs ?? 0,
             lastWrite: counts.get(collection)?.lastWrite ?? null,
             writable: writable.has(collection),
             rules: ruled === undefined ? null : { key: ruled.key, ...ruled.value },
           }
+
+          if (schema === undefined) return summary
+
+          return { ...summary, holds: typeOf(schema) }
         })
       })
 
-      const details = Effect.fnUntraced(function* () {
+      /** Each live collection, with the newest document `reader` may read as its sample (null reads everything: the owner, an admin). */
+      const details = Effect.fnUntraced(function* (reader: Reader | null) {
         return yield* Effect.forEach(yield* summaries(live), (summary) =>
-          live.list(summary.name, { limit: 1, cursor: undefined }).pipe(
-            Effect.orDie,
-            Effect.map(({ docs: [newest] }): CollectionDetail => ({
+          Effect.gen(function* () {
+            const { docs } = yield* live
+              .list(summary.name, { limit: reader === null ? 1 : SAMPLE_SCAN, cursor: undefined })
+              .pipe(Effect.orDie)
+
+            const [newest] = reader === null ? docs : yield* readable(undefined, reader, docs)
+
+            return {
               ...summary,
               sample: newest === undefined ? null : sampleOf(newest.data),
-            })),
-          ),
+            } satisfies CollectionDetail
+          }),
         )
       })
 
-      const info = Effect.fn("AppDO.info")(function* () {
+      const info = Effect.fn("AppDO.info")(function* (reader: Reader | null) {
         const current = yield* versions.live()
         const stored = yield* sealed.status()
         const read = yield* versions.config()
@@ -2401,7 +2654,7 @@ export default class AppDO extends Runtime.DurableObject(
           promotedAt: current?.promotedAt ?? null,
           files: [...(current?.files.keys() ?? [])].toSorted(),
           unreadable: read.kind === "unreadable" ? read.problem : null,
-          collections: yield* details(),
+          collections: yield* details(reader),
           functions: yield* functionDetails(),
           webhooks: yield* Effect.forEach(Object.entries(config.webhooks ?? {}), ([fn, hook]) =>
             Effect.map(hookSecrets.get(fn, undefined), (secret) => {
@@ -2709,6 +2962,7 @@ export default class AppDO extends Runtime.DurableObject(
           readonly readonly: boolean
           readonly unseen: Unseen
           readonly turn: boolean
+          readonly seat: Seat | undefined
           readonly committed: () => void
         },
       ) => {
@@ -2794,7 +3048,7 @@ export default class AppDO extends Runtime.DurableObject(
               {
                 title: op.title,
                 body: op.body,
-                navigate: `${origin}/${name()}${op.path}`,
+                navigate: `${frameUrl(origin, name())}${op.path}`,
               },
               origin.startsWith("https://") ? origin : "https://openbelt.com",
             )
@@ -2890,7 +3144,7 @@ export default class AppDO extends Runtime.DurableObject(
 
             let landed = false
 
-            const inner = yield* execute({
+            const called = execute({
               env,
               fn: op.fn,
               input: op.input ?? null,
@@ -2921,6 +3175,8 @@ export default class AppDO extends Runtime.DurableObject(
                 }),
               ),
             )
+
+            const inner = yield* run.seat === undefined ? called : reruns.away(run.seat, called)
 
             const sent = inner.effects ?? []
             const wrote = inner.moves.reduce((n, moved) => n + moved.docs.length, 0)
@@ -3361,6 +3617,7 @@ export default class AppDO extends Runtime.DurableObject(
               const id = crypto.randomUUID()
 
               yield* sized(op.data)
+              yield* fitSchema(env, collection, op.data)
 
               const doc = written(collection, id, op.data, null)
 
@@ -3386,6 +3643,7 @@ export default class AppDO extends Runtime.DurableObject(
 
               yield* checkSeq(collection, op.id, before, op.ifSeq)
               yield* sized(next)
+              yield* fitSchema(env, collection, next)
 
               const doc = written(collection, op.id, next, before)
 
@@ -3434,7 +3692,7 @@ export default class AppDO extends Runtime.DurableObject(
 
             const settled = yield* Runtime.idle(
               Effect.forEach([...inflight], Deferred.await).pipe(
-                Effect.timeoutOption(Duration.millis(FUNCTION_LIMITS.ms)),
+                Runtime.holdingTimeout(Duration.millis(FUNCTION_LIMITS.ms)),
               ),
             )
 
@@ -3596,6 +3854,8 @@ export default class AppDO extends Runtime.DurableObject(
 
       const retries = Semaphore.makeUnsafe(1)
 
+      const reruns = rerunGate()
+
       const execute: (spec: RunSpec) => Effect.Effect<Outcome, Missing> = (spec) =>
         Effect.acquireUseRelease(
           Effect.sync(() => nonces.issue()),
@@ -3645,7 +3905,7 @@ export default class AppDO extends Runtime.DurableObject(
 
           const writer: Writer =
             caller !== null
-              ? { author: caller.email, name: caller.name }
+              ? { author: caller.email, name: caller.name, agent: caller.agent }
               : TRIGGER_WRITERS.has(via)
                 ? { author: via, name: via }
                 : ANONYMOUS
@@ -3931,7 +4191,7 @@ export default class AppDO extends Runtime.DurableObject(
             const bundle = yield* bundleOfVersion(version)
             let turn = spec.turn === true
 
-            const attempt = Effect.fnUntraced(function* (n: number) {
+            const attempt = Effect.fnUntraced(function* (n: number, seat?: Seat) {
               const buffer = attemptOf(env, version, writer, {
                 fn,
                 kind,
@@ -3951,6 +4211,7 @@ export default class AppDO extends Runtime.DurableObject(
                 readonly: spec.readonly === true,
                 unseen: spec.unseen ?? NONE_UNSEEN,
                 turn,
+                seat,
                 committed: landed,
               })
 
@@ -3962,7 +4223,12 @@ export default class AppDO extends Runtime.DurableObject(
                   caller:
                     caller === null
                       ? null
-                      : { email: caller.email, name: caller.name, groups: caller.groups },
+                      : {
+                          email: caller.email,
+                          name: caller.name,
+                          groups: caller.groups,
+                          agent: caller.agent,
+                        },
                   via,
                   env: env ?? null,
                   app: name(),
@@ -4027,32 +4293,52 @@ export default class AppDO extends Runtime.DurableObject(
                     ? "check_readonly"
                     : undefined
 
+              /** What it read that has changed since, if anything: nothing is written. */
+              const readsMoved = data
+                .commitRun({
+                  reads: buffer.checked(),
+                  writes: [],
+                  by: writer,
+                  trace,
+                  chain: [],
+                  origin: authority,
+                  tree,
+                  inside: () => Effect.void,
+                })
+                .pipe(
+                  Effect.orDie,
+                  Effect.map((checked) => ("stale" in checked ? checked.stale : undefined)),
+                )
+
+              // A throw is judged like a result. One made on reads that changed under it may be about a mix of old and new
+              // data (it listed, another run committed, then its write found what that run made), so it runs again on the
+              // new data instead of failing. The last attempt's throw stands, and so does one after something went out.
               if (!ran.ok)
-                return { ran, buffer, stale: undefined, writes: 0, failedKind, moved: undefined }
-
-              if (kind === "query") {
-                const checked = yield* data
-                  .commitRun({
-                    reads: buffer.checked(),
-                    writes: [],
-                    by: writer,
-                    trace,
-                    chain: [],
-                    origin: authority,
-                    tree,
-                    inside: () => Effect.void,
-                  })
-                  .pipe(Effect.orDie)
-
                 return {
                   ran,
                   buffer,
-                  stale: "stale" in checked ? checked.stale : undefined,
+                  stale:
+                    ran.kind === "threw" &&
+                    kind !== "query" &&
+                    failedKind === undefined &&
+                    n < MAX_ATTEMPTS &&
+                    buffer.effects.length === 0
+                      ? yield* readsMoved
+                      : undefined,
                   writes: 0,
                   failedKind,
                   moved: undefined,
                 }
-              }
+
+              if (kind === "query")
+                return {
+                  ran,
+                  buffer,
+                  stale: yield* readsMoved,
+                  writes: 0,
+                  failedKind,
+                  moved: undefined,
+                }
 
               const writes = buffer.writes()
 
@@ -4160,7 +4446,10 @@ export default class AppDO extends Runtime.DurableObject(
             })
 
             let n = 1
-            let last = yield* attempt(1)
+
+            let last = yield* spec.tree === undefined && kind !== "query" && !turn
+              ? reruns.first((seat) => attempt(1, seat))
+              : attempt(1)
 
             const rerunnable = (one: typeof last) =>
               one.stale !== undefined && one.buffer.effects.length === 0 && n < MAX_ATTEMPTS
@@ -4183,12 +4472,12 @@ export default class AppDO extends Runtime.DurableObject(
                   : yield* Runtime.idle(
                       retries
                         .take(1)
-                        .pipe(Effect.timeoutOption(Duration.millis(FUNCTION_LIMITS.ms))),
+                        .pipe(Runtime.holdingTimeout(Duration.millis(FUNCTION_LIMITS.ms))),
                     )
 
               if (Option.isSome(taken)) turn = true
 
-              last = yield* rerun.pipe(
+              last = yield* (Option.isSome(taken) ? reruns.alone(rerun) : rerun).pipe(
                 Effect.ensuring(Option.isSome(taken) ? retries.release(1) : Effect.void),
               )
             }
@@ -6020,6 +6309,65 @@ export default class AppDO extends Runtime.DurableObject(
         )
       })
 
+      /**
+       * `version` runs in preview `env` (it ran `there`): its open pages reload, and with `seed` live data is copied in when the
+       * environment's is empty. What seeding did, or undefined without `seed`.
+       */
+      const intoEnv = Effect.fnUntraced(function* (
+        app: string,
+        env: string,
+        there: string | undefined,
+        version: string,
+        seed: boolean,
+        trace: string,
+      ) {
+        yield* sql.exec(
+          "INSERT INTO environments (env, version) VALUES (?, ?) ON CONFLICT (env) DO UPDATE SET version = excluded.version",
+          env,
+          version,
+        )
+
+        if (there !== version) {
+          yield* watched.aggregatesChanged(env)
+          yield* broadcast(envDataset(env), {
+            type: "reload",
+            version,
+            ...(yield* versions.patch(there ?? null, version)),
+          })
+        }
+
+        if (!seed) return undefined
+
+        const data = yield* envData(env)
+
+        if ((yield* data.size()) > 0)
+          return {
+            docs: 0,
+            capped: false,
+            skipped: `${app} already has data in "${env}", so nothing was copied (seed copies once, into empty data). preview_reset({ env: "${env}", app: "${app}" }) empties it; deploy with seed again to copy live data in.`,
+          }
+
+        const full = yield* storageFull(trace)
+
+        if (full !== undefined)
+          return { docs: 0, capped: false, skipped: `nothing was copied: ${full}` }
+
+        const seeded = yield* data.seed("live", SEED_CAP, trace).pipe(
+          Effect.catchTag("Refused", (e) =>
+            Effect.succeed({
+              docs: 0,
+              capped: false,
+              skipped: `nothing was copied: ${e.message}`,
+            }),
+          ),
+        )
+
+        yield* watched.aggregatesChanged(env)
+        yield* broadcast(envDataset(env), { type: "reload", version: null })
+
+        return seeded
+      })
+
       return {
         deploy: Effect.fn("AppDO.deploy")(function* (
           app: string,
@@ -6046,56 +6394,40 @@ export default class AppDO extends Runtime.DurableObject(
               request.base ?? (request.keepOthers || request.edits.length > 0 ? there : undefined),
           })
 
-          yield* sql.exec(
-            "INSERT INTO environments (env, version) VALUES (?, ?) ON CONFLICT (env) DO UPDATE SET version = excluded.version",
-            env,
-            deployed.version,
-          )
-
-          if (there !== deployed.version) {
-            yield* watched.aggregatesChanged(env)
-            yield* broadcast(envDataset(env), { type: "reload", version: deployed.version })
-          }
-
           const result = { ...deployed, previous: there ?? null }
+          const seeded = yield* intoEnv(app, env, there, deployed.version, seed, request.trace)
 
-          if (!seed) return result
+          return seeded === undefined ? result : { ...result, seeded }
+        }),
+        /**
+         * An existing version, as it is, into a preview environment (the panel's History): no new version, so its date and place
+         * in History stay. Its data there is emptied and live data copied in again, so each preview is of today's live data.
+         */
+        preview: Effect.fn("AppDO.preview")(function* (
+          app: string,
+          env: string,
+          version: string,
+          by: string,
+          trace: string,
+        ) {
+          if ((yield* versions.get(version)) === undefined)
+            return yield* new Refused({
+              message: `${app} has no version "${version}" any more (it keeps its last 20). Reload the panel.`,
+            })
 
-          const data = yield* envData(env)
+          const there = yield* envVersion(env)
 
-          if ((yield* data.size()) > 0) {
-            return {
-              ...result,
-              seeded: {
-                docs: 0,
-                capped: false,
-                skipped: `${app} already has data in "${env}", so nothing was copied (seed copies once, into empty data). preview_reset({ env: "${env}", app: "${app}" }) empties it; deploy with seed again to copy live data in.`,
-              },
-            }
-          }
+          if (there !== undefined) yield* (yield* envData(env)).reset("history_preview", trace)
 
-          const full = yield* storageFull(request.trace)
+          const seeded = yield* intoEnv(app, env, there, version, true, trace)
 
-          if (full !== undefined)
-            return {
-              ...result,
-              seeded: { docs: 0, capped: false, skipped: `nothing was copied: ${full}` },
-            }
-
-          const seeded = yield* data.seed("live", SEED_CAP, request.trace).pipe(
-            Effect.catchTag("Refused", (e) =>
-              Effect.succeed({
-                docs: 0,
-                capped: false,
-                skipped: `nothing was copied: ${e.message}`,
-              }),
-            ),
+          yield* log(
+            "info",
+            trace,
+            `version ${version} into preview ${env} as it is (was ${there ?? "none"}), by ${by}`,
           )
 
-          yield* watched.aggregatesChanged(env)
-          yield* broadcast(envDataset(env), { type: "reload", version: null })
-
-          return { ...result, seeded }
+          return { version, previous: there ?? null, seeded: seeded ?? null }
         }),
         promote: versions.promote,
         restore: Effect.fn("AppDO.restore")(function* (previous: string | null, trace: string) {
@@ -6514,6 +6846,28 @@ export default class AppDO extends Runtime.DurableObject(
             },
           }
         }),
+        /** What the app's store page lists about it: the connections it uses, its schedules, its data and how many versions. */
+        storeFacts: Effect.fn("AppDO.storeFacts")(function* (manage: boolean) {
+          const settings = settingsOf(yield* versions.config())
+
+          // What it keeps and runs is for whoever manages it, as in its panel; everyone sees what it connects to.
+          const collections = manage ? yield* summaries(live) : []
+
+          return {
+            // Its pages' connections ("tools": "github.list_pull_requests") and its functions' ("uses"), each once.
+            uses: [
+              ...new Set([
+                ...Object.keys(settings.tools ?? {}).map((tool) => tool.split(".")[0] ?? tool),
+                ...Object.keys(settings.uses ?? {}),
+              ]),
+            ],
+            runs: manage
+              ? Object.entries(settings.schedules ?? {}).map(([fn, s]) => ({ fn, cron: s.cron }))
+              : [],
+            collections: collections.length,
+            docs: collections.reduce((n, c) => n + c.docs, 0),
+          }
+        }),
         /**
          * `change` as the live openbelt.json's "public", deployed by `by` as a new live version with nothing else changed: who can
          * view the app and what visitors can use, from its panel. A block replaces it, null takes it out, and "open" makes the app
@@ -6559,6 +6913,8 @@ export default class AppDO extends Runtime.DurableObject(
             env: undefined,
             by,
             trace,
+            // The panel's change, by a signed-in person.
+            reach: true,
           })
         }),
         /**
@@ -6643,10 +6999,40 @@ export default class AppDO extends Runtime.DurableObject(
 
           return `"${collection}" in "${name()}" is written only by its functions (its rules let nobody ${closed.join(" or ")} there), so ${via} would go around the checks they make, and OpenBelt refused it. Call the function that does this, call_function({ app: "${name()}", function: "<one of: ${named}>", input }) (app_info says what each takes); to seed or fix data, add a function that does it (e.g. "seed") and call that. In a preview environment, test data can be written directly.`
         }),
-        list: (env: string | undefined, ...args: Parameters<typeof live.list>) =>
-          Effect.flatMap(dataOf(env), (data) => data.list(...args)),
-        get: (env: string | undefined, collection: string, id: string) =>
-          Effect.flatMap(dataOf(env), (data) => data.get(collection, id)),
+        /**
+         * A page of a collection as `reader` may read it: null reads everything (the owner's agent, an admin's); anyone else gets
+         * what the collection's read rule gives their page.
+         */
+        list: Effect.fn("AppDO.list")(function* (
+          env: string | undefined,
+          reader: Reader | null,
+          ...args: Parameters<typeof live.list>
+        ) {
+          const page = yield* (yield* dataOf(env)).list(...args)
+
+          return reader === null ? page : { ...page, docs: yield* readable(env, reader, page.docs) }
+        }),
+        changes: (
+          env: string | undefined,
+          reader: Reader | null,
+          ask: {
+            readonly collection: string
+            readonly since: number | undefined
+            readonly waitMs: number
+            readonly limit: number
+          },
+        ) => changesFor(env, ask, reader),
+        /** One document as `reader` may read it: null for one the read rule hides from them, as for one that isn't there. */
+        get: Effect.fn("AppDO.get")(function* (
+          env: string | undefined,
+          reader: Reader | null,
+          collection: string,
+          id: string,
+        ) {
+          const doc = yield* (yield* dataOf(env)).get(collection, id)
+
+          return doc === null || reader === null || (yield* mayRead(env, reader, doc)) ? doc : null
+        }),
         remove: (
           env: string | undefined,
           collection: string,
@@ -6691,6 +7077,52 @@ export default class AppDO extends Runtime.DurableObject(
             trace,
             `file stored: ${added.id}${added.name === null ? "" : ` "${added.name}"`} (${added.type}, ${sizeOf(added.size)}) by ${added.author}${added.env === "" ? "" : ` in ${added.env}`}, ${took}`,
           )
+        }),
+
+        /** Which environment a stored file belongs to ("" for live), or null when the app has no such file. */
+        fileEnv: Effect.fn("AppDO.fileEnv")(function* (id: string) {
+          const [row] = yield* (yield* sql.exec<{ env: string }>(
+            "SELECT env FROM files WHERE id = ?",
+            id,
+          )).toArray()
+
+          return row?.env ?? null
+        }),
+
+        /** Whether the live openbelt.json lets the public host serve the app's files ("public": { "files": true }). */
+        filesPublic: Effect.fn("AppDO.filesPublic")(function* () {
+          return (
+            versions.liveName() !== undefined &&
+            settingsOf(yield* versions.config()).public?.files === true
+          )
+        }),
+
+        /**
+         * Take one of an upload link's files before its bytes are stored: true while it has stored fewer than its count, counting
+         * the uploads under way. Links older than an hour are cleared first: a link works 10 minutes.
+         */
+        uploadLinkUse: Effect.fn("AppDO.uploadLinkUse")(function* (id: string, count: number) {
+          yield* sql.exec("DELETE FROM upload_links WHERE created < ?", Date.now() - 60 * 60 * 1000)
+
+          const [row] = yield* (yield* sql.exec<{ used: number }>(
+            "SELECT used FROM upload_links WHERE id = ?",
+            id,
+          )).toArray()
+
+          if ((row?.used ?? 0) >= count) return false
+
+          yield* sql.exec(
+            "INSERT INTO upload_links (id, used, created) VALUES (?, 1, ?) ON CONFLICT (id) DO UPDATE SET used = used + 1",
+            id,
+            Date.now(),
+          )
+
+          return true
+        }),
+
+        /** An upload link's file given back when its upload didn't finish, so the link can store another. */
+        uploadLinkGiveBack: Effect.fn("AppDO.uploadLinkGiveBack")(function* (id: string) {
+          yield* sql.exec("UPDATE upload_links SET used = used - 1 WHERE id = ? AND used > 0", id)
         }),
 
         /** The file's record gone, and its size (to give back to the workspace), or null if there was none. */
@@ -6801,6 +7233,57 @@ export default class AppDO extends Runtime.DurableObject(
 
           if (path === "_log") {
             return yield* browserLog(env === undefined ? "live" : `preview ${env}`, trace)
+          }
+
+          if (path === "_changes") {
+            if (request.method !== "GET")
+              return failure(
+                405,
+                "method",
+                "read changes with GET /_changes?collection=<name>&since=<cursor>&wait=<seconds>",
+                trace,
+              )
+
+            const collection = query.get("collection") ?? ""
+            const problem = collectionProblem(collection)
+
+            if (problem !== undefined) return failure(400, "invalid", problem, trace)
+
+            const number = (key: string, min: number, max: number) => {
+              const raw = query.get(key)
+
+              if (raw === null || raw === "") return undefined
+
+              const n = Number(raw)
+
+              return Number.isInteger(n) && n >= min && n <= max ? n : Number.NaN
+            }
+
+            const since = number("since", 0, Number.MAX_SAFE_INTEGER)
+            const wait = number("wait", 0, CHANGES_WAIT_MAX_S)
+            const limit = number("limit", 1, MAX_LIMIT)
+
+            if ([since, wait, limit].some((n) => Number.isNaN(n)))
+              return failure(
+                400,
+                "invalid",
+                `since is a cursor (a whole number, from the last answer), wait is 0-${CHANGES_WAIT_MAX_S} seconds and limit 1-${MAX_LIMIT}`,
+                trace,
+              )
+
+            return yield* respond(
+              trace,
+              changesFor(
+                env,
+                {
+                  collection,
+                  since,
+                  waitMs: (wait ?? 0) * 1000,
+                  limit: limit ?? CHANGES_DEFAULT_LIMIT,
+                },
+                readerOf(asker),
+              ),
+            )
           }
 
           if (path === "_ws") {

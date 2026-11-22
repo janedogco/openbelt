@@ -61,7 +61,9 @@ await db.collection("polls").update(poll.id, { closed: true }) // closing is an 
   session; anything in `data` is whatever the page sent, so compare it with `me`.
 - Rules can't name the workspace's groups. For "only people in a group may do this", make the write a
   function that checks `caller.groups` ([Functions](./functions.md)) and make the rule `"nobody"`.
-  On live, an agent's direct write that a `"nobody"` rule covers is refused too: call the function.
+  On live, an agent's direct write that a `"nobody"` rule covers is refused too when one of the app's
+  functions writes that collection: call the function. With none (a collection only you fill, like
+  seed data), the write goes through.
 
 ## More on the vocabulary
 
@@ -137,13 +139,21 @@ page gets a delete for it, with `data` null.
 
 ## MCP writes
 
-Without `as`, `collection_add`, `collection_update` and `collection_delete` write as the token's
-user and bypass rules: use them to seed and fix data. With `as: "carol"` and `preview`, the write
-is that test person's, and the rules judge it as they would her page's.
+An agent gets what its person's page gets, unless that person owns the app or is a workspace admin:
 
-For moving data (merging duplicates, re-keying documents), MCP writes without `as` may pass
-`author` and `updatedBy` per document: it keeps who wrote it, so bob can still delete the vote you
-moved for him. They're refused together with `as`. A batch (`docs: [...]`, up to 500) is one
+- **The app's owner, or a workspace admin.** Without `as`, `collection_add`, `collection_update`
+  and `collection_delete` write as the token's user and skip the rules: use them to seed and fix
+  data. `collection_list` reads every document.
+- **Any other member.** The rules judge the write with them as `me`, and a read rule leaves out of
+  `collection_list`, `collection_changes` and `execute` what it leaves out of their page. A denial
+  is the page's: `denied by rules.polls.update: doc.author == me (403)`. To change it anyway, ask
+  the app's owner (`app_info` names them).
+- With `as: "carol"` and `preview`, the write is that test person's, and the rules judge it as they
+  would her page's.
+
+For moving data (merging duplicates, re-keying documents), the owner's or an admin's writes without
+`as` may pass `author` and `updatedBy` per document: it keeps who wrote it, so bob can still delete
+the vote you moved for him. They're refused together with `as`. A batch (`docs: [...]`, up to 500) is one
 transaction: if any document is refused, none is written and the refusal lists each one.
 
 <!-- example: polls-move -->

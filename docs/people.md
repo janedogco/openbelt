@@ -21,13 +21,18 @@ them.
 
 ## Who can do what
 
-| Who                                         | Can                                                                                                                                                                                                                    |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A member                                    | Open the workspace's apps; see who they are (`whoami`); make, list and revoke their own tokens; set their own connection tokens                                                                                        |
-| A workspace admin                           | All of that, and invite and remove people, set roles, set joining, make groups, list and revoke anyone's tokens, manage [connections](./connections.md), rename the workspace, in Settings or with `bun run workspace` |
-| The platform admin (`OPENBELT_ADMIN_TOKEN`) | Make a token for any email (`/_admin/tokens`) and name a workspace's admins (`/_admin/workspace-admins`)                                                                                                               |
+| Who                                   | Can                                                                                                                                                                                                                                     |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A member                              | Open the workspace's apps that aren't private; see who they are (`whoami`); make, list and revoke their own tokens; set their own connection tokens                                                                                     |
+| An app's owner                        | All a member can, and on that app: deploy it, read its logs and runs, write its data past its [rules](./rules.md#mcp-writes), set who can view it, delete it                                                                            |
+| A workspace admin                     | All of that, and invite and remove people, set roles, set joining, make groups, list and revoke anyone's tokens, manage [connections](./connections.md), rename the workspace and set its icon, in Settings or with `bun run workspace` |
+| The operator (`OPENBELT_ADMIN_TOKEN`) | Make a token for any email (`/_ops/tokens`) and name a workspace's admins (`/_ops/workspace-admins`)                                                                                                                                    |
 
-A workspace has no admins until the platform admin names one. `bun run dev` and the instances
+An agent (a token, or a sign-in over MCP) does what its person may and no more: through a page, MCP
+or code mode, the same person gets the same answer. A workspace admin does on every app what its
+owner does.
+
+A workspace has no admins until the operator names one. `bun run dev` and the instances
 `bun run verify` launches make their user the admin of `acme`. A workspace's last admin can't be made a
 member or removed: make someone else an admin first.
 
@@ -69,7 +74,7 @@ Invite them again (`people invite`) to undo it; their old tokens stay revoked.
 
 ## Renaming the workspace
 
-An admin renames the workspace on the People page in Settings (Workspace name), or with
+An admin renames the workspace on General in Settings (Workspace), or with
 `bun run workspace rename acme-labs`. The workspace's host becomes `acme-labs.<domain>` and its apps'
 `<app>--acme-labs.<domain>`. Nothing moves: a workspace keeps the id it was made with, and its people,
 apps, data, tokens and connections are keyed by that.
@@ -94,27 +99,60 @@ apps, data, tokens and connections are keyed by that.
 Renaming to the name the workspace has changes nothing and says so (`"renamed": false`). A name another
 workspace has or had, the default workspace's, or an 11th name is a `409`; an unclaimed trial is a `403`.
 
+## The workspace's icon
+
+An admin sets the workspace's icon on General in Settings: a tap on the tile beside its name picks a
+picture, and × on it removes the icon. The browser makes the picture a 256-pixel square first (an SVG
+up to 64 KB goes as it is). Agents set it with `workspace_icon_set` (a base64 PNG, JPEG, GIF, WebP,
+SVG or ICO image up to 64 KB) and remove it with `workspace_icon_clear`.
+
+The top bar's workspace switcher shows it on every page, for everyone in the workspace. Without one it
+shows the workspace's first letter on its tint, as Choose workspace does. `/_icon` serves it to
+people signed in to the workspace.
+
 ## Groups
 
 A group is a named list of people, made by an admin: 1-40 lowercase letters, digits and dashes
-(`support`). Its `source` is `openbelt`; groups synced from a directory ([SCIM](#directory-sync-scim))
+(`support`). Its `source` is `openbelt`; groups synced from a directory ([SCIM](#sync-with-a-directory-scim))
 say `scim` and can't be changed here. `whoami` shows a person's groups.
+
+Each group has an icon. A word in its name picks one (`support` a headset, `finance` a bank), and
+`users` when none does; an admin can pick another from the same set (Lucide icons, listed in
+`packages/platform/src/group-icons.ts`), even for a synced group. `icon` is in a group's JSON only
+when someone picked it.
 
 ## In Settings
 
-Admins manage all of this in a browser too, under Workspace in Settings (`<workspace host>/_settings`):
+Admins manage all of this in a browser too, under Workspace in Settings (`<workspace host>/settings`):
 
-- **People** (`/_settings/people`): everyone, with their groups. Invite someone (email and role).
-  Open a person for their role, their exceptions (a level on one connection that beats their
-  groups), and removing them, which asks first. Who can join (open or invite-only) and the workspace's
-  name are at the foot.
-- **Groups** (`/_settings/groups`): each group, what it can use in a line, and how many people
-  are in it. Make one here.
-- **A group's page** (`/_settings/groups/<name>`): its members first (add, take out), then what
-  it can use, one level per connection. Under a connection, one line names the members who get
-  something else and why ("Cy and Milo get all tools, via eng"); nothing when everyone gets the
-  setting. Deleting the group is at the foot. A group synced from a directory shows its members
-  locked; its levels are still yours to set.
+- **People** (`/admin/people`): everyone, with their groups. Invite someone (email and role).
+  Who can join (open or invite-only) and the workspace's name are at the foot.
+- **A person's page** (`/admin/people/<email>`): their role and groups (add or take them out),
+  every connection with the level they get and where it comes from (everyone, a group, or an
+  exception: a level on one connection that beats their groups), their API tokens (revoke one), their
+  last few calls, and removing them, which asks first.
+- **Groups** (`/admin/groups`): each group with its icon, what it can use in a line, and how
+  many people are in it. Make one here: the icon shows as you type the name, and the tile picks
+  another.
+- **A group's page** (`/admin/groups/<name>`): its icon beside its name opens the icons to pick
+  from (Reset goes back to the one its name picks); under its name, how many people it has and how many
+  levels it sets. Then its people: the first 10, a search over all of them, and Show more for the next 50,
+  so a group of thousands opens as fast as one of three. Add people opens a search of the whole
+  workspace (asked of the server as you type): tick people across searches, or paste a list of emails,
+  then Add. × takes one out. Then every connection with the level the group gets (No exception: what
+  everyone gets). Under a connection, one line names the members who get something else and why ("Cy
+  and Milo get all tools, via eng"); nothing when everyone gets the setting. Delete this group is at the
+  foot. A group synced from a directory shows its people locked; its levels are still yours to set.
+- **View as…** (the foot of the list beside every settings page): pick anyone else to see the workspace
+  as they do: their pages, their Connections with what they can use, and the pages refused to them. A
+  band across the top says "Viewing as" and their name. Nothing is changed while it's on: every
+  settings change is refused, and the person isn't marked seen or joined. Their name in the band
+  leaves it for their person's page; × leaves it on the page you're on.
+  It also lists **Everyone** and each group: pick one to see what a new member of it would get (a
+  made-up person, never stored, at an address nobody can sign in with). The band names the group,
+  and a tap on it switches to another. With nobody else here the list is the groups; with people,
+  People and Groups are tabs, and a search finds both. With no groups and nobody else, View as…
+  goes straight to a new member.
 
 Each change is the `/_workspace` route of its name, run as you, so it does exactly what `bun run workspace`
 does and is refused the same way (a bad name, the last admin). The page says what changed and
@@ -122,7 +160,7 @@ whose level moved: "GitHub for contractors: can't use it. That changes carol@acm
 read → none." Deleting a group deletes its levels too, so a new group of the same name starts
 with none. Members get a 403 naming the admins.
 
-## Directory sync (SCIM)
+## Sync with a directory (SCIM)
 
 Okta, Microsoft Entra or any SCIM 2.0 directory can add and remove a workspace's people and sync its
 groups, at `<workspace host>/scim/v2`. What it buys: **offboarding that doesn't wait for anyone to log
@@ -131,14 +169,18 @@ revoked, their agents' OAuth sign-ins are signed out (the refresh token too), th
 they leave their groups. Without it, OpenBelt only learns someone left when they next try to sign in,
 and an agent's sign-in lasts 30 days unused.
 
-Sign-in is a different thing and stays with the front door. For Okta, that is Tailscale with
-Okta as its identity provider ([Who is viewing](./viewers.md)). SCIM and the front door meet at the email: a SCIM user's
-`userName` is the email the front door will say.
+Sign-in is a different thing: Okta or Entra ID as an OpenID Connect provider on the sign-in page
+(`OPENBELT_SSO_*`, [Email sign-in](./viewers.md#email-sign-in)), or a front door that signs people in
+first (Tailscale with Okta as its identity provider, or `deploy/signin/`: [Who is viewing](./viewers.md)).
+SCIM and sign-in meet at the email: a SCIM user's `userName` is the email the provider will say.
 
 Set it up:
 
-1. As a workspace admin, People > Directory sync > Make a token (or `bun run workspace scim token --label okta`).
-   It's shown once, with the base URL.
+1. As a workspace admin: People, the Sync tab, then pick the directory (Okta, Microsoft Entra ID, authentik or
+   another SCIM app), or `bun run workspace scim token --label okta`. The token is shown once, with the base URL, under
+   the names that directory's own settings use. Once a directory syncs, the tab gets a dot (green, amber while it waits
+   for a first request, red after a failed one), and it holds what needs a fix, the history, the base URL and
+   Stop syncing, which revokes the token.
 2. In the directory: a SCIM 2.0 app with base URL `https://<workspace host>/scim/v2`, authentication
    HTTP Header or OAuth bearer token, the token you made. Set the application username to the
    email (Okta: Email). Turn on push for new users, profile updates and deactivation; turn on
@@ -201,10 +243,10 @@ trail. Not tried here: a real Okta or Entra tenant, which needs a public URL for
 
 A token belongs to one person in one workspace (see [MCP](./mcp.md#tokens)). Each has an id
 (`t_1a2b3c4d5e6f`) to list and revoke it by; the token itself is shown once, when it's made.
-Anyone makes and revokes their own in their settings (Agents, `<workspace host>/_settings/agents`),
-where the agents they signed in with OAuth are listed too, each with Sign out
+Anyone makes and revokes their own in their settings (Agents, `<workspace host>/agents`),
+where the agents they signed in with OAuth are listed too, each with a page of its own that has Sign out
 ([MCP](./mcp.md#signing-in-oauth)).
-Their connection tokens and the apps they allowed are on Connections (`<workspace host>/_connections`,
+Their connection tokens and the apps they allowed are on Connections (`<workspace host>/connections`,
 [Connections](./connections.md#your-settings)).
 
 ## bun run workspace
@@ -222,7 +264,7 @@ bun run workspace people role dave@acme.com admin
 bun run workspace joining invite
 bun run workspace rename acme-labs            # the workspace's new name; its old ones keep working
 bun run workspace groups create support
-bun run workspace groups add support dave@acme.com
+bun run workspace groups add support dave@acme.com erin@acme.com   # one or several
 bun run workspace tokens create --label laptop --days 30
 bun run workspace tokens list --workspace            # everyone's, for admins
 bun run workspace tokens revoke t_1a2b3c4d5e6f --workspace
@@ -250,12 +292,18 @@ a 401, so no app page can use them.
 | `POST /_workspace/people/role`                                | workspace admin | `{"person": "dave@acme.com", "role": "admin"}`                 |
 | `GET`/`POST /_workspace/joining`                              | workspace admin | `{"joining": "invite"}`                                        |
 | `POST /_workspace/rename`                                     | workspace admin | `{"to": "acme-labs"}`                                          |
+| `POST /_workspace/icon`                                       | workspace admin | `{"type": "image/png", "base64": "iVBORw0..."}`                |
+| `POST /_workspace/icon/clear`                                 | workspace admin |                                                                |
 | `GET /_workspace/groups`                                      | workspace admin |                                                                |
-| `POST /_workspace/groups/create`, `/_workspace/groups/delete` | workspace admin | `{"name": "support"}`                                          |
+| `POST /_workspace/groups/create`, `/_workspace/groups/delete` | workspace admin | `{"name": "support"}` (create takes `"icon": "headset"` too)   |
+| `POST /_workspace/groups/icon`                                | workspace admin | `{"name": "support", "icon": "headset"}` (`null`: its name's)  |
 | `POST /_workspace/groups/add`, `/_workspace/groups/remove`    | workspace admin | `{"group": "support", "person": "dave@acme.com"}`              |
 | `GET /_workspace/tokens`                                      | workspace admin |                                                                |
 | `POST /_workspace/tokens/revoke`                              | workspace admin | `{"id": "t_..."}`                                              |
-| `POST /_admin/workspace-admins`                               | platform admin  | `{"email": "ada@acme.com"}`                                    |
+| `POST /_ops/workspace-admins`                                 | operator        | `{"email": "ada@acme.com"}`                                    |
+
+`groups/add` also takes several at once: `"people": ["dave@acme.com", "erin@acme.com"]` instead of
+`"person"`. If any of them isn't in the workspace, nobody is added.
 
 Errors have `error` (what happened and what to do), `code` (`unauthorized`, `not_admin`,
 `invalid`, `missing`, `conflict`) and `trace`, which finds the request's line in the platform log.

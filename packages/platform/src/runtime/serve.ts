@@ -6,10 +6,11 @@ import * as HttpBody from "effect/http/HttpBody"
 import * as HttpServerRequest from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Option from "effect/Option"
+import type * as Tracer from "effect/Tracer"
 import type { Host, LocalPeer } from "./actor.ts"
 import { internalHeaders } from "./internal-key.ts"
 import { recordOpen, recordRequest } from "./metrics.ts"
-import { linkTrace, observed, say, serverTiming } from "./observe.ts"
+import { linkTrace, observed, RequestSpan, say, serverTiming } from "./observe.ts"
 import { UPGRADE } from "./socket.ts"
 import type { WorkerEntry } from "./worker.ts"
 
@@ -160,6 +161,8 @@ const negotiated = (request: Request, response: HttpServerResponse.HttpServerRes
 const noteRequest = (request: Request, response: Response, ms: number) => {
   recordRequest(response.status, ms)
 
+  const span = spanOf.get(response)
+
   const url = new URL(request.url)
   const path = shownPath(url.pathname)
   const trace = response.headers.get("x-openbelt-trace") ?? undefined
@@ -175,13 +178,19 @@ const noteRequest = (request: Request, response: Response, ms: number) => {
       ms: Math.round(ms),
       ...(trace === undefined ? {} : { trace }),
     },
+    span,
   )
 }
 
+/** The span each answer was made in: its request line, written once the answer is out, belongs to its trace. */
+const spanOf = new WeakMap<Response, Tracer.Span>()
+
 /** Serve `worker` on a port; resolves with a way to stop. */
 export const serve = (options: ServeOptions) => {
-  const answer = (request: Request, address: string | undefined) =>
-    options.worker.fetch.pipe(
+  const answered = Effect.fnUntraced(function* (request: Request, address: string | undefined) {
+    const span = yield* Effect.orDie(Effect.currentSpan)
+
+    const web = yield* options.worker.fetch.pipe(
       Effect.provideService(
         HttpServerRequest.HttpServerRequest,
         HttpServerRequest.fromWeb(request).modify({
@@ -191,25 +200,21 @@ export const serve = (options: ServeOptions) => {
       Effect.flatMap((response) =>
         Effect.gen(function* () {
           const context = yield* Effect.context()
-          const span = yield* Effect.option(Effect.currentSpan)
 
           // Which server trace each file a page fetched ran in, for the page's own timing report (timing.ts).
-          const timed = Option.match(span, {
-            onNone: () => response,
-            onSome: (s) => HttpServerResponse.setHeader(response, "server-timing", serverTiming(s)),
-          })
+          const timed = HttpServerResponse.setHeader(response, "server-timing", serverTiming(span))
 
-          const web = HttpServerResponse.toWeb(negotiated(request, timed), {
+          const sent = HttpServerResponse.toWeb(negotiated(request, timed), {
             withoutBody: request.method === "HEAD",
             context,
           })
 
-          const openbelt = web.headers.get("x-openbelt-trace")
+          const openbelt = sent.headers.get("x-openbelt-trace")
 
           // The request's trace id (its answer's header, the request line's) finds its spans too.
-          if (openbelt !== null && Option.isSome(span)) linkTrace(openbelt, span.value.traceId)
+          if (openbelt !== null) linkTrace(openbelt, span.traceId)
 
-          return web
+          return sent
         }),
       ),
       Effect.catchCause((cause) =>
@@ -217,6 +222,17 @@ export const serve = (options: ServeOptions) => {
           Effect.as(new Response("internal error\n", { status: 500 })),
         ),
       ),
+      Effect.provideService(RequestSpan, span),
+    )
+
+    span.attribute("openbelt.status", String(web.status))
+    spanOf.set(web, span)
+
+    return web
+  })
+
+  const answer = (request: Request, address: string | undefined) =>
+    answered(request, address).pipe(
       Effect.withSpan(
         `${request.method} ${new URL(request.url).host}${shownPath(new URL(request.url).pathname)}`,
         {

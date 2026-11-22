@@ -98,7 +98,62 @@ const SERVERS = {
   ],
 } satisfies Readonly<Record<string, CatalogTools>>
 
-export const CATALOG = new Map<string, CatalogTools>(Object.entries(SERVERS))
+const WAREHOUSE_SUBJECTS = [
+  "accounts",
+  "invoices",
+  "orders",
+  "shipments",
+  "customers",
+  "products",
+  "regions",
+  "employees",
+  "contracts",
+  "tickets",
+  "campaigns",
+  "payouts",
+  "refunds",
+  "forecasts",
+  "inventory",
+] as const
+
+const WAREHOUSE_VERBS = [
+  ["list", true],
+  ["get", true],
+  ["search", true],
+  ["count", true],
+  ["export", true],
+  ["create", false],
+  ["update", false],
+  ["archive", false],
+  ["delete", false],
+  ["merge", false],
+] as const
+
+// What `bun run seed --edge` connects (scripts/seed/edge.ts): a server with 150 tools (and one with a long name), one with
+// a single tool, one with none, and one whose tools a maze of levels reaches.
+const EDGE_SERVERS = {
+  warehouse: [
+    ...WAREHOUSE_SUBJECTS.flatMap((subject) =>
+      WAREHOUSE_VERBS.map(([verb, reads]) => [`${verb}_${subject}`, reads] as const),
+    ),
+    ["export_quarterly_revenue_by_region_and_product_line_as_csv", true],
+  ],
+  tiny: [["ping", true]],
+  empty: [],
+  maze: [
+    ["read_report", true],
+    ["list_reports", true],
+    ["run_query", true],
+    ["write_report", false],
+    ["share_report", false],
+    ["delete_report", false],
+  ],
+} satisfies Readonly<Record<string, CatalogTools>>
+
+export const CATALOG = new Map<string, CatalogTools>([
+  ...Object.entries(SERVERS),
+  ...Object.entries(EDGE_SERVERS),
+])
 
 export const catalogTools = (name: string) =>
   (CATALOG.get(name) ?? []).map(([tool, reads]) => ({

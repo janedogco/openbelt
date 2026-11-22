@@ -5,6 +5,8 @@ description: OpenBelt's own look (marketing in www/, a workspace's home page). M
 colors:
   primary: "#0c0b0a"
   on-primary: "#fffefb"
+  action: "#0c0b0a"
+  on-action: "#fffefb"
   neutral: "#fffefb"
   backdrop: "#fffefb"
   surface: "#f8f7f3"
@@ -24,6 +26,8 @@ colors:
   art-coral: "#b5502f"
   primary-dark: "#f8f7f3"
   on-primary-dark: "#0c0b0a"
+  action-dark: "#35332e"
+  on-action-dark: "#f8f7f3"
   neutral-dark: "#0c0b0a"
   backdrop-dark: "#000000"
   surface-dark: "#181714"
@@ -184,19 +188,19 @@ components:
     backgroundColor: "{colors.subtle-dark}"
     textColor: "{colors.primary-dark}"
   button-primary:
-    backgroundColor: "{colors.primary}"
-    textColor: "{colors.on-primary}"
+    backgroundColor: "{colors.action}"
+    textColor: "{colors.on-action}"
     typography: "{typography.label}"
-    rounded: "{rounded.sm}"
+    rounded: "{rounded.full}"
     height: "{spacing.control}"
     padding: 12px
   button-primary-dark:
-    backgroundColor: "{colors.primary-dark}"
-    textColor: "{colors.on-primary-dark}"
+    backgroundColor: "{colors.action-dark}"
+    textColor: "{colors.on-action-dark}"
   button-secondary:
-    backgroundColor: "{colors.neutral}"
+    backgroundColor: "{colors.subtle}"
     textColor: "{colors.primary}"
-    rounded: "{rounded.sm}"
+    rounded: "{rounded.full}"
     height: "{spacing.control}"
   divider:
     backgroundColor: "{colors.border}"
@@ -335,18 +339,22 @@ Words on these surfaces (copy, labels, buttons, empty states) follow [WRITING.md
 Mono. The accent is the text colour: ink on paper in light, paper on ink in dark. The slot is
 always the text colour.
 
-- **Primary (#0c0b0a, dark #f8f7f3):** text, primary buttons, the slot, focus rings.
+- **Primary (#0c0b0a, dark #f8f7f3):** text, the slot, focus rings.
+- **Action (#0c0b0a, dark #35332e):** the fill of primary buttons and calls to action (`.btn-primary`, the
+  marketing nav's button, Copy prompt), with on-action text (#fffefb, dark #f8f7f3). In light it is the
+  primary ink; in dark it is charcoal, not paper, so a primary button never outshines the page's text.
+  Hover mixes 14% of on-action into it.
 - **Neutral (#fffefb, dark #0c0b0a):** the page. Warm paper, never pure white or black.
 - **Backdrop (#fffefb, dark #000000):** the marketing page only, a step below neutral, so its
   windows and cards read as lit. The one pure black.
 - **Surface and subtle:** raised panels and the selected item. One step off the page, no more.
-- **Sidebar and sidebar-selected:** inset pages (the gallery, Settings) are two-tone: the window
+- **Sidebar and sidebar-selected:** inset pages (Today, Apps, Settings) are two-tone: the window
   is the sidebar tone and the sidebar sits straight on it; the content is a neutral panel inset
   8px from the window's top, right and bottom (its left meets the sidebar), with the lg radius
   and no border (the tone step is its edge), scrolling inside itself. Below 820px the content is full-bleed and the sidebar a
   drawer, rounded on its right. The selected item is one step further (sidebar-selected); hover
   is subtle. A menu that opens from the sidebar stays on neutral, so it stands out from it.
-- **Border and border-strong:** border for dividers, containers and read-only fields; border-strong for the outline of every control (inputs, selects, segmented controls, secondary buttons), so controls side by side match.
+- **Border and border-strong:** border for dividers, containers and read-only fields; border-strong for the track of a segmented control and for tags. Buttons and fields have no outline.
 - **Muted (#6f6a5f, dark #a39e91):** secondary text, captions, metadata. Body copy stays primary.
 - **Success, warning, error:** status only, muted, and always with an icon or a label (colour is
   never the only signal). Never decoration, never brand.
@@ -366,7 +374,7 @@ marketing hero's headline is the one hero-size line, about 104px on a desktop.
 
 ## Layout
 
-A 4px grid. Controls are 32px tall, 40px below 820px or on a touch screen, where a field's text is 16px (under 16px, iOS Safari zooms into the field when it takes focus); there is one button size. Content columns cap at 1080px (marketing), with 24px side gutters (16px on phones). The marketing hero is centered:
+A 4px grid. Controls are 32px tall, 40px below 820px or on a touch screen, where a field's text is 16px (under 16px, iOS Safari zooms into the field when it takes focus); there is one button size in the product; marketing's calls to action are the same button, taller. Content columns cap at 1080px (marketing), with 24px side gutters (16px on phones). The marketing hero is centered:
 the headline, one line, the prompt to copy, and the examples that fill it. Everything else is left
 aligned. Marketing sections are 192px apart (128px on phones); a heading is 16px from its line and
 48px from its content.
@@ -379,7 +387,7 @@ in turn, and it eases to each one's width.
 
 Surfaces separate with a 1px border or one tonal step (surface, subtle),
 the same on every side: never a coloured or thicker rail down one edge.
-A gallery card's picture sits in a panel tinted with the app's own colour (14% of it over surface, 28% in
+An app's picture in Jump back in sits in a panel tinted with the app's own colour (14% of it over surface, 28% in
 dark), padded on three sides and cut off at the bottom; the picture has a soft shadow (0 2px 10px at 12%
 black) and its name, description and owner sit under the panel, on the page. Hover lifts the panel by 2px.
 The app colours are the apps', not OpenBelt's: one an app gives itself, or one of twelve hues made from its name.
@@ -389,19 +397,38 @@ not glows.
 
 ## Shapes
 
-Soft but square: 6px on controls (buttons, inputs, menus), 10px on cards and panels, 12px (lg)
-on the inset content panel and the drawer, full round only for badges and toggles. A gallery card's
-panel has iOS's continuous corner (`corner-shape: superellipse(1.3)`) where the browser draws one, its
-corner 13% of the card's width (9.5% on the wide featured app, never under lg), so narrow and wide cards share
-one shape; the picture's corner is the panel's less its padding. Elsewhere it falls back to a round corner,
-10% of the width (7% on the featured app). Icons are Lucide, round caps, 1.5 stroke, 16px in UI and 20px in
-marketing.
+One curve: where the browser draws squircles (`corner-shape`: Chrome, Safari) every corner is one, set once in
+`css/base.css`, and the radius scale is 1.6x bigger there (sm 10px, md 16px, lg 20px), because a squircle looks
+sharper than a round corner of the same radius. Elsewhere corners are round at the scale above (6, 10, 12px).
+Pages use the tokens, never a radius of their own, so both follow.
+
+- **Buttons** are capsules (full radius): a squircle capsule at every size, an icon button a squircle tile.
+- **Fields** (inputs, selects, copy fields, code) are sm. **Lists, cards, panels and notices** are md. **Dialogs,
+  sheets and toasts** are lg. A thing inside a padded box takes the box's radius less the padding (menu items).
+- **Round stays round** for what isn't a control or a box: badges and tags, avatars, switches, status dots. They take
+  `corner-shape: round` (the kit's own, or `.round` on a page's).
+
+What a fill and an outline mean:
+
+- **A fill is something to press or type in.** Primary is the Action fill, one per view. Secondary is a soft fill: 8% of the ink over whatever is behind it, so it reads on the page and on a filled card.
+  Ghost has none until hover. Inputs and selects take the same soft fill and no outline; their small corner (a button is
+  a capsule) tells them apart, and focus draws the outline.
+- **A segmented control's track is an outline.** The picked segment is a soft fill inside it.
+- **Where you are is the sidebar's soft fill** (sidebar-selected): the top bar's tabs, a sidebar row, a filter chip.
+  Solid Action is never a selected state.
+- **A box is a list or a card** with a border. A notice is a message, a soft fill with no border. A tag (a badge, an
+  active filter) is an outlined pill.
+
+That panel has iOS's continuous corner (`corner-shape: superellipse(1.3)`), its corner 13% of the card's
+width (9.5% on the wide featured app, never under lg), so narrow and wide cards share one shape; the picture's corner
+is the panel's less its padding. Where the browser draws no squircles it is a round corner, 10% of the width (7% on
+the featured app). Icons are Lucide, round caps, 1.5 stroke, 16px in UI and 20px in marketing.
 
 ## Components
 
 Plain HTML plus the classes in `css/components.css`: `.btn` (`.btn-primary`, `.btn-secondary`,
-`.btn-ghost`), `.input`, `.card`, `.badge` (`.badge-success`, `.badge-warning`, `.badge-error`),
-`.kbd`, `.code`, `.icon`, `.empty`, `.logo`, `.select`, `.field`, `.copy-field`, `.list`,
+`.btn-ghost`, `.btn-on-action` on an Action fill), `.input`, `.card`, `.badge` (`.badge-success`, `.badge-warning`, `.badge-error`),
+`.kbd`, `.code`, `.icon`, `.empty`, `.logo`, `.select`, `.field`, `.find` (a search field), `.copy-field`, `.list`,
 `.notice` (`.notice-success`, `.notice-error`), `.menu` (`.menu-item`, `.menu-sep`,
 `.menu-choice`), `.scrim`. A component that isn't there yet goes into `components.css` first, then into
 pages.
@@ -423,8 +450,8 @@ With reduced motion, durations drop to 0 and the demo holds still.
   status colours. The `art-*` colours are for those drawings only.
 - Don't add a second accent colour (highlight is only the hero's underlines, `art-*` only the
   marketing drawings), gradients, glows or
-  shadows on resting surfaces other than a gallery card's picture. An app's own colour tints only its
-  gallery panel.
+  shadows on resting surfaces other than an app's picture. An app's own colour tints only its
+  tile and its picture's panel.
 - Don't mark a notice, panel, card or row with a gutter rail (a coloured or thick left or right
   border, or an inset shadow down one side). Say the status with an icon and words (`.notice`), a
   `.badge`, or a heading; surfaces keep the same 1px border all round. `bun run brand check`

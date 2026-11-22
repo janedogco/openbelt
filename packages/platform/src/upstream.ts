@@ -159,12 +159,14 @@ export const REACH = Config.all({
   ]).pipe(Config.map((ports) => ports.filter((p) => p !== ""))),
 })
 
-type Sender = "connection" | "fetch" | "client"
+type Sender = "connection" | "fetch" | "client" | "file" | "icon"
 
 const FROM: Record<Sender, string> = {
   connection: "OpenBelt calls a connection from its own servers",
   fetch: "a function's fetch goes out from OpenBelt's own servers",
   client: "OpenBelt fetches an OAuth client's metadata document from its own servers",
+  file: "file_from_url fetches the file from OpenBelt's own servers",
+  icon: "OpenBelt looks for a connection's icon from its own servers",
 }
 
 const INSTEAD: Record<Sender, string> = {
@@ -172,6 +174,8 @@ const INSTEAD: Record<Sender, string> = {
   fetch:
     "a function reaches its workspace's data through its ctx (db, call), and another app's through that app's functions, not over HTTP",
   client: "host the client's metadata document on a public https URL",
+  file: "upload the file from your computer with file_upload_url",
+  icon: "upload the icon on the connection's page",
 }
 
 export const urlProblem = (url: string, reach: Reach, sender: Sender) => {

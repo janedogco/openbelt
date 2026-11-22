@@ -287,6 +287,16 @@ const storage = Schema.decodeUnknownSync(
 
 const platformFiles = files.filter((f) => f.startsWith(PLATFORM) && f.endsWith(".ts"))
 
+// A timeout in an object's event gives up on a wait that goes on by itself; the event must take its turn back before it goes on, or it
+// runs beside another event of its object (2026-11-22, found by scripts/sim). holdingTimeout (runtime/wait.ts) does; the runtime's own
+// waits on its own locks are exempt.
+for (const file of platformFiles.filter((f) => !f.startsWith(`${PLATFORM}runtime/`))) {
+  if (/\bEffect\.timeout(Option)?\(/.test(read(file)))
+    problems.push(
+      `${file}: use Runtime.holdingTimeout (runtime/wait.ts), not Effect.timeout/timeoutOption: in an object's event, the wait it gives up on goes on, and the event must take its turn back before it goes on.`,
+    )
+}
+
 const tablesIn = (f: string) => {
   const text = read(f)
 
@@ -602,26 +612,13 @@ const COPY_KEPT = new Set<string>([
   "${escape(p.name)} is already added as ${escape(p.id)}. Add it again under another name, for a second account or workspace.",
   "${escape(workspace)} has no group of that name: it may have been deleted.",
   "Ask your agent to call an OpenBelt tool, then refresh.",
-  "Claude Code and pi sign in only over https or to localhost, so here they need a token.",
-  "Disconnect to stop agents and apps using it at once.",
-  "Give the app this URL as its callback (redirect) URL.",
   "Go back to your agent; you can close this tab.",
   "It uses the ${escape(maker)} OAuth app your workspace already set up.",
-  "Nobody can connect ${escape(label)} until an admin registers an OAuth app at ${escape(maker)}.",
-  "None yet. Make one for each agent you use, so you can revoke one alone.",
-  "None yet. Make one for your directory, then paste it there with the base URL.",
-  "None yet. When an app asks to use one of your connections, you allow it here.",
-  "Nothing set: it gets the workspace default on every connection.",
   "Once per workspace. You can also do it later, on its page.",
-  "Paste both into your directory's provisioning settings. OpenBelt shows the token once.",
   "Paste it here, never into a chat with an agent.",
-  "Replace its client ID and secret, after rotating them at ${escape(maker)}",
   "Signed in as ${escape(c.email)}. Your agent made this workspace and its apps; claimed, it's yours: you're its admin, its apps open for you and whoever you invite, and the agent goes on working, as you.",
   "Signed in as ${escape(c.person.email)}. Your apps, data and connections live in it; you're its first admin, and others join when you invite them.",
-  "There are no connections yet, so nothing to set.",
-  "They're in once they open ${escape(workspace)}, signed in as that email.",
   "Your access to ${escape(label)} is off, so ${app} can",
-  "Your directory decides who's in it; you decide what it can use.",
   "Your own account, or the workspace's while you have none.",
 ])
 
@@ -663,61 +660,6 @@ for (const text of COPY_KEPT)
     problems.push(
       `scripts/guard.ts: COPY_KEPT has "${text.slice(0, 80)}", which no page has any more: remove it.`,
     )
-
-// The workspace host serves an app's page at /<app>, after its own routes. So each of those routes' first segment starts
-// with _, has a dot, or is a reserved app name: otherwise an app of that name could never be opened. New routes start with _.
-const { RESERVED_APP_NAMES } = await import("../packages/platform/src/model.ts")
-
-/** The first path segments a regex literal starting `/^\/` matches, as plain lowercase names (none for `_x`, `x\.y`, `[^/]+`). */
-const firstSegments = (pattern: string) => {
-  const open = pattern.startsWith("(?:") ? 3 : pattern.startsWith("(") ? 1 : 0
-  const alternatives: Array<string> = []
-
-  if (open === 0) alternatives.push(pattern)
-  else {
-    let depth = 0
-    let start = open
-
-    for (let i = open; i < pattern.length; i++) {
-      const c = pattern[i]
-
-      if (c === "\\") i++
-      else if (c === "(") depth++
-      else if (c === ")" && depth-- === 0) {
-        alternatives.push(pattern.slice(start, i))
-        break
-      } else if (c === "|" && depth === 0) {
-        alternatives.push(pattern.slice(start, i))
-        start = i + 1
-      }
-    }
-  }
-
-  return alternatives.flatMap((alt) => {
-    const name = /^[a-z0-9][a-z0-9-]*/.exec(alt)?.[0]
-
-    return name === undefined || alt.slice(name.length).startsWith("\\.") ? [] : [name]
-  })
-}
-
-for (const file of [`${PLATFORM}gateway.ts`, `${PLATFORM}cli-dist.ts`]) {
-  const text = read(file)
-
-  const named = [
-    ...[
-      ...text.matchAll(
-        /(?:path|pathname)\s*(?:===|\.startsWith\()\s*"\/([a-z0-9][a-z0-9-]*)(?=[/"])/g,
-      ),
-    ].map((m) => m[1] ?? ""),
-    ...[...text.matchAll(/\/\^\\\/(\S+)/g)].flatMap((m) => firstSegments(m[1] ?? "")),
-  ]
-
-  for (const name of new Set(named))
-    if (!RESERVED_APP_NAMES.has(name))
-      problems.push(
-        `${file}: the route /${name} on the workspace host would hide an app named "${name}" (its page is /<app>). Start the route with _, or add "${name}" to RESERVED_APP_NAMES in ${PLATFORM}model.ts.`,
-      )
-}
 
 // A starter's gallery picture made ahead must show its files and data as they are (starters.ts): one of older ones would be shown
 // for a starter that looks otherwise, so the platform ignores it, and it's made again here.

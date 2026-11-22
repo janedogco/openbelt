@@ -201,13 +201,17 @@ await upgradeWorkspaces(
   process.env["OPENBELT_SECRETS_KEY"] ?? "",
 )
 
-// Every file once to a new backup, while no process holds one (replicate.ts); a bucket that can't be reached doesn't stop the start.
-await backUpAll(dataDir()).catch((error: unknown) =>
-  say("error", `backup: couldn't take every file once; trying again at the next start`, {
-    said: String(error).slice(0, 300),
-  }),
-)
-
 for (let index = 0; index < N; index++) children.push(start(index))
 
 say("info", `supervisor: starting ${N} platform process${N === 1 ? "" : "es"}`)
+
+// The backup's base (replicate.ts), beside the processes from a copy: the start doesn't wait for it, nor for a bucket it can't reach.
+void backUpAll(dataDir()).catch((error: unknown) =>
+  say(
+    "error",
+    `backup: couldn't take a base; the bucket keeps what it had, and the next start tries again`,
+    {
+      said: String(error).slice(0, 300),
+    },
+  ),
+)

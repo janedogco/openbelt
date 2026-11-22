@@ -229,6 +229,7 @@ export const openLocal = async (
     })
 
   return {
+    cls: object.cls,
     execute: async (query, bindings = []): Promise<RawResult> => {
       try {
         // SAFETY: the worker answers an exec with a RawResult (localdb-worker.ts exec).

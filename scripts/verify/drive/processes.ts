@@ -17,7 +17,7 @@ export const mintToken = async (
 
   while (Date.now() < deadline && !stuck()) {
     // oxlint-disable-next-line no-await-in-loop -- polling for readiness is sequential by design
-    const body = await fetch(`${url}/_admin/tokens`, {
+    const body = await fetch(`${url}/_ops/tokens`, {
       method: "POST",
       headers: { authorization: `Bearer ${admin}` },
       body: JSON.stringify({ email: user }),
@@ -39,7 +39,7 @@ export const mintToken = async (
 }
 
 export const nameWorkspaceAdmin = async (url: string, admin: string, email: string) =>
-  fetch(`${url}/_admin/workspace-admins`, {
+  fetch(`${url}/_ops/workspace-admins`, {
     method: "POST",
     headers: { authorization: `Bearer ${admin}` },
     body: JSON.stringify({ email }),

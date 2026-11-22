@@ -8,7 +8,7 @@ description: The openbelt command: sign in once, set OpenBelt up in your agents,
 `openbelt` is one small binary (about 2 MB, `cli/` in this repo). It does two jobs:
 
 - **Setup.** `openbelt install <workspace url>` signs you in (below; or `--token` with an API
-  token from `/_settings/agents`), then adds OpenBelt to the agents it finds on this machine: Claude
+  token from `/agents`), then adds OpenBelt to the agents it finds on this machine: Claude
   Code, Codex, OpenCode, Cursor, Gemini CLI and pi. Each gets an MCP server entry that starts
   `openbelt mcp`, which passes MCP through with your sign-in, so no agent's config holds a token.
   Run it again to add an agent (`-a codex`); `-y` skips the picker.
@@ -42,7 +42,14 @@ openbelt app deploy ./standup
 - `data list --all` follows the cursor and prints every document as one list, so a whole
   collection goes through `jq` and back:
   `openbelt data list shop/orders --all | jq '[.docs[] | select(.data.status == "open") | {id, data: {status: "late"}}]' | openbelt data update shop/orders`.
+- `data changes <app>/<collection> --follow` prints each change as one JSON line as it happens,
+  until stopped (from now, or from `--since <cursor>`), so a shell loop reacts to a collection:
+  `openbelt data changes board/tasks --follow | while read -r change; do …; done`. Without
+  `--follow`, `--wait <seconds>` holds one call until something changes.
 - In a terminal, results print as YAML-like text; piped (or with `--json`), as JSON.
+- `--agent <name>` on any command (or `OPENBELT_AGENT`, which `openbelt mcp` reads too) names
+  the agent acting for you: what it writes carries `agent: "<name>"`, so several agents on one
+  sign-in stay apart. 1-40 lowercase letters, digits, `.`, `_` and `-`.
 - A result with an image (a check's screenshot, an app's picture) saves it to a file in the
   temp folder and names its path: `screenshot` for `app check --screenshot`, `image` for others.
 - Exit codes: 0 done, 1 OpenBelt refused (the message says why and what to run next), 2 a usage
@@ -67,8 +74,10 @@ address (`https://openbelt.com`, `OPENBELT_HOST`) and from each workspace's host
   only starts: `install` prints the code the page shows and ends at once, so the agent running it
   can tell the person that code, then `openbelt login --wait` waits for them and sets up as
   `install` does.
-  Arguments after `sh -s --` go on to `openbelt install` (a workspace, `--token`, `-y`, `-a codex`). On
-  Windows, download `/_cli/openbelt-x86_64-pc-windows-gnu.exe`.
+  Arguments after `sh -s --` go on to `openbelt install` (a workspace, `--token`, `-y`, `-a codex`), except
+  `--dry-run`: `curl -fsSL https://openbelt.com/install | sh -s -- --dry-run` downloads and checks the CLI
+  and installs nothing. In a terminal the script draws OpenBelt's logo while it downloads; piped
+  or with `NO_COLOR` it prints plain lines. On Windows, download `/_cli/openbelt-x86_64-pc-windows-gnu.exe`.
 - `openbelt update` asks the workspace you're signed in to for its build (`/_cli/openbelt-<target>.sha256`)
   and, when it differs from yours, downloads it, checks the sha256, and puts it in place of this
   one. `--check` only says. Once a day another command checks too and says on stderr when there's

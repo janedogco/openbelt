@@ -166,6 +166,9 @@ impl Session {
         if let Some(p) = &self.protocol {
             req = req.header("mcp-protocol-version", p);
         }
+        if let Some(a) = crate::agent_name() {
+            req = req.header("openbelt-agent", a);
+        }
         req.send_json(body)
             .map_err(|e| format!("can't reach {}: {e}", self.credentials.url))
     }

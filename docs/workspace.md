@@ -6,7 +6,8 @@ description: Manage people, groups, connections, access, tokens, app consent and
 # Manage a workspace
 
 Use the same MCP connection or CLI sign-in you use for apps. `whoami` gives your workspace,
-role and groups. Search and CLI help show only the operations your role may use. Admins can
+role and groups, and what this agent may do there (its level, its apps and the workspace's own
+MCP address). Search and CLI help show only the operations your role may use. Admins can
 manage the workspace; everyone can manage their own connection settings, tokens and app consent.
 After a role change, search again or reconnect. Every call checks your current permissions.
 
@@ -47,6 +48,8 @@ another under a fake button. An app builder needs exactly that: its page shows t
 live or in a preview environment, beside its chat. `workspace_embed_set` names the apps that may
 (at most 10; admin only); every other app stays unframeable. `[]` names none again, the default.
 Every server picks a change up within 5 seconds.
+`check_app` of such an app shows a framed app only in a preview holding both; on live the frame is
+refused, as a check reaches only the app it checks.
 
 ```sh
 openbelt workspace embed builder
@@ -127,22 +130,38 @@ person's. `connection_consent_dismiss` dismisses a pending app request without g
 `agent_signins` lists agents signed in as you with OAuth. `agent_signout` revokes a grant,
 including its access and refresh tokens. These are separate from API tokens.
 
-### Limiting an agent to some apps
+### What an agent can do, and which apps
 
-A sign-in or token can use every app its person can (what a new one gets), or only the apps you
-pick. Limited, the agent can't see, open, make or change any other app: `app_list`, `search` and
-`execute` show only its apps, a tool naming another app is refused with what to tell you, and
-`check_app`'s browser is refused on every other app. An app it deploys reads only its apps too:
-its pages' `db.app("<other>")` is refused (403) for everyone who opens it, until someone with every
-app deploys it again. A limited agent is never a
-workspace admin, can't make a workspace, and can't change any agent's access; `token_create` from
-it makes a token with at most its own apps.
+Each sign-in and token holds two choices. Its person picks them on the consent page when the
+agent signs in: Full access (Everything, every app), Read only (on every app), or Custom, which
+opens both lists. They change them in Settings, Agents (Change on a sign-in's page, or on each token). Both
+start at everything, so an agent nobody limited works as before.
 
-Pick them in Settings, Agents: Apps on each sign-in or token. Or with tools: `token_create` takes
-`apps`, and `token_apps_set` and `agent_apps_set` change a token's or sign-in's apps (`apps: null`
-for every app again); `token_list` and `agent_signins` say each one's. An agent that signs in again
-keeps the apps its last sign-in had. Connections aren't limited by it: a limited agent uses your
-connections as before.
+What it can do, each step with the ones before it:
+
+| Level   | Name                | It may                                                                                                                                                                                                             |
+| ------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `look`  | Read only           | See apps, their code and their data. It changes nothing.                                                                                                                                                           |
+| `draft` | Write (drafts only) | Build and change drafts (preview environments). People who use the app see no change until someone publishes.                                                                                                      |
+| `live`  | Write               | Publish: deploy and promote live, change live data, run functions and code, call connections.                                                                                                                      |
+| `all`   | Everything          | Set secrets and webhook secrets, change people, connections and agents, make a version live that reaches further (a new `network` host, `uses` connection, page `tools` tool, `webhooks` entry or `public` block). |
+
+A call past its level is refused with what it can do, what it tried and what that needs; its person
+does it, or raises it. Only an agent at Everything is a workspace admin or changes anyone's agents.
+
+Which apps: `"every"` (every app its person can use, and each one made later), `"yours"` (the apps
+its person owns, and each one they make later) or a list of names. Outside them the agent can't
+see, open, make or change an app: `app_list`, `search` and `execute` show only its apps, a tool
+naming another app is refused with what to tell you, and `check_app`'s browser is refused on every
+other app. An app it deploys reads only its apps too: its pages' `db.app("<other>")` is refused
+(403) for everyone who opens it, until someone with every app deploys it again. An agent on some
+apps is never a workspace admin, can't make a workspace, and can't change any agent's access.
+
+With tools: `token_create` takes `apps` and `level` (a token gets no more of either than the agent
+making it); `token_apps_set`, `token_level_set`, `agent_apps_set` and `agent_level_set` change
+them; `token_list` and `agent_signins` say each one's. An agent that signs in again without the
+consent page keeps what its last sign-in held. Connections aren't limited by the apps: an agent
+uses your connections at its level as before.
 
 ```sh
 openbelt token create --label laptop --days 30
@@ -154,4 +173,4 @@ openbelt agent signout <id>
 ```
 
 Admins use `scim_status`, `scim_token_create` and `scim_token_revoke` for directory sync.
-The platform operator's credential is separate and is never needed for workspace management.
+The operator's credential is separate and is never needed for workspace management.

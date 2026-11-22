@@ -349,10 +349,10 @@ export const appSkill = (facts: AppFacts) => {
                   ? `read: ${c.rules.read}; only its functions change it`
                   : `read: ${c.rules.read}, create: ${c.rules.create}, update: ${c.rules.update}, delete: ${c.rules.delete}`
 
-            return `- \`${c.name}\`${c.about === null ? "" : `: ${c.about}`} (${rules}${c.writable ? "; other apps' pages may write it" : ""})`
+            return `- \`${c.name}\`${c.about === null ? "" : `: ${c.about}`}${c.holds === undefined ? "" : `, held to \`${c.holds}\``} (${rules}${c.writable ? "; other apps' pages may write it" : ""})`
           }),
           "",
-          `An agent reads them with \`collection_list({ app: "${app}", collection })\`. ${writes} Another app's page reads them with \`db.app("${app}").collection(name)\`, the same API as its own \`db.collection\`, and writes only to the ones marked writable.`,
+          `An agent reads them with \`collection_list({ app: "${app}", collection })\`, and waits for the next change with \`collection_changes({ app: "${app}", collection, wait: 50 })\` (then \`since\`: the cursor it returned). ${writes} Another app's page reads them with \`db.app("${app}").collection(name)\`, the same API as its own \`db.collection\`, and writes only to the ones marked writable.`,
         ]
 
   const calls =

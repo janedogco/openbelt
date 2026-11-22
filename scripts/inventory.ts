@@ -3,10 +3,18 @@ import { Inventory } from "../packages/platform/src/model.ts"
 
 const decodeInventory = Schema.decodeUnknownOption(Schema.fromJsonString(Inventory))
 
+/** The operator's routes were /_admin/* before #82: a base older than that (verify:upgrade, verify:rollback) answers there. */
+const OPERATOR_PREFIXES = ["/_ops", "/_admin"] as const
+
 export const inventoryOf = async (url: string, admin: string) => {
-  const response = await fetch(`${url}/_admin/inventory`, {
-    headers: { authorization: `Bearer ${admin}` },
-  }).catch(() => undefined)
+  const ask = (prefix: string) =>
+    fetch(`${url}${prefix}/inventory`, {
+      headers: { authorization: `Bearer ${admin}` },
+    }).catch(() => undefined)
+
+  // An unknown path there is a 404 or, under email sign-in, a 401: anything but an answer asks the old name.
+  const first = await ask(OPERATOR_PREFIXES[0])
+  const response = first?.ok === true ? first : await ask(OPERATOR_PREFIXES[1])
 
   return response?.ok === true ? decodeInventory(await response.text()) : Option.none<Inventory>()
 }

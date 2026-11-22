@@ -45,11 +45,11 @@ docs, tool descriptions, errors, and every name in code (`deploy_app`, `AppDO`, 
 
 ## Later, in order
 
-- Sign-in for people (Better Auth, OIDC single sign-on such as Okta; today Okta works as Tailscale's identity provider, with SCIM syncing people and groups), and access rules per app.
+- Access rules per app. (Sign-in for people is built: email codes, Google, or a company's OpenID Connect provider such as Okta or Entra ID, with SCIM syncing people and groups.)
 - Server functions: built as `functions/<name>.js` in sandboxed VMs over the app's documents,
   each run all or nothing, with network access, secrets, the workspace's connections, schedules,
   webhooks and data triggers ([Functions](docs/functions.md)); next, their own SQLite per app.
-- Files and uploads, screenshots for the workspace's gallery, AI in the SDK (metered per workspace).
+- Files and uploads, screenshots of each app for Today, AI in the SDK (metered per workspace).
 - Private apps on their own origin, custom domains per workspace.
 
 A guardrail, not a law: strong, repeated demand can change it.

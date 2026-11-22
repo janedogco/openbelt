@@ -17,7 +17,9 @@ const me = await db.me() // { email, name } when someone is signed in, null when
 - The platform sets `author` and `authorName` from the session; a page can't send them (headers
   it sends are dropped). They stay the creator's when someone else updates the document;
   `updatedBy` is who wrote it last. Signed out, both are "anonymous"; over MCP they're the token's
-  user.
+  user, and `agent` names the agent that wrote for them: the one a call names (`_meta`
+  `"openbelt/agent"`, else the `OpenBelt-Agent` header, `openbelt --agent`), else its client when
+  OpenBelt knows it (`"claude-code"`, `"codex"`). Pages never set it.
 - Verified: `author`, `authorName` and `db.me()`. Not verified: anything in `data` (a `name` or
   `votedBy` field is whatever the page sent).
 - `db.me()` asks once per page load; `db.me({ refresh: true })` asks again.
@@ -30,7 +32,8 @@ const me = await db.me() // { email, name } when someone is signed in, null when
     email. Someone signed out who opens a page is sent to sign in first, and comes back to it.
   - On a public host with sign-in ([below](#sign-in-on-a-public-host)): everyone signs in with
     the company's identity provider (Okta, Entra ID, Google...) first, and is their email there.
-  - Elsewhere (`OPENBELT_SIGNIN=off`): nobody is signed in.
+  - Elsewhere (`OPENBELT_SIGNIN=off`): nobody is signed in, so a private app opens for nobody;
+    only its owner's agents reach it (MCP, `check_app`).
   - In an invite-only workspace ([People and groups](./people.md)), only its members get in, so
     `db.me()` is always one of them; everyone else gets a page saying they aren't a member.
 - Use `db.me()` and `author` for names; don't ask people to type one, and don't build a sign-in
@@ -95,8 +98,9 @@ check_app({
 - A hidden button only proves the page; carol attempting the write (eval calls the SDK as her)
   proves the rule. Expect the 403, not just a missing button.
 - Seed data from several people with `as` on `collection_add`, `collection_update` and
-  `collection_delete`: `as: "alice"` with `preview` writes as alice@<app>.test. Without `as`, MCP
-  writes are the token's user's and bypass rules.
+  `collection_delete`: `as: "alice"` with `preview` writes as alice@<app>.test. Without `as`, the
+  write is the token's user's: past the rules for the app's owner or an admin, judged by them for
+  anyone else.
 - Test people only work in preview environments: on live, `check_app` and the collection tools
   refuse them, and a page's write as one is a 403.
 
@@ -111,6 +115,9 @@ check_app({
 preview: "<env>"`.
 - `check_app`'s own browser, with no `people`, is always signed out, even on a tailnet where it
   runs on the host.
+- A check's sessions name the apps it reaches: the app it checks and, in a preview, that preview's
+  other apps its person may open. On any other app's host, or the workspace's, its browser holds
+  no session and is refused (403), never served as a signed-out visitor.
 
 ## Who says so
 
@@ -119,7 +126,7 @@ preview: "<env>"`.
 | Value       | Who is viewing                                                                                                                             | Where                                                     |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
 | `tailscale` | The `Tailscale-User-Login` and `Tailscale-User-Name` headers the front door sets (and replaces): from Tailscale, or from the sign-in proxy | `bun run dev`, `bun run tailnet`, verify, `deploy/signin` |
-| `email`     | Whoever signed in at `/_signin` with a code sent to their email; and, as under `tailscale`, whoever the front door names                   | `bun run dev`, a public host                              |
+| `email`     | Whoever signed in at `/signin` with a code sent to their email; and, as under `tailscale`, whoever the front door names                    | `bun run dev`, a public host                              |
 | `off`       | Nobody                                                                                                                                     | a server with no front door                               |
 
 Under `tailscale`, only the front door says who is viewing. That's a proxy on the same machine,
@@ -127,7 +134,7 @@ which reaches OpenBelt over loopback (`tailscale serve`, `scripts/frontdoor.ts`,
 elsewhere (another container or machine) that adds `X-OpenBelt-Front-Door: <OPENBELT_FRONT_DOOR_SECRET>`
 to every request it forwards. A request from anywhere else names nobody, and a person's pages and
 data refuse it (403, saying to come through the front door), whatever the workspace's joining. What
-carries its own credentials still answers it: `/mcp` and `/scim/v2` with a token, `/_admin` with
+carries its own credentials still answers it: `/mcp` and `/scim/v2` with a token, `/_ops` with
 the admin token, webhooks, OAuth clients' token calls, `/_health` and `/_tls/ask`. So the port
 being reachable doesn't let anyone be someone. Compose binds the port to `127.0.0.1` by default;
 publishing it on another interface requires an explicit `OPENBELT_BIND`.
@@ -164,12 +171,12 @@ The heading is "Sign in". Each workspace still checks who may enter, and keeps i
   The remembered choice belongs to this email and browser; it never grants access.
 - Click the workspace name in the sidebar, "Switch workspace", to open the picker directly on the base host, without a redirect through the current workspace. The browser can prepare its connection to the base host while you use the workspace. The link shows "Opening…" immediately when clicked, while the picker loads. This preparation does not fetch a picker or reuse membership data; the picker checks your current memberships when it opens. Switching needs no
   new code while your OpenBelt browser sign-in holds. The picker marks the workspace you opened it from. Agent consent still selects a workspace first (a check shows which), then Continue grants it.
-- Data requests while signed out get a 401 saying where to sign in. API tokens, `/mcp`, `/_admin`
+- Data requests while signed out get a 401 saying where to sign in. API tokens, `/mcp`, `/_ops`
   and webhooks keep their own authentication.
 - A host whose workspace nobody made (no people, no apps; the default workspace always exists) offers no
   sign-in: a page is a 404 "No workspace called X" with a link to start at the base host, anything else
   a JSON 404 saying the same, and so is any app host under it. Asking doesn't make the workspace's file.
-  The operator's routes (`/_admin/*`, `/_health`, `/_tls/ask`) still answer for any name.
+  The operator's routes (`/_ops/*`, `/_health`, `/_tls/ask`) still answer for any name.
 - The code page has a button that opens the inbox the code went to: "Open Gmail" (Gmail's newest
   OpenBelt code emails, spam included, in the browser's first Google account) or "Open Outlook" (its
   inbox), for Gmail and Outlook addresses and for domains whose MX record is Google Workspace or
@@ -186,14 +193,35 @@ The heading is "Sign in". Each workspace still checks who may enter, and keeps i
   `OPENBELT_MAIL_FROM` (default `hello@` the base host, so it moves when the base host does; the
   sender's domain must be onboarded to Email Sending, and Cloudflare answers a bounce for a domain that isn't). The log says it was sent, or why it wasn't (an
   address that bounced), and never holds the code. The deploy's canary never emails.
-- With `OPENBELT_GOOGLE_CLIENT_ID` and `OPENBELT_GOOGLE_CLIENT_SECRET` (a Google Cloud OAuth
-  client, type Web application, its redirect URI `https://<base host>/_signin/google/callback`),
-  the base host's sign-in page also offers **Continue with Google**, above the email form. Google's
-  verified email signs the person in like a code would, under the same `OPENBELT_SIGNIN_ALLOW`. When
-  the form held an email and Google vouches for another (another account picked at Google), nobody is
-  signed in until the page asks: **Continue as** Google's email, or a code to the form's. The sign-in is OpenID Connect with PKCE and a nonce,
-  works once within 10 minutes, and only in the browser that started it. Without both, there is no
-  Google button. `OPENBELT_GOOGLE_ISSUER` points it at a stand-in for checks.
+- The base host's sign-in page can also offer an OpenID Connect provider's button, above the email
+  form: Google, a company's own (Okta, Microsoft Entra ID, Keycloak, any provider with a discovery
+  document), or both, Google first.
+  - Google: `OPENBELT_GOOGLE_CLIENT_ID` and `OPENBELT_GOOGLE_CLIENT_SECRET` (a Google Cloud OAuth
+    client, type Web application, its redirect URI `https://<base host>/_signin/google/callback`)
+    give **Continue with Google**.
+  - A company's own: `OPENBELT_SSO_ISSUER` (`https://<you>.okta.com`,
+    `https://login.microsoftonline.com/<tenant id>/v2.0`, `https://<keycloak>/realms/<realm>`),
+    `OPENBELT_SSO_CLIENT_ID` and `OPENBELT_SSO_CLIENT_SECRET` (a web app made at the provider, its
+    redirect URI `https://<base host>/_signin/sso/callback`) give **Continue with
+    `OPENBELT_SSO_NAME`** (default "single sign-on"). These are the same settings as
+    `deploy/signin/`'s ([Sign-in on a public host](#sign-in-on-a-public-host)), with this redirect URI.
+  - The provider's email signs the person in like a code would, under the same
+    `OPENBELT_SIGNIN_ALLOW`, if the ID token says it's verified: `email_verified`, or Entra ID's
+    `xms_edov` (the tenant owns the email's domain). Entra sends neither by default: add the
+    optional claims `email` and `xms_edov` to the app's ID token (Token configuration). An email
+    that isn't verified signs nobody in, and the page says the sign-in didn't work.
+  - The provider is trusted for whatever email it vouches for, so a company's own provider is for
+    an instance that company runs; `OPENBELT_SIGNIN_ALLOW` (`@acme.com`) keeps everyone else out.
+  - When the form held an email and the provider vouches for another (another account picked there),
+    nobody is signed in until the page asks: **Continue as** the provider's email, or a code to the
+    form's.
+  - The sign-in is OpenID Connect with PKCE and a nonce, works once within 10 minutes, only in the
+    browser that started it, and only at the callback of the provider it started with. Without a
+    provider's settings, there's no button for it. `OPENBELT_GOOGLE_ISSUER` points Google's at a
+    stand-in for checks.
+  - `bun run e2e:oidc` signs in for real: Keycloak in Docker (an ID token with `email_verified`,
+    and one shaped like Entra ID's), a fresh platform for each, and a browser that types a password
+    on Keycloak's page ([Running](./running.md)).
 - `OPENBELT_SIGNIN_ALLOW` limits who gets a code at all: addresses and `@domains`, separated by
   commas or spaces (`ada@acme.com, @acme.com`; case doesn't matter). Anyone else is shown what
   anyone is shown and sent nothing, and the log says the list doesn't name them. Unset, anyone may,
@@ -201,8 +229,8 @@ The heading is "Sign in". Each workspace still checks who may enter, and keeps i
 - Without a mail token (`bun run dev`, verify), the code is only in the platform's log
   (`sign-in: mail to <email> ... your code for <workspace> is <code>`): `bun run drive logs`, or
   `docker compose logs openbelt`.
-- The platform admin can make a link that signs someone in, once, within 15 minutes:
-  `POST /_admin/signin-links` with `{"email": "..."}` and the admin token, or
+- The operator can make a link that signs someone in, once, within 15 minutes:
+  `POST /_ops/signin-links` with `{"email": "..."}` and the admin token, or
   `bun run workspace signin-link <email>` (on `bun run dev`, with no other options). That's how to test
   as one of the workspace's people: open the link on the signed-out port.
 - The session lasts 30 days. Its cookie is the workspace host's alone; an app's host gets its own the
@@ -215,20 +243,20 @@ The heading is "Sign in". Each workspace still checks who may enter, and keeps i
 - The base host remembers the last email that signed in (with a code or Google) in this browser
   (`__Host-openbelt_email`, a year, `HttpOnly`). Signed out, its sign-in page says "Welcome back" with
   that email filled in the form, one tap from a code, and still editable; the code page's "Use another
-  email" (`/_signin?another=1`) shows the empty form. Signing out keeps it; signing in with another
+  email" (`/signin?another=1`) shows the empty form. Signing out keeps it; signing in with another
   email replaces it.
-- Every signed-out visit to the base host's `/_signin` logs why this browser has to sign in:
-  `sign-in: signed-out visitor at /_signin: <reason>; remembered email: yes|no`, with the browser's
+- Every signed-out visit to the base host's `/signin` logs why this browser has to sign in:
+  `sign-in: signed-out visitor at /signin: <reason>; remembered email: yes|no`, with the browser's
   family (`Safari · macOS`) and the path it goes on to. The reasons: `no session cookie`, `bad signature`
   (the session secret changed), `cookie expired`, `cookie for another host`, `malformed cookie`,
   `session ended` (signed out, or removed). No session cookie with the email remembered is one cookie
   lost; with no email either, the browser's storage was cleared, or it never signed in here.
   `bun run drive logs --text "signed-out visitor"` finds them.
-- Signed in on the base host, its marketing page's header shows Dashboard (`/_start`) in place of Sign in
+- Signed in on the base host, its marketing page's header shows Dashboard (`/start`) in place of Sign in
   and Start building.
-- Start building on the base host (`/_start`) signs you in there once and lands you on your workspace's
+- Start building on the base host (`/start`) signs you in there once and lands you on your workspace's
   host signed in, with no second code. If your remembered workspace session is still active, it opens
-  the gallery directly. Otherwise, the workspace's host gives your browser a nonce
+  Today directly. Otherwise, the workspace's host gives your browser a nonce
   in its cookie, the base host asks the workspace for a ticket made for that host and that nonce (only if
   you may sign in there), and the workspace's host takes it (`/_signin/return`) only in the browser
   holding the nonce. A ticket made for someone's own sign-in can't sign anyone else in (no login
@@ -283,20 +311,21 @@ popup, or send a request that OpenBelt takes as the other app's. OpenBelt knows 
 from by the host it came to, and refuses a data call (`/_db`, `/_ws`, `/_log`) a page of another
 origin sent (`403 cross_origin`; `Origin` and `Sec-Fetch-Site` are set by the browser, never the
 page). Every response of an app's host carries `Content-Security-Policy: frame-ancestors 'self' https://<workspace>.<domain>`:
-an app's pages may frame its own pages, the workspace's host may (`/<app>`), and no other app, nor any other
+an app's pages may frame its own pages, the workspace's host may (`/a/<app>`), and no other app, nor any other
 web page, can frame them, so nobody can lay an app under a fake button and have a viewer click through to calls
 made as them. The one exception is an app the workspace's admin names (`workspace_embed_set`, an app builder
 showing the app it builds): its origin joins every other app's `frame-ancestors`. Both are under the workspace's domain, so the
 viewer is signed in inside the frame in every browser, Safari's included. The frame gives an app no camera,
 microphone or location: a browser keeps those grants for the address bar's host, which in the frame is the workspace's, so one
-app's grant would be every app's. So an app has no camera, microphone or location yet: a page
-load of the app's host is sent to the frame. Only `check_app`'s browser stays, and a page the app opens itself (a popup, a print
-view, or a tab it opens with `target="_blank"` to use the camera there, where the grant is its own). An app sets
+app's grant would be every app's. Instead the app asks the frame's page with the SDK's `device`
+([SDK](./sdk.md#device)): only the app's own origin in this frame is heard, the frame's page asks the person for that app (an
+Allow kept per app on that device), then calls the browser itself and sends back the answer, a camera's tracks included. A page
+load of the app's host is sent to the frame; `check_app`'s browser stays, and so does a page the app opens itself (a popup, a print
+view, or a tab it opens with `target="_blank"`), where `device` calls the browser directly. An app sets
 no response headers of its own; a `<meta http-equiv="Content-Security-Policy">` in its page still
 applies, but browsers ignore `frame-ancestors` there. To show another app, link to it
 (`appUrl("<app>")`) or read its data (`db.app("<app>")`). The workspace's host, `<workspace>.<domain>`, is
-OpenBelt's own: the gallery, `/mcp`, and each app's pages in the frame at `/<app>/<path>`. So app names `a`, `install`, `scim`
-and `mcp` are reserved: the host's own routes use them.
+OpenBelt's own: Today and Apps, `/mcp`, `/settings`, `/admin` and each app's pages in the frame at `/a/<app>/<path>`.
 
 Who is viewing works on every host the same way, with nothing handed from host to host:
 
@@ -313,15 +342,15 @@ host, traded for that host's own `__Host-` cookie).
 
 ## Installed workspace
 
-In a browser, choose **Add to Home Screen** on mobile or **Install app** on desktop from the person
+In a browser, choose **Add to Home Screen** on mobile or **Install OpenBelt** on desktop at the foot of the person
 menu. App frames keep installation controls out of the app header. A supported browser opens its native install prompt. On iPhone, a drawing of Safari,
 labeled OpenBelt, walks you through four steps: the ••• menu, Share, Add to Home Screen, and Add with Open as Web App
 kept on. An arrow marks what to tap; tap it in the drawing, use Back and Next, or a progress
 segment to move between steps. The installation happens in your browser's own controls.
 
 Installation is per workspace: named **OpenBelt**, with the OpenBelt icon and the
-workspace's gallery as its launch URL, on its own origin. You can
-install several workspaces. After you open your first app and return to the gallery, it offers a
+workspace's Today as its launch URL, on its own origin. You can
+install several workspaces. After you open your first app and return to Today, it offers a
 small install invitation on iPhone or when a native prompt is available. **Not now** remembers your
 choice for this workspace; the menu action remains available. Other workspaces keep their own
 invitations. Install controls are hidden in the installed window. The existing workspace switcher
@@ -330,7 +359,7 @@ stays available; another workspace can open outside the installed window because
 Apps keep their separate origins inside the workspace frame. On phones, its header is 48px tall,
 with a 44px-tall touch target for the OpenBelt icon.
 
-Only the installed, standalone window shows **Refresh app** in the workspace person menu or sidebar. App frames show the OpenBelt logo symbol as the link back to all apps, followed by the app name, with no wordmark, refresh button or update notice.
+Only the installed, standalone window shows **Refresh app**, in the workspace person menu and on Settings (`/settings`, a phone's Settings tab). App frames show the OpenBelt logo symbol as the link back to all apps, followed by the app name, with no wordmark, refresh button or update notice.
 It checks for OpenBelt updates when opened, brought to the foreground, reconnected, and every five
 minutes while visible. **Update available → Refresh** reloads the current page when you choose.
 The URL and page scroll are restored. Workspace edits block refresh.
@@ -351,7 +380,7 @@ reaches only people who allowed that app's notifications:
    **Not now** keeps it off, and the app doesn't ask again.
 3. The **Notifications** switch in the app's panel changes your answer later.
 
-A tap on a notification opens the app's page in the workspace frame, at `/<app>/<path>`.
+A tap on a notification opens the app's page in the workspace frame, at `/a/<app>/<path>`.
 
 - Your answer is per app and holds on every device you allowed one on. A device takes
   notifications once you allow any app on it.

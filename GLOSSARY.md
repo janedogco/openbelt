@@ -17,11 +17,35 @@ _Avoid_: prod (that is OpenBelt's own server)
 **Starter app**: A tested app anyone adds to their workspace in a second, with its first data: theirs to use, change or delete.
 _Avoid_: template, sample app, demo app
 
-**Gallery**: The workspace's home page; it lists its apps as cards.
-_Avoid_: dashboard, main site, app store
+**Today**: The workspace's home page: the apps you opened last, the ones used most and the newest.
+_Avoid_: gallery, dashboard, main site
+
+**Apps**: The page that lists every app in the workspace you can open, with filters for yours and the starter apps.
+_Avoid_: gallery, app store
+
+**Person**: Someone in a workspace. Their role is admin or member; the person who made an app is its owner.
+_Avoid_: user, account
+
+**Agent**: An AI tool (Claude Code, Codex, pi, opencode) signed in to a workspace over MCP as one person.
+_Avoid_: bot, client, assistant
+
+**Token**: A key that signs in code that can't sign in itself, such as CI, as one person.
+_Avoid_: API key (that is a secret an app's functions send)
+
+**Connection**: A service (an MCP server or an HTTP API) that a workspace's agents and apps call through OpenBelt, with its tools and its sign-in. Admins add it from the catalog or by address.
+_Avoid_: connector (claude.ai and SCIM use that word), integration
+
+**View as**: An admin sees the workspace as one person sees it, or as a new member of a group would, read only. A band across every page says "Viewing as".
+_Avoid_: impersonate, act as, preview (that is a preview environment)
 
 **App frame**: The workspace's wrapper that opens an app with its panel.
 _Avoid_: site frame
 
-**Platform admin**: Whoever runs the OpenBelt server.
-_Avoid_: operator, platform owner
+**Directory**: Where a company keeps its people and groups (Okta, Microsoft Entra ID, authentik), which can keep a workspace's people in step with it over SCIM.
+_Avoid_: identity provider, IdP, SCIM app (in UI copy; SCIM stays in field labels and docs)
+
+**Sync**: A directory adding, changing and removing a workspace's people and groups. The People page's Sync tab; "Sync with Okta", "Stop syncing".
+_Avoid_: directory sync, provisioning, SSO (that is sign-in)
+
+**Operator**: Whoever runs the OpenBelt server, with its routes at `/_ops`.
+_Avoid_: platform admin (admin is a workspace's role), platform owner

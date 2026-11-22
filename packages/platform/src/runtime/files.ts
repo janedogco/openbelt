@@ -12,6 +12,9 @@ import { positive, text } from "./settings.ts"
 
 export type Stored = { readonly size: number; readonly type: string }
 
+/** A file with its bytes, from one call to the store. */
+export type Opened = Stored & { readonly body: ReadableStream<Uint8Array> }
+
 export type FileStore = {
   readonly kind: "disk" | "s3"
   /** Streams `body` in as `key`; refuses (and keeps nothing) past `max` bytes or when fewer than `expected` arrive. */
@@ -22,9 +25,12 @@ export type FileStore = {
     expected: number,
     max: number,
   ) => Promise<{ size: number; sha256: string } | StoreFailure>
+  /** The file at `key`, or null when there's none; rejects when the store can't say (unreachable, refused). */
   readonly head: (key: string) => Promise<Stored | null>
   /** The bytes from `start` to `end` inclusive (or all). */
   readonly read: (key: string, start?: number, end?: number) => ReadableStream<Uint8Array>
+  /** The whole file in one call to the store: its size and type with its bytes, or null when there's none. */
+  readonly open: (key: string) => Promise<Opened | null>
   readonly remove: (key: string) => Promise<void>
   /** What uploads left half done, older than `ms`, removed (a disk's temporary files, a bucket's unfinished multipart uploads): how many. */
   readonly sweep: (ms: number) => Promise<number>
@@ -87,6 +93,10 @@ class Refused extends Error {
   }
 }
 
+/** The code a store's error carries: ENOENT from the disk, NoSuchKey from Bun's S3 client. */
+const errorCode = (error: unknown) =>
+  error instanceof Error && "code" in error ? error.code : undefined
+
 const failure = (error: unknown): StoreFailure => {
   if (error instanceof Stopped) return { failed: error.failed, error: error.message }
 
@@ -122,6 +132,18 @@ const pathOf = (key: string) => join(root(), key)
 
 const disk = (): FileStore => {
   const path = pathOf
+
+  const headOf = async (key: string): Promise<Stored | null> => {
+    const found = await stat(path(key)).catch((error: unknown) => {
+      if (errorCode(error) === "ENOENT") return null
+
+      throw error
+    })
+
+    if (found === null) return null
+
+    return { size: found.size, type: await Bun.file(`${path(key)}.type`).text() }
+  }
 
   return {
     kind: "disk",
@@ -164,12 +186,12 @@ const disk = (): FileStore => {
         return failure(error)
       }
     },
-    head: async (key) => {
-      const found = await stat(path(key)).catch(() => null)
+    head: (key) => headOf(key),
+    // On a disk there's nothing to save: the head, then the bytes.
+    open: async (key) => {
+      const found = await headOf(key)
 
-      if (found === null) return null
-
-      return { size: found.size, type: await Bun.file(`${path(key)}.type`).text() }
+      return found === null ? null : { ...found, body: Bun.file(path(key)).stream() }
     },
     read: (key, start, end) =>
       (start === undefined
@@ -221,7 +243,7 @@ const s3 = (url: URL): FileStore => {
   const PART = 8 * MB
   const PARALLEL = 3
 
-  return {
+  const store: FileStore = {
     kind: "s3",
     put: async (key, body, type, expected, max) => {
       const hasher = new Bun.CryptoHasher("sha256")
@@ -360,7 +382,11 @@ const s3 = (url: URL): FileStore => {
       const found = await client
         .file(key)
         .stat()
-        .catch(() => null)
+        .catch((error: unknown) => {
+          if (errorCode(error) === "NoSuchKey") return null
+
+          throw error
+        })
 
       return found === null ? null : { size: found.size, type: found.type }
     },
@@ -394,6 +420,55 @@ const s3 = (url: URL): FileStore => {
         { highWaterMark: 0 },
       )
     },
+    // One ranged GET of the first part (all of a file up to 8 MB) answers what a head would, with the bytes; the rest, if any,
+    // comes as read does.
+    open: async (key) => {
+      const first = await aws.fetch(base + key, { headers: { range: `bytes=0-${PART - 1}` } })
+
+      if (first.status === 404) return null
+
+      const type = first.headers.get("content-type") ?? "application/octet-stream"
+
+      // An empty file has no first byte to range over.
+      if (first.status === 416)
+        return { size: 0, type, body: new ReadableStream({ start: (c) => c.close() }) }
+
+      await ok(first)
+
+      const size = Number(
+        /\/(\d+)$/.exec(first.headers.get("content-range") ?? "")?.[1] ??
+          first.headers.get("content-length"),
+      )
+
+      const head = new Uint8Array(await first.arrayBuffer())
+
+      const rest = size > head.length ? store.read(key, head.length, size - 1).getReader() : null
+      let sent = false
+
+      const body = new ReadableStream<Uint8Array>(
+        {
+          async pull(controller) {
+            if (!sent) {
+              sent = true
+
+              if (head.length > 0) controller.enqueue(head)
+
+              if (rest === null) controller.close()
+
+              return
+            }
+
+            const next = rest === null ? null : await rest.read()
+
+            if (next === null || next.done) controller.close()
+            else controller.enqueue(next.value)
+          },
+        },
+        { highWaterMark: 0 },
+      )
+
+      return { size, type, body }
+    },
     remove: async (key) => {
       await client.delete(key)
     },
@@ -415,6 +490,8 @@ const s3 = (url: URL): FileStore => {
       return removed
     },
   }
+
+  return store
 }
 
 const configured = text("OPENBELT_FILES", "")

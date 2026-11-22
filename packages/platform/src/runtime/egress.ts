@@ -71,6 +71,11 @@ const HOST = (process.env["OPENBELT_HOST"] ?? "localhost").toLowerCase()
 
 const BASE_HOST = (process.env["OPENBELT_BASE_HOST"] || HOST).toLowerCase()
 
+/** Where public apps answer anyone (OPENBELT_PUBLIC_HOST), check_app's public: true among them; "" when there is none. */
+const PUBLIC_HOST = (process.env["OPENBELT_PUBLIC_HOST"] ?? "").toLowerCase()
+
+const publicName = (name: string) => PUBLIC_HOST !== "" && name.endsWith(`.${PUBLIC_HOST}`)
+
 /** Where OpenBelt answers on this machine: its own port, and bun run dev's door and https ports. */
 const OWN_PORTS = new Set(
   ["OPENBELT_PORT", "OPENBELT_DOOR_PORT", "OPENBELT_HTTPS_PORT"].flatMap((name) => {
@@ -113,6 +118,9 @@ const where = async (hostname: string, port: string): Promise<Where> => {
     return OWN_PORTS.has(port)
       ? { address: "127.0.0.1", port: Number(port) }
       : { refused: `${name}:${port} isn't one of OpenBelt's ports` }
+
+  // The public host on one of OpenBelt's own ports is this machine (bun run dev, verify); on 443 it is wherever its DNS says.
+  if (publicName(name) && OWN_PORTS.has(port)) return { address: "127.0.0.1", port: Number(port) }
 
   if (CHECK_DOOR !== null && ownName(name) && port === "443")
     return { address: CHECK_DOOR[1] ?? "", port: Number(CHECK_DOOR[2]) }

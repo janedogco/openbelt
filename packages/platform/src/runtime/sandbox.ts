@@ -706,7 +706,7 @@ let poolMadeSeen = 0
 let poolCpuMsSeen = 0
 
 const fromPool = (message: PoolMessage) => {
-  // The pool's numbers, so this process's /_admin/metrics shows the machine's sandboxes (they live in the supervisor).
+  // The pool's numbers, so this process's /_ops/metrics shows the machine's sandboxes (they live in the supervisor).
   if (message.t === "sbx-stats") {
     recordSandbox(message)
 

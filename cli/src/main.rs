@@ -20,7 +20,63 @@ fn main() {
     std::process::exit(run(&args));
 }
 
+/// The agent acting for the signed-in person (`--agent <name>`, else OPENBELT_AGENT): sent as the OpenBelt-Agent header on every
+/// MCP request, so what it writes names it. `install` and `login` keep `--agent` for the agents they set up.
+static AGENT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+pub fn agent_name() -> Option<&'static str> {
+    AGENT
+        .get_or_init(|| {
+            std::env::var("OPENBELT_AGENT")
+                .ok()
+                .filter(|a| !a.is_empty())
+        })
+        .as_deref()
+}
+
+/// Takes a global `--agent <name>` (or `--agent=<name>`) out of a command's arguments.
+fn take_agent(args: &[String]) -> Result<Vec<String>, Error> {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut named = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--agent" {
+            let v = it.next().ok_or_else(|| {
+                Error::Usage(
+                    "--agent <name>: the agent acting for you, like engine-architect".into(),
+                )
+            })?;
+            named = Some(v.clone());
+        } else if let Some(v) = a.strip_prefix("--agent=") {
+            named = Some(v.to_string());
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    if let Some(n) = named {
+        let _ = AGENT.set(Some(n));
+    }
+    Ok(rest)
+}
+
 fn run(args: &[String]) -> i32 {
+    let first = args.first().map(String::as_str).unwrap_or("");
+    let owned;
+    let args = if matches!(first, "install" | "login") {
+        args
+    } else {
+        match take_agent(args) {
+            Ok(rest) => {
+                owned = rest;
+                &owned[..]
+            }
+            Err(Error::Usage(u)) => {
+                eprintln!("usage: {u}");
+                return 2;
+            }
+            Err(_) => return 1,
+        }
+    };
     let first = args.first().map(String::as_str).unwrap_or("");
     let result = match first {
         "mcp" => return bridge::run(),
@@ -229,7 +285,11 @@ fn signed_in(url: &str, args: &[String], interactive: bool) -> Result<Option<Cre
     Ok(None)
 }
 
+/// Opens the link in a browser: true when the opener hands it off, or still runs after a moment. xdg-open stays in the
+/// foreground as long as a browser it had to start runs, so it's never waited for to the end: an agent sees `install -y`'s
+/// code only once the command ends.
 fn open(link: &str) -> bool {
+    use std::time::{Duration, Instant};
     let cmd = if cfg!(target_os = "macos") {
         ("open", vec![link])
     } else if cfg!(windows) {
@@ -237,12 +297,24 @@ fn open(link: &str) -> bool {
     } else {
         ("xdg-open", vec![link])
     };
-    std::process::Command::new(cmd.0)
+    let Ok(mut opener) = std::process::Command::new(cmd.0)
         .args(cmd.1)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+        .spawn()
+    else {
+        return false;
+    };
+    let until = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < until {
+        match opener.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 fn host(url: &str) -> String {

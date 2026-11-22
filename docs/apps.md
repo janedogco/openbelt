@@ -8,8 +8,8 @@ description: What an OpenBelt app is, the frame people open it in (keys, routes 
 An app is a folder of static files (HTML, CSS, JavaScript modules, images) served at the root of a
 host of its own, `<app>--<workspace>.<domain>` (`http://standup--acme.localhost:1337/` from `bun run dev`).
 What you deploy is what's served: no build step, and no TypeScript yet. The workspace's own host,
-`<workspace>.<domain>`, is OpenBelt's: the gallery of its apps, `/mcp`, and the one address people open an app at,
-`<workspace>.<domain>/<app>/<path>`: the page at `<path>` on the app's host, in the workspace's frame. That's the `url`
+`<workspace>.<domain>`, is OpenBelt's: Today and Apps, `/mcp`, and the one address people open an app at,
+`<workspace>.<domain>/a/<app>/<path>`: the page at `<path>` on the app's host, in the workspace's frame. That's the `url`
 the tools give (`host` is the app's own, for `curl` and `fetch`). A browser opening a page of the app's host is sent there;
 `curl`, an agent's `fetch` or a link preview's bot asking for it is sent to the app's own page. The address bar follows
 the page (links, `history.pushState`, the hash), so a link copied from it opens the same page ([In the frame](#in-the-frame)).
@@ -41,10 +41,17 @@ deploy_app({
 
 - `index.html` is required. Paths are relative (`css/style.css`), without `..`; no part may start
   with `_` (`_db`, `_ws`, `_log`, `_shot` and `_preview` are the platform's), and the folder `a` is
-  the platform's too (`/a/<app>/` is another app's data). Files are up to 1 MB each, and one MCP
+  the platform's too (`/a/<app>/` is another app's data). Files are up to 5 MB each, and one MCP
   request is at most 64 MB (a bigger deploy is refused with 413: send it in several `deploy_app`
   calls, with `keep_others`). Send large deploys one at a time: past what a server holds at once,
   a request is refused with 503 `busy` and `Retry-After`; send it again then.
+- Pictures, PDFs, audio and video the app shows as content (photos, receipts, episodes; anything
+  over 5 MB) aren't deployed: they go in its files, and documents keep their urls. Copy one at a
+  public URL with `file_from_url`, send one from your computer with `file_upload_url` (docs page
+  sdk, "Files"); never base64 a file into a tool call. A public app's public host doesn't serve
+  uploads (below): what its public page shows is deployed with it, and `deploy_app` takes an
+  upload's id for a file's bytes (`{ path: "poster.jpg", file: "<id>" }`), so upload it first;
+  or `"files": true` in `public` serves its uploads there.
 - A page without its own `<link rel="icon">` shows OpenBelt's icon in the tab.
 - People open apps on phones too. Give fields (`input`, `textarea`, `select`) text of 16px or more
   there, or iOS Safari zooms into a field when it's tapped; don't stop that zoom with
@@ -52,10 +59,9 @@ deploy_app({
 - A page a browser opens gets `touch-action: manipulation` on `html` from OpenBelt (not in your
   files), so a double tap doesn't zoom; a pinch still does. Your CSS wins: `touch-action: none` on a
   canvas or map that handles its own gestures, `html { touch-action: auto }` to zoom on double tap.
-- App names are 1-40 lowercase letters, digits and single dashes; a few (`mcp`, `api`, `docs`, ...) are
-  reserved. An app's host, `<app>--<workspace>.<domain>`, is one DNS label, at most 63 characters: in a
+- App names are 1-40 lowercase letters, digits and single dashes. An app's host, `<app>--<workspace>.<domain>`, is one DNS label, at most 63 characters: in a
   long workspace name, a long app name is refused, saying how long it may be. A name is yours once a deploy of it lands: someone else's is refused with a free suggestion
-  (`standup-2`). A refused first deploy (a file over 1 MB, an invalid `openbelt.json`, a function
+  (`standup-2`). A refused first deploy (a file over 5 MB, an invalid `openbelt.json`, a function
   that doesn't load) makes no app and leaves the name free. An app keeps a permanent id, so its data stays with it.
 
 ## In the frame
@@ -103,9 +109,12 @@ promote_app({ apps: ["bugbash", "home"], env: "triage" })
   app someone else owns that's refused, so ask its owner (`app_info` names them) to deploy it
   in, or test without it. In a page, `import { env } from "/sdk.js"` is "triage" (null on live).
 - A patch without `base_version` goes on the app's version in the environment, so fixes pile up.
-- `collection_list`, `collection_add`, `collection_update`, `collection_delete` and `check_app`
+- `collection_list`, `collection_changes`, `collection_add`, `collection_update`, `collection_delete` and `check_app`
   take `preview: "triage"`. `preview: true` is refused:
   name the environment.
+- `check_app` reaches only the app it checks and the environment's other apps: to check home's
+  page reading bugbash, both are in "triage". A live check's `db.app()` call to another app is
+  refused.
 - `promote_app({ apps, env })` takes every app live together, all or none; open pages reload. It never copies data. It's refused when an
   app's live version changed since (it says who and when): deploy into the environment again with
   `keep_others: true` to bring that change in, check, promote. `promote_app({ app, version })`
@@ -221,7 +230,16 @@ one per person per day, each changed or taken back only by whoever cast it:
 
 - `description`: the app's line in `search`, the home page and `db.apps()` (it wins over `deploy_app`'s).
 - `collections`: one line per collection saying what a document holds (fields, id scheme, units).
-  It's shown as `about`, even while the collection is empty.
+  It's shown as `about`, even while the collection is empty. Or the line and a JSON Schema that every
+  write there must fit, from a page, an agent or a function:
+  `"posts": { "description": "a message in a channel", "schema": { "type": "object", "properties": { "channel": { "type": "string" }, "text": { "type": "string", "maxLength": 4000 } }, "required": ["channel", "text"], "additionalProperties": false } }`.
+  A write that doesn't fit is refused, naming each field (a 400 `invalid`; in a function, the run
+  fails and keeps nothing). Documents already there aren't checked again. It takes the keywords a
+  function's input schema takes ([Contracts](./functions.md#contracts-input-and-output-schemas)): `type`,
+  `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `anyOf`, `minimum`,
+  `maximum`, `minLength`, `maxLength`, `minItems`, `maxItems` and `description` (not `pattern` or
+  `format`: a deploy with another is refused), and
+  `app_info` shows it as a TypeScript type (`holds`).
 - `writable`: collections other apps' pages may write to. Without it, only this app's pages do.
 - `rules`: who may read, create, update and delete in each collection ([Who can change what](./rules.md)).
 - `aggregates`: up to 16 named `count` or `sumInteger` declarations over a source collection.
@@ -245,9 +263,13 @@ one per person per day, each changed or taken back only by whoever cast it:
   in. `"private"` (the default) shows the workspace's card, "An app in <workspace>", and nothing of the app.
   `"public"` shows its page's `<title>`, its `description` and a picture of it to anyone with the
   link ([Link previews](#link-previews)).
-- `color`: its colour, a hex colour like `"#2563eb"`: its link preview card's, and the tint behind its picture
-  in the workspace's gallery. Without it, OpenBelt takes the page's `<meta name="theme-color">`, else the
+- `color`: its colour, a hex colour like `"#2563eb"`: its tile's, its link preview card's, and the tint behind its
+  picture in Jump back in on Today. Without it, OpenBelt takes the page's `<meta name="theme-color">`, else the
   strongest colour in its picture, else one of twelve made from its name (the same name, the same colour).
+- `icon`: what its tile shows on its colour, in the workspace's Apps and Today, its page there and its panel: the
+  name of any [Lucide icon](https://lucide.dev/icons), like `"scissors"` or `"calendar-days"`. Without it, the tile
+  shows the app's first letter, and `deploy_app` warns until it has one. Pick one that says what the app does,
+  and set `color` with it.
 - `collections` and `rules` take a prefix ending in `*` as a key: `"v_*"` covers every collection
   whose name starts with `v_`.
 - Limits: `description` up to 300 characters, each collection's and function's line up to 500.
@@ -361,22 +383,32 @@ Workspace (Turn off public link) takes `public` out. A high-score game:
   it returns doesn't carry their emails.
 - **Under the OpenBelt bar.** A browser opening one of its pages there gets it under a bar with
   OpenBelt's logo, the app's name and Sign in (to its workspace, then back to the app there); the page
-  itself loads in a frame at the same address, and the address bar follows it. `"bar": false` in
-  `public` takes the bar off. `fetch`, `curl` and link previews always get the page itself.
+  itself loads in a frame at the same address, and the address bar follows it. The bar asks for the
+  page with `_framed=1` last in its query and the page takes that off its address before your scripts
+  run, so `location` is the address the person opened. `"bar": false` in `public` takes the bar off. `fetch`, `curl` and link previews always get the page itself.
 - **Nobody, ever.** No sign-in and no cookie on the public host: `db.me()` is `null`, and anyone's
   writes have the author `"anonymous"`. Who wrote a document is shown there as an opaque id that stays
   the same for each member in this app (`"author": "member-3f9a…"`, `"authorName": "a member"`); the
   workspace host still shows emails. An email inside a document's data, or in an id you made from
   one (`<day>:<email>`), is shown as it is: keep those out of public collections.
 - **Never** OpenBelt's pages (`/mcp`, sign-in, settings), another app (`db.app`, `/a/<other>/`), a
-  preview, uploads (`files`), or the error log (`/_log`): each is a 404 there. A preview is never public, only the
+  preview, uploads (`files`, unless `"files": true`, below), or the error log (`/_log`): each is a 404 there. A preview is never public, only the
   live version; deploying without `public` unpublishes the app (its public name is a 404), and so does
   a trial workspace nobody has claimed.
-- **At the edge**: behind a CDN, the app's files other than its pages (scripts, styles, images) are kept
-  there up to a minute; going live drops them at once, so a deploy shows its new files on the next load.
+- **`"files": true`** in `public` serves the app's live uploads there too, read only (nobody uploads
+  from the public host): for a public page that shows what its people upload. Anyone then opens any
+  of its live files with its url, so leave it off when they upload anything private.
+- **Check it as a visitor**: `check_app({ app, public: true })` opens the public page signed out,
+  as anyone on the internet gets it; a picture or file it can't load there is in its failed
+  requests.
+- **At the edge**: behind a CDN, the app's files (scripts, styles, images), `/sdk.js` and the page
+  under the bar are kept there up to a minute; going live drops them at once, so a deploy shows on the
+  next load. Data and function calls always reach the platform, and so does a page with `"bar": false`.
+  A name asked for just before its first deploy can stay a 404 for a second; one deleted and made
+  again, for five.
 - **Limits there**: `OPENBELT_PUBLIC_APP_WRITES_PER_MINUTE` writes, function calls and live query
-  runs a minute to one app (120 by default, a 429), of which one client address may use
-  `OPENBELT_PUBLIC_ADDRESS_SHARE` percent (25 by default: 30), so one visitor can't use up the app's
+  runs a minute to one app (6000 by default, a 429), of which one client address may use
+  `OPENBELT_PUBLIC_ADDRESS_SHARE` percent (2 by default: 120), so one visitor can't use up the app's
   minute. Only work done counts: a request refused before any (no such function, an op or collection
   `public` doesn't list, the rules, a bad body) costs nothing, and a watched query that
   members', agents' or schedules' writes run again costs nothing. A watched query past the limit
@@ -447,36 +479,42 @@ and functions), what runs by itself and the prompt that built it. Add, on the ca
 yours, with its first data, and opens it (`starter_add` does the same for an agent; [MCP](./mcp.md)); once added, its page
 has Open and, for its owner or an admin, Remove, which deletes it. A workspace with no apps shows how to connect an
 agent, and a link to Starters. Add app, in the bar, has Build with your agent (how to connect one) and Browse starter apps.
-`<workspace>.<domain>/` shows the workspace's apps as a gallery: each card is the app's picture on a tint of
-its colour (`color` in `openbelt.json`, above), its name, its description, its owner (You for your own apps,
-otherwise the name before their email's @) and when it last changed. Sort by Updated, Newest or Name.
-With four apps or more, the one updated last is shown large above the rest, under Just updated (its picture opens it),
-and beside it the first starters not added yet, with See all; a search, or another sort, shows the cards alone.
-Each card's ⋯ (at the end of its name, and beside the featured app's name) has Open in new tab, Copy link and, for the
+`<workspace>.<domain>/` is Today: Jump back in, then Most used (the apps the most people opened) and New (the newest),
+six of each, with See all to Apps. Apps (`/?tab=apps`) lists every app you can open, a row each: its tile, name and
+description, its owner (You for your own apps, otherwise the name before their email's @), when it last changed, and how
+many people use it once that is more than one. Search it, filter it to Yours or Starters, and sort it by Most used,
+Updated, Newest or Name; under the list are the first starters not added yet, with See all. A row opens the app's page
+(what it is, who made it, what it uses); its Open opens the app. Each row's ⋯ has Open in new tab, Copy link and, for the
 app's owner and the workspace's admins, Delete. Delete asks first, then deletes the app for good: its versions, data,
 files, functions' runs and logs, its preview environments, and who allowed it a connection. Its link stops working at once
 and a new app can take its name. An agent deletes one with `app_delete`, giving the app's name twice
 (`openbelt app delete <app> --confirm <app>`), with the same rule: the owner or an admin.
-Above it, Jump back in lists the six apps you opened last (a page of the live version, in the frame), newest
+On Today, Jump back in lists the apps you opened last (a page of the live version, in the frame), newest
 first, each with when you opened it. Each app tells the workspace as it counts the open (at most once a minute for one person),
-so the gallery reads them without waking any app; opens are kept 90 days, and only you see yours. With no opens, there's no row. A card opens `/<app>` on the workspace host, with the app in a rounded frame; `/<app>/<path>` opens that page of it, and `/<app>/_...` is OpenBelt's (the panel at `/<app>/_panel`).
-Click the OpenBelt logo and wordmark to return to the gallery. The link gains a background on
+so Today reads them without waking any app; opens are kept 90 days, and only you see yours. With no opens, there's no row. Open opens `/a/<app>` on the workspace host, with the app in a rounded frame; `/a/<app>/<path>` opens that page of it, and `/a/<app>/_...` is OpenBelt's (the panel at `/a/<app>/_panel`).
+Click the OpenBelt logo and wordmark to return to Today. The link gains a background on
 hover or keyboard focus. The frame follows your saved Light, Dark or System theme;
 the app keeps its own styling, with no separate background painted beneath its rounded corners.
 On iPhone, the header and app frame stay inside the screen's safe area in portrait and landscape.
 A link to the app's own host opens it here too, unless the app opened it itself (a popup, a print view, a tab of its own).
+Click the app's name in the header for its menu: Fullscreen opens the page you're on in a new tab at the app's own host, without the
+frame (a reload keeps it there), and Copy link copies the page's address.
 If your session ends inside the frame, click Sign in to continue to sign in in the full tab.
 The frame's top right has the app's panel. Its first page has Share, the app's link (its public link once it's public),
 and its header opens About (description, owner, live version). Every member who may open the app sees those; its owner
 and the workspace's admins also see who can view it, Stats (below), History (its last 20 versions and its preview
 environments), Data (its collections and how many documents each holds) and Logs (its newest lines). Only they change
-who can view it: the row opens in place on Private (only them: any other member who opens the app, its pages or its
-data on its own host is refused), Workspace (the default), and Public
+who can view it: the row opens in place on Private (only them: for any other member the app isn't there. Its pages, data,
+files and functions are refused to them, to their agents and to other apps' pages they view, and no list names it),
+Workspace (the default), and Public
 ([below](#public-apps-anyone-opens-them-on-the-public-host)); a pick changes nothing until its button (Make private,
 Share with workspace, Make public, Turn off public link) saves it. A change that changes the link flashes the new one,
-and Copy says Copy new link until it's used. Other apps and agents still reach a
-private app's data, as the workspace's rules allow. On a phone the panel fills the screen. It shows what an agent already reads with `app_info` and `app_logs`; going back to an earlier version stays
-with an agent (`promote_app`).
+and Copy says Copy new link until it's used. On a phone the panel fills the screen. It shows what its owner's agent reads
+with `app_info` and `app_logs`.
+In History, its owner or an admin clicks an earlier version to see it in the frame, beside the panel: it runs as it is in a
+preview environment of their own for that app (`history-…`) over a fresh copy of the live data, so nothing done there reaches
+live. Make live, under it, takes that version live as `promote_app({ app, version })` does, with Undo after; both are refused
+if someone made another version live since the panel loaded.
 
 Stats is how much the app is used in the last 7, 30 or 90 days: the people who opened it (each once), its pages opened,
 its functions' runs and how many failed, a chart of people a day, who opens it most and when they last did, and for a
@@ -486,7 +524,9 @@ visitor on the public host is counted once a day with no cookie (a hash of their
 day is over), so their visits on different days can't be joined. Where visitors came from counts each one's first open
 of the day. Days are UTC days; people's opens are kept 90 days.
 `app_info`'s `usage` gives an agent the last 7 and 30 days and the day it was last opened.
-Search finds an app by its description and owner too. Beside Apps is how many match. It
+Search finds an app by its name, description, functions, collections and owner, in any order: the last word may be only
+its start (`expen`), a word may have a typo (`paino`), and a name may be typed run together (`timeoff`). Most used lists the
+best matches first. Beside Apps is how many match. It
 shows 60 at a time, and Show more the next 60; the search and sort are answered by
 the workspace (nothing is woken to answer them), so a workspace with thousands of apps opens as fast as one
 with ten.
@@ -496,7 +536,7 @@ agent: one Claude Code command that adds the workspace's MCP address and signs i
 http under email sign-in, the base host's `http://localhost:<port>/mcp`, the one name Claude Code
 signs in to over http; the rest are in Settings, Agents).
 Apps in the sidebar clears the search.
-The sidebar's foot is whoever is viewing: click it for a menu with their settings (`/_settings`:
+The sidebar's foot is whoever is viewing: click it for a menu with their settings (`/settings`:
 connecting an agent and their API tokens, and for admins, People, Groups and Events;
 [Connections](./connections.md#your-settings)) and the theme (System,
 Light or Dark, kept in that browser). Signed out, the menu has only the theme. The button at the
@@ -509,8 +549,9 @@ that stays at the top, search and sort share the row under it, and the featured 
 Sorted by name or newest, with more apps than one row of cards holds, Recently updated above them
 shows what went live in the last 7 days, newest first.
 
-The picture is the top 1280x800 of the live page, saved at 1.5x (1920x1200, so the gallery's zoom on it stays sharp), opened as `check_app` with `readonly: true`
-opens it: nobody signed in, and writes never leave the browser. It's taken 10 to 15 seconds after
+The picture is the top 1280x800 of the live page, saved at 1.5x (1920x1200, so a zoom on it stays sharp), opened as `check_app` with `readonly: true`
+opens it: nobody signed in, and writes never leave the browser. Its page reads its own data and the
+apps that aren't private (`db.app()`), never a private app, its owner's included. It's taken 10 to 15 seconds after
 a version goes live (deploys in a row make one picture, of the last), and again at most every 5 minutes
 while the live data changes. So a page that shows nothing until someone signs in, or that makes
 its first data when it loads, looks empty in its picture. `app_logs` says why when a picture
@@ -520,7 +561,7 @@ there; an agent or a service working as someone (paperbot showing their apps) ge
 before the first is taken (one is booked then).
 
 Each picture is taken twice in the same page: first with the browser preferring light
-(`prefers-color-scheme: light`), then switched to dark. The gallery shows the one that matches
+(`prefers-color-scheme: light`), then switched to dark. OpenBelt shows the one that matches
 its theme (Light, Dark, or System's choice). A page styled with `:root[data-theme="dark"]`,
 `@media (prefers-color-scheme)`, `theme.watch` or a `matchMedia` change listener gets a dark picture
 of its own; a page that reads the theme once when it loads shows the same as in light. The dark one is at `/a/<app>/_shot?theme=dark`. A picture taken before there were two, or at the smaller 800x500, is taken again as pictures are taken now, the next time the home page shows its card.

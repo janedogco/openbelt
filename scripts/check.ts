@@ -30,6 +30,31 @@ const STAGES: ReadonlyArray<Stage> = [
   },
   { name: "typecheck", cmd: ["bun", "x", "tsc", "-b", "--force", "--pretty", "false"] },
   { name: "guard", cmd: ["bun", "scripts/guard.ts"] },
+  { name: "turns", cmd: ["bun", "scripts/turns.ts"] },
+  {
+    name: "turns fuzz",
+    cmd: ["bun", "scripts/turns-fuzz.ts"],
+    fix: "rerun the seed it names: bun scripts/turns-fuzz.ts --seed <n>",
+  },
+  {
+    name: "sim",
+    cmd: ["bun", "scripts/sim/run.ts", "--seeds-file", "scripts/sim/seeds.txt"],
+    fix: "replay the failing seed (its line says how): its trace and DIAGNOSIS say who holds which turn",
+  },
+  {
+    name: "sim timeouts",
+    cmd: [
+      "bun",
+      "scripts/sim/run.ts",
+      "--profile",
+      "write-after-timeout",
+      "--from",
+      "0",
+      "--count",
+      "300",
+    ],
+    fix: "an event went on without its turn after a timeout gave up on its wait: replay the seed it names (holdingTimeout, reclaimTurn)",
+  },
   { name: "grafana", cmd: ["bun", "scripts/grafana.ts", "check"], fix: "bun run grafana build" },
   {
     name: "cli format",

@@ -110,7 +110,7 @@ export const askAdmins = (facts: Facts, what: string, command: string) => {
     return `You're one of the workspace's admins, so you can ${what}: ${command}`
 
   return admins.length === 0
-    ? `The workspace has no admins yet to ${what}: whoever runs this OpenBelt names one (POST /_admin/workspace-admins).`
+    ? `The workspace has no admins yet to ${what}: whoever runs this OpenBelt names one (POST /_ops/workspace-admins).`
     : `Ask ${admins.join(" or ")} (${admins.length === 1 ? "the workspace's admin" : "the workspace's admins"}) to ${what}.`
 }
 
@@ -167,7 +167,7 @@ const levelSaid = (
 export const isRead = (facts: Pick<Facts, "tools" | "policy">, tool: string) =>
   facts.tools.get(tool) === true || facts.policy.read.has(tool)
 
-const ownPage = (facts: Facts) => `${facts.origin}/_connections/${facts.connection}`
+const ownPage = (facts: Facts) => `${facts.origin}/connections/${facts.connection}`
 
 const whoSaid = (facts: Facts) => facts.person.name.trim().split(/\s+/)[0] || facts.person.email
 
@@ -674,7 +674,7 @@ export const decideForApp = (facts: Facts, tool: string, side: AppSide): Decisio
             ? `${name} runs as whoever is viewing, with their own ${connectionLabel(connection)} sign-in, and ${facts.person.email}'s stopped working (${facts.signIn.ownBroken}). Connect it again: ${connectLink(facts.origin, connection)}`
             : facts.signIn.kind === "oauth"
               ? `${name} runs as whoever is viewing, with their own ${connectionLabel(connection)} sign-in, and ${facts.person.email} hasn't connected theirs. Connect yours: ${connectLink(facts.origin, connection)}`
-              : `${name} runs as whoever is viewing, with their own ${connectionLabel(connection)} token, and ${facts.person.email} hasn't set one. Set yours on Connections: ${facts.origin}/_connections/${connection}`,
+              : `${name} runs as whoever is viewing, with their own ${connectionLabel(connection)} token, and ${facts.person.email} hasn't set one. Set yours on Connections: ${facts.origin}/connections/${connection}`,
           facts.signIn.ownBroken !== undefined
             ? `${who}'s ${label} sign-in stopped working`
             : facts.signIn.kind === "oauth"
@@ -691,7 +691,7 @@ export const decideForApp = (facts: Facts, tool: string, side: AppSide): Decisio
   if (!side.consented) {
     return refuse(
       "consent",
-      `${facts.person.email} hasn't allowed ${side.app} to use their ${connectionLabel(connection)} ${facts.signIn.kind === "oauth" ? "sign-in" : "token"} for the tools it asks for. Allow it on Connections, which lists them: ${facts.origin}/_connections/${connection}`,
+      `${facts.person.email} hasn't allowed ${side.app} to use their ${connectionLabel(connection)} ${facts.signIn.kind === "oauth" ? "sign-in" : "token"} for the tools it asks for. Allow it on Connections, which lists them: ${facts.origin}/connections/${connection}`,
       `${who} hasn't allowed ${side.app} to use their ${label}`,
       [],
       "own",

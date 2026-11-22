@@ -1,5 +1,5 @@
 // Trial workspaces (OPENBELT_TRIALS=on, under email sign-in; off by default): an agent with no account starts one on the base host
-// (POST /_trial, base.ts) and builds in it with the API token it gets, as a placeholder admin; the person it works for claims it
+// (POST /trial, base.ts) and builds in it with the API token it gets, as a placeholder admin; the person it works for claims it
 // at the claim link (on the base host, signed in), and becomes that admin: the same person (people.ts takeOver), so the token
 // goes on working, as them. Until then the workspace is invite-only, its apps open only in check_app, it gets no TLS certificate
 // (gateway.ts /_tls/ask), and the token stops after a day. Not for a public host yet: trials want a domain of their own and

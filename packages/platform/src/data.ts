@@ -32,12 +32,27 @@ type Row = {
   author: string
   author_name: string
   updated_by: string
+  agent: string | null
   created: string
   updated: string
   seq: number
 }
 
-const COLUMNS = "id, collection, data, author, author_name, updated_by, created, updated, seq"
+const COLUMNS =
+  "id, collection, data, author, author_name, updated_by, agent, created, updated, seq"
+
+/** A documents table from before documents named their agent gets the column (null: no agent), so old rows read as they were. */
+const withAgentColumn = Effect.fnUntraced(function* (
+  sql: DurableObjectStorage["sql"],
+  table: string,
+) {
+  const columns = yield* (yield* sql.exec<{ name: string }>(
+    `SELECT name FROM pragma_table_info('${table}')`,
+  )).toArray()
+
+  if (columns.length > 0 && !columns.some((column) => column.name === "agent"))
+    yield* sql.exec(`ALTER TABLE ${table} ADD COLUMN agent TEXT`)
+})
 
 type Hooks = {
   readonly log: (level: LogLine["level"], trace: string, message: string) => Effect.Effect<void>
@@ -101,17 +116,21 @@ type ListRange = {
 
 const decodeData = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))
 
-const toDoc = (row: Row): Doc => ({
-  id: row.id,
-  collection: row.collection,
-  data: decodeData(row.data),
-  author: row.author,
-  authorName: row.author_name,
-  updatedBy: row.updated_by,
-  created: row.created,
-  updated: row.updated,
-  seq: row.seq,
-})
+const toDoc = (row: Row): Doc => {
+  const doc = {
+    id: row.id,
+    collection: row.collection,
+    data: decodeData(row.data),
+    author: row.author,
+    authorName: row.author_name,
+    updatedBy: row.updated_by,
+    created: row.created,
+    updated: row.updated,
+    seq: row.seq,
+  }
+
+  return row.agent === null ? doc : { ...doc, agent: row.agent }
+}
 
 const asObject = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
 
@@ -185,11 +204,18 @@ export type Stamp = {
   readonly updatedBy?: string | undefined
 }
 
-export const stampOf = (stamp: Stamp, before: Doc | null) => ({
-  author: stamp.author ?? before?.author ?? stamp.by.author,
-  authorName: stamp.author ?? before?.authorName ?? stamp.by.name,
-  updatedBy: stamp.updatedBy ?? stamp.by.author,
-})
+/** A document's who-wrote-it fields after a write: its agent is the write's own (none when moving data names updatedBy). */
+export const stampOf = (stamp: Stamp, before: Doc | null) => {
+  const who = {
+    author: stamp.author ?? before?.author ?? stamp.by.author,
+    authorName: stamp.author ?? before?.authorName ?? stamp.by.name,
+    updatedBy: stamp.updatedBy ?? stamp.by.author,
+  }
+
+  const agent = stamp.updatedBy === undefined ? stamp.by.agent : undefined
+
+  return agent === undefined ? who : { ...who, agent }
+}
 
 export type PlannedWrite =
   | {
@@ -214,10 +240,11 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
 
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS ${docs} (
     collection TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, author TEXT NOT NULL,
-    author_name TEXT NOT NULL, updated_by TEXT NOT NULL, created TEXT NOT NULL,
+    author_name TEXT NOT NULL, updated_by TEXT NOT NULL, agent TEXT, created TEXT NOT NULL,
     updated TEXT NOT NULL, seq INTEGER NOT NULL,
     born INTEGER NOT NULL, gone INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (collection, id))`)
+  yield* withAgentColumn(sql, docs)
   yield* sql.exec(`CREATE INDEX IF NOT EXISTS ${docs}_seq ON ${docs} (seq)`)
   yield* sql.exec(`CREATE INDEX IF NOT EXISTS ${docs}_born ON ${docs} (collection, born)`)
   yield* sql.exec(`CREATE INDEX IF NOT EXISTS ${docs}_coll_seq ON ${docs} (collection, seq)`)
@@ -272,24 +299,26 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
 
     yield* before === null
       ? sql.exec(
-          `INSERT OR REPLACE INTO ${docs} (${COLUMNS}, born) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT OR REPLACE INTO ${docs} (${COLUMNS}, born) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           id,
           collection,
           text,
           doc.author,
           doc.authorName,
           doc.updatedBy,
+          doc.agent ?? null,
           doc.created,
           now,
           next,
           next,
         )
       : sql.exec(
-          `UPDATE ${docs} SET data = ?, author = ?, author_name = ?, updated_by = ?, updated = ?, seq = ? WHERE collection = ? AND id = ?`,
+          `UPDATE ${docs} SET data = ?, author = ?, author_name = ?, updated_by = ?, agent = ?, updated = ?, seq = ? WHERE collection = ? AND id = ?`,
           text,
           doc.author,
           doc.authorName,
           doc.updatedBy,
+          doc.agent ?? null,
           now,
           next,
           collection,
@@ -394,6 +423,44 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
       return {
         docs: kept.map(toDoc),
         cursor: kept.length < rows.length && last !== undefined ? cursorOf(last.born) : null,
+      }
+    }),
+
+    /** What changed in one collection after seq `since`, oldest first: each document once, as it is now (a delete: a tombstone). */
+    changes: Effect.fn("Dataset.changes")(function* (
+      collection: string,
+      since: number,
+      range: { readonly limit: number; readonly maxBytes: number },
+    ) {
+      const rows = yield* (yield* sql.exec<Row & { born: number; gone: number }>(
+        `SELECT ${COLUMNS}, born, gone FROM ${docs} WHERE collection = ? AND seq > ? ORDER BY seq LIMIT ?`,
+        collection,
+        since,
+        range.limit,
+      )).toArray()
+
+      const kept: Array<Change> = []
+      let bytes = 0
+
+      for (const row of rows) {
+        bytes += row.data.length + 200
+
+        if (kept.length > 0 && bytes > range.maxBytes) break
+
+        kept.push({
+          op: row.gone === 1 ? "delete" : row.born > since ? "add" : "update",
+          doc: toDoc(row),
+        })
+      }
+
+      const last = kept.at(-1)
+
+      return {
+        changes: kept,
+        cursor:
+          kept.length < rows.length || rows.length === range.limit
+            ? (last?.doc.seq ?? since)
+            : seq(),
       }
     }),
 
@@ -727,6 +794,7 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
             `SELECT COUNT(*) AS n FROM docs_${from} WHERE gone = 0`,
           )).toArray()
 
+          yield* withAgentColumn(sql, `docs_${from}`)
           yield* sql.exec(`DELETE FROM ${docs} WHERE gone = 1`)
           yield* sql.exec(
             `INSERT INTO ${docs} (${COLUMNS}, born) SELECT ${COLUMNS}, born FROM docs_${from} WHERE gone = 0 ORDER BY born DESC LIMIT ?`,

@@ -37,7 +37,13 @@ check_app({ app: "standup", preview: "standup-fix", width: 390, steps: [
   "Control+a"), wait (`selector` until `state`: visible (default), hidden, attached or detached;
   or `ms`), goto (`value`: a path in the app, or another app's page in a preview environment; its current preview prefix is also accepted), upload,
   expect and eval.
-  Each says `ok` or `FAILED` with why; the check stops at the first failure.
+  Each says `ok` or `FAILED` with why; the check stops at the first failure. In a preview or a
+  `readonly: true` check, a failed expect writes nothing real, so the steps after it still run,
+  up to the third failed expect: one call shows every failure.
+- check_app reads what you meant and says so in `notes`: `timeout` as `ms`, `waitFor` as wait,
+  `contains` on an expect as `textIncludes`, a step that names an unknown field has it ignored
+  ("step 3 (wait): ignored until; did you mean assert?"). Read `notes` when a check does
+  something you didn't expect.
 - fill sets the field's value as a script does (input and change fire, no keys are pressed, so
   Enter-to-submit doesn't), for every input: a date takes "2026-10-26", a time "09:30", a color
   "#ff8800". It then reads the value back and FAILS with what the field holds if it isn't `value`.
@@ -59,16 +65,22 @@ check_app({ app: "standup", preview: "standup-fix", width: 390, steps: [
   With `status` and no selector, expect asserts the page's last data request instead (403 for a
   write the rules refuse); a 4xx it expected isn't in `failedRequests`.
 - Selectors are CSS, as `document.querySelectorAll` takes it (`:has()` and `:nth-child()`
-  included), or `text=Label`. Playwright and jQuery extensions (`:has-text()`, `:text-is()`,
-  `:visible`, `:contains()`, `>>`, `role=`) and invalid CSS are refused before the check starts,
-  naming the step.
+  included), or `text=Label` (`text="Save"` in quotes matches the whole text). Playwright's forms
+  work too: `li:has-text("Milk") .del`, `:text-is()`, `>>` to look inside what came before
+  (`#list >> text=Milk >> nth=0`), `role=button[name="Save"]`, `label=Email`,
+  `placeholder=Search`. Invalid CSS is refused before the check starts, naming the step.
+- Actions use the first visible match. A control that only shows on hover (`li:hover .del`) is
+  hovered into view first, as a person's mouse would. One still hidden fails saying why: inside a
+  closed menu or `<dialog>`, `display: none`, and what to open first.
 - eval runs `script`, an async function body, in the page and puts its JSON result in the step's
-  line; a throw fails the step (an SDK error with its status and rule). Use it for what steps
+  line; a throw fails the step (an SDK error with its status and rule). A script that is one
+  expression (`document.title`) returns it. Use it for what steps
   can't say: a computed style, seeding data through the SDK. Any step can also take `assert`, a
   JS expression that must become true after it (checked until `ms`); `{ action: "wait", assert }`
   waits for one.
 - Where you check decides what the check may change. A preview environment's data is test data:
-  write freely. The live app's data is people's: pass `readonly: true`, and the page's writes get
+  write freely. It stays between checks, so a rerun sees what the last one added:
+  `preview_reset` clears it. The live app's data is people's: pass `readonly: true`, and the page's writes get
   a 423, are listed in `blocked`, and nothing is saved. Its functions run, but only to read: one
   that writes, books a `later`, sends anything but a GET or HEAD, or calls a connection tool that
   isn't read-only gets a 423 too, with nothing kept or sent. No rule judged them: test rules in a
@@ -77,6 +89,12 @@ check_app({ app: "standup", preview: "standup-fix", width: 390, steps: [
   file and prints its path as `screenshot`. `width: 390` checks a
   phone layout. `preview: "<env>"` checks the app in that environment, over its data; a goto to
   `/a/<other>/_preview/<env>/` follows a flow into another app there.
+- A check reaches only the app it checks and, in a preview, that preview's other apps you may
+  open. Its page's `db.app(other)` call, or a load of any other app's host, gets a 403
+  `not_allowed` that says so, even for an app you may open, and the report's `errors` names it. To
+  check a page that uses another app, put both in one preview
+  (`deploy_app({ app: "<other>", preview: "<env>", keep_others: true, seed: "live" })`, by its
+  owner) and check there.
 - Every check starts with empty storage: no cookies, no localStorage, nothing from an earlier
   check, so nobody is signed in. To check as people, pass `people`
   ([Test as several people](./viewers.md#test-as-several-people)). alert, confirm and prompt are
@@ -95,9 +113,13 @@ check_app({ app: "standup", preview: "standup-fix", width: 390, steps: [
   `promotedAt`, `by`, `kind`), the live collections, each with `about`, `docs`, `lastWrite`,
   `writable` and a `sample`, and `environments`: the preview environments it's in, with its
   version and data there.
+- `collection_changes`: what changed in a collection since a `cursor` (`wait` holds the call up to 50
+  seconds for the next change), to see a write land without listing it all again.
 - `collection_list` / `collection_add` / `collection_update` / `collection_delete`: read and change
-  the same data the pages use (`preview: "<env>"` for an environment's). MCP writes bypass rules
-  unless `as` is given (`as: "alice"` in a preview writes as that test person). `collection_list`
+  the same data the pages use (`preview: "<env>"` for an environment's). The app's owner and
+  workspace admins write past the rules unless `as` is given (`as: "alice"` in a preview writes as
+  that test person); anyone else's reads and writes are judged by the rules, as their page's are
+  ([Who can change what](./rules.md#mcp-writes)). `collection_list`
   pages with `cursor` (up to 200 documents, default 50, or about 100 KB); `collection_delete` with
   `all: true` clears a collection. `collection_add` and `collection_update` take `docs: [...]` (up
   to 500) to write many in one transaction: all or none, each refused one listed.

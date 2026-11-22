@@ -24,7 +24,7 @@ https:// {
 	request_header -Tailscale-User-Name
 
 	# What carries its own credentials (an API token, a webhook's signature, an OAuth client's) goes straight through.
-	@own path /favicon.ico /favicon.svg /mcp /mcp/* /_admin/* /_health /_tls/ask /scim/v2 /scim/v2/* /_hook/* /_preview/*/_hook/* /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server /_oauth/token /_oauth/register /_oauth/revoke /_oauth/clients/*
+	@own path /favicon.ico /favicon.svg /mcp /mcp/* /_ops/* /_health /_tls/ask /scim/v2 /scim/v2/* /_hook/* /_preview/*/_hook/* /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server /_oauth/token /_oauth/register /_oauth/revoke /_oauth/clients/*
 
 	handle /oauth2/* {
 		reverse_proxy oauth2-proxy:4180

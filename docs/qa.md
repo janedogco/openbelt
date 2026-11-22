@@ -62,16 +62,37 @@ served by the fake GitHub at `/catalog/<name>/mcp`), what some chose for themsel
 only on Notion, Eli with Google Calendar's create_event off), 31 asks for more (Vercel, Snowflake,
 Sentry, GitHub...), agents' calls that ran and were refused, and answers Ada keeps.
 
-Directory sync (People): one SCIM token, Okta, that checked the connection, looked up Alice, Bob
+Sync with a directory (People): one SCIM token, Okta, that checked the connection, looked up Alice, Bob
 and Carol, and was refused once (a userName that isn't an email). Its secret is kept in the seed's
 folder, so a second seed sends nothing again; any other SCIM token is revoked.
 
-Apps, each with an owner, and a picture once the gallery takes one: my-prs (your pull
+Apps, each with an owner, and a picture once OpenBelt takes one: my-prs (your pull
 requests, GitHub as the viewer, DeepWiki as the workspace; also in the preview environment
 `redesign`), pr-digest, repo-qa (DeepWiki as the workspace), ship-it (binds the disabled
 `merge_pull_request`, so its deploy warns), lunch, oncall, handbook, okrs. Events gets agents'
 and pages' calls that ran and that were refused. A second workspace, globex, is invite-only and has
 Ada but not you.
+
+## The edge cases
+
+`bun run seed --edge` seeds all of the above, then the extremes the pages have to hold
+(`scripts/seed/edge.ts`). Like the rest, running it again changes nothing.
+
+- **People** (203 more, 242 in all): a name at the 100-character limit and an email at 64 characters before
+  the `@`, a one-letter name, one invited by email alone, Chinese, Japanese, Korean, Arabic and Hebrew
+  names, emoji (a family of four in one character), combining marks, markup and SQL that must stay
+  text, a 93-character word with no spaces, two Alex Kims, a plus address, a name that is an email,
+  runs of spaces; then 180 more, every 9th an admin, every 12th invited, every 15th removed.
+- **Groups** (35 more): one at the 40-character limit, `x`, `2026`, `all-hands` (everyone), `solo`,
+  `empty-on-purpose`, `eng-backend` beside `eng-backend-db`, 26 squads. Polly (`polly@`) is in every
+  group but the empty one and has 25 tokens (a 60-character label, emoji, markup, every expiry).
+- **Connections**: `enterprise-data-warehouse-prod` (the 30-character limit, 151 tools, one with a
+  57-character name), `x` (one tool), `zero-tools` (none), `access-maze` (a level for every group and 25
+  people's exceptions). 44 asks for more (one a long paragraph), 240 more agents' calls, about half refused.
+- **Apps** (57 more): one at the 40-character limit with a 300-character description, `x`, one with no
+  description, right-to-left and emoji text, markup in the title and description, a 2,000-row table,
+  one whose owner was removed, and 50 more for Apps.
+- **Workspaces**: 6 more you're in, one at the 40-character limit and one called `z`.
 
 ## The states
 
@@ -80,7 +101,7 @@ and keeps the token you have. `reset` also puts back everything else.
 
 | State                    | You are                                                 | Look at                                                                                                                                               |
 | ------------------------ | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reset`                  | admin in `eng`, GitHub connected, apps allowed          | the gallery and its person menu; my-prs lists your pull requests                                                                                      |
+| `reset`                  | admin in `eng`, GitHub connected, apps allowed          | Today and its person menu; my-prs lists your pull requests                                                                                            |
 | `fresh`                  | member in no group, no GitHub token, nothing allowed    | my-prs: Connect GitHub and OpenBelt's sheet; Settings, Agents with one token                                                                          |
 | `needs-consent`          | member in `eng` with your token, my-prs not allowed     | my-prs's sheet; Connections with `?connect=github&app=my-prs`: Allow                                                                                  |
 | `connected`              | member in `eng`, token set, my-prs allowed              | my-prs lists your pull requests; Connections lists it under apps you allowed                                                                          |
@@ -96,10 +117,10 @@ and keeps the token you have. `reset` also puts back everything else.
 Agents can't open a browser by hand, so one command gives them a page in a state:
 
 ```sh
-bun run shot /_settings/people --as admin                 # dark and light, desktop and phone; prints the PNGs
+bun run shot /admin/people --as admin                 # dark and light, desktop and phone; prints the PNGs
 bun run shot / --step "click #you-button" --size phone    # after a click (repeat --step, in order)
 bun run shot / --host app:my-prs --as fresh               # an app's host: OpenBelt's sheet over my-prs
-bun run shot /_signin --host signed-out --launch          # on a fresh seeded platform of its own
+bun run shot /signin --host signed-out --launch          # on a fresh seeded platform of its own
 bun run shot --scene consent                              # one of the design council's scenes
 ```
 
@@ -107,12 +128,10 @@ It shoots `bun run dev` (seeded) unless given `--run <dir>` or `--launch`, puts 
 after `--as`, and writes to `.verify/shots/<page>/<theme>.<size>.png`. `bun run design:shots <label>`
 shoots every scene the design council scores (`--list` names them); see `brand/COUNCIL.md`.
 
-The gallery's newest app is large under Just updated (four apps or more, sorted by Recently updated, not
-searching), then the rest, two per row on a phone. Each card is the app's picture in a panel tinted with its
-colour, cut off at the bottom, and under it the app's name, description (two lines at most), owner and
-last-updated time (for example, `2h`). Apps without a live version show Not live; apps awaiting their
-directory entry show Not published.
-When checking the gallery, compare the compact OpenBelt wordmark in the desktop sidebar and
+Today shows Jump back in (each app's picture on its colour), then Most used and New, six rows each. Each row on
+Apps is the app's tile, name, description (two lines at most), owner and last-updated time (for example, `2h`).
+Apps without a live version show Not live; apps awaiting their directory entry show Not published.
+When checking Today and Apps, compare the compact OpenBelt wordmark in the desktop sidebar and
 phone drawer. The phone header shows only the menu button. Its drawer has rounded corners without a border,
 with a 50% dark backdrop; tapping the backdrop closes it. The tile is 16px and the wordmark capitals
 are 12px. Sign-in and consent pages use the larger 32px icon and 24px wordmark, with 32px below the logo.
@@ -121,7 +140,7 @@ are 12px. Sign-in and consent pages use the larger 32px icon and 24px wordmark, 
 
 Everything goes through the doors the product has, so what you see is what people get:
 
-- The platform admin's `/_admin/tokens` and `/_admin/workspace-admins` (with `OPENBELT_ADMIN_TOKEN`),
+- The operator's `/_ops/tokens` and `/_ops/workspace-admins` (with `OPENBELT_ADMIN_TOKEN`),
   which name Ada an admin and mint her a token for the run.
 - A workspace admin's `/_workspace` routes, as Ada: people, groups, roles, connections, levels, tools.
 - Each person's own settings pages and `/_me` routes: tokens, consents, API tokens. The front
@@ -131,12 +150,12 @@ Everything goes through the doors the product has, so what you see is what peopl
 - MCP for deploys (as each app's owner) and agents' calls.
 
 `bun run dev` writes `.dev/dev.json` (where you open it, its own address
-`http://127.0.0.1:<port>`, your token and the platform admin's) for the seed to read. For another
+`http://127.0.0.1:<port>`, your token and the operator's) for the seed to read. For another
 OpenBelt, pass `--url <workspace url as you open it> --token <yours> --admin-token <OPENBELT_ADMIN_TOKEN>`,
 and, behind a front door, `--via http://127.0.0.1:<port>`: the seed sends people's requests there
 with the URL's host, as the front door would.
 
 If a state ever leaves you unable to do something, `bun run qa reset` makes you an admin again
-with the platform admin's token. `bun run verify qa` proves all of this on a fresh platform:
+with the operator's token. `bun run verify qa` proves all of this on a fresh platform:
 seeding twice ends the same, each state shows what the table says, and a browser shows my-prs in
 them.

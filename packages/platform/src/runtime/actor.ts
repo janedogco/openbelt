@@ -12,7 +12,16 @@ import * as Exit from "effect/Exit"
 import * as Scope from "effect/Scope"
 import * as HttpServerRequest from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
-import { current, event, eventsEnded, onFlush, othersUnderWay, outside } from "./events.ts"
+import {
+  current,
+  event,
+  eventsEnded,
+  onFlush,
+  othersUnderWay,
+  outside,
+  releaseTurn,
+  turnsNow,
+} from "./events.ts"
 import {
   type LogQuery,
   type LogRecord,
@@ -26,6 +35,7 @@ import {
   traceView,
   type TraceView,
   underParent,
+  inflight,
 } from "./observe.ts"
 import { mergeMetrics, prometheusText } from "./metrics.ts"
 import { type JobBook, Jobs, makeJobBook } from "./jobs.ts"
@@ -86,7 +96,7 @@ const live = new Map<string, Instance>()
 
 const nameOf = (cls: string, name: string) => `${cls}/${name}`
 
-/** The actor ids of the objects awake in this process (what /_admin/actors calls awake: the engine's list doesn't say). */
+/** The actor ids of the objects awake in this process (what /_ops/actors calls awake: the engine's list doesn't say). */
 export const awakeHere = (): ReadonlySet<string> => new Set(instances.keys())
 
 const instanceOf = (c: ActorContext, cls: string): Promise<Instance> => {
@@ -186,7 +196,7 @@ const start = async (c: ActorContext, cls: string): Promise<Instance> => {
 
   live.set(nameOf(cls, name), instance)
 
-  // An object put to sleep any way (idle, /_admin/actors/sleep, the process stopping) leaves no entry behind with its database
+  // An object put to sleep any way (idle, /_ops/actors/sleep, the process stopping) leaves no entry behind with its database
   // closed: every call made here (callHere) would fail "Database is closed". Its abort signal fires on any stop.
   const retire = () => retireHere(instance)
 
@@ -432,17 +442,24 @@ const here = (cls: string, name: string) => {
 const callHere = async (instance: Instance, method: string, args: string, parent?: string) => {
   const c = instance.ctx
 
-  const exit = await event(c.actorId, instance.cls, instance.name, async () => {
-    const ran = await execute(
-      instance,
-      member(instance, method, argsOf(args)).pipe(Effect.withSpan(`${instance.cls}.${method}`)),
-      parent,
-    )
+  const exit = await event(
+    c.actorId,
+    instance.cls,
+    instance.name,
+    async () => {
+      const ran = await execute(
+        instance,
+        member(instance, method, argsOf(args)).pipe(Effect.withSpan(`${instance.cls}.${method}`)),
+        parent,
+      )
 
-    await booked(c, instance)
+      await booked(c, instance)
 
-    return ran
-  })
+      return ran
+    },
+    parent,
+    `${instance.cls}.${method}`,
+  )
 
   await durable(c, false)
 
@@ -453,17 +470,24 @@ const callHere = async (instance: Instance, method: string, args: string, parent
 const fetchHere = async (instance: Instance, request: Request) => {
   const c = instance.ctx
 
-  const exit = await event(c.actorId, instance.cls, instance.name, async () => {
-    const ran = await execute(
-      instance,
-      fetchEffect(instance, request).pipe(Effect.withSpan(`${instance.cls}.fetch`)),
-      request.headers.get(SPAN_HEADER) ?? undefined,
-    )
+  const exit = await event(
+    c.actorId,
+    instance.cls,
+    instance.name,
+    async () => {
+      const ran = await execute(
+        instance,
+        fetchEffect(instance, request).pipe(Effect.withSpan(`${instance.cls}.fetch`)),
+        request.headers.get(SPAN_HEADER) ?? undefined,
+      )
 
-    await booked(c, instance)
+      await booked(c, instance)
 
-    return ran
-  })
+      return ran
+    },
+    request.headers.get(SPAN_HEADER) ?? undefined,
+    `${instance.cls} ${request.method} ${new URL(request.url).pathname}`,
+  )
 
   await durable(c, false)
 
@@ -724,9 +748,16 @@ const fireLocal = async (cls: string, name: string) => {
 
     object.used = Date.now()
 
-    await event(object.ctx.actorId, cls, name, async () => {
-      await fire(object.ctx, await instanceOf(object.ctx, cls))
-    })
+    await event(
+      object.ctx.actorId,
+      cls,
+      name,
+      async () => {
+        await fire(object.ctx, await instanceOf(object.ctx, cls))
+      },
+      undefined,
+      `${cls} alarm`,
+    )
   } catch (error) {
     say("error", `actor: ${nameOf(cls, name)} alarm failed`, {
       cause: String(error).slice(0, 300),
@@ -904,7 +935,7 @@ const putToSleep = (key: string, object: LocalObject) => {
   return object.sleeping
 }
 
-/** Put the object with this id to sleep, if this process holds it (/_admin/actors/sleep). */
+/** Put the object with this id to sleep, if this process holds it (/_ops/actors/sleep). */
 const sleepHere = async (id: string) => {
   for (const [key, object] of localObjects) {
     if (object.ctx.actorId !== id) continue
@@ -918,6 +949,21 @@ const sleepHere = async (id: string) => {
 }
 
 /** Put one object to sleep (its next call wakes it), in whichever of the machine's processes holds it. */
+/** Break glass: give a stuck object's turn to the next in line, in whichever process holds it (events.ts releaseTurn). Who held it. */
+export const releaseActorTurn = async (id: string): Promise<string | undefined> => {
+  const mine = releaseTurn(id)
+
+  if (mine !== undefined) return mine
+
+  const answers = await fromPeers(
+    `/admin/turns/release?id=${encodeURIComponent(id)}`,
+    // SAFETY: a peer's /admin/turns/release answers releaseTurn's holder.
+    async (r) => (await r.json()) as string,
+  )
+
+  return answers[0]
+}
+
 export const sleepActor = async (id: string): Promise<boolean> => {
   if (await sleepHere(id)) return true
 
@@ -1121,7 +1167,7 @@ export const startHost = async (options: HostOptions): Promise<Host> => {
           if (url.pathname === "/awake")
             return Response.json([...localObjects.values()].map((o) => o.ctx.actorId))
 
-          // What this process kept for the operator's views (gateway /_admin/logs, trace, metrics): each process keeps its own.
+          // What this process kept for the operator's views (gateway /_ops/logs, trace, metrics): each process keeps its own.
           if (url.pathname === "/admin/logs")
             // SAFETY: machineLogs's query, as JSON.
             return Response.json(logsOf(JSON.parse(url.searchParams.get("q") ?? "{}") as LogQuery))
@@ -1139,6 +1185,18 @@ export const startHost = async (options: HostOptions): Promise<Host> => {
 
           if (url.pathname === "/admin/metrics")
             return new Response(await Effect.runPromise(prometheusText))
+
+          if (url.pathname === "/admin/turns") return Response.json(turnsNow())
+
+          if (url.pathname === "/admin/inflight") return Response.json(inflight(INFLIGHT))
+
+          if (url.pathname === "/admin/turns/release") {
+            const was = releaseTurn(url.searchParams.get("id") ?? "")
+
+            return was === undefined
+              ? new Response("not here\n", { status: 404 })
+              : Response.json(was)
+          }
 
           if (url.pathname === "/sleep") {
             const slept = await sleepHere(url.searchParams.get("id") ?? "")
@@ -1243,7 +1301,7 @@ const fromPeers = async <A>(path: string, read: (response: Response) => Promise<
     )
   ).flat()
 
-/** /_admin/logs for the whole platform: each process keeps the lines it logged. */
+/** /_ops/logs for the whole platform: each process keeps the lines it logged. */
 export const machineLogs = async (query: LogQuery): Promise<ReadonlyArray<LogRecord>> =>
   mergeLogs(
     [
@@ -1258,7 +1316,7 @@ export const machineLogs = async (query: LogQuery): Promise<ReadonlyArray<LogRec
   )
 
 /**
- * /_admin/trace for the whole platform: a call into an object another process owns ran its spans there. Asked by the span trace
+ * /_ops/trace for the whole platform: a call into an object another process owns ran its spans there. Asked by the span trace
  * this process resolved the id to, which only the process the request entered knows.
  */
 export const machineTrace = async (id: string): Promise<TraceView> => {
@@ -1282,14 +1340,44 @@ export const machineTrace = async (id: string): Promise<TraceView> => {
   ])
 }
 
-/** /_admin/metrics for the whole platform: each process's counters added up. */
+/** /_ops/metrics for the whole platform: each process's counters added up. */
 export const machineMetrics = async (): Promise<string> =>
   mergeMetrics([
     await Effect.runPromise(prometheusText),
     ...(await fromPeers("/admin/metrics", async (r) => await r.text())),
   ])
 
-/** Every object of the namespace with a file, awake (held by a process of this machine) or asleep: /_admin/actors. */
+/** /_ops/turns for the whole platform: each process's objects with an event under way or in line (events.ts turnsNow). */
+export const machineTurns = async () => [
+  ...turnsNow(),
+  ...(
+    await fromPeers(
+      "/admin/turns",
+      // SAFETY: a peer's /admin/turns answers its turnsNow() (the internal server, above).
+      async (r) => (await r.json()) as ReturnType<typeof turnsNow>,
+    )
+  ).flat(),
+]
+
+/** How many spans under way /_ops/inflight gives, oldest first: a stuck object's callers pile up there by the hundred. */
+const INFLIGHT = 500
+
+/** /_ops/inflight for the whole platform: each process's spans under way, oldest first. */
+export const machineInflight = async () =>
+  [
+    ...inflight(INFLIGHT),
+    ...(
+      await fromPeers(
+        "/admin/inflight",
+        // SAFETY: a peer's /admin/inflight answers its inflight() (the internal server, above).
+        async (r) => (await r.json()) as ReturnType<typeof inflight>,
+      )
+    ).flat(),
+  ]
+    .toSorted((a, b) => a.at - b.at)
+    .slice(0, INFLIGHT)
+
+/** Every object of the namespace with a file, awake (held by a process of this machine) or asleep: /_ops/actors. */
 export const localActors = async (): Promise<ReadonlyArray<ActorView>> => {
   const where = joinPath(dataDir(), namespace)
 

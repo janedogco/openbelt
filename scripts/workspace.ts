@@ -60,11 +60,11 @@ const USAGE = `usage: bun run workspace <command> (--run <dir> [--as <email>] | 
   connections remove <name> | refresh <name> | token <name> --workspace|--mine [--from-env VAR] [--clear]   (token from stdin)
   connections connect <name> --workspace|--mine   (a server that signs in with OAuth: prints the link to open)
   connections renew <name> --workspace|--mine | client <name> --client-id ID [--from-env VAR]   (secret from stdin)
-  connections icon <name> <image file> | icon <name> --clear   (PNG, JPEG, GIF, WebP or SVG, up to 64 KB)
+  connections icon <name> <image file> | icon <name> --clear   (PNG, JPEG, GIF, WebP, SVG or ICO, up to 64 KB)
   access <name> [everyone|group:<g>|person:<email> none|read|all|unset] | access <name> disable|enable|read|unread <tool>
   explain <email> <name>.<tool> [--with workspace|me | --app A]
   activity [--connection N | --tool T] [--person P] [--app A] [--outcome O] [--limit N] [--json]
-    (agents' calls to OpenBelt's tools, and calls to connections' tools; --connection shows only those, --tool only OpenBelt's)
+    (agents' calls to OpenBelt's tools and changes made with a token or a settings page, and calls to connections' tools; --connection shows only those, --tool only OpenBelt's)
   secrets set <app> <NAME> [--from-env VAR]   (the value from stdin)`
 
 const fail = (message: string): never => {
@@ -107,7 +107,7 @@ const target = async () => {
     if (values.as === undefined)
       return { url: instance.url, token: instance.mcp.token, admin: instance.adminToken }
 
-    const minted = await fetch(`${instance.url}/_admin/tokens`, {
+    const minted = await fetch(`${instance.url}/_ops/tokens`, {
       method: "POST",
       headers: { authorization: `Bearer ${instance.adminToken}` },
       body: JSON.stringify({ email: values.as, days: 1, label: "bun run workspace --as" }),
@@ -548,10 +548,12 @@ const commands = {
     show(await request("/_workspace/groups/delete", { name: need(args[0], "which group?") })),
   "groups add": async () =>
     show(
-      await request("/_workspace/groups/add", {
-        group: need(args[0], "which group?"),
-        person: need(args[1], "add whom?"),
-      }),
+      await request(
+        "/_workspace/groups/add",
+        args.length > 2
+          ? { group: need(args[0], "which group?"), people: args.slice(1) }
+          : { group: need(args[0], "which group?"), person: need(args[1], "add whom?") },
+      ),
     ),
   "groups remove": async () =>
     show(
@@ -654,7 +656,7 @@ const commands = {
 
     show(
       await request(
-        "/_admin/signin-links",
+        "/_ops/signin-links",
         { email: need(verb, "a link for whom? bun run workspace signin-link <email>") },
         need(admin, "signin-link needs the platform's --admin-token (OPENBELT_ADMIN_TOKEN)"),
       ),
@@ -666,7 +668,7 @@ const commands = {
 
     show(
       await request(
-        "/_admin/workspace-admins",
+        "/_ops/workspace-admins",
         { email: need(args[0], "make whom an admin?") },
         need(admin, "admins add needs the platform's --admin-token (OPENBELT_ADMIN_TOKEN)"),
       ),
@@ -830,7 +832,7 @@ const commands = {
       return
     }
 
-    const path = need(args[1], "the image: a PNG, JPEG, GIF, WebP or SVG file, up to 64 KB")
+    const path = need(args[1], "the image: a PNG, JPEG, GIF, WebP, SVG or ICO file, up to 64 KB")
     const file = Bun.file(path)
 
     if (!(await file.exists())) fail(`${path}: there's no such file`)
@@ -1022,7 +1024,7 @@ const commands = {
     const { calls, tools } = Activity(answer)
 
     if (values.connection === undefined) {
-      console.log(`${tools.length} calls to OpenBelt's tools, newest first`)
+      console.log(`${tools.length} calls to OpenBelt's tools and changes, newest first`)
       table(
         tools.map((c) => [
           c.at.slice(0, 19),

@@ -47,7 +47,8 @@ plain read, check, write needs no locks.
 - `db`: the app's documents, with the SDK's calls (`collection(name)`: `list`, `get`, `add`,
   `set`, `update`, `delete`; `collections()`). A failed call throws with the SDK's `status` and
   `code`. In a preview, that environment's data. Rules don't judge a function: check `caller`.
-- `caller`: `{ email, name, groups }`, set by OpenBelt, so trust it
+- `caller`: `{ email, name, groups }`, and `agent` when an agent called for them
+  (`"engine-architect"`; its writes carry it too), set by OpenBelt, so trust it
   (`caller?.groups.includes("hosts")`; a `check_app` test person's groups are only what whoever
   ran the check may give, [Viewers](./viewers.md)). `null` when nobody is signed in and for runs nobody called.
 - `via`: `"page"`, `"app:<name>"`, `"agent"`, `"schedule"`, `"webhook"`, `"data"` or `"later"`.
@@ -93,7 +94,9 @@ Neither eviction nor reuse is a place to keep a caller's private data.
 
 A run's writes commit together when it returns; a throw or a limit writes nothing. If a document
 it read, or a collection it listed, changed before it commits, it runs again on the new data (up to
-6 attempts; `ctx.run.attempt` counts).
+6 attempts; `ctx.run.attempt` counts). A throw is judged the same way: a run that throws after
+what it read changed runs again, so the error a caller gets is about the data as it is. While a
+run runs again, new runs of the app wait for it (2 seconds at most), which lets it commit.
 
 - Listing a collection ties the run to all of it, and `db.collections()` to all of the app's data.
   Get documents by id where you can, or keep a total in one document.

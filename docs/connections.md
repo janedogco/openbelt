@@ -71,7 +71,7 @@ With both tokens there, `connection_call` needs `as: "workspace"` or `as: "me"`,
 without it, naming both.
 
 Most servers sign in with OAuth (below). For one that takes a pasted token, the person pastes
-theirs on the connection's page, `<workspace host>/_connections/<name>`, or in a terminal
+theirs on the connection's page, `<workspace host>/connections/<name>`, or in a terminal
 (`setYourToken` says how):
 
 ```sh
@@ -134,7 +134,7 @@ An app's pages call connection tools with `tools.call` from `/sdk.js`, for whoev
 ([SDK](./sdk.md#connections-toolscall)). Its openbelt.json `"tools"` lists each one and binds it:
 
 - `"viewer"`: the viewer's own token, at their level. Before the first call runs, they connect
-  theirs (if they haven't) and allow the app on Connections (`/_connections`), which lists
+  theirs (if they haven't) and allow the app on Connections (`/connections`), which lists
   exactly the tools the app binds to `"viewer"` there. Consent is for one person, one app, one
   connection, and those tools: a deploy that binds more asks again. They take it back on the
   same page. On a server that signs in, whose tools nobody has listed yet (nobody connected it),
@@ -224,13 +224,24 @@ A workspace admin can put their own icon in its place, for everyone in the works
 the name on the connection's page and pick an image (it's uploaded at once), or
 `bun run workspace connections icon <name> <image file>`
 (`POST /_workspace/connections/<name>/icon` with `{"type": "image/png", "base64": "..."}`). It's a PNG,
-JPEG, GIF, WebP or SVG up to 64 KB; a square one looks best. The x on the tile's corner (or
+JPEG, GIF, WebP, SVG or ICO up to 64 KB; a square one looks best. The x on the tile's corner (or
 `--clear`, `/icon/clear`) goes back to the logo or letter. Anyone signed in to the workspace gets it at
-`/_connections/<name>/icon`; an SVG's scripts never run there.
+`/connections/<name>/icon`; an SVG's scripts never run there. The tile is white, and an SVG on it
+keeps its light colors in dark mode (many favicons turn white for a dark tab).
+
+A connection added with no logo of ours and no icon gets one found for it while it's added, with no
+token, in 6 seconds at most (`packages/platform/src/connection-icon.ts`): the icons its server card
+lists (`/.well-known/mcp/server-card.json`, else `/.well-known/mcp.json`), else its website's, from the
+MCP host's home page and `/favicon.ico`, then its domain's (`mcp.apify.com`, then `apify.com`; a host
+on a shared domain like `someone.vercel.app` stops at its own). An SVG wins, else the biggest image; an
+.ico's PNG is taken out of it. Never the website the server signs in at, which may be Auth0's or
+Clerk's. Each request is held to the rule a connection's URL is (below). The add's answer says where it
+came from (`icon`), the log says so too, and it's an icon like an admin's: replace it or remove it the same way.
+None found, it keeps its letter. Adding it again doesn't look again once it has one.
 
 ## Your settings
 
-Connections (`<workspace host>/_connections`), beside Apps in the gallery's sidebar, puts what needs
+Connections (`<workspace host>/connections`), beside Today and Apps in the sidebar, puts what needs
 you first, so it reads the same with 3 connections or 300:
 
 - Needs you: a sign-in that stopped working, saying when ("Notion stopped accepting your sign-in
@@ -243,8 +254,10 @@ you first, so it reads the same with 3 connections or 300:
   only · workspace default", "All tools · eng group") or what you chose.
 - Your workspace hasn't given you: folded; open one to ask for it. A search (`/`) looks through both.
 - The apps you allowed, with their tools (revoke).
+- For an admin, Add a connection (the catalog) and Manage (Settings > Connections, below) beside
+  the title.
 
-Each connection has its own page (`/_connections/<name>`):
+Each connection has its own page (`/connections/<name>`):
 
 - At the top, its state and the one thing to do: Connect, or Connect again. When you didn't allow
   everything on the service's own screen, it says what's missing in words ("You didn't allow
@@ -264,7 +277,7 @@ Each connection has its own page (`/_connections/<name>`):
 
 An app's page sends you here when a call needs your sign-in or your consent: OpenBelt's sheet in
 the page ("This app wants to use your GitHub and Linear", Review) links to the app's review page,
-`/_connections?connect=<connection>&app=<app>`. It asks once for every account the app's
+`/connections?connect=<connection>&app=<app>`. It asks once for every account the app's
 `openbelt.json` binds to `"viewer"`: the app's tile and the accounts' marks, "Allow this app to use
 your accounts", the app's name under it, then a row each (its tools under "3 tools"):
 
@@ -275,11 +288,12 @@ your accounts", the app's name under it, then a row each (its tools under "3 too
 Allow, once every account it needs is connected, allows the app on all of them at once and takes
 you back to its page.
 
-`<workspace host>/_settings`, from the menu at the sidebar's foot where your name is, has the rest.
+`<workspace host>/settings`, from the menu at the sidebar's foot where your name is, has the rest.
 Both are OpenBelt's own pages, for whoever the front door says is viewing: an app can't frame
 them, and only they can change them (a POST from anywhere else is refused).
 
-- Agents (`/_settings/agents`): the address to give your agent, the agents signed in as you, and
+- Agents (`/agents`): the address to give your agent, the agents signed in as you (each with a
+  page of its own: access, recent calls, Sign out), and
   your tokens for an agent that can't sign in: make one (shown once, with the `claude mcp add`
   command filled in), revoke.
 - People, Groups, Connections and Events, for admins: who is in which group and what each group
@@ -288,8 +302,8 @@ them, and only they can change them (a POST from anywhere else is refused).
 
 Settings is one centered page with its own list of pages beside it (on a phone, a menu at its
 top), and Back at the top of that list goes to the workspace's apps. The old `/_account`,
-`/_settings/connections` (with a query, or for a member), `/_connections?c=<name>`, `/_access` and
-`/_settings/access` links still work: they go to Connections, the connection's page and Events,
+`/admin/connections` (with a query, or for a member), `/connections?c=<name>`, `/_access` and
+`/admin/access` links still work: they go to Connections, the connection's page and Events,
 query and all.
 
 ## For admins
@@ -302,7 +316,7 @@ how to point it at your OpenBelt).
 
 OpenBelt has a catalog of MCP servers it knows (Linear, Notion, Jira and Confluence, Sentry, Asana,
 Stripe, Supabase, monday.com, Dropbox, Zendesk, GitHub, Gmail, Google Calendar, Google Drive,
-DeepWiki, Cloudflare docs), of APIs people sign in to (Google's Calendar, Sheets, Docs, Drive and
+DeepWiki, Cloudflare docs, fal, Higgsfield, Apify), of APIs people sign in to (Google's Calendar, Sheets, Docs, Drive and
 Gmail APIs, [above](#googles-apis)), and of APIs that need no sign-in (PokeAPI, Countries, the
 National Weather Service, Frankfurter's exchange rates, Wikipedia, xkcd, and Swagger's Petstore
 sandbox).
@@ -325,7 +339,7 @@ Over HTTP it's `POST /_workspace/connections/add` with `{"provider": "linear"}`,
 override. An id the catalog doesn't have is refused, naming the closest. An API's answer has
 `tested`: its test call's tool, whether it answered as expected, and the start of what it said.
 
-In a browser, Settings > Connections (`<workspace host>/_settings/connections`, admins only) lists the
+In a browser, Settings > Connections (`<workspace host>/admin/connections`, admins only) lists the
 workspace's connections, each with its state: Ready, Needs setup (an OAuth app to register), the workspace's
 sign-in stopped working, or how many people connected theirs. Add a connection opens the catalog
 (search it with `/`; Gmail, Google Calendar and Google Drive are together under Google
@@ -403,21 +417,24 @@ bun run workspace activity --app my-issues                                     #
 bun run workspace activity --tool deploy_app --outcome refused                 # agents' refused deploys
 ```
 
-In a browser, a group's page in Settings (`<workspace host>/_settings/groups/<name>`) sets what the
+In a browser, a group's page in Settings (`<workspace host>/admin/groups/<name>`) sets what the
 group can use, and People sets one person's exceptions ([People and groups](./people.md#in-settings)).
 Search events and press Enter, or choose Person, Tool, App, Result or Source below the search field. Each picker searches its values; active filters appear as removable chips. Removing one preserves the others.
 
-Settings, Events (`<workspace host>/_settings/events`) is for admins only (members have no Workspace
+Settings, Events (`<workspace host>/admin/events`) is for admins only (members have no Workspace
 pages):
 
-- OpenBelt MCP calls and calls agents and apps made to connections, newest first: who, which
-  tool, client or app, result and duration. Search by person, tool, app or trace; filter by source
+- OpenBelt MCP calls and calls agents and apps made to connections, newest first: what was called
+  (OpenBelt's mark, or the connection's), the app it was about or made it, the person, the client,
+  result and duration. Client is the agent or the OpenBelt CLI, else the API token's label (`HTTP
+API` without one), `Browser` for a page, or for a connection call whose token it ran with. On a
+  phone a row shows the event, its result, and app and client under it; the rest is in its details. Search by person, tool, app or trace; filter by source
   and result. Each page shows 50 events, from the latest 5,000 MCP calls and 500 connection calls.
 - Expand a call for its recorded error, arguments and trace. Filter by Person, Tool and App
-  to narrow the history. A link `/_settings/events?person=<email>&tool=<connection>.<tool>`
+  to narrow the history. A link `/admin/events?person=<email>&tool=<connection>.<tool>`
   (with `&app=<app>`) opens that filtered history. Change access on People, Groups or the
   connection's page.
-- Access requests on Connections (`/_settings/events/requests`) groups people's asks for more by connection and level,
+- Access requests on Connections (`/admin/events/requests`) groups people's asks for more by connection and level,
   biggest first, each with where its askers' levels come from, their reasons, and the one change
   that answers the most of them while changing the fewest who didn't ask (its counts open who
   asked and who else it changes). Or give just them an exception each, or not now. Each person
@@ -453,6 +470,11 @@ pages):
   the platform log with its trace. It lists agents' calls to OpenBelt's own tools first (`tools`
   in `/_workspace/activity`): `--connection` shows only connections' calls, `--tool deploy_app` only
   OpenBelt's ([Agents' tool calls](./running.md#agents-tool-calls)); `--outcome` narrows both.
+- Changes made without an agent are listed with them: a token's POST to `/_workspace/...` or
+  `/_me/...` (client `api`, `bun run workspace` and curl) and a settings page's form (client `page`),
+  under the route it took (`/_workspace/access`, an admin's form; `/settings/token`, a person's
+  own). Their bodies are kept like a tool's arguments, secrets' values taken out; a body that isn't
+  JSON (a secret's value) isn't kept. `explain` and `activity` change nothing and aren't listed.
 
 ### APIs (OpenAPI and GraphQL)
 

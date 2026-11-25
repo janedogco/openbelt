@@ -3,8 +3,8 @@ import type { DurableObjectStorage } from "./runtime/index.ts"
 import { positive } from "./runtime/settings.ts"
 
 const RATE_LIMITS = {
-  perMinute: positive("OPENBELT_RATE_PER_MINUTE", 3000),
-  writesPerMinute: positive("OPENBELT_RATE_WRITES_PER_MINUTE", 600),
+  perMinute: positive("OPENBELT_RATE_PER_MINUTE", 6000),
+  writesPerMinute: positive("OPENBELT_RATE_WRITES_PER_MINUTE", 3000),
 }
 
 type Bucket = { readonly tokens: number; readonly at: number }

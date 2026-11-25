@@ -167,10 +167,23 @@ platform's service gets them in its launchd plist, which is readable only by you
 `OPENBELT_TAILNET=<name> bun run tailnet ...` runs another instance beside it, with every path,
 service and port of its own.
 
+## AI on your tailnet
+
+Apps with `"ai": true` (see [AI](./ai.md)) can use each member's own ChatGPT subscription without
+configuring an API key on the server. Open **Settings** (`/settings`) and click **AI** (`/_ai/connect`)
+to sign in with ChatGPT; because the server lives on your tailnet rather than `localhost`, copy the
+final `127.0.0.1` redirect URL from your browser address bar and paste it into the form to complete
+setup.
+
+Credentials are sealed in this tailnet instance's own SQLite storage and stay completely separate
+from hosted `openbelt.com` (and from other tailnet members).
+
 ## Limits
 
-- macOS only (launchd).
-- One Mac: when it sleeps or is off, the apps are down.
+- `bun run tailnet` manages launchd services on macOS only. On an always-on Linux box on your
+  tailnet, run `scripts/frontdoor.ts` and `packages/platform/src/server.ts` (or `bun run dev`) under
+  `systemd --user` with the same `~/.config/openbelt/dev.env` wildcard domain and certificate.
+- One machine: when it sleeps or is off, the apps are down.
 - Port 443 is often held by something else on a Mac (a local proxy, OrbStack), so it serves on
   8444 or the next free port.
 - No CPU limit per request. A bug in OpenBelt that loops forever hangs the platform (launchd

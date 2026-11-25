@@ -1,0 +1,16 @@
+{
+  "id": "framer",
+  "name": "Framer",
+  "about": "Web design layouts, canvases and CMS collections",
+  "url": "https://mcp.framer.com/mcp",
+  "docs": "https://www.framer.com/mcp/",
+  "signIn": "oauth",
+  "issuer": "https://api.framer.com/auth/oauth",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["mcp:project"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

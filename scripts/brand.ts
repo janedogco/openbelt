@@ -571,6 +571,53 @@ const controlBorderProblems = (path: string) => {
   return problems
 }
 
+/** A rule's selectors, without a comment that ends before them. */
+const selectorsOf = (raw: string) =>
+  raw
+    .replace(/[\s\S]*\*\//, "")
+    .split(",")
+    .map((s) => s.trim().replace(/\s+/g, " "))
+
+/** A filled box with one radius token and no line or shadow takes its squircle clip for browsers without corner-shape
+ *  (components.css, "Safari and Firefox don't draw corner-shape yet"). Declarations count from every rule of the same
+ *  selector in the file, so a line or shadow set in another rule keeps a box round. */
+const squircleProblems = (path: string) => {
+  const rel = relative(ROOT, path)
+  const text = readFileSync(path, "utf8")
+  const rules = [...text.matchAll(/([^{}`;]+)\{([^{}]*)\}/g)]
+  const declared = new Map<string, string>()
+
+  for (const m of rules)
+    for (const s of selectorsOf(m[1] ?? ""))
+      declared.set(s, `${declared.get(s) ?? ""};${m[2] ?? ""}`)
+
+  return rules.flatMap((m) => {
+    const body = m[2] ?? ""
+    const token = /border-radius:\s*var\(--openbelt-radius-(sm|md|lg)\)\s*(;|$)/.exec(body)?.[1]
+
+    if (token === undefined || body.includes(`clip-path: var(--openbelt-squircle-${token})`))
+      return []
+
+    const all = selectorsOf(m[1] ?? "")
+      .map((s) => declared.get(s) ?? "")
+      .join(";")
+
+    if (
+      /corner-shape:\s*round/.test(all) ||
+      !/background(-color)?:\s*(?!none|transparent|inherit)[^;]+/.test(all) ||
+      /border(-width)?:\s*(?!0\b|none|1px solid transparent)[^;]+/.test(all) ||
+      /box-shadow:\s*(?!none)[^;]+/.test(all)
+    )
+      return []
+
+    const line = text.slice(0, m.index).split("\n").length + (m[1] ?? "").split("\n").length - 1
+
+    return [
+      `${rel}:${line}: ${selectorsOf(m[1] ?? "").join(", ")} is a filled box with a ${token} radius: add clip-path: var(--openbelt-squircle-${token}) beside it, so Safari and Firefox draw the squircle Chrome does (brand/css/components.css)`,
+    ]
+  })
+}
+
 const PLATFORM_PAGES = "packages/platform/src"
 
 const NOTE_WORDS = 14
@@ -816,6 +863,7 @@ const check = () => {
         problems.push(
           ...railProblems(f),
           ...controlBorderProblems(f),
+          ...squircleProblems(f),
           ...(dir === "brand/css" ? [] : kitRestyleProblems(f)),
         )
     }

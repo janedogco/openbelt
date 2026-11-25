@@ -1,0 +1,8 @@
+{
+  "id": "google-sheets",
+  "name": "Google Sheets",
+  "about": "Spreadsheets, values and formulas",
+  "url": "https://sheetsmcp.googleapis.com/mcp/v1self",
+  "docs": "https://developers.google.com/workspace/sheets/api/guides/configure-mcp-server",
+  "scopes": ["https://www.googleapis.com/auth/spreadsheets.readonly"]
+}

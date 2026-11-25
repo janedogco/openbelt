@@ -1,0 +1,234 @@
+[
+  {
+    "id": "K1",
+    "name": "lost release: an event that ends holding its turn never gives it up",
+    "edits": [
+      {
+        "find": "  return holding ? release(box, e, notes) : notes",
+        "replace": "  return notes"
+      }
+    ]
+  },
+  {
+    "id": "K2",
+    "name": "double grant: the mailbox hands its head the turn while another holds it",
+    "edits": [
+      {
+        "find": "  while (box.holder === undefined) {\n    const m = box.queue.shift()",
+        "replace": "  for (let i = 0; i < 1; i++) {\n    const m = box.queue.shift()"
+      }
+    ]
+  },
+  {
+    "id": "K3",
+    "name": "resume delivered twice: an away block's completion queues two resumes",
+    "edits": [
+      {
+        "find": "  e.out--\n\n  if (e.out > 0) return []\n\n  e.phase = \"Resuming\"\n  enqueue(box, \"resume\", id)\n",
+        "replace": "  e.out--\n\n  if (e.out > 0) return []\n\n  e.phase = \"Resuming\"\n  enqueue(box, \"resume\", id)\n  enqueue(box, \"resume\", id)\n"
+      }
+    ]
+  },
+  {
+    "id": "K4",
+    "name": "resume skipped the mailbox: an away block's completion takes the turn back directly",
+    "edits": [
+      {
+        "find": "  if (e.out > 0) return []\n\n  e.phase = \"Resuming\"\n  enqueue(box, \"resume\", id)\n",
+        "replace": "  if (e.out > 0) return []\n\n  e.phase = \"Holding\"\n  box.holder = id\n"
+      }
+    ]
+  },
+  {
+    "id": "K5",
+    "name": "fence off for non-holders: storage passes for an event that is away or queued",
+    "edits": [
+      {
+        "find": "  if (e.phase !== \"Holding\" || box.holder !== id) return \"not-holding\"\n",
+        "replace": ""
+      }
+    ]
+  },
+  {
+    "id": "K6",
+    "name": "fence off inside away blocks: an away block's code may touch storage",
+    "edits": [
+      {
+        "find": "  if (where === \"away\") return \"inside-away\"\n",
+        "replace": ""
+      }
+    ]
+  },
+  {
+    "id": "K7",
+    "name": "stale generation accepted: an abandoned away block's late completion counts",
+    "edits": [
+      {
+        "find": "  if (e === undefined || gen !== e.gen) return []",
+        "replace": "  if (e === undefined) return []"
+      }
+    ]
+  },
+  {
+    "id": "K8",
+    "name": "away while away accepted: a second leave while away is taken as a fresh one",
+    "edits": [
+      {
+        "find": "  // Away or Resuming: another away block while one is out (waits side by side from the turn's code).\n",
+        "replace": "  // Away or Resuming: another away block while one is out (waits side by side from the turn's code).\n  return { left: \"released\", gen: e.gen, notes: [] }\n"
+      }
+    ]
+  },
+  {
+    "id": "K9",
+    "name": "ended event granted: an event that ended keeps its place in the mailbox and is handed the turn",
+    "edits": [
+      {
+        "find": "  box.ents.delete(e.id)\n\n  if (inLine) unqueue(box, e.id)\n}",
+        "replace": "}"
+      },
+      {
+        "find": "    if (e === undefined || e.phase !== waiting) {",
+        "replace": "    if (e === undefined) {"
+      }
+    ]
+  },
+  {
+    "id": "K10",
+    "name": "a transaction doesn't pin: a wait inside it gives the turn up",
+    "edits": [
+      {
+        "find": "    if (e.pinned > 0) return { left: \"in-turn\", gen: e.gen, notes: [] }\n",
+        "replace": ""
+      }
+    ]
+  },
+  {
+    "id": "K11",
+    "name": "a callback runs inline while its event is away",
+    "edits": [
+      {
+        "find": "  if (parent?.phase === \"Holding\") return { how: \"inline\" }",
+        "replace": "  if (parent !== undefined) return { how: \"inline\" }"
+      }
+    ]
+  },
+  {
+    "id": "K12",
+    "name": "the mailbox isn't FIFO: the newest message is served first",
+    "edits": [
+      {
+        "find": "  box.queue.push({ t, id, seq: box.seq++ })",
+        "replace": "  box.queue.unshift({ t, id, seq: box.seq++ })"
+      }
+    ]
+  },
+  {
+    "id": "K13",
+    "name": "abandon keeps the generation: the given-up block's completion resumes the event again",
+    "edits": [
+      {
+        "find": "  e.gen++\n  e.out = 0\n",
+        "replace": "  e.out = 0\n"
+      }
+    ]
+  },
+  {
+    "id": "K14",
+    "name": "a restart forgets what was queued: its callers are never told (the stale mailbox of 2026-11-22)",
+    "edits": [
+      {
+        "find": "    notes.push(queued ? { t: \"refuse\", e, why: \"retired\" } : { t: \"free\", e })",
+        "replace": "    if (!queued) notes.push({ t: \"free\", e })"
+      }
+    ]
+  },
+  {
+    "id": "K15",
+    "name": "break glass doesn't hand the turn on: the line never moves",
+    "edits": [
+      {
+        "find": "  return { e, notes: pump(box, e === undefined ? [] : [{ t: \"free\", e }]) }",
+        "replace": "  return { e, notes: e === undefined ? [] : [{ t: \"free\", e }] }"
+      }
+    ]
+  },
+  {
+    "id": "K16",
+    "name": "a cycle through a transaction is let in: the call waits behind a holder that waits for it",
+    "edits": [
+      {
+        "find": "  if (holder !== undefined && holder.pinned > 0 && chain.includes(holder.id))",
+        "replace": "  if (holder !== undefined && holder.pinned > 0 && chain.includes(-holder.id))"
+      }
+    ]
+  },
+  {
+    "id": "K17",
+    "name": "fence ignores the object's restart: an event of the old instance writes to the new one",
+    "edits": [
+      {
+        "find": "  if (box.retired) return \"stale-generation\"\n\n  if (storage !== undefined && storage !== box) return \"other-object\"\n",
+        "replace": ""
+      },
+      {
+        "find": "  box.ents.clear()\n  box.queue = []",
+        "replace": "  box.queue = []"
+      },
+      {
+        "find": "    e.phase = \"Ended\"\n    e.out = 0\n    e.pinned = 0\n    notes.push(",
+        "replace": "    e.out = 0\n    e.pinned = 0\n    notes.push("
+      }
+    ]
+  },
+  {
+    "id": "K18",
+    "name": "a transaction never unpins (the old lock's M7): its event keeps the turn through every later wait",
+    "edits": [
+      {
+        "find": "  if (e.pinned <= 0) throw new TurnViolation(\"unpin-unpinned\", id, () => undefined)\n\n  e.pinned--\n",
+        "replace": "  if (e.pinned <= 0) throw new TurnViolation(\"unpin-unpinned\", id, () => undefined)\n"
+      }
+    ]
+  },
+  {
+    "id": "K19",
+    "name": "the mailbox hands its head the turn and also marks itself free (the old lock's H2): the next walks in too",
+    "edits": [
+      {
+        "find": "    e.phase = \"Holding\"\n    box.holder = e.id\n    notes.push({ t: \"grant\", e, seq: m.seq, m: m.t })\n",
+        "replace": "    e.phase = \"Holding\"\n    box.holder = e.id\n    notes.push({ t: \"grant\", e, seq: m.seq, m: m.t })\n    box.holder = undefined\n"
+      }
+    ]
+  },
+  {
+    "id": "K20",
+    "name": "leaving doesn't record it (the old lock's H4): the event still thinks it holds the turn it gave up",
+    "edits": [
+      {
+        "find": "    const notes = release(box, e, [])\n\n    e.phase = \"Away\"\n    e.out = 1\n",
+        "replace": "    const notes = release(box, e, [])\n\n    e.out = 1\n"
+      }
+    ]
+  },
+  {
+    "id": "K21",
+    "name": "tell ignores the object's retirement: an abandoned event fires zombie tells after restart",
+    "edits": [
+      {
+        "find": "export const tell = (box: Box, id: number, where: Where): TellAction => {\n  if (box.retired) return \"drop\"\n",
+        "replace": "export const tell = (box: Box, id: number, where: Where): TellAction => {\n"
+      }
+    ]
+  },
+  {
+    "id": "K22",
+    "name": "leave ignores the object's retirement: an abandoned event starts zombie outbound away blocks after restart",
+    "edits": [
+      {
+        "find": "export const leave = (box: Box, id: number): Left => {\n  if (box.retired) return { left: \"retired\", gen: -1, notes: [] }\n",
+        "replace": "export const leave = (box: Box, id: number): Left => {\n"
+      }
+    ]
+  }
+]

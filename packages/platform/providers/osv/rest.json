@@ -1,0 +1,21 @@
+{
+  "id": "osv",
+  "name": "OSV",
+  "about": "Open-source package vulnerabilities and advisories",
+  "url": "https://api.osv.dev",
+  "docs": "https://google.github.io/osv.dev/api/",
+  "signIn": "none",
+  "level": "read",
+  "api": {
+    "kind": "openapi",
+    "spec": "https://osv.dev/docs/osv_service_v1.swagger.json",
+    "test": {
+      "tool": "OSV_GetVulnById",
+      "input": {
+        "id": "GHSA-jfh8-c2jp-5v3q"
+      },
+      "expect": "GHSA-jfh8-c2jp-5v3q"
+    }
+  },
+  "probed": "2026-11-24"
+}

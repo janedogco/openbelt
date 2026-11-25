@@ -7,7 +7,6 @@ import * as HttpBody from "effect/http/HttpBody"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
-import * as Stream from "effect/Stream"
 import { agentName, type ActivityHours } from "./activity-hours.ts"
 import type { Json } from "./model.ts"
 import type { DurableObjectStorage, SqlValue } from "./runtime/index.ts"
@@ -421,8 +420,6 @@ export const withTrace = (reply: Json, trace: string): Json => {
     : reply
 }
 
-const encoder = new TextEncoder()
-
 /** Each JSON-RPC message in an SSE text (data: lines) settled, the rest of it as it was. */
 const settleEvents = (text: string, settle: (message: Json) => Effect.Effect<Json>) =>
   Effect.forEach(text.split("\n"), (line) => {
@@ -435,8 +432,8 @@ const settleEvents = (text: string, settle: (message: Json) => Effect.Effect<Jso
 
 /**
  * A reply's body with each JSON-RPC message in it settled (`settle`: kept, and given back changed or not), then `done`. The reply is
- * JSON (one message, or a batch), SSE in one piece (notifications went out ahead of the result), or an SSE stream, read event by
- * event as it goes out, so nothing waits for its end. Any other body is given back as it was.
+ * whole (mcp.ts handle): JSON (one message, or a batch) or SSE (notifications went out ahead of the result). Any other body is
+ * given back as it was.
  */
 export const settleBody = Effect.fnUntraced(function* (
   body: HttpBody.HttpBody,
@@ -467,40 +464,9 @@ export const settleBody = Effect.fnUntraced(function* (
     return settled === undefined ? body : HttpBody.text(JSON.stringify(settled), body.contentType)
   }
 
-  if (!Predicate.isTagged(body, "Stream")) {
-    yield* done
+  yield* done
 
-    return body
-  }
-
-  const decoder = new TextDecoder()
-  let buffer = ""
-
-  const stream = body.stream.pipe(
-    Stream.mapEffect((chunk) => {
-      buffer += decoder.decode(chunk, { stream: true })
-
-      const end = buffer.lastIndexOf("\n\n")
-
-      if (end < 0) return Effect.succeed("")
-
-      const whole = buffer.slice(0, end + 2)
-
-      buffer = buffer.slice(end + 2)
-
-      return settleEvents(whole, settle)
-    }),
-    Stream.concat(
-      Stream.suspend(() =>
-        buffer === "" ? Stream.empty : Stream.fromEffect(settleEvents(buffer, settle)),
-      ),
-    ),
-    Stream.filter((text) => text.length > 0),
-    Stream.map((text) => encoder.encode(text)),
-    Stream.ensuring(done),
-  )
-
-  return HttpBody.stream(stream, body.contentType, undefined)
+  return body
 })
 
 type Row = {

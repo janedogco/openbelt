@@ -1,6 +1,7 @@
 // The gateway's small HTTP pieces, shared by the modules that answer its routes (gateway.ts, base.ts): JSON and HTML answers,
 // what a form or an OAuth request carries, and whether a request came from a page of the same host.
 import type * as Headers from "effect/http/Headers"
+import { senderAddress } from "./runtime/admission.ts"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
@@ -43,13 +44,13 @@ export const byteRange = (header: string | undefined, size: number) => {
 }
 
 /**
- * Who sent a request: the first X-Forwarded-For address when a front door set it (Caddy replaces any a client sends, as it trusts
- * no proxy before it; the platform's own port is bound to 127.0.0.1 on a server), else the connection's own address.
+ * Who sent a request: the last X-Forwarded-For hop only when the front door proved itself, else the connection's own address
+ * (admission.ts senderAddress, the one rule for it).
  */
 export const clientAddress = (
   headers: Readonly<Record<string, string | undefined>>,
   remote: string | undefined,
-) => headers["x-forwarded-for"]?.split(",")[0]?.trim() || remote || "unknown"
+) => senderAddress(remote, headers["x-forwarded-for"], headers["x-openbelt-front-door"])
 
 const BROWSERS: ReadonlyArray<readonly [RegExp, string]> = [
   [/Electron\//, "Electron"],

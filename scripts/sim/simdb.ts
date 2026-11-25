@@ -4,6 +4,7 @@
 // between processes, backups.
 import { Database } from "bun:sqlite"
 import { loop } from "./loop.ts"
+import { closeSqlite } from "../../packages/platform/src/runtime/sqlite-close.ts"
 import type { RawDb, RawResult } from "../../packages/platform/src/runtime/sql.ts"
 
 const dir = process.env["OPENBELT_DATA"] ?? "/tmp/openbelt-sim"
@@ -91,11 +92,18 @@ export const closeLocal = (actorId: string, _cls: string) =>
     () => {
       const db = files.get(actorId)
 
-      if (db?.inTransaction === true) db.exec("ROLLBACK")
+      if (db !== undefined) closeSqlite(db, { keepOpen: true })
       open.delete(actorId)
     },
     "db close",
   )
+
+/** A statement on the object's "file" as it stands, outside any instance (the run's end-of-run oracles). */
+export const peek = (actorId: string, query: string): ReadonlyArray<Record<string, unknown>> => {
+  const db = files.get(actorId)
+
+  return db === undefined ? [] : (db.query(query).all() as Array<Record<string, unknown>>)
+}
 
 /** Forget every database (a new run). */
 export const wipe = () => {

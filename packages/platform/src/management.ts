@@ -761,3 +761,9 @@ export const openManagement = (call: Call) => {
     }),
   ]
 }
+
+export const READONLY_MANAGEMENT_TOOLS: ReadonlySet<string> = new Set(
+  openManagement(() => Effect.die("unused"))
+    .filter((entry) => entry.tool.annotations?.readOnlyHint === true)
+    .map((entry) => entry.tool.name),
+)

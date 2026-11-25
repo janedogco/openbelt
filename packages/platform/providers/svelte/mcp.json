@@ -1,0 +1,10 @@
+{
+  "id": "svelte",
+  "name": "Svelte",
+  "about": "Official Svelte and SvelteKit docs and code autofixer",
+  "url": "https://mcp.svelte.dev/mcp",
+  "docs": "https://svelte.dev/docs/mcp/overview",
+  "signIn": "none",
+  "level": "read",
+  "probed": "2026-11-24"
+}

@@ -1,10 +1,15 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
-import { FILES } from "../providers/index.ts"
+import { FILES, ICONS, type ProviderIconMeta } from "../providers/index.ts"
 import { CredentialOwner, Fix, Level, Refused } from "./model.ts"
-import { same } from "./oauth-wire.ts"
+import { normalized } from "./oauth-wire.ts"
 import { queryWords, wordsIn } from "./words.ts"
+
+const PROVIDERS_DIR = fileURLToPath(new URL("../providers/", import.meta.url))
 
 const ProviderId = Schema.String.check(
   Schema.isPattern(/^[a-z][a-z0-9-]{0,29}$/, {
@@ -116,18 +121,51 @@ export const CATALOG: ReadonlyArray<Provider> = Object.entries(FILES).map(([file
 
 export const FILE_NAMES: ReadonlyArray<string> = Object.keys(FILES)
 
+export type CatalogIconMeta = {
+  readonly id: string
+  readonly file: string
+  readonly type: string
+  readonly hash: string
+}
+
+const ICON_FILES = new Map<string, ProviderIconMeta>(Object.entries(ICONS))
+
+const ICON_BY_ID = new Map<string, CatalogIconMeta>(
+  CATALOG.flatMap((p, i) => {
+    const file = FILE_NAMES[i]
+    const meta = file === undefined ? undefined : ICON_FILES.get(file)
+
+    return meta === undefined ? [] : [[p.id, { id: p.id, ...meta }]]
+  }),
+)
+
+export const catalogIconMeta = (id: string) => ICON_BY_ID.get(id)
+
+export const catalogIcon = (id: string) => {
+  const meta = ICON_BY_ID.get(id)
+
+  if (meta === undefined) return undefined
+
+  return {
+    type: meta.type,
+    body: new Uint8Array(readFileSync(join(PROVIDERS_DIR, meta.file))),
+    hash: meta.hash,
+  }
+}
+
 const BY_ID = new Map(CATALOG.map((p) => [p.id, p]))
 
 export const providerById = (id: string) => BY_ID.get(id)
 
-export const signInLine = (p: Provider) => {
+/** `platform`: the issuers the deploy has OpenBelt's own app at (platform-apps.ts), where nobody registers one. */
+export const signInLine = (p: Provider, platform: ReadonlyArray<string>) => {
   const maker = p.maker ?? p.name
 
   if (p.signIn === "none") return "No sign-in needed"
 
   if (p.signIn === "token") return `Paste a ${maker} token`
 
-  return p.registration.kind === "admin"
+  return p.registration.kind === "admin" && !platform.includes(p.issuer.replace(/\/+$/, ""))
     ? `Sign in with ${maker}, once you register an app there`
     : `Sign in with ${maker}`
 }
@@ -168,6 +206,20 @@ const SIGNS_IN = CATALOG.flatMap((p) => (p.signIn === "oauth" ? [p] : []))
 
 const QUIRKS = new Map(SIGNS_IN.map((p) => [p.id, fileQuirks(p)]))
 
+const BY_URL = new Map(CATALOG.map((p) => [normalized(p.url), p.id]))
+
+const BY_ISSUER = (() => {
+  const first = new Map<string, string>()
+
+  for (const p of SIGNS_IN) {
+    const key = normalized(p.issuer)
+
+    if (!first.has(key)) first.set(key, p.id)
+  }
+
+  return first
+})()
+
 export const quirksOf = (id: string | null | undefined): Quirks =>
   (id === null || id === undefined ? undefined : QUIRKS.get(id)) ?? STANDARD
 
@@ -175,8 +227,8 @@ export const providerAt = (at: { readonly url?: string; readonly issuer?: string
   const { url, issuer } = at
 
   return (
-    (url === undefined ? undefined : CATALOG.find((p) => same(p.url, url)))?.id ??
-    (issuer === undefined ? undefined : SIGNS_IN.find((p) => same(p.issuer, issuer))?.id)
+    (url === undefined ? undefined : BY_URL.get(normalized(url))) ??
+    (issuer === undefined ? undefined : BY_ISSUER.get(normalized(issuer)))
   )
 }
 
@@ -192,37 +244,137 @@ export const CatalogAdd = Schema.Struct({
   authorizeParams: Schema.optionalKey(Schema.String),
 })
 
-export const catalogFor = (query: string, have: ReadonlySet<string>, limit: number) => {
+type CatalogHit = {
+  readonly provider: string
+  readonly name: string
+  readonly about: string
+  readonly signIn: string
+}
+
+type CatalogIndex = {
+  readonly size: number
+  readonly rareCap: number
+  readonly providers: ReadonlyArray<Provider>
+  readonly terms: ReadonlyArray<ReadonlySet<string>>
+  readonly postings: ReadonlyMap<string, ReadonlyArray<number>>
+}
+
+const indexCatalog = (providers: ReadonlyArray<Provider>): CatalogIndex => {
+  const terms: Array<ReadonlySet<string>> = []
+  const postings = new Map<string, Array<number>>()
+
+  for (const [i, p] of providers.entries()) {
+    const own = new Set(wordsIn(`${p.id} ${p.name} ${p.about}`))
+
+    terms.push(own)
+
+    for (const w of own) {
+      const docs = postings.get(w)
+
+      if (docs === undefined) postings.set(w, [i])
+      else docs.push(i)
+    }
+  }
+
+  const size = providers.length
+
+  return {
+    size,
+    rareCap: Math.max(3, Math.ceil(size * 0.05)),
+    providers,
+    terms,
+    postings,
+  }
+}
+
+const CATALOG_INDEX = indexCatalog(CATALOG)
+
+const searchCatalog = (
+  index: CatalogIndex,
+  query: string,
+  have: ReadonlySet<string>,
+  limit: number,
+  platform: ReadonlyArray<string>,
+): Array<CatalogHit> => {
+  if (limit <= 0) return []
+
   const words = queryWords(query)
 
-  const docs = CATALOG.map((p) => ({ p, words: new Set(wordsIn(`${p.id} ${p.name} ${p.about}`)) }))
+  if (words.length === 0) return []
 
-  const having = new Map(words.map((w) => [w, docs.filter((d) => d.words.has(w)).length]))
+  const rare: Array<{ readonly docs: ReadonlyArray<number>; readonly idf: number }> = []
 
-  return docs
-    .flatMap(({ p, words: own }) => {
-      if (have.has(p.id)) return []
+  const frequent: Array<{
+    readonly word: string
+    readonly docs: ReadonlyArray<number>
+    readonly idf: number
+  }> = []
 
-      const hits = words.filter((w) => own.has(w))
+  for (const word of words) {
+    const docs = index.postings.get(word)
 
-      if (!hits.some((w) => (having.get(w) ?? 0) <= 3)) return []
+    if (docs === undefined || docs.length === 0) continue
 
-      const score = hits.reduce(
-        (n, w) => n + Math.log((docs.length + 1) / ((having.get(w) ?? 0) + 1)),
-        0,
-      )
+    const idf = Math.log((index.size + 1) / (docs.length + 1))
 
-      return [{ p, score }]
-    })
-    .toSorted((a, b) => b.score - a.score || a.p.id.localeCompare(b.p.id))
-    .slice(0, limit)
-    .map(({ p }) => ({
-      provider: p.id,
-      name: p.name,
-      about: p.about,
-      signIn: signInLine(p),
-    }))
+    if (docs.length <= index.rareCap) rare.push({ docs, idf })
+    else frequent.push({ word, docs, idf })
+  }
+
+  if (rare.length === 0) return []
+
+  const scores = new Map<number, number>()
+
+  for (const { docs, idf } of rare) {
+    for (const i of docs) {
+      const provider = index.providers[i]
+
+      if (provider === undefined || have.has(provider.id)) continue
+
+      scores.set(i, (scores.get(i) ?? 0) + idf)
+    }
+  }
+
+  if (scores.size === 0) return []
+
+  for (const { word, docs, idf } of frequent) {
+    if (scores.size <= docs.length) {
+      for (const [i, current] of scores) {
+        if (index.terms[i]?.has(word) === true) scores.set(i, current + idf)
+      }
+    } else {
+      for (const i of docs) {
+        const current = scores.get(i)
+
+        if (current !== undefined) scores.set(i, current + idf)
+      }
+    }
+  }
+
+  const ranked: Array<{ readonly provider: Provider; readonly score: number }> = []
+
+  for (const [i, score] of scores) {
+    const provider = index.providers[i]
+
+    if (provider !== undefined) ranked.push({ provider, score })
+  }
+
+  ranked.sort((a, b) => b.score - a.score || a.provider.id.localeCompare(b.provider.id))
+
+  return ranked.slice(0, limit).map(({ provider: p }) => ({
+    provider: p.id,
+    name: p.name,
+    about: p.about,
+    signIn: signInLine(p, platform),
+  }))
 }
+
+export const catalogFor = (
+  query: string,
+  have: ReadonlySet<string>,
+  limit: number,
+  platform: ReadonlyArray<string>,
+) => searchCatalog(CATALOG_INDEX, query, have, limit, platform)
 
 export const nearIds = (asked: string) =>
   CATALOG.flatMap((p) =>

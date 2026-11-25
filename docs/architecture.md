@@ -58,11 +58,36 @@ storage. Apps don't share a database, so one busy app can't slow another.
 (`Runtime.DurableObject`, `state.storage.sql.exec`, `Runtime.makeCallback`), on objects the
 process hosts itself (`actor.ts`). The parts worth knowing:
 
-- **One event at a time per object** (`events.ts`). A request, a call, a timer or a socket message to
-  an object runs to its end before the next begins, except while it waits on something outside itself
-  (another object, a sandbox, the network, `Runtime.idle`): there another event may run. That is the
-  rule the code relies on (a read-modify-write in one event can't be torn by another). A call an object
-  makes to itself runs inline.
+- **One event at a time per object** (`events.ts`, its rules in `turn.ts`). A request, a call, a timer
+  or a socket message to an object waits in the object's mailbox, then holds the object's turn and runs
+  to its end, except while it is _away_: waiting on something outside itself (another object, a sandbox,
+  the network, `Runtime.idle`). Its writes are made durable, another event takes the turn, and when the
+  wait is over the event goes back in line and continues in a fresh turn. A read-modify-write inside one
+  turn can't be torn by another event. A call an object makes to itself runs inline. The rules object
+  code must keep:
+  - **One away per event at a time.** A call or a fetch from the turn is an away of that one wait.
+    Waits side by side go inside one away block, which may not touch the object:
+    `Runtime.away(Effect.forEach(ids, call, { concurrency: 8 }))`. Writes that follow each answer go in
+    the turn after the block.
+  - **Work an event starts and doesn't wait for** is `Runtime.tell(effect)` when it touches only other
+    objects (it runs after the turn, holding nothing), and `ObjectState.ownEvent(what, effect)` when it
+    touches this one (an event of its own, in line). The guard refuses `Effect.forkDetach` in platform code.
+  - **Storage only in a turn.** `sql.exec`, `kv`, `transaction` and jobs from an away block, a tell,
+    an ended event or an older instance of the object are refused.
+  - **Timeouts** in an object's code are `Runtime.holdingTimeout(duration)` (the guard refuses
+    `Effect.timeout*`): the event takes its turn back and goes on without what it gave up on.
+  - A wait inside a transaction keeps the turn (the event stays pinned): keep such waits one way
+    (AppDO to `WorkspaceDO.dataReserve`), or two objects can wait on each other for good.
+
+  A broken rule is refused where it happens, never let through: the call or the storage operation
+  throws, naming the event and the place
+  (`McpDO POST /mcp started an away block while another is out, at ...: one away per event`, or
+  `storage refused (ended) at ...: only an event holding its object's turn may use its storage`), the
+  log gets a `turns:` error line, and `openbelt_turn_violations_total{kind}` counts it. To fix one, move
+  the waits into one `Runtime.away` block, or the storage into the turn or an own event.
+  `scripts/turns.ts`, `scripts/turns-model.ts` (every interleaving of the table), `scripts/turns-fuzz.ts`
+  and the simulator (`scripts/sim/`) check the kernel in `bun run check`.
+
 - **Storage** (`storage.ts`, `localdb.ts`): `sql.exec` over the object's SQLite file (on worker
   threads, synced about once a second; [running.md](./running.md#the-data)), a synchronous `kv` that is a table in
   the same database, and `transaction`, which is a savepoint: it covers both, and a rollback undoes
@@ -193,6 +218,8 @@ are a 404, the directory is read again first, at most every 250 ms (`MISS_FRESH_
 | `OPENBELT_LIVE_CLOCK_SECONDS`           | 60                 | How often a live query that reads the clock runs again                                                                                                                                                                                                                                                                                     |
 | `OPENBELT_REFRESH_HOLD_SECONDS`         | 60                 | After a server turns down the token a refresh just got, how long OpenBelt holds off refreshing for a 401                                                                                                                                                                                                                                   |
 | `OPENBELT_REFRESH_BACKOFF_SECONDS`      | 30                 | The first wait after a refresh that failed (doubling each time, at most 15 minutes)                                                                                                                                                                                                                                                        |
+| `OPENBELT_JOURNAL`                      | none               | A directory: each process records what its objects' turns read (messages, away answers, clock, randomness) to `<pid>.jsonl`, and a copy of each object's file, for `bun scripts/replay.ts <dir>`. About 14% less throughput under a mixed load; request bodies, bearer tokens and personal data land in the files in clear                 |
+| `OPENBELT_TURNS_REPORT`                 | none               | A directory: each process writes `<pid>.json`, the turn rules it refused or found broken by kind and place (tests read it)                                                                                                                                                                                                                 |
 | `OPENBELT_OAUTH_ACCESS_TTL_SECONDS`     | 30 days            | How long an MCP client's OAuth access token lasts unused (it slides while used)                                                                                                                                                                                                                                                            |
 
 ## Not built yet

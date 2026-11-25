@@ -1,4 +1,5 @@
 import { assertWorkspaceSettings } from "../packages/platform/src/runtime/workspace-upgrade.ts"
+import { writePrivateAtomic } from "../packages/platform/src/runtime/private-file.ts"
 // `bun run dev`: the platform from this checkout with live reload (bun --watch): its data stays between runs in this checkout's
 // namespace in ~/.openbelt/data (OPENBELT_DATA). Once it answers, prints an API token and how to reach it.
 import { randomBytes } from "node:crypto"
@@ -26,10 +27,7 @@ const DEV_DIR = join(ROOT, ".dev")
 const secretsKey = () => {
   const file = join(DEV_DIR, "secrets-key")
 
-  if (!existsSync(file)) {
-    mkdirSync(DEV_DIR, { recursive: true })
-    writeFileSync(file, randomBytes(32).toString("hex"), { mode: 0o600 })
-  }
+  if (!existsSync(file)) writePrivateAtomic(file, randomBytes(32).toString("hex"))
 
   return readFileSync(file, "utf8").trim()
 }
@@ -125,6 +123,12 @@ const namespace = `dev-${slotOf(ROOT)}-${
     .toLowerCase() ?? "openbelt"
 }`
 
+/**
+ * Public apps' host. localtest.me and every name under it point at 127.0.0.1, so a public app opens signed out on this machine and
+ * nowhere else: the Share popover's Public and the public page can be tried without putting anything on the internet.
+ */
+const PUBLIC_HOST = process.env.OPENBELT_PUBLIC_HOST ?? "localtest.me"
+
 const child = Bun.spawn(["bun", "--watch", join(ROOT, "packages/platform/src/server.ts")], {
   cwd: ROOT,
   stdin: "pipe",
@@ -140,6 +144,7 @@ const child = Bun.spawn(["bun", "--watch", join(ROOT, "packages/platform/src/ser
     // Uploads (files.ts UPLOADS) are on here, off on prod until they're ready.
     OPENBELT_UPLOADS: process.env.OPENBELT_UPLOADS ?? "on",
     OPENBELT_HOST: domain?.domain ?? "localhost",
+    OPENBELT_PUBLIC_HOST: PUBLIC_HOST,
     OPENBELT_HTTPS_PORT: String(HTTPS_PORT),
   },
   stdio: ["inherit", "pipe", "pipe"],
@@ -212,6 +217,7 @@ const door = openFrontDoor({
         ]),
   ],
   to: INNER,
+  publicHost: PUBLIC_HOST,
 })
 
 // Ctrl-C reaches the server already; stopped from outside (a closed terminal, kill, timeout),
@@ -239,8 +245,7 @@ if (
       ? `http://acme.localhost:${PORT}`
       : `https://acme.${domain.domain}:${HTTPS_PORT}`
 
-  mkdirSync(DEV_DIR, { recursive: true })
-  writeFileSync(
+  writePrivateAtomic(
     DEV_FILE,
     JSON.stringify({
       url,
@@ -249,7 +254,6 @@ if (
       adminToken: ADMIN,
       login,
     }),
-    { mode: 0o600 },
   )
 
   const tailnet =
@@ -261,6 +265,7 @@ if (
   OpenBelt is running (workspace "acme"; each app on its own host, <app>--acme.<host>):
   Here:       http://acme.localhost:${PORT}, as you (${login}), no sign-in
   Tailnet:    ${tailnet}
+  Public:     http://<app>--acme.${PUBLIC_HOST}:${PORT}, a public app as anyone sees it, on this machine only
   Signed out: http://acme.localhost:${INNER}, no door in front: sign in with an email code (in .dev/logs/dev.log), or as anyone: bun run workspace signin-link <email>
   MCP:   ${url}/mcp  as ${login}
   Token: ${token}

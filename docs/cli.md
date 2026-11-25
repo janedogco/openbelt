@@ -80,8 +80,9 @@ address (`https://openbelt.com`, `OPENBELT_HOST`) and from each workspace's host
   or with `NO_COLOR` it prints plain lines. On Windows, download `/_cli/openbelt-x86_64-pc-windows-gnu.exe`.
 - `openbelt update` asks the workspace you're signed in to for its build (`/_cli/openbelt-<target>.sha256`)
   and, when it differs from yours, downloads it, checks the sha256, and puts it in place of this
-  one. `--check` only says. Once a day another command checks too and says on stderr when there's
-  a newer one.
+  one. `--check` only says; `openbelt --version` prints this binary's 12-character build hash.
+  Once a day on an interactive terminal (skipped when `CI` or `OPENBELT_NO_UPDATE_CHECK=1` is set),
+  another command checks too and says on stderr when there's a newer one.
 - The image builds the CLI for macOS (Apple silicon and Intel), Linux (x86-64 and arm64, static)
   and Windows (x86-64) in its own stage (the `Dockerfile`), cached apart from the platform: a
   change elsewhere doesn't rebuild it, and a change to `cli/src` rebuilds only the CLI, not its

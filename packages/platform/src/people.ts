@@ -1,5 +1,5 @@
 import type { SqlValue } from "./runtime/index.ts"
-import type { DurableObjectStorage } from "./runtime/index.ts"
+import type { DurableObjectStorage, HoldingTurn } from "./runtime/index.ts"
 import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import * as Option from "effect/Option"
@@ -122,6 +122,12 @@ export type Admission =
       readonly admins: ReadonlyArray<string>
     }
   | { readonly kind: "signed_out"; readonly admins: ReadonlyArray<string> }
+  | {
+      readonly kind: "plan_limit"
+      readonly email: string
+      readonly message: string
+      readonly admins: ReadonlyArray<string>
+    }
   /** A trial nobody has claimed (trials.ts): no person gets in, only check_app's sealed sessions (the gateway lets those by). */
   | { readonly kind: "trial" }
   /** check_app's browser (its OpenBeltCheck/ user agent, which a page can't change) on a host its check holds no session for. */
@@ -163,6 +169,8 @@ export const refusalOf = (workspace: string, admission: Admission) => {
 
   if (admission.kind === "removed")
     return `${admission.email} was removed from ${workspace} by ${admission.by} on ${admission.removed.slice(0, 10)}. ${askAdmins(admission.admins, "invite you again if that's a mistake")}`
+
+  if (admission.kind === "plan_limit") return admission.message
 
   return `${workspace} is invite-only, and nobody signed you in here (the front door, Tailscale, didn't say who you are). Open it from a device signed in as a member. ${askAdmins(admission.admins, "invite you")}`
 }
@@ -314,13 +322,18 @@ export const openPeople = Effect.fn("People.open")(function* (
     apps: ReadonlyArray<string>,
     why: string,
     kind: "removed" | "regrouped" | "signed_out",
-  ) => Effect.Effect<number>,
-  forget: (person: PersonId, by: string) => Effect.Effect<number>,
-  forgetGroup: (group: string) => Effect.Effect<void>,
+  ) => Effect.Effect<number, never, HoldingTurn>,
+  forget: (person: PersonId, by: string) => Effect.Effect<number, never, HoldingTurn>,
+  forgetGroup: (group: string) => Effect.Effect<void, never, HoldingTurn>,
   /** Someone is in this workspace's people now (any status): the base host's index of who is in which workspace hears of it (workspace.ts). */
-  listed: (email: string) => Effect.Effect<void>,
+  listed: (email: string) => Effect.Effect<void, never, HoldingTurn>,
   /** Why nobody may be let in yet (an unclaimed trial, trials.ts), or undefined. */
   shut: () => string | undefined,
+  /** The plan's limits (billing.ts): how many people, and whether SCIM. Each passes when billing is off. */
+  billing: {
+    readonly checkAddPerson: (activeCount: number) => Effect.Effect<void, Refused, HoldingTurn>
+    readonly checkScim: () => Effect.Effect<void, Refused, HoldingTurn>
+  },
 ) {
   const { sql, kv } = storage
 
@@ -398,7 +411,7 @@ export const openPeople = Effect.fn("People.open")(function* (
   /** When this process last wrote each person's seen time: at most one write an hour each. */
   const seenWritten = new Map<string, number>()
 
-  const commit = <A, E>(effect: Effect.Effect<A, E>) => storage.transaction(effect)
+  const commit = <A, E, R>(effect: Effect.Effect<A, E, R>) => storage.transaction(effect)
 
   /** A new member of a group here (or of none), made up for View as and never stored: see model.ts newMemberOf. */
   const newMember = Effect.fnUntraced(function* (email: string) {
@@ -542,6 +555,14 @@ export const openPeople = Effect.fn("People.open")(function* (
     return (yield* rows<{ email: string }>(
       "SELECT email FROM people WHERE role = 'admin' AND removed IS NULL ORDER BY email LIMIT 5",
     )).map((r) => r.email)
+  })
+
+  const activeCount = Effect.fnUntraced(function* () {
+    const [row] = yield* rows<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM people WHERE removed IS NULL",
+    )
+
+    return row?.n ?? 0
   })
 
   const find = Effect.fnUntraced(function* (who: string) {
@@ -964,6 +985,8 @@ export const openPeople = Effect.fn("People.open")(function* (
           const role = asked.role ?? "member"
 
           if (existing === null) {
+            yield* billing.checkAddPerson(yield* activeCount())
+
             const person = yield* add(asked.email, {
               name: asked.name ?? defaultName(asked.email),
               role,
@@ -977,6 +1000,8 @@ export const openPeople = Effect.fn("People.open")(function* (
           }
 
           if (existing.status === "removed") {
+            yield* billing.checkAddPerson(yield* activeCount())
+
             yield* sql.exec(
               "UPDATE people SET removed = NULL, removed_by = NULL, joined = NULL, invited_by = ?, role = ? WHERE id = ?",
               caller.email,
@@ -1252,6 +1277,8 @@ export const openPeople = Effect.fn("People.open")(function* (
         case "GET workspace/scim":
           return done(yield* scimStatus(30))
         case "POST workspace/scim/token": {
+          yield* billing.checkScim()
+
           const { label } = yield* body(
             Schema.Struct({
               label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(60))),
@@ -1465,6 +1492,8 @@ export const openPeople = Effect.fn("People.open")(function* (
       }
 
     if (fields.active === true && person.status === "removed") {
+      yield* billing.checkAddPerson(yield* activeCount())
+
       yield* sql.exec(
         "UPDATE people SET removed = NULL, removed_by = NULL, joined = NULL, invited_by = ?, role = 'member' WHERE id = ?",
         "SCIM",
@@ -1511,9 +1540,13 @@ export const openPeople = Effect.fn("People.open")(function* (
       )
     }
 
+    const allowed = yield* Effect.result(billing.checkScim())
+
+    if (Result.isFailure(allowed)) return scimError(403, allowed.failure.message)
+
     const json = text === "" ? Option.some(null) : decodeJson(text)
 
-    const run: Effect.Effect<ScimAnswer> = Effect.gen(function* () {
+    const run: Effect.Effect<ScimAnswer, never, HoldingTurn> = Effect.gen(function* () {
       const bad = (detail: string, type?: Parameters<typeof scimError>[2]) =>
         answered(scimError(400, detail, type), `refused: ${detail}`)
 
@@ -1627,6 +1660,8 @@ export const openPeople = Effect.fn("People.open")(function* (
                 ),
                 `409: ${email} exists`,
               )
+
+            if (fields.active !== false) yield* billing.checkAddPerson(yield* activeCount())
 
             const made = yield* add(email, {
               name: fields.name ?? defaultName(email),
@@ -2182,6 +2217,16 @@ export const openPeople = Effect.fn("People.open")(function* (
             admins: yield* admins(),
           } satisfies Admission
         }
+
+        const allowed = yield* Effect.result(billing.checkAddPerson(yield* activeCount()))
+
+        if (Result.isFailure(allowed))
+          return {
+            kind: "plan_limit",
+            email: viewer.email,
+            message: allowed.failure.message,
+            admins: yield* admins(),
+          } satisfies Admission
 
         const person = yield* add(viewer.email, {
           name: viewer.name,

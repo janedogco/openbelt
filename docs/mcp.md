@@ -256,7 +256,8 @@ its sections); `docs({ page })` is one page and `docs({ page, section })` one se
   `promote_app` and `preview_reset` change them and their preview environments, and `app_delete`
   deletes one for good (`confirm` repeats its name; its owner or an admin). `starter_list` lists the
   starter apps (tested apps with their first data and a skill: messages, journal, tasks, sketch, pulse, cut)
-  and `starter_add` adds one as yours, live at once; `search` lists the ones that match and aren't added
+  and `starter_add` adds one as yours, live at once; `remix_app` copies an app you can see as yours
+  ([Apps](./apps.md#remix-an-app-made-from-another-as-your-own)); `search` lists the ones that match and aren't added
   yet under `starters`. `deploy_app` and
   `app_info` return `public`: null, or a public app's URL for anyone and what it reaches there
   ([Apps](./apps.md#public-apps-anyone-opens-them-on-the-public-host)).
@@ -274,10 +275,11 @@ its sections); `docs({ page })` is one page and `docs({ page, section })` one se
   internal one: `not_callable`); `function_runs` lists their runs, `set_secret`, `webhook_secret`, `webhook_test` and
   `preview_side_effects` serve them ([Functions](./functions.md)).
 - Code: `execute` runs your JavaScript with the workspace in reach as `workspace` ([Code](./code.md)).
-- Skills: `skills` lists the workspace's skills and reads one ([Apps](./apps.md#skills)). The server
-  also declares MCP's skills extension (`io.modelcontextprotocol/skills`) and answers
-  `skills/list`, `skills/get` and `resources/read` of a `skill://` URI, for clients that load
-  skills themselves.
+- Skills: `skills` lists the workspace's skills (apps' skills and skills snapshotted from MCP
+  connections you have access to) and reads one ([Apps](./apps.md#skills),
+  [Connections](./connections.md#skills-from-connections)). The server also declares MCP's skills
+  extension (`io.modelcontextprotocol/skills`) and answers `skills/list`, `skills/get` and
+  `resources/read` of a `skill://` URI, for clients that load skills themselves.
 - Seeing it: `check_app` (a real browser), `app_picture` (the picture the home page shows on an app's
   card, as an image, for a client that shows apps without a browser of its own) and `app_logs`.
 - Who you are: `whoami` (the token's person, role and groups, the workspace, how people join it, its
@@ -314,6 +316,28 @@ In search results, a connection's `matchedToolCount` counts this query's matches
 read the connection; an empty `tools` array does not establish that the connection has no tools.
 
 ## Sessions
+
+MCP `2026-07-28` clients send every call without a session. Older `2025-*` clients open a session
+and OpenBelt keeps it across restarts so an evicted object resumes it transparently.
+
+## Tasks
+
+OpenBelt advertises the MCP Tasks extension (`io.modelcontextprotocol/tasks`, SEP-2663) on
+`2026-07-28`. When a client includes `io.modelcontextprotocol/tasks` in its per-request
+`clientCapabilities`, long-running operations return a `CreateTaskResult` handle (`resultType: "task"`)
+and clients poll `tasks/get` or stop them cooperatively with `tasks/cancel`:
+
+- `check_app` and `app_picture`: fast checks still return synchronously; checks past 1.5s queue
+  for browser slots up to 60s with live status updates instead of failing at 20s, and uncaptured
+  `app_picture` calls return the WebP once captured.
+- `connection_call`: slow connections upgrade to a Task, mirror upstream task progress, and
+  forward `tasks/cancel` upstream.
+- `collection_changes`: `wait` extends from 50s to 600s as a non-blocking background watch while
+  leaving `McpDO` free for other calls; if changes already exist, it returns synchronously.
+- `execute` and `call_function` (with `inputs`): fast runs stay synchronous; runs past 1.5s report
+  progress and `tasks/cancel` stops the QuickJS sandbox mid-run.
+
+Clients that do not declare `io.modelcontextprotocol/tasks` always receive synchronous results.
 
 Each person gets their own MCP server instance (a Durable Object, by their id). It keeps
 2025-era sessions, and saves each one's `initialize` request: an idle instance sleeps

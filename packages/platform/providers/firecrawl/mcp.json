@@ -1,0 +1,16 @@
+{
+  "id": "firecrawl",
+  "name": "Firecrawl",
+  "about": "Web scraping, search, crawling and structured extraction",
+  "url": "https://mcp.firecrawl.dev/v2/mcp-oauth",
+  "docs": "https://docs.firecrawl.dev/mcp-server",
+  "signIn": "oauth",
+  "issuer": "https://www.firecrawl.dev",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["firecrawl:global", "offline_access"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

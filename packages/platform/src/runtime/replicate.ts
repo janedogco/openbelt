@@ -7,7 +7,7 @@
 // (every file in it has a newer snapshot) is deleted. Each start takes a base (backUpAll): every file once, from a copy, after which
 // every batch made before the copy is deleted, the ones an earlier process left included, so the bucket holds about the data once
 // plus what changed since. Asynchronous: a commit never waits for the upload, so losing the machine loses at most the last interval
-// or so. `bun run data restore-backup` puts the files back (scripts/data.ts).
+// or so. `bun run data restore-backup` puts the files back (runtime/backups.ts).
 import {
   existsSync,
   mkdirSync,
@@ -213,6 +213,34 @@ export const collect = (piece: Piece) => {
   pending.push({ ...piece, seq: seq++ })
 }
 
+/** Whether `data` holds at least one object SQLite file (ignoring wake files and other dotfiles). */
+const hasObjectFiles = (data: string): boolean => {
+  for (const namespace of namespacesOf(data)) {
+    const dir = join(data, namespace)
+
+    for (const file of readdirSync(dir))
+      if (file.endsWith(".sqlite") && !file.startsWith(".")) return true
+  }
+
+  return false
+}
+
+/**
+ * Refuse to start on an empty data directory when the backup bucket already holds batches (a new volume, OPENBELT_DATA wrong):
+ * letting the platform serve would create empty objects, upload them over the backup, and wipe the bucket on the next start.
+ * When the data directory already holds object files (a normal restart or after `restore-backup`), returns at once without listing.
+ */
+export const checkBackupStart = async (data: string) => {
+  if (!backingUp || hasObjectFiles(data)) return
+
+  const existing = await storeOf(url).list()
+
+  if (existing.length > 0)
+    throw new Error(
+      `backup: ${data} holds no object file, but the backup bucket already has ${existing.length} batches; refusing to start so the bucket is not overwritten or wiped (start on the existing data directory, or restore first: data restore-backup)`,
+    )
+}
+
 /**
  * The base: every file in the data directory once, then every batch made before it deleted (the supervisor, at each start, beside the
  * processes). A file only goes out when opened, and most of 20,000 objects sleep for days, so without a base their newest snapshot
@@ -230,6 +258,7 @@ export const backUpAll = async (data: string) => {
   const store = storeOf(url)
   const copied = join(data, `.backup-base-${process.pid}`)
   let batch: Array<Piece & { readonly seq: number }> = []
+  const wakesPieces: Array<Piece & { readonly seq: number }> = []
   let size = 0
   let files = 0
   let made = 0
@@ -262,7 +291,7 @@ export const backUpAll = async (data: string) => {
           const rows = wakes.query("SELECT key, cls, name, at FROM wakes").all()
 
           wakes.close()
-          batch.push({
+          wakesPieces.push({
             db: join(namespace, file),
             cls: "",
             name: "",
@@ -307,6 +336,21 @@ export const backUpAll = async (data: string) => {
       }
     }
 
+    // A base of no object file is either a first-ever start or a wrong/empty data directory: never upload an empty wakes-only batch
+    // and never delete existing batches in the bucket.
+    if (files === 0) {
+      const before = (await store.list()).filter((name) => (madeAt(name) ?? at) < at)
+
+      if (before.length > 0)
+        say(
+          "error",
+          `backup: ${data} holds no object file; the bucket's ${before.length} older batches kept (start on the data they back up, or restore it: data restore-backup)`,
+        )
+
+      return
+    }
+
+    batch.push(...wakesPieces)
     await flush()
   } finally {
     rmSync(copied, { recursive: true, force: true })

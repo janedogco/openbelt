@@ -141,13 +141,22 @@ const fetched = Effect.fn("connectionIcon.fetched")(
             if (!cut) return undefined
 
             chunks.push(chunk.subarray(0, chunk.byteLength - (size - most)))
+            size = most
             break
           }
 
           chunks.push(chunk)
         }
 
-        return new Uint8Array(await new Blob(chunks).arrayBuffer())
+        const out = new Uint8Array(size)
+        let offset = 0
+
+        for (const chunk of chunks) {
+          out.set(chunk, offset)
+          offset += chunk.byteLength
+        }
+
+        return out
       })
 
       return body === undefined ? Option.none() : Option.some({ at, body })

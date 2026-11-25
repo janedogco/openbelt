@@ -1,0 +1,16 @@
+{
+  "id": "buildkite",
+  "name": "Buildkite",
+  "about": "CI/CD pipelines, builds, job logs and test suites",
+  "url": "https://mcp.buildkite.com/mcp",
+  "docs": "https://buildkite.com/docs/apis/mcp-server",
+  "signIn": "oauth",
+  "issuer": "https://mcp.buildkite.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["read"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

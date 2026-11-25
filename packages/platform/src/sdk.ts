@@ -5,6 +5,9 @@ import { CONNECTION_LABELS } from "./home.ts"
 import { TOAST_CSS } from "./toast.ts"
 import wordmarkSvg from "../../../brand/logo/openbelt.svg" with { type: "text" }
 
+const UPDATE_ICON =
+  '<svg class="toast-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>'
+
 const SHEET_CSS = (() => {
   const blocks = [...tokensCss.matchAll(/:root(?:\[data-theme="light"\])? \{([^}]*)\}/g)]
   const dark = blocks[0]?.[1] ?? ""
@@ -20,11 +23,14 @@ const SHEET_CSS = (() => {
 
   return `:host { all: initial; ${dark} }
 @media (prefers-color-scheme: light) { :host { ${light} } }
+:host([data-theme="dark"]) { ${dark} }
+:host([data-theme="light"]) { ${light} }
 ${scrim}
 .scrim { z-index: 2147483647; background: color-mix(in srgb, var(--openbelt-color-neutral) 64%, transparent); }
 @media (prefers-color-scheme: light) { .scrim { background: color-mix(in srgb, var(--openbelt-color-primary) 32%, transparent); } }
 ${TOAST_CSS}
 .toast { z-index: 2147483647; }
+.toast.toast-status { box-shadow: 0 0 0 0.5px var(--openbelt-color-border-strong), 0 12px 32px rgb(0 0 0 / 0.22); }
 .toast:focus { outline: none; }
 ${still}`
 })()
@@ -97,6 +103,12 @@ const request = async (base, path, init = {}) => {
     error.trace = trace
 
     if (body && body.seq !== undefined) error.seq = body.seq
+    if (body && body.fix) error.fix = body.fix
+    if (body && body.url) error.url = withReturn(body.url)
+
+    if ((error.code === "needs_token" || error.code === "needs_consent") && error.url && path.startsWith("/_fn/")) {
+      showSheet({ ...error, tool: "chatgpt" })
+    }
 
     if (rule) {
       error.rule = rule
@@ -128,11 +140,111 @@ const json = (method, data) => ({
 
 const connections = new Map()
 
+const autoUpdateEnabled = () => globalThis.__openbelt?.autoUpdate !== false
+
+let pendingUpdate = null
+let dismissedUpdate = null
+let updateToast = null
+
+const closeUpdateToast = () => {
+  if (!updateToast) return
+
+  updateToast.close()
+  updateToast = null
+}
+
+const showUpdateToast = (version, message) => {
+  pendingUpdate = { version, message }
+
+  if (dismissedUpdate === version) return
+
+  if (!document.body) {
+    addEventListener(
+      "DOMContentLoaded",
+      () => {
+        if (pendingUpdate) showUpdateToast(pendingUpdate.version, pendingUpdate.message)
+      },
+      { once: true },
+    )
+
+    return
+  }
+
+  if (updateToast) return
+
+  const host = document.createElement("openbelt-update")
+  const root = host.attachShadow({ mode: "open" })
+  const syncTheme = () => {
+    host.dataset.theme = theme.current
+  }
+  const style = document.createElement("style")
+  style.textContent = ${JSON.stringify(SHEET_CSS)}
+  const toast = document.createElement("aside")
+  toast.className = "toast toast-status"
+  toast.setAttribute("role", "status")
+  toast.innerHTML = ${JSON.stringify(UPDATE_ICON)}
+  const title = document.createElement("span")
+  title.className = "toast-title"
+  title.textContent = "Update available"
+  const actions = document.createElement("div")
+  actions.className = "toast-actions"
+  const later = document.createElement("button")
+  later.type = "button"
+  later.className = "btn btn-ghost"
+  later.textContent = "Later"
+  const reload = document.createElement("button")
+  reload.type = "button"
+  reload.className = "btn btn-primary"
+  reload.textContent = "Reload"
+  const close = () => {
+    removeEventListener("openbelt:theme", syncTheme)
+    host.remove()
+    if (updateToast && updateToast.host === host) updateToast = null
+  }
+
+  later.onclick = () => {
+    dismissedUpdate = pendingUpdate ? pendingUpdate.version : version
+    close()
+  }
+  reload.onclick = () => {
+    reload.disabled = true
+    later.disabled = true
+    reload.setAttribute("aria-busy", "true")
+    location.reload()
+  }
+  actions.append(later, reload)
+  toast.append(title, actions)
+  root.append(style, toast)
+  syncTheme()
+  addEventListener("openbelt:theme", syncTheme)
+  document.body.append(host)
+  updateToast = { host, close }
+}
+
+addEventListener("openbelt:autoUpdate", (event) => {
+  if (event.detail !== true || pendingUpdate === null) return
+
+  const next = pendingUpdate
+
+  pendingUpdate = null
+  dismissedUpdate = null
+  closeUpdateToast()
+
+  if (next.message) deployed(next.message)
+  else location.reload()
+})
+
 const reloadForNewSdk = async () => {
   const health = await fetch("/_health", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null), () => null)
   const served = health?.sdk
 
   if (served === undefined || served === SDK_VERSION) return
+
+  if (!autoUpdateEnabled()) {
+    showUpdateToast("sdk:" + served, null)
+
+    return
+  }
 
   try {
     if (sessionStorage.getItem("openbelt-sdk-reload") === served) return
@@ -244,6 +356,12 @@ const patchedInPlace = async ({ version, from, changed, pages }) => {
 let deploys = Promise.resolve()
 
 const deployed = (message) => {
+  if (message.version != null && !autoUpdateEnabled()) {
+    showUpdateToast(message.version, message)
+
+    return
+  }
+
   deploys = deploys
     .then(() => patchedInPlace(message))
     .then(
@@ -308,7 +426,18 @@ const connection = (base) => {
         conn.replayed = null
         markReady()
 
-        if (base === previewPath && conn.opened) reloadForNewSdk()
+        if (base === previewPath && conn.opened) {
+          reloadForNewSdk()
+
+          if (
+            message.version &&
+            globalThis.__openbelt?.version &&
+            message.version !== globalThis.__openbelt.version &&
+            !autoUpdateEnabled()
+          ) {
+            showUpdateToast(message.version, null)
+          }
+        }
 
         conn.opened = true
 
@@ -818,20 +947,28 @@ const sheetShown = new Set()
 
 // One sheet per page: it names every account this app still needs the viewer to review (tools.list()), the refused one first.
 const showSheet = async (error) => {
-  const connection = String(error.tool).split(".")[0]
+  const connection = String(error.tool || "chatgpt").split(".")[0]
 
   if (!error.url || sheetShown.size > 0 || !document.body) return
 
   sheetShown.add(connection)
 
-  const listed = await fetch(previewPath + "/_tools", { credentials: "same-origin" })
-    .then((r) => (r.ok ? r.json() : null))
-    .catch(() => null)
-  const waiting = ((listed && listed.tools) || [])
-    .filter((t) => t.code === "needs_token" || t.code === "needs_consent")
-    .map((t) => String(t.tool).split(".")[0])
-  const labels = [...new Set([connection, ...waiting])].map(labelOf)
-  const accounts = labels.length === 1 ? labels[0] : labels.slice(0, -1).join(", ") + " and " + labels[labels.length - 1]
+  let titleText
+  let buttonText = "Review"
+  if (connection === "chatgpt") {
+    titleText = "This app wants to use your ChatGPT account"
+    buttonText = "Connect"
+  } else {
+    const listed = await fetch(previewPath + "/_tools", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+    const waiting = ((listed && listed.tools) || [])
+      .filter((t) => t.code === "needs_token" || t.code === "needs_consent")
+      .map((t) => String(t.tool).split(".")[0])
+    const labels = [...new Set([connection, ...waiting])].map(labelOf)
+    const accounts = labels.length === 1 ? labels[0] : labels.slice(0, -1).join(", ") + " and " + labels[labels.length - 1]
+    titleText = "This app wants to use your " + accounts
+  }
 
   const host = document.createElement("openbelt-sheet")
   const root = host.attachShadow({ mode: "closed" })
@@ -846,10 +983,10 @@ const showSheet = async (error) => {
   const style = el("style", "", ${JSON.stringify(SHEET_CSS)})
   const sheet = el("div", "toast")
   const brand = el("div", "toast-brand")
-  const title = el("h2", "toast-title", "This app wants to use your " + accounts)
+  const title = el("h2", "toast-title", titleText)
   const scrim = el("div", "scrim")
   const actions = el("div", "toast-actions")
-  const go = el("a", "btn btn-primary", "Review")
+  const go = el("a", "btn btn-primary", buttonText)
   const later = el("button", "btn btn-ghost", "Not now")
 
   sheet.setAttribute("role", "dialog")
@@ -945,6 +1082,466 @@ export const tools = {
 
     return body.tools.map((t) => (t.url ? { ...t, url: withReturn(t.url) } : t))
   },
+}
+
+// Built-in AI primitives: ai.stream, ai.run, ai.status.
+// Streaming runs directly against /_ai/step on the host (bypassing QuickJS) and drives multi-step
+// tool calls from the browser so onToolCall can pause arbitrarily long for human approval.
+const bytesToBase64 = (bytes) => {
+  let binary = ""
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(binary)
+}
+
+const encodeAiFile = async (f) => {
+  if (typeof f === "string") return { id: f }
+  if (f && typeof f === "object" && typeof f.id === "string" && !(f instanceof Blob)) return { id: f.id }
+  if (f instanceof Blob) {
+    const bytes = new Uint8Array(await f.arrayBuffer())
+    return {
+      name: typeof f.name === "string" && f.name ? f.name : "attachment",
+      type: f.type || "application/octet-stream",
+      data: bytesToBase64(bytes),
+    }
+  }
+  return f
+}
+
+const normalizeAiMessages = async (req) => {
+  const raw = Array.isArray(req.messages)
+    ? req.messages
+    : [{ role: "user", content: String(req.prompt ?? ""), ...(req.files ? { files: req.files } : {}) }]
+
+  const out = []
+  for (const m of raw) {
+    if (m.role === "user" && Array.isArray(m.files) && m.files.length > 0) {
+      const files = []
+      for (const f of m.files) files.push(await encodeAiFile(f))
+      out.push({ role: "user", content: String(m.content ?? ""), files })
+    } else if (m.role === "user") {
+      out.push({ role: "user", content: String(m.content ?? "") })
+    } else if (m.role === "assistant") {
+      out.push({
+        role: "assistant",
+        content: String(m.content ?? ""),
+        ...(Array.isArray(m.calls) && m.calls.length > 0 ? { calls: m.calls } : {}),
+      })
+    } else if (m.role === "tool") {
+      out.push({
+        role: "tool",
+        callId: String(m.callId ?? ""),
+        name: String(m.name ?? ""),
+        result: m.result ?? null,
+        ...(m.isError ? { isError: true } : {}),
+      })
+    }
+  }
+  return out
+}
+
+const withAiReturn = (url) => {
+  if (!url) return null
+  return url + (url.includes("?") ? "&" : "?") + "return=" + encodeURIComponent(location.href)
+}
+
+export const ai = {
+  async status() {
+    let response
+
+    try {
+      response = await fetch(previewPath + "/_ai/status", { cache: "no-store", credentials: "same-origin" })
+    } catch (cause) {
+      return {
+        ready: false,
+        provider: null,
+        code: "unreachable",
+        message: "Could not reach OpenBelt: " + (cause?.message || String(cause)),
+        fix: "Check the network and try again",
+        capabilities: { vision: false, pdf: false, webSearch: false, webSearchWithTools: false, jsonSchema: false, tools: false },
+        tiers: { fast: "", balanced: "", deep: "" },
+        contextWindow: 128000,
+      }
+    }
+
+    const body = await response.json().catch(() => null)
+
+    if (!body || typeof body !== "object") {
+      return {
+        ready: false,
+        provider: null,
+        code: "provider_error",
+        message: response.status + " " + response.statusText,
+        capabilities: { vision: false, pdf: false, webSearch: false, webSearchWithTools: false, jsonSchema: false, tools: false },
+        tiers: { fast: "", balanced: "", deep: "" },
+        contextWindow: 128000,
+      }
+    }
+
+    return body.url ? { ...body, url: withAiReturn(body.url) } : body
+  },
+
+  async *stream(req = {}) {
+    const signal = req.signal
+    const maxSteps = Math.min(Math.max(Number(req.maxSteps ?? 5), 1), 20)
+    const connectPrompt = req.connectPrompt !== false
+    const onToolCall = typeof req.onToolCall === "function" ? req.onToolCall : null
+    const allSources = []
+    const seenSources = new Set()
+    const allCalls = []
+    const newMessages = []
+    let partialText = ""
+    let usage = { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0, costUsd: null }
+    let sawNonZeroCost = false
+    let sawSubscriptionCost = false
+
+    const makeError = (code, message, extra = {}) => {
+      const url = extra.url ? withAiReturn(extra.url) : null
+      if ((code === "needs_token" || code === "needs_consent") && url && connectPrompt) {
+        showSheet({ tool: "chatgpt", code, url, message })
+      }
+      return {
+        type: "error",
+        code,
+        message,
+        fix: extra.fix ?? null,
+        url,
+        retryable: Boolean(extra.retryable),
+        partialText,
+        sources: [...allSources],
+        messages: [...newMessages],
+        usage: usage.totalTokens > 0 ? { ...usage } : undefined,
+      }
+    }
+
+    let history
+    try {
+      history = await normalizeAiMessages(req)
+    } catch (e) {
+      yield makeError("invalid", e instanceof Error ? e.message : String(e))
+      return
+    }
+
+    let currentToolChoice = req.toolChoice
+
+    for (let step = 0; step < maxSteps; step += 1) {
+      if (signal && signal.aborted) {
+        yield makeError("aborted", "Request was cancelled")
+        return
+      }
+
+      yield { type: "step", index: step }
+
+      const body = {
+        messages: history,
+        ...(req.system !== undefined ? { system: req.system } : {}),
+        ...(req.schema !== undefined ? { schema: req.schema } : {}),
+        ...(req.functions !== undefined ? { functions: req.functions } : {}),
+        ...(currentToolChoice !== undefined ? { toolChoice: currentToolChoice } : {}),
+        ...(req.webSearch !== undefined ? { webSearch: Boolean(req.webSearch) } : {}),
+        ...(req.tier !== undefined ? { tier: req.tier } : {}),
+        ...(req.model !== undefined ? { model: req.model } : {}),
+        step,
+      }
+
+      let response
+      try {
+        response = await fetch(previewPath + "/_ai/step", {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "text/event-stream" },
+          body: JSON.stringify(body),
+          signal,
+        })
+      } catch (cause) {
+        if ((cause && cause.name === "AbortError") || (signal && signal.aborted)) {
+          yield makeError("aborted", "Request was cancelled")
+          return
+        }
+        yield makeError("provider_error", "Could not reach OpenBelt AI: " + (cause?.message || String(cause)), { retryable: true })
+        return
+      }
+
+      if (!response.ok || !response.body) {
+        const errBody = await response.json().catch(() => null)
+        yield makeError(
+          (errBody && errBody.code) || (response.status === 401 ? "needs_token" : "provider_error"),
+          (errBody && errBody.error) || response.status + " " + response.statusText,
+          { fix: errBody && errBody.fix, url: errBody && errBody.url, retryable: response.status >= 500 || response.status === 429 },
+        )
+        return
+      }
+
+      const reader = response.body.getReader()
+      const dec = new TextDecoder()
+      let buf = ""
+      let stepText = ""
+      let stepData = undefined
+      let stepDone = false
+      const stepToolCalls = []
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buf += dec.decode(value, { stream: true })
+          let nl = buf.indexOf("\\n")
+          while (nl !== -1) {
+            const line = buf.slice(0, nl).trim()
+            buf = buf.slice(nl + 1)
+            if (line.startsWith("data: ")) {
+              let ev
+              try {
+                ev = JSON.parse(line.slice(6))
+              } catch {
+                ev = null
+              }
+              if (ev && typeof ev === "object") {
+                if (ev.type === "delta" && typeof ev.text === "string") {
+                  stepText += ev.text
+                  partialText += ev.text
+                  yield { type: "delta", text: ev.text }
+                } else if (ev.type === "status") {
+                  yield { type: "status", stage: ev.stage, ...(ev.detail ? { detail: ev.detail } : {}) }
+                } else if (ev.type === "source" && typeof ev.url === "string") {
+                  if (!seenSources.has(ev.url)) {
+                    seenSources.add(ev.url)
+                    const src = { title: ev.title || ev.url, url: ev.url }
+                    allSources.push(src)
+                    yield { type: "source", ...src }
+                  }
+                } else if (ev.type === "tool_call") {
+                  stepToolCalls.push({ id: ev.id, name: ev.name, input: ev.input ?? {}, readOnly: Boolean(ev.readOnly) })
+                } else if (ev.type === "tool_call_raw_error") {
+                  stepToolCalls.push({
+                    id: ev.id,
+                    name: ev.name,
+                    input: {},
+                    readOnly: false,
+                    rawError: "Invalid tool arguments: not valid JSON (" + String(ev.raw || "") + ")",
+                  })
+                } else if (ev.type === "step_done") {
+                  stepDone = true
+                  if ("data" in ev) stepData = ev.data
+                  if (ev.usage) {
+                    usage.inputTokens += ev.usage.inputTokens || 0
+                    usage.outputTokens += ev.usage.outputTokens || 0
+                    usage.reasoningTokens += ev.usage.reasoningTokens || 0
+                    usage.totalTokens += ev.usage.totalTokens || 0
+                    if (ev.usage.costUsd === 0) sawSubscriptionCost = true
+                    else if (typeof ev.usage.costUsd === "number") sawNonZeroCost = true
+                    usage.costUsd = sawNonZeroCost ? null : sawSubscriptionCost ? 0 : null
+                  }
+                } else if (ev.type === "error") {
+                  yield makeError(ev.code || "provider_error", ev.message || "AI request failed", {
+                    fix: ev.fix,
+                    url: ev.url,
+                    retryable: ev.retryable,
+                  })
+                  return
+                }
+              }
+            }
+            nl = buf.indexOf("\\n")
+          }
+        }
+      } catch (cause) {
+        if ((cause && cause.name === "AbortError") || (signal && signal.aborted)) {
+          yield makeError("aborted", "Request was cancelled")
+          return
+        }
+        yield makeError("stream_interrupted", cause?.message || "Stream interrupted", { retryable: true })
+        return
+      }
+
+      if (!stepDone) {
+        yield makeError("stream_interrupted", "The AI stream ended before completion", { retryable: true })
+        return
+      }
+
+      const assistantMsg = {
+        role: "assistant",
+        content: stepText,
+        ...(stepToolCalls.length > 0
+          ? { calls: stepToolCalls.map((c) => ({ id: c.id, name: c.name, input: c.input })) }
+          : {}),
+      }
+
+      if (stepToolCalls.length === 0) {
+        history.push(assistantMsg)
+        newMessages.push(assistantMsg)
+        yield {
+          type: "done",
+          text: stepText,
+          ...(stepData !== undefined ? { data: stepData } : {}),
+          sources: [...allSources],
+          calls: [...allCalls],
+          messages: [...newMessages],
+          usage: { ...usage },
+        }
+        return
+      }
+
+      if (currentToolChoice !== undefined && currentToolChoice !== "auto") {
+        currentToolChoice = "auto"
+      }
+
+      const stepToolMessages = []
+
+      for (const call of stepToolCalls) {
+        if (signal && signal.aborted) {
+          yield makeError("aborted", "Request was cancelled")
+          return
+        }
+
+        yield { type: "tool_call", id: call.id, name: call.name, input: call.input, readOnly: call.readOnly }
+
+        let result
+        let isError = false
+
+        if (call.rawError) {
+          result = { error: call.rawError }
+          isError = true
+        } else {
+          let effectiveInput = call.input
+          let deniedReason = null
+
+          if (onToolCall) {
+            try {
+              const decision = await onToolCall(
+                { id: call.id, name: call.name, input: call.input, readOnly: call.readOnly },
+                { signal },
+              )
+              if (signal && signal.aborted) {
+                yield makeError("aborted", "Request was cancelled")
+                return
+              }
+              if (decision === "deny") {
+                deniedReason = "User denied tool call"
+              } else if (decision && typeof decision === "object" && "deny" in decision) {
+                deniedReason = String(decision.deny || "User denied tool call")
+              } else if (decision && typeof decision === "object" && "run" in decision) {
+                effectiveInput = decision.run
+              }
+            } catch (e) {
+              if ((e && e.name === "AbortError") || (signal && signal.aborted)) {
+                yield makeError("aborted", "Request was cancelled")
+                return
+              }
+              deniedReason = e instanceof Error ? e.message : String(e)
+            }
+          }
+
+          if (deniedReason !== null) {
+            result = { denied: true, reason: deniedReason }
+            isError = true
+          } else {
+            try {
+              result = await ownApi.fn(call.name, effectiveInput)
+            } catch (e) {
+              result = { error: e instanceof Error ? e.message : String(e), ...(e?.code ? { code: e.code } : {}) }
+              isError = true
+            }
+          }
+        }
+
+        allCalls.push({ id: call.id, name: call.name, input: call.input, result, isError })
+        yield { type: "tool_result", id: call.id, name: call.name, result, isError }
+
+        stepToolMessages.push({ role: "tool", callId: call.id, name: call.name, result, isError })
+      }
+
+      // Commit the assistant tool-call turn and all of its tool results atomically so an abort
+      // mid-approval never leaves an orphan tool call in error.messages.
+      history.push(assistantMsg, ...stepToolMessages)
+      newMessages.push(assistantMsg, ...stepToolMessages)
+    }
+
+    yield makeError("provider_error", "AI loop reached maxSteps (" + maxSteps + ") without finishing")
+  },
+
+  async run(req = {}) {
+    for await (const ev of ai.stream(req)) {
+      if (ev.type === "done") {
+        return {
+          text: ev.text,
+          ...(ev.data !== undefined ? { data: ev.data } : {}),
+          sources: ev.sources,
+          calls: ev.calls,
+          messages: ev.messages,
+          usage: ev.usage,
+        }
+      }
+      if (ev.type === "error") {
+        const err = new Error(ev.message)
+        err.code = ev.code
+        err.fix = ev.fix
+        err.url = ev.url
+        err.retryable = ev.retryable
+        err.partialText = ev.partialText
+        err.sources = ev.sources
+        err.messages = ev.messages
+        throw err
+      }
+    }
+    const err = new Error("AI stream ended without a terminal event")
+    err.code = "stream_interrupted"
+    err.retryable = true
+    throw err
+  },
+}
+
+// WebMCP: the app's functions as tools an agent in the person's browser calls, as whoever is viewing (docs/functions.md). Agents read
+// the top page's tools, so in the workspace's app frame the frame's page registers them and passes each call here (frame.ts).
+// Chrome drops a thrown error's message, so a refusal comes back as the result the agent reads.
+const runTool = (name, input) =>
+  ownApi.fn(name, input ?? null).catch((e) => ({ error: e.message, code: e.code, fix: e.fix }))
+const webmcpTools = () => request(previewPath, "/_webmcp").catch(() => [])
+
+if (brokered) {
+  addEventListener("message", async (e) => {
+    if (e.source !== parent || e.origin !== workspaceOrigin || !e.data || e.data.openbelt !== "webmcp") return
+    const reply = (body) => parent.postMessage({ openbelt: "webmcp", ...body }, workspaceOrigin)
+    if (e.data.op === "list") reply({ op: "tools", tools: await webmcpTools() })
+    if (e.data.op === "call") reply({ op: "result", id: e.data.id, value: await runTool(String(e.data.name), e.data.input) })
+  })
+  parent.postMessage({ openbelt: "webmcp", op: "hello" }, workspaceOrigin)
+} else {
+  // Under the public host's bar (a frame of the same origin) the top page is reachable: the tools go there, and leave with this page.
+  const top = (() => {
+    try {
+      return window.top.document
+    } catch {
+      return document
+    }
+  })()
+  const modelContext = top.modelContext ?? (top === document ? navigator.modelContext : undefined)
+
+  if (typeof modelContext?.registerTool === "function") {
+    const leaving = new AbortController()
+
+    addEventListener("pagehide", () => leaving.abort())
+    webmcpTools().then((list) => {
+      for (const t of list) {
+        const { readOnly, ...tool } = t
+
+        // Current Chrome returns a promise; a refused tool mustn't stop the others.
+        try {
+          Promise.resolve(
+            modelContext.registerTool(
+              {
+                ...tool,
+                ...(readOnly ? { annotations: { readOnlyHint: true } } : {}),
+                execute: (input) => runTool(t.name, input),
+              },
+              { signal: leaving.signal },
+            ),
+          ).catch(() => {})
+        } catch {}
+      }
+    })
+  }
 }
 `
 

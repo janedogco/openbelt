@@ -10,8 +10,10 @@ import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
 import * as Schema from "effect/Schema"
 import { Theme, type ThemeChange } from "./model.ts"
+import { BILLING_CONFIG, type Plan, PLANS } from "./billing.ts"
 import { loginKey, openLogin } from "./login.ts"
-import { isWorkspaceName, WorkspaceId, type WorkspaceName, PersonId, type Viewer } from "./model.ts"
+import { isWorkspaceName, WorkspaceId, WorkspaceName, PersonId, type Viewer } from "./model.ts"
+import { idOfNewWorkspace } from "./workspace-names.ts"
 import { type AuthorizeRequest, openOAuth } from "./oauth.ts"
 import { MAILER, sendCode } from "./mail.ts"
 import {
@@ -117,6 +119,7 @@ export default class ApexDO extends Runtime.DurableObject(
     const reach = yield* REACH.pipe(Effect.orDie)
     const mailer = yield* MAILER.pipe(Effect.orDie)
     const providers = yield* PROVIDERS.pipe(Effect.orDie)
+    const billingConfig = yield* BILLING_CONFIG.pipe(Effect.orDie)
 
     // The default workspace (a host with no workspace label answers as it) exists before anyone touches it: its name is never free.
     const defaultWorkspace = yield* Config.String("OPENBELT_DEFAULT_WORKSPACE").pipe(
@@ -242,10 +245,155 @@ export default class ApexDO extends Runtime.DurableObject(
         return { ok: true as const, retryAfter: 0 }
       })
 
-      const browserWorkspaces = Runtime.namespaceOf<
-        { loginEndParent: (parent: string) => Effect.Effect<void> },
+      const workspaces = Runtime.namespaceOf<
+        {
+          readonly loginEndParent: (parent: string) => Effect.Effect<void>
+          readonly standing: (email: string) => Effect.Effect<{
+            readonly status: "active" | "invited" | "removed" | "none"
+            readonly invitedBy: string | null
+            readonly admin: boolean
+            readonly admins: ReadonlyArray<string>
+            readonly plan: Plan
+          }>
+        },
         WorkspaceId
       >("WorkspaceDO")
+
+      const IN_FLIGHT_CLAIM_MS = 60_000
+
+      /** All workspaces `email` may belong to (from apex_members and apex_workspaces), with current names. */
+      const candidateWorkspacesOf = Effect.fnUntraced(function* (
+        email: string,
+        extra?: WorkspaceId,
+      ) {
+        const lower = email.toLowerCase()
+
+        const listed = yield* rows<{ workspace: string; name: string; createdAt: string }>(
+          `SELECT u.workspace AS workspace, COALESCE(c.name, u.workspace) AS name,
+                  MAX(u.created_at) AS createdAt
+           FROM (
+             SELECT workspace, '' AS created_at FROM apex_members WHERE email = ?
+             UNION ALL
+             SELECT workspace, created AS created_at FROM apex_workspaces WHERE lower(creator) = ?
+           ) u
+           LEFT JOIN workspace_current c ON c.workspace = u.workspace
+           GROUP BY u.workspace
+           ORDER BY name`,
+          lower,
+          lower,
+        )
+
+        const decoded = listed.map((r) => ({
+          id: Schema.decodeUnknownSync(WorkspaceId)(r.workspace),
+          name: Schema.decodeUnknownSync(WorkspaceName)(r.name),
+          createdAt: r.createdAt,
+        }))
+
+        if (extra !== undefined && !decoded.some((w) => w.id === extra)) {
+          const [cur] = yield* rows<{ name: string }>(
+            "SELECT name FROM workspace_current WHERE workspace = ?",
+            extra,
+          )
+
+          decoded.push({
+            id: extra,
+            name: Schema.decodeUnknownSync(WorkspaceName)(cur?.name ?? extra),
+            createdAt: "",
+          })
+        }
+
+        return decoded
+      })
+
+      /**
+       * An existing free (Personal) workspace that puts `email` at the free workspace limit, or null when they may create another.
+       * Always null when billing is disabled (self-hosted mode).
+       */
+      const blockingFreeWorkspace = Effect.fnUntraced(function* (
+        email: string,
+        exclude?: WorkspaceId,
+        extra?: WorkspaceId,
+      ) {
+        if (!billingConfig.enabled) return null
+
+        const maxFree = PLANS.personal.maxWorkspaces
+
+        if (maxFree === null) return null
+
+        const candidates = (yield* candidateWorkspacesOf(email, extra)).filter(
+          (w) => w.id !== exclude,
+        )
+
+        if (candidates.length === 0) return null
+
+        const now = Date.now()
+
+        const isRecent = (createdAt: string) =>
+          createdAt !== "" && now - Date.parse(createdAt) < IN_FLIGHT_CLAIM_MS
+
+        const inFlight: Array<{ readonly id: WorkspaceId; readonly name: WorkspaceName }> = []
+
+        const toCheck: Array<{
+          readonly id: WorkspaceId
+          readonly name: WorkspaceName
+          readonly recent: boolean
+        }> = []
+
+        for (const w of candidates) {
+          const recent = isRecent(w.createdAt)
+
+          if (Runtime.hasFile("WorkspaceDO", w.id)) toCheck.push({ id: w.id, name: w.name, recent })
+          else if (recent) inFlight.push({ id: w.id, name: w.name })
+        }
+
+        if (inFlight.length >= maxFree) return inFlight[0] ?? null
+
+        const checked =
+          toCheck.length === 0
+            ? []
+            : yield* Runtime.away(
+                Effect.forEach(
+                  toCheck,
+                  (w) =>
+                    Effect.map(workspaces.getByName(w.id).standing(email), (standing) => ({
+                      workspace: w,
+                      standing,
+                    })),
+                  { concurrency: 8 },
+                ),
+              )
+
+        const blocking: Array<{ readonly id: WorkspaceId; readonly name: WorkspaceName }> = [
+          ...inFlight,
+        ]
+
+        for (const { workspace: w, standing } of checked) {
+          if (standing.plan !== "personal") continue
+
+          if (
+            (standing.status === "active" && standing.admin) ||
+            (w.recent && standing.status === "none" && standing.admins.length === 0)
+          )
+            blocking.push({ id: w.id, name: w.name })
+        }
+
+        if (blocking.length >= maxFree) return blocking[0] ?? null
+
+        // Re-read after returning from away: a concurrent claim for the same email creates a new free workspace.
+        if (toCheck.length > 0) {
+          const seen = new Set(candidates.map((w) => w.id))
+
+          const after = (yield* candidateWorkspacesOf(email, extra)).filter(
+            (w) => w.id !== exclude && !seen.has(w.id),
+          )
+
+          for (const added of after) blocking.push({ id: added.id, name: added.name })
+
+          if (blocking.length >= maxFree) return blocking[0] ?? null
+        }
+
+        return null
+      })
 
       const endBrowser = yield* Runtime.makeCallback(
         "browser_end",
@@ -256,7 +404,7 @@ export default class ApexDO extends Runtime.DurableObject(
           )
 
           for (const row of found)
-            yield* browserWorkspaces
+            yield* workspaces
               .getByName(Schema.decodeUnknownSync(WorkspaceId)(row.workspace))
               .loginEndParent(parent)
           yield* sql.exec("DELETE FROM browser_workspaces WHERE parent = ?", parent)
@@ -691,23 +839,71 @@ export default class ApexDO extends Runtime.DurableObject(
         }),
 
         /**
-         * `workspace` for `viewer`, made here: true when the name was free or is already theirs (a retry after a step that failed), false
-         * when someone else has it.
+         * `workspace` for `viewer`, made here: "claimed" when the name was free or is an unfinished retry of theirs, "taken" when
+         * another workspace has it (or it's already founded), or "limit" when billing is enabled and `viewer` already has a free Personal
+         * workspace.
          */
-        claim: Effect.fn("ApexDO.claim")(function* (workspace: WorkspaceName, viewer: Viewer) {
+        claim: Effect.fn("ApexDO.claim")(function* (
+          workspace: WorkspaceName,
+          viewer: Viewer,
+          current?: WorkspaceId,
+        ) {
+          const lower = viewer.email.toLowerCase()
+          const id = idOfNewWorkspace(workspace)
+
+          const [existing] = yield* rows<{ creator: string }>(
+            "SELECT creator FROM apex_workspaces WHERE workspace = ?",
+            workspace,
+          )
+
+          if (existing !== undefined) {
+            if (existing.creator.toLowerCase() === lower && !Runtime.hasFile("WorkspaceDO", id))
+              return { kind: "claimed" as const }
+
+            if (billingConfig.enabled) {
+              const blocking = yield* blockingFreeWorkspace(viewer.email, undefined, current)
+
+              if (blocking !== null) return { kind: "limit" as const, workspace: blocking }
+            }
+
+            return { kind: "taken" as const }
+          }
+
+          const blocking = yield* blockingFreeWorkspace(viewer.email, id, current)
+
+          if (blocking !== null) return { kind: "limit" as const, workspace: blocking }
+
           if (
             workspace === defaultWorkspace ||
             (yield* inDirectory(workspace)) ||
-            (yield* rows("SELECT 1 FROM workspace_ids WHERE workspace = ?", workspace)).length > 0
+            (yield* rows("SELECT 1 FROM workspace_ids WHERE workspace = ?", workspace)).length >
+              0 ||
+            Runtime.hasFile("WorkspaceDO", id)
           )
-            return false
+            return { kind: "taken" as const }
 
-          yield* sql.exec(
-            "INSERT INTO apex_workspaces (workspace, creator, domain, created) VALUES (?, ?, ?, ?) ON CONFLICT (workspace) DO NOTHING",
-            workspace,
-            viewer.email,
-            workDomainOf(viewer.email),
-            new Date().toISOString(),
+          yield* state.storage.transaction(
+            Effect.gen(function* () {
+              yield* sql.exec(
+                "INSERT INTO apex_workspaces (workspace, creator, domain, created) VALUES (?, ?, ?, ?) ON CONFLICT (workspace) DO NOTHING",
+                workspace,
+                viewer.email,
+                workDomainOf(viewer.email),
+                new Date().toISOString(),
+              )
+
+              const [row] = yield* rows<{ creator: string }>(
+                "SELECT creator FROM apex_workspaces WHERE workspace = ?",
+                workspace,
+              )
+
+              if (row?.creator.toLowerCase() === lower)
+                yield* sql.exec(
+                  "INSERT INTO apex_members (email, workspace) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                  lower,
+                  workspace,
+                )
+            }),
           )
 
           const [row] = yield* rows<{ creator: string }>(
@@ -715,7 +911,29 @@ export default class ApexDO extends Runtime.DurableObject(
             workspace,
           )
 
-          return row?.creator === viewer.email
+          return row?.creator.toLowerCase() === lower
+            ? { kind: "claimed" as const }
+            : { kind: "taken" as const }
+        }),
+
+        /** Whether `email` already has a free (Personal) workspace (excluding `exclude`), when billing is enabled. */
+        freeWorkspaceOf: Effect.fn("ApexDO.freeWorkspaceOf")(function* (
+          email: string,
+          exclude?: WorkspaceId,
+        ) {
+          return yield* blockingFreeWorkspace(email, exclude)
+        }),
+
+        /** Checks the free workspace limit before claiming a trial workspace (trials.ts). */
+        claimTrial: Effect.fn("ApexDO.claimTrial")(function* (
+          workspace: WorkspaceId,
+          viewer: Viewer,
+        ) {
+          const blocking = yield* blockingFreeWorkspace(viewer.email, workspace)
+
+          if (blocking !== null) return { kind: "limit" as const, workspace: blocking }
+
+          return { kind: "allowed" as const }
         }),
 
         /** How many workspaces `email` made here in the last hour (workspace_create allows a few). */

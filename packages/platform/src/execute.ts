@@ -369,6 +369,8 @@ export const openExecute = (loader: Runtime.SandboxLoader) =>
     readonly input: Json
     readonly answer: WorkspaceAnswer
     readonly owner: { readonly workspace: string; readonly person: string }
+    readonly signal?: AbortSignal | undefined
+    readonly onProgress?: ((status: string) => void) | undefined
   }) {
     const started = Date.now()
     const made: Array<{ call: string; ms: number; ok: boolean }> = []
@@ -417,10 +419,13 @@ export const openExecute = (loader: Runtime.SandboxLoader) =>
           code: "invalid",
         }
 
-      if (finished)
+      if (finished || options.signal?.aborted === true)
         return {
           ok: false,
-          error: `this run has ended (it ran past ${EXECUTE_LIMITS.ms / 1000}s), so its calls are refused`,
+          error:
+            options.signal?.aborted === true
+              ? "this run was cancelled"
+              : `this run has ended (it ran past ${EXECUTE_LIMITS.ms / 1000}s), so its calls are refused`,
           status: 400,
           code: "invalid",
         }
@@ -445,6 +450,12 @@ export const openExecute = (loader: Runtime.SandboxLoader) =>
             Effect.sync(() => {
               if (made.length < 100)
                 made.push({ call: label(op.value), ms: Date.now() - at, ok: reply.ok })
+
+              if (options.onProgress !== undefined) {
+                const secs = ((Date.now() - started) / 1000).toFixed(1)
+
+                options.onProgress(`${calls} workspace call${calls === 1 ? "" : "s"} (${secs}s)`)
+              }
             }),
           ),
         ),
@@ -463,21 +474,60 @@ export const openExecute = (loader: Runtime.SandboxLoader) =>
       }),
     )
 
-    const outcome = yield* worker
-      .getEntrypoint<Runner>()
+    const runEffect = worker
+      .getEntrypoint<Runner>(person)
       .run(host, options.input)
       .pipe(
-        Effect.map((returned) => ({ returned: decodeReturned(returned), problem: "" })),
+        Effect.map((returned) => ({
+          returned: decodeReturned(returned),
+          problem: "",
+          cancelled: false,
+        })),
         Effect.catchCause((cause) =>
-          Effect.succeed({ returned: Option.none(), problem: String(Cause.squash(cause)) }),
-        ),
-        holdingTimeout(Duration.millis(EXECUTE_LIMITS.ms)),
-        Effect.ensuring(
-          Effect.sync(() => {
-            finished = true
+          Effect.succeed({
+            returned: Option.none<typeof Returned.Type>(),
+            problem: String(Cause.squash(cause)),
+            cancelled: false,
           }),
         ),
       )
+
+    const abortedEffect =
+      options.signal === undefined
+        ? undefined
+        : Effect.promise<{
+            readonly returned: Option.Option<typeof Returned.Type>
+            readonly problem: string
+            readonly cancelled: boolean
+          }>(
+            () =>
+              new Promise((resolve) => {
+                const signal = options.signal
+
+                if (signal === undefined || signal.aborted) {
+                  resolve({ returned: Option.none(), problem: "cancelled", cancelled: true })
+
+                  return
+                }
+
+                signal.addEventListener(
+                  "abort",
+                  () => resolve({ returned: Option.none(), problem: "cancelled", cancelled: true }),
+                  { once: true },
+                )
+              }),
+          )
+
+    const outcome = yield* (
+      abortedEffect === undefined ? runEffect : Effect.raceFirst(runEffect, abortedEffect)
+    ).pipe(
+      holdingTimeout(Duration.millis(EXECUTE_LIMITS.ms)),
+      Effect.ensuring(
+        Effect.sync(() => {
+          finished = true
+        }),
+      ),
+    )
 
     if (Option.isNone(outcome))
       return done(
@@ -491,7 +541,10 @@ export const openExecute = (loader: Runtime.SandboxLoader) =>
         null,
       )
 
-    const { returned, problem } = outcome.value
+    const { returned, problem, cancelled } = outcome.value
+
+    if (cancelled)
+      return done(null, { kind: "runtime", message: "cancelled", line: null }, [], null)
 
     if (Option.isNone(returned)) {
       // wording: the sandbox's engine reports a module that doesn't load as text, with no field for a syntax error.

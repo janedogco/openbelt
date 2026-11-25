@@ -1,0 +1,8 @@
+{
+  "id": "google-tasks",
+  "name": "Google Tasks",
+  "about": "Task lists and to-dos",
+  "url": "https://tasksmcp.googleapis.com/mcp/v1self",
+  "docs": "https://developers.google.com/workspace/tasks/guides/configure-mcp-server",
+  "scopes": ["https://www.googleapis.com/auth/tasks.readonly"]
+}

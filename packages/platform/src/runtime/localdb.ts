@@ -1,6 +1,6 @@
 // Each object's SQLite is a file on this machine: <data>/<namespace>/<object id>.sqlite, opened by the process that owns the object
 // (actor.ts). Where: OPENBELT_DATA, by default ~/.openbelt/data; compose puts it on a volume. A backup or snapshot of that directory is a
-// backup of every workspace's data (scripts/data.ts).
+// backup of every workspace's data (runtime/backups.ts).
 //
 // The files run on worker threads (localdb-worker.ts): a commit's fsync and a wait for another process's lock block a thread, not the
 // event loop. Each file is locked while open (EXCLUSIVE), so a deploy's other slot waits for this one to let go and never opens it
@@ -12,12 +12,15 @@
 // machine (docs/running.md). Every object is its own file, so syncing each commit was a disk sync per write: at 500 req/s about
 // 2,000 a second, the disk the limit (a lab: p99 over 1 s, up to 18% errors in a minute; synced once a second, 0-0.02%). FULL syncs
 // each commit instead.
+import { wallNow } from "./clock.ts"
+import { DamagedFile } from "./damaged.ts"
 import { mkdirSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { dbContext, now as dbNow, type DbContext, type DbTiming } from "./db-observe.ts"
 import { recordDb, say } from "./observe.ts"
 import { backingUp, collect, SNAPSHOT_SECONDS, type Piece } from "./replicate.ts"
+import { takeUndo } from "./journal-window.ts"
 import { positive } from "./settings.ts"
 import type { RawDb, RawResult } from "./sql.ts"
 
@@ -29,7 +32,7 @@ const dir =
 /** Where objects' files live. */
 export const dataDir = (): string => dir
 
-/** The lock a backup holds while it copies: no file is checkpointed or closed meanwhile (scripts/data.ts). */
+/** The lock a backup holds while it copies: no file is checkpointed or closed meanwhile (runtime/backups.ts). */
 const snapshotLockOf = (data: string) => join(data, ".snapshot.lock")
 
 const sync =
@@ -42,7 +45,7 @@ const THREADS = positive("OPENBELT_DB_THREADS", 4)
 
 type Reply = { readonly started?: number; readonly finished?: number } & (
   | { readonly id: number; readonly ok: true; readonly result: unknown }
-  | { readonly id: number; readonly ok: false; readonly error: string }
+  | { readonly id: number; readonly ok: false; readonly error: string; readonly damaged?: boolean }
 )
 
 let workers: ReadonlyArray<Worker> | undefined
@@ -116,7 +119,10 @@ const pool = () => {
         }
 
         if (reply.ok) waiter.resolve(reply.result)
-        else waiter.reject(new Error(reply.error))
+        else
+          waiter.reject(
+            reply.damaged === true ? new DamagedFile(reply.error) : new Error(reply.error),
+          )
       },
     )
 
@@ -135,7 +141,7 @@ const pool = () => {
   setInterval(() => {
     for (const worker of made) void ask(worker, { op: "checkpoint", lock }).catch(() => undefined)
 
-    const now = Date.now()
+    const now = wallNow()
     const stuck = [...waiting.values()].filter((w) => now - w.at > STUCK_MS)
 
     if (stuck.length > 0)
@@ -189,7 +195,7 @@ const ask = (worker: Worker, message: Record<string, unknown>) =>
     waiting.set(id, {
       resolve,
       reject,
-      at: Date.now(),
+      at: wallNow(),
       op: message["op"],
       key: message["key"],
       observation,
@@ -219,6 +225,7 @@ export const openLocal = async (
     waitMs: WAIT_MS,
     lock: snapshotLockOf(dataDir()),
     backup: backingUp ? { rel, ...object } : undefined,
+    undo: takeUndo(path),
   })
 
   const waited = performance.now() - began

@@ -1,0 +1,16 @@
+{
+  "id": "tavily",
+  "name": "Tavily",
+  "about": "AI web search, content extraction and web crawling",
+  "url": "https://mcp.tavily.com/mcp",
+  "docs": "https://docs.tavily.com/documentation/mcp",
+  "signIn": "oauth",
+  "issuer": "https://mcp.tavily.com/",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["openid", "offline_access"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

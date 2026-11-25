@@ -1,0 +1,16 @@
+{
+  "id": "folk",
+  "name": "folk",
+  "about": "CRM contacts, groups and pipelines",
+  "url": "https://mcp.folk.app/mcp",
+  "docs": "https://developer.folk.app/",
+  "signIn": "oauth",
+  "issuer": "https://api.stytch.folk.app",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["openid", "profile", "email", "offline_access"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

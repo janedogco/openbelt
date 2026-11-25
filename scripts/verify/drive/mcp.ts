@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 
 export type Json =
   | string
@@ -39,6 +39,11 @@ export type ToolResult = {
 export type McpSession = {
   readonly request: (method: string, params: Readonly<Record<string, Json>>) => Promise<string>
   readonly call: (tool: string, args: Readonly<Record<string, Json>>) => Promise<ToolResult>
+  /**
+   * A secret set as a person's terminal sets it (POST /_me/apps/<app>/secrets/<NAME> with this session's token, the value
+   * as the body): no agent tool takes a value. Answered like a tool call.
+   */
+  readonly setSecret: (app: string, name: string, value: string) => Promise<ToolResult>
 }
 
 const messageOf = (body: string) =>
@@ -129,5 +134,28 @@ export const connect = async (
     }
   }
 
-  return { request, call }
+  const setSecret: McpSession["setSecret"] = async (app, name, value) => {
+    const answer = await fetch(
+      `${new URL(url).origin}/_me/apps/${encodeURIComponent(app)}/secrets/${encodeURIComponent(name)}`,
+      {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+        body: value,
+      },
+    )
+
+    const text = await answer.text()
+
+    return {
+      isError: !answer.ok,
+      text,
+      structured: Option.getOrUndefined(
+        Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))(text),
+      ),
+      image: undefined,
+      blocks: [],
+    }
+  }
+
+  return { request, call, setSecret }
 }

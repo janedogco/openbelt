@@ -1,0 +1,26 @@
+{
+  "id": "canva",
+  "name": "Canva",
+  "about": "Designs, folders, assets and brand templates",
+  "url": "https://mcp.canva.com/mcp",
+  "docs": "https://www.canva.dev/docs/apps/mcp/",
+  "signIn": "oauth",
+  "issuer": "https://mcp.canva.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": [
+    "profile:read",
+    "design:meta:read",
+    "design:content:read",
+    "folder:read",
+    "brandtemplate:content:read",
+    "brandtemplate:meta:read",
+    "comment:read",
+    "asset:read",
+    "brandkit:read"
+  ],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

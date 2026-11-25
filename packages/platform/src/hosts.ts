@@ -39,6 +39,10 @@ export const hostProblem = (app: string, workspace: string) => {
     : `"${app}" is too long for an app in ${workspace}: its address starts with "${label}", ${label.length} characters, and a DNS label holds ${MAX_LABEL}. Use an app name of at most ${MAX_LABEL - APP_SEPARATOR.length - workspace.length} characters`
 }
 
+/** The longest name an app may have in `workspace`: an app name's own limit, or less where its host's label would run out. */
+export const appNameRoom = (workspace: string) =>
+  Math.min(40, MAX_LABEL - APP_SEPARATOR.length - workspace.length)
+
 export const appOrigin = (workspaceOrigin: string, app: string) => {
   const url = new URL(workspaceOrigin)
 

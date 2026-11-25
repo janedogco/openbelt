@@ -21,7 +21,7 @@ pre-commit:
       stage_fixed: true
     - name: lint
       glob: "*.{ts,tsx,js,mjs,cjs}"
-      run: bun x oxlint --type-aware --fix {staged_files}
+      run: bun x oxlint --type-aware --fix --no-error-on-unmatched-pattern {staged_files}
       stage_fixed: true
     - name: typecheck
       glob: "*.{ts,tsx}"

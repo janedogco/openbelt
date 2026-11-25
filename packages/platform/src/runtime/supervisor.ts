@@ -15,7 +15,9 @@ import { join } from "node:path"
 import { say, startExport, stopExport } from "./observe.ts"
 import type { PeerMessage } from "./actor.ts"
 import { dataDir } from "./localdb.ts"
-import { backUpAll } from "./replicate.ts"
+import { holdForServing } from "./data-lock.ts"
+import { resolveBootstrapKeys } from "./bootstrap-keys.ts"
+import { backUpAll, checkBackupStart } from "./replicate.ts"
 import { newInternalKey } from "./internal-key.ts"
 import { endSandboxes, type PoolMessage, servePool } from "./sandbox.ts"
 import { closeLine } from "./turns.ts"
@@ -196,10 +198,43 @@ process.on("SIGINT", () => void stop())
 // The pool of sandboxes is here: its lines (a process up, ended, what it used) go to the OTLP backend too.
 await startExport()
 
-await upgradeWorkspaces(
-  join(dataDir(), process.env["OPENBELT_NAMESPACE"] ?? "openbelt"),
-  process.env["OPENBELT_SECRETS_KEY"] ?? "",
-)
+const namespace = process.env["OPENBELT_NAMESPACE"] ?? "openbelt"
+
+try {
+  holdForServing(dataDir(), namespace)
+} catch (error: unknown) {
+  say("error", `supervisor: ${error instanceof Error ? error.message : String(error)}`)
+  await stopExport()
+  process.exit(1)
+}
+
+// Refuse to start on an empty data directory when OPENBELT_BACKUP_URL already holds backups, before any process opens files or uploads.
+try {
+  await checkBackupStart(dataDir())
+} catch (error: unknown) {
+  say("error", error instanceof Error ? error.message : String(error))
+  await stopExport()
+  process.exit(1)
+}
+
+let keys: ReturnType<typeof resolveBootstrapKeys>
+
+try {
+  keys = resolveBootstrapKeys(dataDir(), namespace, process.env)
+} catch (error: unknown) {
+  say("error", `supervisor: ${error instanceof Error ? error.message : String(error)}`)
+  await stopExport()
+  process.exit(1)
+}
+
+for (const item of keys.created)
+  say("info", `supervisor: generated ${item.variable} at ${item.path}`)
+
+process.env["OPENBELT_SECRETS_KEY"] = keys.secretsKey
+
+process.env["OPENBELT_ADMIN_TOKEN"] = keys.adminToken
+
+await upgradeWorkspaces(join(dataDir(), namespace), keys.secretsKey)
 
 for (let index = 0; index < N; index++) children.push(start(index))
 

@@ -26,6 +26,8 @@ export type ToWorker =
       readonly t: "run"
       readonly run: string
       readonly id: string
+      /** Who the run is for: a box is reused only by runs of one party (empty = never pooled). */
+      readonly party: string
       readonly method: string
       readonly args: string
       readonly cpuMs: number
@@ -129,6 +131,8 @@ type Run = {
 
 type Box = {
   readonly code: string
+  /** The party whose runs it does: what one run leaves in its globals only that party's next run can see. */
+  readonly party: string
   readonly mod: QuickJSWASMModule
   readonly rt: QuickJSRuntime
   readonly vm: QuickJSContext
@@ -257,7 +261,7 @@ const finish = (run: Run, ok: boolean, given: string, limit = false) => {
 
     box.freed = Date.now()
 
-    if (box.broken) dispose(box)
+    if (box.broken || box.party === "") dispose(box)
     else cache(box)
     post({ t: "done", run: run.id, ok, payload })
   })
@@ -568,9 +572,12 @@ const evaluate = (box: Box, source: string, file: string, module: boolean): stri
   return undefined
 }
 
-/** A box for the code `codeId`: an idle one, or a new one with the code loaded; the reason as text when there can't be one. */
-const boxFor = async (codeId: string, memoryMb: number): Promise<Box | string> => {
-  const reused = [...idle].findLast((box) => box.code === codeId)
+/** A box for the code `codeId` and `party`: an idle one of theirs, or a new one with the code loaded; the reason as text when there can't be one. */
+const boxFor = async (codeId: string, party: string, memoryMb: number): Promise<Box | string> => {
+  const reused =
+    party === ""
+      ? undefined
+      : [...idle].findLast((box) => box.code === codeId && box.party === party)
 
   if (reused !== undefined) {
     idle.delete(reused)
@@ -588,6 +595,7 @@ const boxFor = async (codeId: string, memoryMb: number): Promise<Box | string> =
 
   const box: Box = {
     code: codeId,
+    party,
     mod,
     rt,
     vm,
@@ -641,7 +649,7 @@ const boxFor = async (codeId: string, memoryMb: number): Promise<Box | string> =
 }
 
 const start = async (message: Extract<ToWorker, { t: "run" }>) => {
-  const box = await boxFor(message.id, message.memoryMb)
+  const box = await boxFor(message.id, message.party, message.memoryMb)
 
   if (typeof box === "string") return post({ t: "done", run: message.run, ok: false, payload: box })
 
@@ -761,8 +769,9 @@ setInterval(() => {
   const counts = new Map<string, number>()
 
   for (const box of [...idle].toReversed()) {
-    const count = (counts.get(box.code) ?? 0) + 1
-    counts.set(box.code, count)
+    const key = `${box.code}\n${box.party}`
+    const count = (counts.get(key) ?? 0) + 1
+    counts.set(key, count)
 
     if (count > KEEP_WARM && now - box.freed > WARM_MS) dispose(box)
   }

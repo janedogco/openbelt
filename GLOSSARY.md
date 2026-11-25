@@ -17,6 +17,9 @@ _Avoid_: prod (that is OpenBelt's own server)
 **Starter app**: A tested app anyone adds to their workspace in a second, with its first data: theirs to use, change or delete.
 _Avoid_: template, sample app, demo app
 
+**Remix**: An app made from another app you can see, as your own: its files and the data you can read. To remix an app makes one. The remix says what it was remixed from, and that app lists its remixes.
+_Avoid_: fork, clone, duplicate, copy (as a name for it: a remix copies files, and what it makes is a remix)
+
 **Today**: The workspace's home page: the apps you opened last, the ones used most and the newest.
 _Avoid_: gallery, dashboard, main site
 

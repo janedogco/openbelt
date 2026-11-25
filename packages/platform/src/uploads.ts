@@ -133,7 +133,8 @@ export const storeUpload = Effect.fn("uploads.store")(function* (
       507,
       "workspace_storage_full",
       "workspace_full",
-      `the workspace has used ${sizeOf(room.used)} of its ${sizeOf(Runtime.fileLimits.workspace)} for files, and this one is ${sizeOf(length)}: delete files it no longer needs (files.delete(id) in a page, file_delete for an agent; /settings shows which apps use the most)`,
+      room.message ??
+        `the workspace has used ${sizeOf(room.used)} of its ${sizeOf(Runtime.fileLimits.workspace)} for files, and this one is ${sizeOf(length)}: delete files it no longer needs (files.delete(id) in a page, file_delete for an agent; /settings shows which apps use the most)`,
     )
   }
 

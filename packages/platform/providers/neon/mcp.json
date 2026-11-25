@@ -1,0 +1,16 @@
+{
+  "id": "neon",
+  "name": "Neon",
+  "about": "Serverless Postgres databases, branches and SQL",
+  "url": "https://mcp.neon.tech/mcp",
+  "docs": "https://neon.com/docs/ai/neon-mcp-server",
+  "signIn": "oauth",
+  "issuer": "https://mcp.neon.tech",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["read"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

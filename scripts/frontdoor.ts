@@ -97,6 +97,10 @@ export type Listener = typeof Listener.Type
  */
 const LOCAL_NAME = /^.+\.localhost$/
 
+/** A name under the public host (bun run dev's localtest.me): passed on as nobody, as a visitor from anywhere would be. */
+const under = (hostname: string, publicHost: string | undefined) =>
+  publicHost !== undefined && publicHost !== "" && hostname.endsWith(`.${publicHost}`)
+
 const RETRY = JSON.stringify({
   error: "OpenBelt is restarting (an update): try again in a few seconds",
   code: "unavailable",
@@ -141,6 +145,8 @@ export const openFrontDoor = (options: {
   readonly listeners: ReadonlyArray<Listener>
   readonly to: number
   readonly updating?: string
+  /** Public apps' host (OPENBELT_PUBLIC_HOST): the owner door also answers names under it, for nobody. */
+  readonly publicHost?: string
 }) => {
   const upstream = `127.0.0.1:${options.to}`
 
@@ -195,14 +201,16 @@ export const openFrontDoor = (options: {
         const address = server.requestIP(request)?.address ?? ""
         const url = new URL(request.url)
 
-        if (listener.owner !== undefined && !LOCAL_NAME.test(url.hostname))
+        const visitor = under(url.hostname, options.publicHost)
+
+        if (listener.owner !== undefined && !LOCAL_NAME.test(url.hostname) && !visitor)
           return new Response(
             `${url.hostname} isn't a name under localhost, so this door doesn't answer it: open http://acme.localhost:${listener.port}\n`,
             { status: 421 },
           )
 
         const who =
-          listener.identity === "email"
+          listener.identity === "email" || visitor
             ? null
             : tailnet
               ? await whois(address)

@@ -2,6 +2,7 @@
 // bindings and several statements in one string, rows by column name, blobs as ArrayBuffer.
 import * as Effect from "effect/Effect"
 import { withDbContext } from "./db-observe.ts"
+import { STUCK_MS } from "./events.ts"
 import { recordCommit } from "./metrics.ts"
 import { say } from "./observe.ts"
 
@@ -242,8 +243,8 @@ export const commit = async (db: RawDb, share = true, strict = false): Promise<u
   return undefined
 }
 
-/** How long an answer waits for the transaction its writes are in, when another event holds it open: then it goes anyway, logged. */
-const STRICT_WAIT_MS = 30_000
+/** How long an answer waits for the transaction its writes are in, when another event holds it open: longer than the watchdog's limit so a stuck transaction restarts before the answer can leave. */
+const STRICT_WAIT_MS = Math.max(30_000, STUCK_MS * 2 + 5000)
 
 /** Resolves when every statement queued so far has run (rejects if one failed). */
 export const drained = (db: RawDb): Promise<unknown> => queues.get(db) ?? Promise.resolve()
@@ -358,13 +359,25 @@ const one = async (
   return { ...result, changes: Number(changed.rows?.[0]?.[0] ?? 0) }
 }
 
+/** Sees each statement as it is asked for, in the asker's context (a journal's writes digest, journal.ts); none by default. */
+let watcher: ((db: RawDb, query: string, bindings: ReadonlyArray<unknown>) => void) | undefined =
+  undefined
+
+export const watchStatements = (
+  next: ((db: RawDb, query: string, bindings: ReadonlyArray<unknown>) => void) | undefined,
+) => {
+  watcher = next
+}
+
 /** The result of the last statement of `query`, run in order, the bindings dealt out to each by its `?`s. */
 export const run = (
   db: RawDb,
   query: string,
   bindings: ReadonlyArray<unknown> = [],
-): Promise<RawResult> =>
-  withDbContext(() =>
+): Promise<RawResult> => {
+  watcher?.(db, query, bindings)
+
+  return withDbContext(() =>
     enqueue(db, async () => {
       const statements = split(query)
 
@@ -384,6 +397,7 @@ export const run = (
       return last
     }),
   )
+}
 
 /** A statement's rows as objects keyed by column name. */
 export const rowsOf = <T extends Row>(result: RawResult): Array<T> => {

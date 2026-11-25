@@ -201,44 +201,71 @@ export const turnFor = async (
     }
   }
 
-  return {
-    callOut: async (isCall, f) => {
-      if (!isCall) return await f()
+  // A ctx.call: the run gives its turn up while calls are out, and takes one again after the last returns.
+  const away = async <A>(f: () => Promise<A>): Promise<A> => {
+    if (calls === 0) {
+      if (parked.all() >= MACHINE_PARKED || parked.of(tenant) >= TENANT_PARKED)
+        throw new Error(
+          parked.of(tenant) >= TENANT_PARKED
+            ? `${TENANT_PARKED} of this workspace's runs are already waiting on a ctx.call, the most at once (OPENBELT_SANDBOX_TENANT_PARKED): make fewer nested calls at once, or call again in a moment`
+            : `${MACHINE_PARKED} runs on this server are already waiting on a ctx.call, the most at once (OPENBELT_SANDBOX_PARKED): call again in a moment`,
+        )
 
-      // A call that starts while the run takes its turn back waits for that, then gives it up again.
-      await retaken()
+      parked.add(tenant, 1)
+      release?.()
+      release = undefined
+    }
+
+    calls += 1
+
+    try {
+      return await f()
+    } finally {
+      calls -= 1
 
       if (calls === 0) {
-        if (parked.all() >= MACHINE_PARKED || parked.of(tenant) >= TENANT_PARKED)
-          throw new Error(
-            parked.of(tenant) >= TENANT_PARKED
-              ? `${TENANT_PARKED} of this workspace's runs are already waiting on a ctx.call, the most at once (OPENBELT_SANDBOX_TENANT_PARKED): make fewer nested calls at once, or call again in a moment`
-              : `${MACHINE_PARKED} runs on this server are already waiting on a ctx.call, the most at once (OPENBELT_SANDBOX_PARKED): call again in a moment`,
-          )
+        if (ended) parked.add(tenant, -1)
+        else {
+          retaking = retake().finally(() => {
+            retaking = undefined
+          })
 
-        parked.add(tenant, 1)
-        release?.()
-        release = undefined
-      }
-
-      calls += 1
-
-      try {
-        return await f()
-      } finally {
-        calls -= 1
-
-        if (calls === 0) {
-          if (ended) parked.add(tenant, -1)
-          else {
-            retaking = retake().finally(() => {
-              retaking = undefined
-            })
-
-            await retaking
-          }
+          await retaking
         }
       }
+    }
+  }
+
+  // Call outs reach the platform in the order the run made them: an unawaited ctx.call then a db write must not arrive the other
+  // way round, or the call would see the write. A ctx.call made while the run takes its turn back waits for that (then gives it
+  // up again), so every call out made after it waits behind it.
+  let waiting: Promise<void> | undefined
+
+  return {
+    callOut: (isCall, f) => {
+      const ahead = waiting
+
+      if (ahead === undefined && !(isCall && retaking !== undefined)) return isCall ? away(f) : f()
+
+      const gone = Promise.withResolvers<void>()
+
+      waiting = gone.promise
+
+      const inLine = async () => {
+        try {
+          if (ahead !== undefined) await ahead
+
+          if (isCall) await retaken()
+
+          return isCall ? away(f) : f()
+        } finally {
+          gone.resolve()
+
+          if (waiting === gone.promise) waiting = undefined
+        }
+      }
+
+      return inLine()
     },
     end: () => {
       ended = true

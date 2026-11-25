@@ -10,6 +10,7 @@ import {
   registrationOf,
 } from "../oauth-client.ts"
 import { normalized } from "../oauth-wire.ts"
+import { platformCallbackOf } from "../platform-apps.ts"
 import { type Context, secretKeyOf } from "./context.ts"
 import type { SignIn } from "./store.ts"
 
@@ -66,11 +67,20 @@ export const openRegistrations = Effect.fnUntraced(function* (ctx: Context) {
     )
   }
 
+  /** OpenBelt's own app at `issuer` while this deploy still has it with `id`: its secret is the deploy's, never kept here. */
+  const platformWith = (issuer: string, id: string) => {
+    const app = ctx.apps.at(issuer)
+
+    return app?.clientId === id ? app : undefined
+  }
+
   const opened = Effect.fnUntraced(function* (issuer: string, stored: StoredClient) {
     const secret =
-      stored.secret === null
-        ? undefined
-        : yield* sealer.open(stored.secret, secretKeyOf(issuer, stored.id))
+      stored.method === "platform"
+        ? platformWith(issuer, stored.id)?.secret
+        : stored.secret === null
+          ? undefined
+          : yield* sealer.open(stored.secret, secretKeyOf(issuer, stored.id))
 
     const client: Client = {
       clientId: stored.id,
@@ -79,7 +89,10 @@ export const openRegistrations = Effect.fnUntraced(function* (ctx: Context) {
         stored.auth === "client_secret_basic" || stored.auth === "client_secret_post"
           ? stored.auth
           : "none",
-      method: stored.method === "cimd" || stored.method === "registered" ? stored.method : "dcr",
+      method:
+        stored.method === "cimd" || stored.method === "registered" || stored.method === "platform"
+          ? stored.method
+          : "dcr",
     }
 
     return client
@@ -171,8 +184,38 @@ export const openRegistrations = Effect.fnUntraced(function* (ctx: Context) {
 
     const [had] = yield* known()
 
-    if (had !== undefined)
+    // OpenBelt's own app that this deploy doesn't have anymore (or has with another client id): its row goes, and the sign-in
+    // finds what there is now.
+    if (had?.method === "platform" && platformWith(issuer, had.client_id) === undefined) {
+      yield* sql.exec("DELETE FROM signin_clients WHERE redirect = ?", had.redirect)
+      yield* Effect.logInfo(
+        `OpenBelt's own app at ${issuer} (${had.client_id}) isn't this deploy's anymore: forgot it`,
+      )
+    } else if (had !== undefined)
       return { client: yield* opened(issuer, storedOf(had)), redirect: had.redirect }
+
+    // OpenBelt's own app there: every workspace signs in with it, through the base host's callback.
+    const app = ctx.apps.at(issuer)
+
+    if (app !== undefined) {
+      const made: Client = {
+        clientId: app.clientId,
+        secret: undefined,
+        auth:
+          app.secret === undefined ? "none" : (signIn.quirks.clientAuth ?? "client_secret_post"),
+        method: "platform",
+      }
+
+      const platformRedirect = platformCallbackOf(ctx.baseOf(origin), app.family)
+
+      yield* keepClient(issuer, origin, platformRedirect, made, "first")
+
+      const [kept] = yield* known()
+
+      return kept === undefined
+        ? { client: { ...made, secret: app.secret }, redirect: platformRedirect }
+        : { client: yield* opened(issuer, storedOf(kept)), redirect: kept.redirect }
+    }
 
     const [elsewhere] = yield* rows<{ redirect: string }>(
       "SELECT redirect FROM signin_clients WHERE issuer = ? AND method = 'registered' LIMIT 1",
@@ -338,7 +381,11 @@ export const openRegistrations = Effect.fnUntraced(function* (ctx: Context) {
       origin,
     )
 
-    return had === undefined && howToRegister(signIn.server, reachable(origin)) === "admin"
+    return (
+      had === undefined &&
+      ctx.apps.at(signIn.server.issuer) === undefined &&
+      howToRegister(signIn.server, reachable(origin)) === "admin"
+    )
   })
 
   const appsAt = Effect.fnUntraced(function* () {

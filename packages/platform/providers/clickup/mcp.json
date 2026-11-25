@@ -1,0 +1,16 @@
+{
+  "id": "clickup",
+  "name": "ClickUp",
+  "about": "Tasks, lists, docs and sprints",
+  "url": "https://mcp.clickup.com/mcp",
+  "docs": "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
+  "signIn": "oauth",
+  "issuer": "https://mcp.clickup.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["read"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

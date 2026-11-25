@@ -3,10 +3,15 @@
 //! here (deploy, pull, data list --all, a JSON array of updates); every other command is one
 //! tool call.
 
+use crate::auth;
 use crate::mcp::{Failure, Session};
 use crate::output;
 use serde_json::{Map, Value, json};
-use std::{fs, io::Read, path::Path};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 pub struct Command {
     pub path: Vec<String>,
@@ -41,9 +46,39 @@ fn usage(s: impl Into<String>) -> Error {
     Error::Usage(s.into())
 }
 
-/// Every command the server's tools offer.
-pub fn load(session: &mut Session) -> Result<Vec<Command>, Failure> {
-    let list = session.request("tools/list", json!({}))?;
+fn cache_path() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| auth::home().join(".cache"))
+        .join("openbelt")
+        .join("tools.json")
+}
+
+fn save_cache(url: &str, list: &Value) {
+    let path = cache_path();
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let body = json!({ "url": url, "list": list });
+    if let Ok(bytes) = serde_json::to_vec(&body) {
+        let _ = fs::write(&path, bytes);
+    }
+}
+
+pub fn load_cached(url: &str) -> Option<Vec<Command>> {
+    let raw = fs::read_to_string(cache_path()).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    if v["url"].as_str() != Some(url) {
+        return None;
+    }
+    Some(parse_list(&v["list"]))
+}
+
+pub fn clear_cache() {
+    let _ = fs::remove_file(cache_path());
+}
+
+fn parse_list(list: &Value) -> Vec<Command> {
     let mut out = vec![];
     for t in list["tools"].as_array().into_iter().flatten() {
         for c in t["_meta"]["openbelt/cli"].as_array().into_iter().flatten() {
@@ -58,7 +93,14 @@ pub fn load(session: &mut Session) -> Result<Vec<Command>, Failure> {
             out.push(command);
         }
     }
-    Ok(out)
+    out
+}
+
+/// Every command the server's tools offer.
+pub fn load(session: &mut Session) -> Result<Vec<Command>, Failure> {
+    let list = session.request("tools/list", json!({}))?;
+    save_cache(&session.credentials.url, &list);
+    Ok(parse_list(&list))
 }
 
 fn parse_usage(usage: &str, summary: &str, tool: &str, t: &Value) -> Command {
@@ -365,14 +407,6 @@ pub fn run(
         tool => {
             let mut input = build_input(cmd, &p)?;
             match tool {
-                "set_secret" if !input.contains_key("value") => {
-                    if output::stdin_is_tty() {
-                        return Err(usage(
-                            "openbelt app secret <app> <name>: pipe the value in (printf %s \"$KEY\" | openbelt app secret …), so it stays out of your shell history",
-                        ));
-                    }
-                    input.insert("value".into(), Value::String(read_stdin()));
-                }
                 "connection_token_set" | "connection_workspace_token_set" => {
                     if !input.contains_key("token")
                         || input.get("token").and_then(Value::as_str) == Some("-")
@@ -719,7 +753,7 @@ pub fn help_group(cmds: &[Command], group: &str) -> bool {
     !list.is_empty()
 }
 
-fn help_one(cmds: &[Command], c: &Command) {
+pub fn help_one(cmds: &[Command], c: &Command) {
     println!("openbelt {}\n\n{}\n", c.usage, c.summary);
     println!("{}\n", output::translate(&c.description, cmds));
     let in_slots: Vec<&String> = c.slots.iter().flat_map(|s| &s.names).collect();

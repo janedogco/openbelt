@@ -1,0 +1,24 @@
+{
+  "id": "worldbank",
+  "name": "World Bank",
+  "about": "Global economic and development indicators",
+  "url": "https://data360api.worldbank.org",
+  "docs": "https://datahelpdesk.worldbank.org/knowledgebase/topics/125589-developer-information",
+  "signIn": "none",
+  "level": "read",
+  "api": {
+    "kind": "openapi",
+    "spec": "https://raw.githubusercontent.com/worldbank/open-api-specs/main/wdi-open-api.json",
+    "test": {
+      "tool": "getData",
+      "input": {
+        "DATABASE_ID": "WB_WDI",
+        "INDICATOR": "WB_WDI_SP_POP_TOTL",
+        "REF_AREA": "USA",
+        "TIME_PERIOD": "2022"
+      },
+      "expect": "WB_WDI"
+    }
+  },
+  "probed": "2026-11-24"
+}

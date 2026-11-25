@@ -1,6 +1,5 @@
 import type * as Runtime from "./runtime/index.ts"
 import type { Audience } from "./public.ts"
-import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
@@ -102,11 +101,21 @@ const LIVE_LIMITS = {
 } as const
 
 type Hooks = {
-  readonly run: (spec: Spec, charge: Charge) => Effect.Effect<LiveRan>
+  readonly run: (spec: Spec, charge: Charge) => Effect.Effect<LiveRan, never, Runtime.HoldingTurn>
   readonly sockets: () => Effect.Effect<
     ReadonlyArray<{ readonly socket: Runtime.Socket; readonly info: SocketInfo | undefined }>
   >
   readonly remember: (socket: Runtime.Socket, info: SocketInfo) => Effect.Effect<boolean>
+  /**
+   * `effect` as an event of the object's own, `delayMs` from now (ObjectState.ownEvent). A refresh nobody waits for runs so: in a
+   * fiber left running after the write's event ended, it held no turn, and when its transaction rolled back (a refused aggregate),
+   * the SAVEPOINT took other events' writes with it (scripts/turnless-rollback.ts).
+   */
+  readonly soon: (
+    what: string,
+    delayMs: number,
+    effect: Effect.Effect<void, never, Runtime.HoldingTurn>,
+  ) => Effect.Effect<void>
 }
 
 const keyOf = (spec: Spec) =>
@@ -133,95 +142,89 @@ export const openLive = (hooks: Hooks) => {
 
   const current = (entry: Entry) => entries.get(entry.key) === entry
 
-  const refresh: (entry: Entry) => Effect.Effect<void> = Effect.fnUntraced(function* (
-    entry: Entry,
-  ) {
-    if (entry.running) {
-      entry.dirty = true
+  const refresh: (entry: Entry) => Effect.Effect<void, never, Runtime.HoldingTurn> =
+    Effect.fnUntraced(function* (entry: Entry) {
+      if (entry.running) {
+        entry.dirty = true
 
-      return
-    }
-
-    const charge = entry.charge
-
-    entry.running = true
-    entry.dirty = false
-    entry.charge = "free"
-
-    // Released however the run ends (a defect, an interruption too), or the query is stuck for
-    // every watcher; a defect reaches them as a failed run.
-    const ran = yield* hooks.run(entry.spec, charge).pipe(
-      Effect.catchDefect(() =>
-        Effect.succeed<LiveRan>({
-          ok: false,
-          error: `query ${entry.spec.name} failed inside the platform: watch it again, or see app_logs`,
-          code: "function_failed",
-        }),
-      ),
-      Effect.ensuring(
-        Effect.sync(() => {
-          entry.running = false
-        }),
-      ),
-    )
-
-    if (ran.ok) entry.reads = ran.reads
-
-    const body = ran.ok ? { result: ran.result } : { error: ran.error, code: ran.code }
-    const text = JSON.stringify(body)
-
-    const waiting = [...entry.waiting]
-    const fresh = text !== entry.shown
-
-    entry.waiting.clear()
-    entry.shown = text
-    // Only a result is kept for the next watcher: after a refusal or a failure, whoever watches next runs it again.
-    entry.last = ran.ok ? text : null
-
-    if (fresh) {
-      for (const { socket, ids } of entry.subs.values()) {
-        for (const sub of ids) yield* send(socket, { sub, ...body })
+        return
       }
-    } else {
-      // The same as last time, but a watcher that joined since never had it.
-      for (const { socket, sub } of waiting) {
-        if (entry.subs.get(socket)?.ids.has(sub) === true) yield* send(socket, { sub, ...body })
+
+      const charge = entry.charge
+
+      entry.running = true
+      entry.dirty = false
+      entry.charge = "free"
+
+      // Released however the run ends (a defect, an interruption too), or the query is stuck for
+      // every watcher; a defect reaches them as a failed run.
+      const ran = yield* hooks.run(entry.spec, charge).pipe(
+        Effect.catchDefect(() =>
+          Effect.succeed<LiveRan>({
+            ok: false,
+            error: `query ${entry.spec.name} failed inside the platform: watch it again, or see app_logs`,
+            code: "function_failed",
+          }),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            entry.running = false
+          }),
+        ),
+      )
+
+      if (ran.ok) entry.reads = ran.reads
+
+      const body = ran.ok ? { result: ran.result } : { error: ran.error, code: ran.code }
+      const text = JSON.stringify(body)
+
+      const waiting = [...entry.waiting]
+      const fresh = text !== entry.shown
+
+      entry.waiting.clear()
+      entry.shown = text
+      // Only a result is kept for the next watcher: after a refusal or a failure, whoever watches next runs it again.
+      entry.last = ran.ok ? text : null
+
+      if (fresh) {
+        for (const { socket, ids } of entry.subs.values()) {
+          for (const sub of ids) yield* send(socket, { sub, ...body })
+        }
+      } else {
+        // The same as last time, but a watcher that joined since never had it.
+        for (const { socket, sub } of waiting) {
+          if (entry.subs.get(socket)?.ids.has(sub) === true) yield* send(socket, { sub, ...body })
+        }
       }
-    }
 
-    // A query that reads the clock changes with time alone: while watched, it runs every minute
-    // (OPENBELT_LIVE_CLOCK_SECONDS).
-    if (entry.reads?.clock === true && !entry.ticking) {
-      entry.ticking = true
-      yield* Effect.forkDetach(tick(entry))
-    }
+      // A query that reads the clock changes with time alone: while watched, it runs every minute
+      // (OPENBELT_LIVE_CLOCK_SECONDS).
+      if (entry.reads?.clock === true && !entry.ticking) {
+        entry.ticking = true
+        yield* hooks.soon("live clock", LIVE_LIMITS.clockMs, tick(entry))
+      }
 
-    // Refused for the budget: it runs again for its watchers once the budget allows, change or not, charged as this run was.
-    if (!ran.ok && ran.retryAfter !== undefined && !entry.retrying) {
-      entry.retrying = true
-      yield* Effect.forkDetach(retry(entry, ran.retryAfter, charge))
-    }
+      // Refused for the budget: it runs again for its watchers once the budget allows, change or not, charged as this run was.
+      if (!ran.ok && ran.retryAfter !== undefined && !entry.retrying) {
+        entry.retrying = true
+        yield* hooks.soon("live retry", ran.retryAfter * 1000, retry(entry, charge))
+      }
 
-    // A change arrived while it ran: what it returned may already be stale.
-    if (entry.dirty && current(entry)) yield* refresh(entry)
-  })
+      // A change arrived while it ran: what it returned may already be stale.
+      if (entry.dirty && current(entry)) yield* refresh(entry)
+    })
 
+  /** A minute on (OPENBELT_LIVE_CLOCK_SECONDS): the run again, which books the next tick while it still reads the clock. */
   const tick = Effect.fnUntraced(function* (entry: Entry) {
-    while (current(entry) && entry.reads?.clock === true) {
-      yield* Effect.sleep(Duration.millis(LIVE_LIMITS.clockMs))
-
-      if (current(entry)) {
-        entry.charge = APP
-        yield* refresh(entry)
-      }
-    }
-
     entry.ticking = false
+
+    if (!current(entry) || entry.reads?.clock !== true) return
+
+    entry.charge = APP
+    yield* refresh(entry)
   })
 
-  const retry = Effect.fnUntraced(function* (entry: Entry, seconds: number, charge: Charge) {
-    yield* Effect.sleep(Duration.seconds(seconds))
-
+  const retry = Effect.fnUntraced(function* (entry: Entry, charge: Charge) {
     entry.retrying = false
 
     if (!current(entry) || entry.last !== null || entry.running) return
@@ -413,12 +416,12 @@ export const openLive = (hooks: Hooks) => {
 
       if (due.length === 0) return
 
-      yield* Effect.forkDetach(
-        Effect.sleep(Duration.millis(LIVE_LIMITS.debounceMs)).pipe(
-          Effect.andThen(
-            Effect.forEach(due, (entry) => (current(entry) ? refresh(entry) : Effect.void)),
-          ),
-        ),
+      yield* hooks.soon(
+        "live refresh",
+        LIVE_LIMITS.debounceMs,
+        Effect.forEach(due, (entry) => (current(entry) ? refresh(entry) : Effect.void), {
+          discard: true,
+        }),
       )
     }),
   }

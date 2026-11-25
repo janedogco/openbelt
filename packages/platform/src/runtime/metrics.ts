@@ -55,7 +55,22 @@ const turnWait = Metric.histogram("openbelt_object_turn_wait_seconds", {
 
 const turnViolations = Metric.counter("openbelt_turn_violations_total", {
   description:
-    "Times the turn lock found its own rules broken, by kind (self-wait, foreign release, lost turn, held while waiting, cycle, turnless callback, pin left): any is a bug in runtime/events.ts or its callers",
+    "Turn rules broken, by kind: platform code refused (concurrent-leave, callback-after-end, stale-callback, cycle), storage refused outside its object's turn (storage-not-holding, storage-inside-away, storage-ended, storage-stale-generation, storage-other-object, storage-no-event, storage-abandoned), or a bug in the turn table itself (grant-mismatch, holder-mismatch, ...): any is a bug in runtime/events.ts or its callers",
+})
+
+const journalDropped = Metric.counter("openbelt_journal_dropped_total", {
+  description:
+    "Journal records dropped, by why (behind: the disk didn't keep up and the queue was full; write-failed; evicted: rolled away under a live instance): a replay of the objects they belonged to has a hole there",
+})
+
+const journalUploads = Metric.counter("openbelt_journal_uploads_total", {
+  description:
+    "Sealed incident bundles uploaded off-machine (ok), failed and queued for retry (error), or refused because the bundle was unsealed (refused-unsealed)",
+})
+
+const objectRestarts = Metric.counter("openbelt_object_restarts_total", {
+  description:
+    "Objects the runtime restarted by itself because an event held their turn with others in line and made no progress (restarted), or would have but restarted too often already (refused)",
 })
 
 const sandboxProcesses = Metric.gauge("openbelt_sandbox_processes", {
@@ -188,6 +203,15 @@ export const recordTurnWait = (ms: number) => now(Metric.update(turnWait, ms / 1
 
 export const recordTurnViolation = (kind: string) =>
   now(Metric.update(Metric.withAttributes(turnViolations, { kind }), 1))
+
+export const recordJournalDropped = (why: string, records: number) =>
+  now(Metric.update(Metric.withAttributes(journalDropped, { why }), records))
+
+export const recordJournalUpload = (outcome: "ok" | "error" | "refused-unsealed") =>
+  now(Metric.update(Metric.withAttributes(journalUploads, { outcome }), 1))
+
+export const recordObjectRestart = (outcome: "restarted" | "refused") =>
+  now(Metric.update(Metric.withAttributes(objectRestarts, { outcome }), 1))
 
 export const recordSandbox = (pool: {
   readonly processes: number

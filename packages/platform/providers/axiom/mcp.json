@@ -1,0 +1,16 @@
+{
+  "id": "axiom",
+  "name": "Axiom",
+  "about": "High-volume logs, traces, datasets and APL queries",
+  "url": "https://mcp.axiom.co/mcp",
+  "docs": "https://axiom.co/docs/console/intelligence/mcp-server",
+  "signIn": "oauth",
+  "issuer": "https://authorization.axiom.co",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["openid", "profile", "email", "offline_access"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

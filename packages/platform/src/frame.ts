@@ -3,21 +3,38 @@ import { DEVICE_CSS, DEVICE_SCRIPT } from "./frame-device.ts"
 import markSvg from "../../../brand/logo/tile-light.svg" with { type: "text" }
 import { THEME_SCRIPT } from "./theme.ts"
 import baseCss from "../../../brand/css/base.css" with { type: "text" }
-import componentsCss from "../../../brand/css/components.css" with { type: "text" }
 import tokensCss from "../../../brand/css/tokens.css" with { type: "text" }
-import { AVATAR_CSS, TINT_STYLE_JS } from "./colors.ts"
-import { escape, icon, paletteScript } from "./home.ts"
-import { PALETTE_CSS } from "./palette.ts"
+import { TINT_STYLE_JS } from "./colors.ts"
+import {
+  escape,
+  icon,
+  MAIN_CSS,
+  MAIN_SCRIPT,
+  NAV_PREFETCH,
+  switcherPreconnect,
+  workspaceShell,
+  type Top,
+} from "./home.ts"
 import type { Standing } from "./door.ts"
 import { FRAMED_QUERY } from "./public.ts"
 
 /** What the frame knows of its viewer and the app's panel when it's served; the panel's pages load the rest when opened. */
 export type FramePanel = {
   readonly access: Standing
-  /** The viewer's form token, for changing who can view the app: only its owner or an admin gets one. */
+  /** The viewer's form token, for saving panel changes (auto-update for any signed-in viewer; view/public/history for owners and admins). */
   readonly form: string | null
   /** The workspace's name, which the "Who can view it" choices say. */
   readonly workspace: string
+  /** Whether the viewer has pinned this app to their workspace sidebar. */
+  readonly pinned?: boolean
+}
+
+/** Workspace shell chrome around an app framed inside a workspace (shared with Today, Apps and Settings). */
+export type FrameShell = {
+  readonly top: Top
+  readonly admin: boolean
+  /** The app's 18px tile in the centered shell bar: its colour and Lucide icon SVG (or null for its initial). */
+  readonly tile: { readonly color: string; readonly icon: string | null }
 }
 
 const PANEL_ICONS = {
@@ -38,8 +55,12 @@ const PANEL_ICONS = {
   copy: icon("copy"),
   pencil: icon("pencil"),
   bell: icon("bell"),
+  refresh: icon("refreshCw"),
   eye: icon("eye"),
   undo: icon("undo"),
+  remix: icon("gitFork"),
+  alert: icon("alert"),
+  download: icon("download"),
 }
 
 /** What the panel's script starts from: the frame's panel and the icons it draws. */
@@ -48,11 +69,61 @@ type PanelConfig = FramePanel & { readonly app: string; readonly icons: typeof P
 /** The panel's config as JSON in a <script>: no "</script>" can end it early. */
 const scriptJson = (config: PanelConfig) => JSON.stringify(config).replaceAll("<", "\\u003c")
 
-/** The frame around an app's page, in the workspace and on the public host: its header, then the page. The logo button mirrors the
- * panel button at the other end: a 36px square, as far from its edge. */
-const FRAME_CSS = `
+/** Shared iframe surface rules for both the workspace-framed app and the public host bar. */
+const SHARED_FRAME_CSS = `
+.frame { height: 100%; min-height: 0; overflow: clip; background: transparent; }
+iframe { border: 0; width: 100%; height: 100%; display: block; color-scheme: light; background: transparent; }
+:root[data-theme="dark"] iframe { color-scheme: dark; }
+@media (prefers-color-scheme: dark) { :root[data-theme="system"] iframe { color-scheme: dark; } }
+`
+
+/** An app inside the shared two-tone workspace shell: centered shell bar (aligned with the sidebar switcher) over the squircle canvas. */
+const APP_FRAME_CSS = `
+body { height: 100dvh; overflow: clip; background: var(--openbelt-color-sidebar); }
+.ob-app-shell { height: 100dvh; min-height: 0; overflow: clip; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.ob-app-shell.panel-open { grid-template-columns: var(--sb-w, 240px) minmax(0, 1fr) 292px; }
+.ob-app-shell.panel-open .ob-canvas-wrap { padding-right: 0; }
+.ob-app-shell.panel-open .panel-toggle { display: none; }
+.ob-app-shell .ob-sb { height: 100%; }
+.ob-app-shell .ob-canvas-wrap { flex-direction: column; height: 100%; min-height: 0; padding: 0 8px 8px 0; }
+.ob-app-shell .ob-canvas { position: relative; flex: 1; height: auto; min-height: 0; overflow: hidden; clip-path: none; }
+.ob-app-shell .ob-canvas::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 0.5px var(--openbelt-color-border); pointer-events: none; z-index: 1; }
+.ob-app-shell header.head { display: grid; grid-template-columns: minmax(36px, 1fr) minmax(0, auto) minmax(36px, 1fr); align-items: center; gap: 8px; height: 54px; padding: 12px 2px 8px 2px; flex: none; background: transparent; }
+.app-mob-menu { display: none; grid-column: 1; justify-self: start; }
+.ob-app-shell .namemenu { grid-column: 2; justify-self: center; margin-right: 0; max-width: 100%; }
+.ob-app-shell .namebtn { height: 34px; padding: 0 8px 0 6px; gap: 7px; font-weight: 600; }
+.ob-app-shell .namebtn .app-tile { --size: 20px; flex: none; }
+.ob-app-shell .namebtn .app-tile > .icon { width: 54%; height: 54%; stroke-width: 2; color: inherit; }
+.ob-app-shell .namemenu .menu { left: 50%; translate: -50% 0; }
+.ob-app-shell .sharepop { left: 50%; translate: -50% 0; }
+.ob-app-shell .panel-toggle { grid-column: 3; justify-self: end; }
+.stage { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+${SHARED_FRAME_CSS}
+.ob-app-shell .frame iframe { opacity: 0; transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+.ob-app-shell .frame iframe.ready { opacity: 1; }
+@media (max-width: 820px) {
+  body { background: var(--openbelt-color-neutral); }
+  .ob-app-shell { display: flex; flex-direction: column; height: 100dvh; background: var(--openbelt-color-neutral); }
+  .ob-app-shell.panel-open .panel-toggle { display: grid; }
+  .ob-app-shell .ob-sb { height: 100dvh; }
+  .ob-app-shell .ob-canvas-wrap { flex: 1; height: auto; min-height: 0; padding: 0; }
+  .ob-app-shell .ob-canvas { height: 100%; min-height: 0; }
+  .ob-app-shell .ob-canvas::after { display: none; }
+  .ob-app-shell header.head { grid-template-columns: minmax(44px, 1fr) minmax(0, auto) minmax(44px, 1fr); height: 52px; padding: 0 6px; background: var(--openbelt-color-neutral); box-shadow: inset 0 -0.5px 0 var(--openbelt-color-border); }
+  .ob-app-shell .namebtn { height: 44px; padding: 0 8px 0 6px; }
+  .ob-app-shell .sharepop { left: 0; translate: none; }
+  .ob-app-shell .panel-toggle { width: 36px; height: 36px; }
+  .app-mob-menu { display: inline-grid; width: 44px; height: 44px; }
+}
+@media (max-width: 560px) {
+  .ob-app-shell header.head { height: 48px; }
+}
+`
+
+/** The standalone bar around a public app on the public host (no workspace sidebar). */
+const PUBLIC_FRAME_CSS = `
 body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); height: 100dvh; display: grid; grid-template-rows: auto 1fr; overflow: clip; background: var(--openbelt-color-surface); }
-.head { display: flex; align-items: center; gap: 0; height: 52px; padding: 0 14px; }
+header.head { display: flex; align-items: center; gap: 0; height: 52px; padding: 0 14px; }
 .home { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 36px; height: 36px; padding: 0; border-radius: var(--openbelt-radius-sm); flex: none; color: var(--openbelt-color-muted); text-decoration: none; }
 .home-logo { width: 16px; height: 16px; flex: none; }
 .home-logo .t { fill: currentColor; }
@@ -60,38 +131,34 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
 .home:hover, .home:focus-visible { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
 .home:active { transform: translateY(1px); }
 .divider { width: 8px; height: 18px; color: var(--openbelt-color-border-strong); flex: none; }
-.name { padding-left: 6px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .stage { min-height: 0; padding: 0 10px 10px; }
-.frame { height: 100%; min-height: 0; border-radius: var(--openbelt-radius-lg); overflow: clip; box-shadow: 0 0 0 0.5px var(--openbelt-color-border); }
-iframe { border: 0; width: 100%; height: 100%; display: block; color-scheme: light; background: transparent; }
-:root[data-theme="dark"] iframe { color-scheme: dark; }
-@media (prefers-color-scheme: dark) { :root[data-theme="system"] iframe { color-scheme: dark; } }
+${SHARED_FRAME_CSS}
+.frame { border-radius: var(--openbelt-radius-lg); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); }
 @media (max-width: 560px) {
-.head { height: 48px; padding: 0 var(--openbelt-space-xs); }
+header.head { height: 48px; padding: 0 var(--openbelt-space-xs); }
 .stage { padding: 0 6px 6px; }
 }
 `
 
 const PANEL_CSS = `
-.panel-toggle { width: max(36px, var(--openbelt-control-height)); height: max(36px, var(--openbelt-control-height)); display: grid; place-items: center; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: var(--openbelt-color-muted); cursor: pointer; flex: none; }
+.panel-toggle { width: max(32px, var(--openbelt-control-height)); height: max(32px, var(--openbelt-control-height)); display: grid; place-items: center; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: var(--openbelt-color-muted); cursor: pointer; flex: none; }
 .panel-toggle:hover, .panel-toggle:focus-visible, .panel-toggle[aria-expanded="true"] { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
-.stage { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
-.stage.docked { grid-template-columns: minmax(0, 1fr) 360px; }
-.side-panel { display: none; min-height: 0; flex-direction: column; background: var(--openbelt-color-neutral); border-radius: var(--openbelt-radius-lg); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); overflow: hidden; }
+.side-panel { display: none; height: 100dvh; min-height: 0; flex-direction: column; background: var(--openbelt-color-sidebar); padding: 12px 10px; overflow: hidden; }
 .side-panel.open { display: flex; }
-.page { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--openbelt-color-neutral); }
-.ph { display: flex; align-items: center; gap: 4px; min-height: 52px; padding: 0 6px 0 4px; border-bottom: 1px solid var(--openbelt-color-border); flex: none; }
-.ph.root { padding: 10px 6px 10px 14px; gap: 8px; }
-.ph h2 { font: 600 15px/1.2 var(--openbelt-font-body); letter-spacing: 0; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.side-panel .page { flex: 1; min-height: 0; display: flex; flex-direction: column; max-width: none; margin: 0; padding: 0; background: transparent; }
+.ph { display: flex; align-items: center; gap: 4px; min-height: 34px; padding: 0; margin-bottom: 6px; flex: none; }
+.ph h2 { font: 600 14px/1.2 var(--openbelt-font-body); letter-spacing: 0; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
 .ph h2 .icon { color: var(--openbelt-color-muted); }
-.iconbtn { width: 36px; height: 36px; display: grid; place-items: center; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: var(--openbelt-color-muted); cursor: pointer; flex: none; }
+.iconbtn { width: 32px; height: 32px; display: grid; place-items: center; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: var(--openbelt-color-muted); cursor: pointer; flex: none; transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
 .iconbtn:hover, .iconbtn:focus-visible { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
 .iconbtn:active { background: var(--openbelt-color-border); }
 @media (max-width: 820px), (pointer: coarse) { .iconbtn { width: 44px; height: 44px; } }
 .side-panel .icon, .panel-toggle .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .side-panel .app-tile > .icon { width: 54%; height: 54%; stroke-width: 2; }
-.pb { flex: 1; min-height: 0; overflow: auto; padding: 14px; overscroll-behavior: contain; }
-.pb > * + * { margin-top: 16px; }
+.pb { flex: 1; min-height: 0; overflow: auto; padding: 0; scrollbar-width: none; overscroll-behavior: contain; }
+.pb > * + * { margin-top: 8px; }
+.side-panel .list { border: 0; background: none; gap: 2px; }
+.side-panel .list > :not([hidden]) ~ :not([hidden]) { border-top: 0; }
 .side-panel .list > :not(.row) { padding: 0; }
 .side-panel .seg { display: flex; }
 .pill { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border: 0; border-radius: 11px; background: none; box-shadow: inset 0 0 0 1px var(--openbelt-color-border-strong); color: var(--openbelt-color-muted); font: 550 11px/1 var(--openbelt-font-body); cursor: pointer; flex: none; }
@@ -99,41 +166,41 @@ const PANEL_CSS = `
 .pill:hover, .pill:focus-visible { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
 .pill.on, .pill.live { color: var(--openbelt-color-primary); }
 .pill.live { color: var(--openbelt-color-success); box-shadow: inset 0 0 0 1px currentColor; cursor: default; height: 20px; }
-.row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 10px 12px; border: 0; background: none; text-align: left; color: inherit; font: inherit; }
+.row { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 5px 8px 5px 9px; border: 0; border-radius: var(--openbelt-radius-sm); background: none; text-align: left; color: inherit; font: var(--openbelt-type-label); font-weight: 500; transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
 button.row, a.row { cursor: pointer; }
 a.row { text-decoration: none; }
 button.row:hover, button.row:focus-visible, a.row:hover, a.row:focus-visible { background: var(--openbelt-color-subtle); }
 a.row:active { background: var(--openbelt-color-border); }
-.row + .row { border-top: 1px solid var(--openbelt-color-border); }
 .row > .icon:first-child { color: var(--openbelt-color-muted); }
 .row .l { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .row .v { color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); white-space: nowrap; }
 .row .v.warn { color: var(--openbelt-color-error); }
 .row .chev { color: var(--openbelt-color-border-strong); width: 14px; height: 14px; }
-.row .sub { display: block; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); margin-top: 2px; }
+.row .sub { display: block; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); margin-top: 1px; }
 .row .tick { width: 18px; height: 18px; stroke-width: 2; color: var(--openbelt-color-primary); }
 .mono { font: var(--openbelt-type-mono-sm); }
-.note { font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); line-height: 1.5; padding: 0 2px; }
+.note { font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); line-height: 1.5; padding: 0 9px; }
 .note.error { color: var(--openbelt-color-error); }
-.glabel { font: 550 12px/1.2 var(--openbelt-font-body); color: var(--openbelt-color-muted); margin: 0 2px 6px; }
+.glabel { font: 550 11.5px/1.2 var(--openbelt-font-body); color: var(--openbelt-color-muted); padding: 10px 9px 5px; margin: 0; }
 .okdot { width: 7px; height: 7px; border-radius: 50%; corner-shape: round; background: var(--openbelt-color-success); display: inline-block; margin-right: 6px; }
 .okdot.bad { background: var(--openbelt-color-error); }
-dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin-left: 0; margin-right: 0; margin-bottom: 0; }
+dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin-left: 0; margin-right: 0; margin-bottom: 0; padding: 0 9px; }
 dl.kv dt { color: var(--openbelt-color-muted); }
 dl.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.link { display: flex; gap: 8px; }
-.link input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 0; border-radius: var(--openbelt-radius-sm); box-shadow: inset 0 0 0 1px var(--openbelt-color-border-strong); background: var(--openbelt-color-surface); color: inherit; font: var(--openbelt-type-mono-sm); }
-pre.log { margin-left: 0; margin-right: 0; margin-bottom: 0; padding: 10px; border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-surface); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); font: var(--openbelt-type-mono-sm); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--openbelt-color-muted); }
+.link { display: flex; gap: 6px; }
+.link input { flex: 1; min-width: 0; height: 30px; padding: 0 9px; border: 0; border-radius: var(--openbelt-radius-sm); background: color-mix(in srgb, var(--openbelt-color-primary) 6%, transparent); color: inherit; font: var(--openbelt-type-mono-sm); }
+.link .btn { height: 30px; padding: 0 10px; font-size: 12px; }
+pre.log { margin-left: 0; margin-right: 0; margin-bottom: 0; padding: 10px; border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-neutral); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); font: var(--openbelt-type-mono-sm); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--openbelt-color-muted); }
 pre.log .error { color: var(--openbelt-color-error); }
 pre.log .warn { color: var(--openbelt-color-warning); }
 .kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.kpi { padding: 10px 12px; border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); min-width: 0; }
+.kpi { padding: 10px 12px; border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-neutral); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); min-width: 0; }
 .kpi .k { font: 550 12px/1.2 var(--openbelt-font-body); color: var(--openbelt-color-muted); }
 .kpi .n { font: 600 22px/1.15 var(--openbelt-font-display); margin-top: 6px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kpi .d { font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); margin-top: 2px; }
 .kpi .d.up { color: var(--openbelt-color-success); }
 .kpi .d.bad { color: var(--openbelt-color-error); }
-.chart { padding: 12px 12px 8px; border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); }
+.chart { padding: 12px 12px 8px; border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-neutral); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); }
 .chart svg { display: block; width: 100%; height: 96px; }
 .chart .bar { fill: var(--openbelt-color-primary); opacity: 0.35; }
 .chart .bar.now { opacity: 1; }
@@ -144,14 +211,33 @@ pre.log .warn { color: var(--openbelt-color-warning); }
 .chart .top b { font: 600 13px/1.2 var(--openbelt-font-body); }
 .meter { display: block; height: 4px; border-radius: 2px; background: var(--openbelt-color-subtle); margin-top: 6px; overflow: hidden; }
 .meter i { display: block; height: 100%; background: var(--openbelt-color-primary); opacity: 0.6; border-radius: 2px; }
-.headcard { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 6px 8px; margin: 4px 0; }
+.headcard { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 4px 6px; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
+.headcard:hover, .headcard:focus-visible { background: var(--openbelt-color-subtle); }
+.headcard:active { transform: translateY(1px); }
+.headcard .s .okdot { margin-right: 5px; }
+.pb > .gapped { margin-top: 18px; }
+/* The Share popover under the app's name (sharePop), a sheet on a phone. */
+.sharepop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 25; width: 340px; padding: 14px; border-radius: var(--openbelt-radius-lg); background: var(--openbelt-color-neutral); box-shadow: 0 0 0 0.5px var(--openbelt-color-border-strong), 0 16px 40px rgb(0 0 0 / 0.18); }
+.sharepop[hidden], .share-scrim[hidden] { display: none; }
+.share-scrim { display: none; }
+.sp-h { display: flex; align-items: center; gap: 2px; margin: 0 0 10px; }
+.sp-h h3 { margin: 0; font: 600 14px/1.2 var(--openbelt-font-body); letter-spacing: 0; }
+.sp-h .iconbtn { margin-left: -8px; }
+.sharepop .link { display: flex; gap: 6px; margin-top: 10px; }
+.sharepop .row { padding-left: 6px; }
+.sp-sep { height: 1px; margin: 10px 0 6px; background: var(--openbelt-color-border); }
+.namemenu .mi .mv { margin-left: auto; padding-left: 16px; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+.namemenu .mi .mv:empty { display: none; }
+@media (max-width: 820px) {
+  .share-scrim { display: block; position: fixed; inset: 0; z-index: 44; background: rgb(0 0 0 / 0.32); }
+  .sharepop { position: fixed; top: auto; left: 0; right: 0; bottom: 0; z-index: 45; width: auto; max-height: 85dvh; overflow: auto; padding: 18px 16px max(20px, env(safe-area-inset-bottom)); border-radius: 18px 18px 0 0; box-shadow: 0 -10px 40px rgb(0 0 0 / 0.2); }
+  .sp-h h3 { font-size: 16px; }
+}
+.headcard .app-tile { --size: 26px; }
 button.row:active, .op:active { transform: translateY(1px); }
 .headcard .l { flex: 1; min-width: 0; }
-.headcard .t { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.headcard .s { display: block; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sharebox { border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); overflow: hidden; }
-.sharebox .link { padding: 12px 12px 10px; }
-.sharebox .row { border-top: 1px solid var(--openbelt-color-border); }
+.headcard .t { display: block; font: 600 13.5px/1.2 var(--openbelt-font-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.headcard .s { display: block; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
 .row .v { max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
 .row .l.one { overflow: hidden; }
 .row .l.one .tt, .row .l.one .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -159,7 +245,7 @@ button.row:active, .op:active { transform: translateY(1px); }
 .row.on > .icon:first-child { color: var(--openbelt-color-success); }
 button.row:disabled, .op:disabled { cursor: default; }
 .busy { opacity: 0.55; }
-.textbtn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 2px; border: 0; background: none; color: var(--openbelt-color-muted); font: 550 12px/1 var(--openbelt-font-body); cursor: pointer; }
+.textbtn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 9px; border: 0; background: none; color: var(--openbelt-color-muted); font: 550 12px/1 var(--openbelt-font-body); cursor: pointer; }
 .pb > .textbtn { margin-top: 2px; }
 .side-panel .textbtn .icon { width: 13px; height: 13px; }
 .textbtn:hover, .textbtn:focus-visible { color: var(--openbelt-color-primary); }
@@ -169,28 +255,48 @@ button.row:disabled, .op:disabled { cursor: default; }
 .op:hover, .op:focus-visible { color: var(--openbelt-color-primary); }
 .op[aria-pressed="true"] { background: color-mix(in srgb, var(--openbelt-color-success) 18%, transparent); color: var(--openbelt-color-success); }
 .row .chev.down { transform: rotate(90deg); }
-.row.who[aria-expanded="true"] .chev.down { transform: rotate(-90deg); }
-.row.who .wt { font: 550 13px/1.2 var(--openbelt-font-body); color: var(--openbelt-color-muted); }
-.who-opts { display: grid; gap: 2px; padding: 2px 6px 8px; }
-.sharebox .who-opts .row { border-top: 0; border-radius: var(--openbelt-radius-sm); padding-left: 10px; }
-.who-opts .row[aria-pressed="true"] { background: var(--openbelt-color-subtle); }
-.who-confirm { display: flex; gap: 8px; justify-content: flex-end; align-items: center; padding: 0 12px 12px; }
-.who-confirm .note { flex: 1; }
+.who-opts { display: grid; gap: 4px; }
+.who-opts .row { gap: 11px; min-height: 52px; padding: 8px 10px; border-radius: var(--openbelt-radius-md); }
+.who-opts .row[aria-checked="true"] { background: var(--openbelt-color-sidebar-selected); }
+.who-opts .wtt { display: flex; align-items: center; gap: 8px; font: 600 13.5px/1.25 var(--openbelt-font-body); }
+.who-now { padding: 1px 6px; border-radius: 9px; background: var(--openbelt-color-subtle); color: var(--openbelt-color-muted); font: 550 10.5px/1.4 var(--openbelt-font-body); }
+.who-dot { width: 18px; height: 18px; flex: none; border-radius: 50%; corner-shape: round; box-shadow: inset 0 0 0 1.5px var(--openbelt-color-border-strong); transition: box-shadow var(--openbelt-duration) var(--openbelt-ease); }
+.who-opts .row[aria-checked="true"] .who-dot { box-shadow: inset 0 0 0 5px var(--openbelt-color-primary); }
+.who-confirm { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-top: 12px; }
+.who-confirm .btn { width: 100%; height: 36px; }
+@media (max-width: 820px), (pointer: coarse) { .who-confirm .btn { height: 44px; } }
+.who-err { padding: 10px 2px 0; }
+.who-note { margin: 0; padding: 10px 10px 0; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-md); line-height: 1.45; }
+.found { display: grid; gap: 10px; margin: 0 4px 8px; padding: 12px; border-radius: var(--openbelt-radius-md); clip-path: var(--openbelt-squircle-md); background: color-mix(in srgb, var(--openbelt-color-error) 8%, var(--openbelt-color-neutral)); }
+.found .h { display: flex; align-items: flex-start; gap: 10px; font-weight: 600; }
+.found .h .icon { margin-top: 2px; color: var(--openbelt-color-error); }
+.found p { margin: 0; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+.codeline { border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-neutral); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); font: var(--openbelt-type-mono-sm); overflow: hidden; }
+.codeline + .codeline { margin-top: 6px; }
+.codeline .f { display: flex; justify-content: space-between; gap: 8px; padding: 6px 10px; color: var(--openbelt-color-muted); border-bottom: 1px solid var(--openbelt-color-border); }
+.codeline .f span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.codeline .f span:last-child { flex: none; }
+.codeline .ln { padding: 4px 10px; white-space: pre; overflow: hidden; text-overflow: ellipsis; background: color-mix(in srgb, var(--openbelt-color-error) 14%, transparent); }
+.rlist { display: grid; gap: 2px; padding: 4px; border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-neutral); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); }
+.rlist .row { border-radius: var(--openbelt-radius-sm); padding: 6px 8px; }
+.rlist .app-tile { --size: 30px; }
+.rlist .t { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rlist .s { display: block; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link input.flash { animation: link-flash 1.6s ease-out; }
 @keyframes link-flash { 0%, 40% { background: color-mix(in srgb, var(--openbelt-color-success) 22%, var(--openbelt-color-surface)); } }
 /* A preview is honey: a soft tint of it in each theme's own colours, its text and eye a shade that reads on that tint. */
 :root { --preview: #eab45c; --preview-mix: 30%; --preview-text: #eab45c; }
 :root[data-theme="light"] { --preview: #d99a2b; --preview-mix: 22%; --preview-text: #7a5512; }
 @media (prefers-color-scheme: light) { :root[data-theme="system"] { --preview: #d99a2b; --preview-mix: 22%; --preview-text: #7a5512; } }
-.vrow + .vrow { border-top: 1px solid var(--openbelt-color-border); }
-.vrow.on { background: var(--openbelt-color-subtle); }
+.vrow { border-radius: var(--openbelt-radius-sm); }
+.vrow.on { background: var(--openbelt-color-sidebar-selected); }
 .vrow.on button.row:hover { background: none; }
-.vact { padding: 0 12px 12px; display: grid; gap: 8px; }
+.vact { padding: 0 8px 10px; display: grid; gap: 8px; }
 .vact .btn { width: 100%; justify-content: center; }
 .pill.seen { box-shadow: none; background: color-mix(in srgb, var(--preview) 28%, var(--openbelt-color-neutral)); color: var(--preview-text); cursor: default; }
 .spin { width: 14px; height: 14px; border-radius: 50%; corner-shape: round; border: 2px solid var(--openbelt-color-border-strong); border-top-color: var(--openbelt-color-primary); animation: spin 0.8s linear infinite; flex: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.made { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); font: var(--openbelt-type-body-sm); }
+.made { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-neutral); box-shadow: 0 0 0 0.5px var(--openbelt-color-border); font: var(--openbelt-type-body-sm); }
 .made .l { flex: 1; min-width: 0; }
 .made .okdot { margin: 0; flex: none; }
 .made .textbtn { color: var(--openbelt-color-primary); padding: 6px 8px; }
@@ -207,10 +313,9 @@ button.row:disabled, .op:disabled { cursor: default; }
 .pvbtn.primary { background: var(--openbelt-color-action); color: var(--openbelt-color-on-action); box-shadow: none; }
 .pvbtn.primary:hover, .pvbtn.primary:focus-visible { opacity: 0.88; }
 .pvbtn:disabled { opacity: 0.6; cursor: default; }
-@media (max-width: 720px) {
+@media (max-width: 820px) {
 .pvbar .s { display: none; }
-.stage.docked { grid-template-columns: minmax(0, 1fr); }
-.side-panel { position: fixed; inset: 0; z-index: 10; border-radius: 0; box-shadow: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.side-panel { position: fixed; inset: 0; z-index: 40; border-left: 0; border-radius: 0; box-shadow: none; padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
 }
 `
 
@@ -222,14 +327,36 @@ const PANEL_SCRIPT = `(() => {
 const C = JSON.parse(document.getElementById("panel-config").textContent)
 const I = C.icons
 const panel = document.getElementById("panel")
-const stage = document.querySelector(".stage")
+const shell = document.getElementById("ob-shell")
 const toggle = document.getElementById("panel-toggle")
-const S = { open: false, nav: [], data: null, error: null, saving: false, busy: null, saveError: null, copied: null, range: "30", everyone: false, notify: null, notifying: false, who: false, pending: null, fresh: false, flash: false, seen: null, seeing: false, making: false, made: null, versionError: null }
+const S = { open: false, nav: [], data: null, error: null, saving: false, busy: null, saveError: null, copied: null, range: "30", everyone: false, notify: null, notifying: false, updating: false, installing: false, installed: false, share: false, vis: false, pending: null, secrets: null, prompted: false, fresh: false, flash: false, seen: null, seeing: false, making: false, made: null, versionError: null }
+// The Share popover hangs under the app's name (the name menu's Share opens it); a sheet on a phone.
+const pop = document.createElement("div")
+pop.className = "sharepop"
+pop.setAttribute("role", "dialog")
+pop.setAttribute("aria-label", "Share")
+pop.hidden = true
+const scrim = document.createElement("div")
+scrim.className = "share-scrim"
+scrim.hidden = true
+document.querySelector(".namemenu")?.append(pop)
+document.body.append(scrim)
+const shareValue = () => { const v = document.querySelector("#name-share .mv"); if (v) v.textContent = S.data ? VIEW[S.data.view].title : "" }
+document.getElementById("name-btn")?.addEventListener("click", () => { if (S.data) shareValue(); else if (manage) load().then(shareValue) })
+const openShare = () => { S.share = true; S.vis = false; S.pending = null; S.secrets = null; S.saveError = null; if (!S.data) load(); render() }
+const closeShare = () => { S.share = false; S.vis = false; S.pending = null; S.secrets = null; S.saveError = null }
+document.addEventListener("pointerdown", (e) => { if (S.share && !S.saving && !e.target.closest(".sharepop, #name-share")) { closeShare(); render() } })
+// A click into the app's frame gives it the focus, and this window none: that closes it too, as the name menu does. A save that
+// deploys (who can view it, what visitors can use) reloads the frame, which takes the focus too: that one keeps it open.
+let reloading = 0
+addEventListener("blur", () => { if (S.share && !S.saving && Date.now() > reloading) { closeShare(); render() } })
 const frame = document.querySelector(".frame")
 const inner = frame.querySelector("iframe")
 const bar = document.createElement("div")
 bar.className = "pvbar"
 const narrow = matchMedia("(max-width: 720px)")
+const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+const mobile = ios || /Android/.test(navigator.userAgent)
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c])
 const units = [["year", 31536000], ["month", 2592000], ["week", 604800], ["day", 86400], ["hour", 3600], ["minute", 60]]
 const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" })
@@ -255,13 +382,14 @@ const VIEW = {
 }
 const OPS = [["read", "Read"], ["create", "Add"], ["update", "Edit"], ["delete", "Delete"]]
 const chev = I.right.replace('class="icon"', 'class="icon chev"')
-const close = '<button class="iconbtn" data-act="close" aria-label="Close">' + I.x + "</button>"
+const close = '<button class="iconbtn" data-act="close" aria-label="Close">' + I.panel + "</button>"
 const back = '<button class="iconbtn" data-act="back" aria-label="Back">' + I.left + "</button>"
 const errors = () => S.data && S.data.details ? S.data.details.logs.filter((l) => l.level === "error").length : 0
 const valueOf = (id) => {
   const d = S.data
   if (!d) return ""
   if (id === "about") return d.live ? "Live " + esc(ago(d.live.at)) : "Not live yet"
+  if (id === "remixes") return String(d.remixes.count)
   if (id === "history") return d.details.versions.length + (d.details.versions.length === 1 ? " version" : " versions")
   if (id === "data") return d.details.collections.length + (d.details.collections.length === 1 ? " collection" : " collections")
   if (id === "stats") { const p = d.details.usage.windows["7"].people; return p ? p + (p === 1 ? " person" : " people") + " this week" : "No opens this week" }
@@ -275,43 +403,77 @@ const copy = (url, key) => '<button class="btn btn-secondary" data-act="copy" da
 const chevDown = I.right.replace('class="icon"', 'class="icon chev down"')
 /** The button that saves a change of who can view it, named for what it does from the saved choice. */
 const confirmOf = (from, to) => to === "public" ? "Make public" : to === "private" ? "Make private" : from === "public" ? "Turn off public link" : "Share with workspace"
+/** What making it public does, said before it is saved. */
+const effectOf = () => "Anyone can view this app and remix it: its code and the data visitors can read."
 
-/** Who can view it, for the owner or an admin: one row that opens in place on the choices; only the confirm button saves. */
-function whoRows(d) {
-  const v = VIEW[d.view]
-  const head = '<button class="row who" data-act="who" aria-expanded="' + S.who + '">' + (S.who ? '<span class="l wt">Who can view it</span>' : I[v.icon] + '<span class="l">' + esc(v.title) + '<span class="sub">' + esc(v.sub) + "</span></span>") + chevDown + "</button>"
-  if (!S.who) return head
+/** Who can view it, for the owner or an admin, in the Share popover: radio rows, then what a change does and the button that saves it. */
+function whoChoices(d) {
   const chosen = S.pending || d.view
   const views = ["private", "workspace"].concat(d.publicHost ? ["public"] : [])
-  const opts = views.map((k) => { const c = VIEW[k]; const on = chosen === k; return '<button class="row" data-act="pick" data-value="' + k + '" aria-pressed="' + on + '"' + (S.saving ? " disabled" : "") + ">" + I[c.icon] + '<span class="l">' + esc(c.title) + '<span class="sub">' + esc(c.sub) + "</span></span>" + (on ? I.check.replace('class="icon"', 'class="icon tick"') : "") + "</button>" }).join("")
   const changing = S.pending !== null && S.pending !== d.view
-  const confirm = changing ? '<div class="who-confirm">' + (S.saveError ? '<p class="note error">' + esc(S.saveError) + "</p>" : "") + '<button class="btn btn-ghost" data-act="cancel"' + (S.saving ? " disabled" : "") + ">Cancel</button>" + '<button class="btn btn-primary' + (S.saving ? " busy" : "") + '" data-act="confirm"' + (S.saving ? " disabled" : "") + ">" + (S.saving ? "Saving…" : confirmOf(d.view, S.pending)) + "</button></div>" : ""
-  return head + '<div class="who-opts">' + opts + "</div>" + confirm
+  // Each choice says what it means; the saved one says Now while another is picked.
+  const opts = views.map((k) => { const c = VIEW[k]; const on = chosen === k; const now = changing && k === d.view ? '<span class="who-now">Now</span>' : ""; return '<button class="row" role="radio" data-act="pick" data-value="' + k + '" aria-checked="' + on + '"' + (S.saving ? " disabled" : "") + ">" + I[c.icon] + '<span class="l"><span class="wtt">' + esc(c.title) + now + '</span><span class="sub">' + esc(c.sub) + '</span></span><span class="who-dot" aria-hidden="true"></span></button>' }).join("")
+  // Public means anyone can remix it too, so the choice says so before it is saved.
+  const note = changing && S.pending === "public" && !S.secrets ? '<p class="who-note">' + esc(effectOf()) + "</p>" : ""
+  // A key written in its code (the server looked when Make public was pressed): shown with its line, fixed first or made public anyway.
+  const found = changing && S.secrets ? '<div class="found"><div class="h">' + I.alert + "<span>" + esc(S.secrets.found.length === 1 ? "This looks like " + S.secrets.found[0].kind : "These look like keys") + "</span></div><div>" + S.secrets.found.map((f) => '<div class="codeline"><div class="f"><span>' + esc(f.file) + "</span><span>line " + f.line + '</span></div><div class="ln">' + esc(f.excerpt) + "</div></div>").join("") + "</div><p>A remix copies this file. Move the key to a secret first.</p></div>" : ""
+  const buttons = S.secrets
+    ? '<button class="btn btn-secondary' + (S.saving ? " busy" : "") + '" data-act="anyway"' + (S.saving ? " disabled" : "") + ">" + (S.saving ? "Saving…" : "Make public anyway") + '</button><button class="btn btn-primary" data-act="fixprompt">' + (S.prompted ? "Copied" : "Copy fix prompt") + "</button>"
+    : '<button class="btn btn-secondary" data-act="cancel"' + (S.saving ? " disabled" : "") + ">Cancel</button>" + '<button class="btn btn-primary' + (S.saving ? " busy" : "") + '" data-act="confirm"' + (S.saving ? " disabled" : "") + ">" + (S.saving ? "Saving…" : confirmOf(d.view, S.pending)) + "</button>"
+  const confirm = changing ? note + found + (S.saveError ? '<p class="note error who-err">' + esc(S.saveError) + "</p>" : "") + '<div class="who-confirm">' + buttons + "</div>" : ""
+  return '<div class="who-opts" role="radiogroup" aria-label="Who can view it">' + opts + "</div>" + confirm
+}
+
+/** The Share popover under the app's name: who can view it, the link, and what visitors can use (a page inside it). */
+function sharePop() {
+  const d = S.data
+  if (S.vis) return '<div class="sp-h"><button class="iconbtn" data-act="vback" aria-label="Back">' + I.left + "</button><h3>What visitors can use</h3></div>" + (d ? visitors(d) : "")
+  const head = '<div class="sp-h"><h3>Share</h3></div>'
+  if (S.error) return head + '<p class="note error">' + esc(S.error) + "</p>"
+  if (!d) return head + '<p class="note">Loading</p>'
+  const changing = S.pending !== null && S.pending !== d.view
+  if (changing) return head + whoChoices(d)
+  const link = d.publicUrl || d.url
+  const linkRow = '<div class="link"><input readonly value="' + esc(link) + '" aria-label="Link"' + (S.flash ? ' class="flash"' : "") + ">" + copy(link, "share") + "</div>"
+  const vis = d.view === "public" && d.publicUrl !== null && d.details ? '<div class="sp-sep"></div><button class="row" data-act="vis">' + I.data + '<span class="l">What visitors can use</span><span class="v">' + exposed(d) + "</span>" + chev + "</button>" : ""
+  return head + whoChoices(d) + linkRow + vis
 }
 
 function root() {
   const d = S.data
-  const head = '<div class="headcard">' + tile() + '<span class="l"><span class="t">' + esc(C.app) + '</span><span class="s">' + byline() + "</span></span></div>"
+  const status = d ? (d.live ? '<span class="okdot"></span>Live ' + esc(ago(d.live.at)) : "Not live yet") : S.error ? "" : "Loading"
+  const head = '<button class="headcard" data-act="go" data-page="about" aria-label="About ' + esc(C.app) + '">' + tile() + '<span class="l"><span class="t">' + esc(C.app) + '</span><span class="s">' + status + "</span></span></button>"
   let body = '<p class="note">Loading</p>'
   if (S.error) body = '<p class="note error">' + esc(S.error) + "</p>"
   else if (d) {
-    const link = d.publicUrl || d.url
-    const visitors = manage && d.view === "public" && d.publicUrl !== null && d.details && !S.who ? '<button class="row" data-act="go" data-page="visitors">' + I.data + '<span class="l">What visitors can use</span><span class="v">' + exposed(d) + "</span>" + chev + "</button>" : ""
-    // Members get the link to share; who can view it is the owner's and admins' to see and change.
-    const share = '<div><div class="glabel">Share</div><div class="sharebox"><div class="link"><input readonly value="' + esc(link) + '" aria-label="Link"' + (S.flash ? ' class="flash"' : "") + ">" + copy(link, "root") + "</div>" + (manage ? whoRows(d) : "") + visitors + "</div></div>"
-    // Changing it is done by the person's own agent: the workspace's sheet copies the prompt.
-    const change = manage ? '<div class="list"><a class="row" href="/?change=' + encodeURIComponent(C.app) + '">' + I.pencil + '<span class="l one"><span class="tt">Change</span><span class="sub">With your agent, in a preview first</span></span>' + I.right.replace('class="icon"', 'class="icon chev"') + "</a></div>" : ""
-    body = change + share + notifyRow() + '<div class="list">' + (manage ? ["stats", "logs", "data", "history", "about"] : ["about"]).map((id) => row(TITLES[id])).join("") + "</div>"
+    // Where a remix came from, and the remixes of this app (remix.ts): rows like the rest, for anyone who can open the app.
+    const from = d.remixedFrom ? '<a class="row" href="' + esc(d.remixedFrom.url) + '">' + I.remix + '<span class="l">Remixed from</span><span class="v">' + esc(d.remixedFrom.app + (d.remixedFrom.by ? " by " + d.remixedFrom.by : "")) + "</span>" + chev + "</a>" : ""
+    const remixes = d.remixes && d.remixes.count > 0 ? row(TITLES.remixes) : ""
+    const rows = (manage ? ["stats", "logs", "data", "history"] : []).map((id) => row(TITLES[id])).join("") + from + remixes
+    const installTitle = mobile ? "Add to Home Screen" : "Install app"
+    const installRow = '<button class="row' + (S.installing ? " busy" : "") + (S.installed ? " on" : "") + '" data-act="install"' + (S.installing ? " disabled" : "") + ">" + (S.installed ? I.check : I.download) + '<span class="l">' + (S.installed ? "Installed" : S.installing ? "Opening installer…" : installTitle) + "</span>" + chev + "</button>"
+    const device = '<div class="list">' + installRow + prefsRows(d) + "</div>"
+    body = (rows ? '<div class="list">' + rows + "</div>" : "") + '<div class="gapped">' + device + "</div>"
   }
   return '<div class="page"><div class="ph">' + head + close + '</div><div class="pb">' + body + "</div></div>"
 }
 
-/** This app's notifications on this device (pwa.ts openbeltNotify): a switch, where the browser can take a push. */
-function notifyRow() {
+/** Per-app viewer preferences: Notifications on this device (pwa.ts openbeltNotify) and Auto-update (saved per account). */
+function prefsRows(d) {
+  const rows = []
   const n = S.notify
-  if (!n) return ""
-  const sub = n.blocked ? "Blocked in this browser's settings" : n.on ? "On for this device" : "Off"
-  return '<div class="list"><div class="row">' + I.bell + '<span class="l one"><span class="tt">Notifications</span><span class="sub">' + sub + '</span></span><button class="switch' + (S.notifying ? " busy" : "") + '" role="switch" data-act="notify" aria-checked="' + n.on + '" aria-label="Notifications from ' + esc(C.app) + '"' + (S.notifying || n.blocked ? " disabled" : "") + "></button></div></div>"
+  if (n) {
+    const sub = n.blocked ? "Blocked in this browser's settings" : n.on ? "On for this device" : ""
+    const label = sub
+      ? '<span class="l one"><span class="tt">Notifications</span><span class="sub">' + sub + "</span></span>"
+      : '<span class="l">Notifications</span>'
+    rows.push('<div class="row">' + I.bell + label + '<button class="switch' + (S.notifying ? " busy" : "") + '" role="switch" data-act="notify" aria-checked="' + n.on + '" aria-label="Notifications from ' + esc(C.app) + '"' + (S.notifying || n.blocked ? " disabled" : "") + "></button></div>")
+  }
+  if (typeof d.autoUpdate === "boolean") {
+    const on = d.autoUpdate
+    rows.push('<div class="row">' + I.refresh + '<span class="l">Auto-update</span><button class="switch' + (S.updating ? " busy" : "") + '" role="switch" data-act="auto-update" aria-checked="' + on + '" aria-label="Auto-update ' + esc(C.app) + '"' + (S.updating ? " disabled" : "") + "></button></div>")
+  }
+  return rows.join("")
 }
 
 /** How many ops and functions visitors may use: the Share page's count for What visitors can use. */
@@ -332,8 +494,7 @@ function visitors(d) {
     const on = Boolean(block.functions && block.functions[f])
     return '<div class="row">' + I.stats + '<span class="l mono">' + esc(f) + '</span><button class="switch' + (S.busy === "fn:" + f ? " busy" : "") + '" role="switch" data-act="fn" data-f="' + esc(f) + '" aria-checked="' + on + '" aria-label="Visitors can run ' + esc(f) + '"' + (S.saving ? " disabled" : "") + "></button></div>"
   }).join("")
-  const bar = '<div><div class="glabel">Public page</div><div class="list"><div class="row">' + I.globe + '<span class="l one"><span class="tt">OpenBelt bar</span><span class="sub">Above the app, with Sign in</span></span><button class="switch' + (S.busy === "bar" ? " busy" : "") + '" role="switch" data-act="bar" aria-checked="' + (block.bar !== false) + '" aria-label="OpenBelt bar"' + (S.saving ? " disabled" : "") + "></button></div></div></div>"
-  return '<div class="list">' + files + collections + functions + "</div>" + bar + (S.saveError ? '<p class="note error">' + esc(S.saveError) + "</p>" : "")
+  return '<div class="list">' + files + collections + functions + "</div>" + (S.saveError ? '<p class="note error">' + esc(S.saveError) + "</p>" : "")
 }
 
 const PAGE = {
@@ -346,6 +507,15 @@ const PAGE = {
       "<dt>Created</dt><dd>" + esc(day(d.created)) + "</dd></dl>"
   },
   visitors,
+  /** The remixes of this app: the ones this viewer can open, then how many more there are. */
+  remixes(d) {
+    const hidden = d.remixes.looked - d.remixes.shown.length
+    const older = d.remixes.count - d.remixes.looked
+    const rows = d.remixes.shown.map((r) => '<a class="row" href="' + esc(r.url) + '"><span class="app-tile" style="--tile:var(--openbelt-color-muted)">' + esc(r.app.slice(0, 1)) + '</span><span class="l"><span class="t">' + esc(r.app) + '</span><span class="s">' + esc((r.by ? r.by + " · " : "") + ago(r.at)) + "</span></span>" + chev + "</a>").join("")
+    // Private: looked at, and not this viewer's to open. Older: past the newest ones the panel asks about.
+    const notes = [hidden > 0 ? (rows ? hidden + " more " + (hidden === 1 ? "is" : "are") + " private." : (hidden === 1 ? "1 remix, and it is private." : hidden + " remixes, all private.")) : "", older > 0 ? older + " older " + (older === 1 ? "one is" : "ones are") + " not listed." : ""].filter(Boolean).join(" ")
+    return (rows ? '<div class="rlist">' + rows + "</div>" : "") + (notes ? '<p class="note">' + notes + "</p>" : "")
+  },
   history(d) {
     const live = d.live ? d.live.version : null
     const who = (by) => by === d.owner.email && d.owner.name ? d.owner.name : by
@@ -519,20 +689,24 @@ async function makeLive(version, undo) {
   }
 }
 
-const TITLES = { visitors: { id: "visitors", icon: "data", title: "What visitors can use" } }
+const TITLES = { visitors: { id: "visitors", icon: "data", title: "What visitors can use" }, remixes: { id: "remixes", icon: "remix", title: "Remixes" } }
 for (const p of PAGES) TITLES[p.id] = p
 
 function page(id) {
   const t = TITLES[id]
   const body = S.error ? '<p class="note error">' + esc(S.error) + "</p>" : !S.data ? '<p class="note">Loading</p>' : PAGE[id](S.data)
-  return '<div class="page"><div class="ph">' + back + "<h2>" + I[t.icon] + t.title + '</h2></div><div class="pb">' + body + "</div></div>"
+  return '<div class="page"><div class="ph">' + back + "<h2>" + I[t.icon] + t.title + "</h2>" + close + '</div><div class="pb">' + body + "</div></div>"
 }
 
 function render() {
   toggle.setAttribute("aria-expanded", String(S.open))
-  stage.classList.toggle("docked", S.open)
+  if (shell) shell.classList.toggle("panel-open", S.open)
   panel.classList.toggle("open", S.open)
   panel.innerHTML = S.open ? (S.nav.length ? page(S.nav[S.nav.length - 1]) : root()) : ""
+  pop.hidden = !S.share
+  scrim.hidden = !S.share
+  pop.innerHTML = S.share ? sharePop() : ""
+  shareValue()
   drawBar()
 }
 narrow.addEventListener("change", () => render())
@@ -557,13 +731,17 @@ async function save(change, key) {
   S.saving = true
   S.busy = key
   S.saveError = null
+  reloading = Date.now() + 8000
   render()
   try {
     const answer = await fetch("/a/" + encodeURIComponent(C.app) + "/_panel", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ form: C.form }, change)) })
     const body = await answer.json().catch(() => null)
+    if (!answer.ok && body && body.secrets) { S.saving = false; S.busy = null; S.secrets = { found: body.secrets, prompt: body.prompt }; S.prompted = false; render(); return }
     if (!answer.ok) throw new Error(body && body.error ? body.error : "Couldn't save. Try again.")
     S.saving = false
     S.busy = null
+    S.secrets = null
+    reloading = Date.now() + 4000
     await load()
   } catch (e) {
     S.saving = false
@@ -594,24 +772,25 @@ document.addEventListener("click", (event) => {
   const t = event.target.closest("[data-act]")
   if (!t) return
   const act = t.dataset.act
-  if (act === "toggle") { S.open = !S.open; S.nav = []; S.who = false; S.pending = null; if (S.open) load(); render() }
+  if (act === "toggle") { S.open = !S.open; S.nav = []; closeShare(); if (S.open) load(); render() }
   else if (act === "close") { S.open = false; S.nav = []; render() }
   else if (act === "back") { S.nav.pop(); S.saveError = null; render() }
   else if (act === "go") { S.nav.push(t.dataset.page); render() }
-  else if (act === "who") { S.who = !S.who; S.pending = null; S.saveError = null; render() }
-  else if (act === "pick" && S.data && !S.saving) { const k = t.dataset.value; if (k === S.data.view) { S.who = false; S.pending = null } else S.pending = k; S.saveError = null; render() }
-  else if (act === "cancel" && !S.saving) { S.who = false; S.pending = null; S.saveError = null; render() }
-  else if (act === "confirm" && S.data && S.pending) {
+  else if (act === "share") openShare()
+  else if (act === "vis") { S.vis = true; render() }
+  else if (act === "vback") { S.vis = false; S.saveError = null; render() }
+  else if (act === "fixprompt" && S.secrets) navigator.clipboard.writeText(S.secrets.prompt).then(() => { S.prompted = true; render(); setTimeout(() => { S.prompted = false; render() }, 1500) })
+  else if (act === "pick" && S.data && !S.saving) { const k = t.dataset.value; S.pending = k === S.data.view ? null : k; S.secrets = null; S.saveError = null; render() }
+  else if (act === "cancel" && !S.saving) { S.pending = null; S.secrets = null; S.saveError = null; render() }
+  else if ((act === "confirm" || act === "anyway") && S.data && S.pending) {
     const before = S.data.publicUrl || S.data.url
-    save({ view: S.pending }, "view").then(() => {
-      if (S.saveError) return
-      S.who = false
+    save(act === "anyway" ? { view: S.pending, anyway: true } : { view: S.pending }, "view").then(() => {
+      if (S.saveError || S.secrets) return
       S.pending = null
       if ((S.data.publicUrl || S.data.url) !== before) { S.fresh = true; S.flash = true; setTimeout(() => { S.flash = false; render() }, 1700) }
       render()
     })
   }
-  else if (act === "bar" && S.data) { const block = JSON.parse(JSON.stringify(S.data.details.public || {})); if (block.bar === false) delete block.bar; else block.bar = false; save({ public: block }, "bar") }
   else if (act === "op" && S.data) save({ public: toggled("op", t.dataset.c, t.dataset.op) }, "op:" + t.dataset.c + ":" + t.dataset.op)
   else if (act === "fn" && S.data) save({ public: toggled("fn", t.dataset.f) }, "fn:" + t.dataset.f)
   else if (act === "see" && !S.making) see(t.dataset.version)
@@ -626,14 +805,45 @@ document.addEventListener("click", (event) => {
     render()
     window.openbeltNotify.answer(C.app, !S.notify.on).then((n) => { S.notify = n }, () => {}).finally(() => { S.notifying = false; render() })
   }
+  else if (act === "auto-update" && S.data && typeof S.data.autoUpdate === "boolean" && !S.updating) {
+    const next = !S.data.autoUpdate
+    S.updating = true
+    render()
+    fetch("/a/" + encodeURIComponent(C.app) + "/_panel", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ form: C.form, autoUpdate: next }) })
+      .then((r) => r.json().then((body) => ({ ok: r.ok, body })).catch(() => ({ ok: false, body: null })))
+      .then(({ ok, body }) => {
+        if (!ok || !body || typeof body.autoUpdate !== "boolean") return
+        S.data.autoUpdate = body.autoUpdate
+        try { inner.contentWindow.postMessage({ openbelt: "autoUpdate", value: body.autoUpdate }, new URL(inner.dataset.src).origin) } catch {}
+      }, () => {})
+      .finally(() => { S.updating = false; render() })
+  }
+  else if (act === "install" && !S.installing) {
+    const appOrigin = new URL(inner.dataset.src).origin
+    const openPopup = () => {
+      const target = appOrigin + "/_install"
+      const opened = mobile ? window.open(target, "_blank") : window.open(target, "openbelt-install-" + C.app, "popup,width=460,height=540")
+      if (!opened) location.href = target
+    }
+    if (typeof navigator.install === "function") {
+      S.installing = true
+      render()
+      navigator.install({ manifest: appOrigin + "/_pwa/manifest.webmanifest", manifestId: appOrigin + "/" })
+        .then(() => { S.installed = true }, (e) => { if (!e || e.name !== "AbortError") openPopup() })
+        .finally(() => { S.installing = false; render() })
+    } else {
+      openPopup()
+    }
+  }
   else if (act === "copy") navigator.clipboard.writeText(t.dataset.url).then(() => { S.copied = t.dataset.key; S.fresh = false; render(); setTimeout(() => { S.copied = null; render() }, 1500) })
 })
 addEventListener("openbelt:notify", (event) => { S.notify = event.detail; render() })
 // ⌘K opens one of the panel's pages, or Who can view it on its first page (palette.ts).
-window.openbeltPanel = (id) => { S.open = true; S.who = id === "who"; S.pending = null; S.saveError = null; S.nav = id === "who" ? [] : [id]; load(); render() }
+window.openbeltPanel = (id) => { if (id === "who") { openShare(); return } S.open = true; closeShare(); S.saveError = null; S.nav = [id]; load(); render() }
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || !S.open) return
-  if (S.who && !S.saving) { S.who = false; S.pending = null; S.saveError = null; render(); return }
+  if (event.key !== "Escape") return
+  if (S.share) { if (!S.saving) { closeShare(); render() } return }
+  if (!S.open) return
   if (S.nav.length) S.nav.pop()
   else S.open = false
   render()
@@ -653,9 +863,46 @@ const FRAME_SCRIPT = `(() => {
   const named = document.title;
   // The frame's own focus() alone leaves the keys with this page in Chrome: its window's (one of the few calls another origin's window takes) moves them in.
   const focus = () => { if (document.activeElement === document.body || document.activeElement === frame) { frame.focus(); frame.contentWindow.focus(); } };
+  const reveal = () => frame.classList.add("ready");
   frame.src = frame.dataset.src + location.hash;
   focus();
-  frame.addEventListener("load", focus);
+  frame.addEventListener("load", () => { reveal(); focus(); });
+  setTimeout(reveal, 1200);
+  addEventListener("openbelt:theme", (e) => {
+    try { frame.contentWindow.postMessage({ openbelt: "theme", value: e.detail }, origin); } catch {}
+  });
+  // WebMCP: agents read this page's tools, so the app's functions are registered here and each call goes to the app's /sdk.js,
+  // which runs it as the viewer. A page that says hello replaces the tools of the page before it.
+  const tools = document.modelContext || navigator.modelContext;
+  if (tools && typeof tools.registerTool === "function") {
+    let current = null;
+    let calls = 0;
+    const waiting = new Map();
+    const send = (body) => frame.contentWindow.postMessage({ openbelt: "webmcp", ...body }, origin);
+    const call = (name, input) => new Promise((resolve) => {
+      const id = ++calls;
+      const late = setTimeout(() => { waiting.delete(id); resolve({ error: name + " got no answer from the app's page in 60 s: it has left the page, or the page has no /sdk.js", code: "no_answer" }); }, 60000);
+      waiting.set(id, (value) => { clearTimeout(late); resolve(value); });
+      send({ op: "call", id, name, input });
+    });
+    addEventListener("message", (e) => {
+      if (e.source !== frame.contentWindow || e.origin !== origin || !e.data || e.data.openbelt !== "webmcp") return;
+      if (e.data.op === "hello") { if (current) current.abort(); current = null; send({ op: "list" }); }
+      if (e.data.op === "result") { const done = waiting.get(e.data.id); waiting.delete(e.data.id); if (done) done(e.data.value); }
+      if (e.data.op !== "tools" || !Array.isArray(e.data.tools)) return;
+      if (current) current.abort();
+      current = new AbortController();
+      for (const t of e.data.tools) {
+        try {
+          Promise.resolve(tools.registerTool({
+            name: String(t.name), description: String(t.description), inputSchema: t.inputSchema,
+            ...(t.readOnly ? { annotations: { readOnlyHint: true } } : {}),
+            execute: (input) => call(String(t.name), input),
+          }, { signal: current.signal })).catch(() => {});
+        } catch {}
+      }
+    });
+  }
   addEventListener("message", (e) => {
     if (e.source !== frame.contentWindow || e.origin !== origin) return;
     if (e.data && e.data.openbelt === "palette") { window.openbeltPalette && window.openbeltPalette.open(); return; }
@@ -686,17 +933,39 @@ const NAME_MENU_CSS = `
 .namemenu .menu[hidden] { display: none; }
 .namemenu .mi { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 10px; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; white-space: nowrap; cursor: pointer; }
 .namemenu .mi:hover, .namemenu .mi:focus-visible { background: var(--openbelt-color-subtle); outline: none; }
+.namemenu .mi[data-pinned="1"] .icon { color: var(--openbelt-color-primary); }
+.namemenu .mi[aria-busy="true"] { opacity: 0.55; cursor: progress; pointer-events: none; }
+.namemenu .msep { height: 1px; margin: 4px 2px; background: var(--openbelt-color-border); }
 @media (max-width: 560px) { .namemenu .mi { min-height: 44px; } }
 `
 
-const nameMenu = (name: string, src: string) => {
+const nameMenu = (
+  name: string,
+  src: string,
+  canPin: boolean,
+  pinned: boolean,
+  canShare: boolean,
+  tile: FrameShell["tile"],
+) => {
   const page = new URL(src)
 
-  return `<div class="namemenu"><button class="namebtn" id="name-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="name-menu"><span>${escape(name)}</span>${icon("chevronDown")}</button><div class="menu" id="name-menu" role="menu" hidden><a class="mi" id="name-open" role="menuitem" href="${escape(`${page.origin}/_open?to=${encodeURIComponent(page.pathname + page.search)}`)}" target="_blank" rel="noopener">${icon("maximize")}Fullscreen</a><button class="mi" id="name-copy" role="menuitem">${icon("copy")}<span>Copy link</span></button></div></div>`
+  const pinItem = canPin
+    ? `<button class="mi" id="name-pin" role="menuitem" data-pinned="${pinned ? "1" : "0"}">${icon("pin")}<span>${pinned ? "Unpin from sidebar" : "Pin to sidebar"}</span></button>`
+    : ""
+
+  // Share opens the panel script's Share popover under the name; its value (who can view it) comes from the panel's data.
+  const shareItem = canShare
+    ? `<button class="mi" id="name-share" role="menuitem" data-act="share">${icon("share")}<span>Share</span><span class="mv"></span></button>`
+    : ""
+
+  const appTile = `<span class="app-tile" style="--tile:${escape(tile.color)}" aria-hidden="true">${tile.icon ?? escape(name.charAt(0))}</span>`
+
+  return `<div class="namemenu"><button class="namebtn" id="name-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="name-menu">${appTile}<span class="name-label">${escape(name)}</span>${icon("chevronDown")}</button><div class="menu" id="name-menu" role="menu" hidden>${shareItem}<button class="mi" id="name-copy" role="menuitem">${icon("copy")}<span>Copy link</span></button><div class="msep" role="separator"></div>${pinItem}<a class="mi" role="menuitem" href="${escape(`/remix?from=${encodeURIComponent(name)}`)}">${icon("gitFork")}Remix</a><a class="mi" id="name-open" role="menuitem" href="${escape(`${page.origin}/_open?to=${encodeURIComponent(page.pathname + page.search)}`)}" target="_blank" rel="noopener">${icon("maximize")}Fullscreen</a></div></div>`
 }
 
 /**
- * The name menu's script. Fullscreen names the page shown now: the address bar follows the app's page (FRAME_SCRIPT). The menu
+ * The name menu's script. Fullscreen names the page shown now: the address bar follows the app's page (FRAME_SCRIPT). Pinning
+ * delegates to the shared workspace sidebar (`openbeltTogglePin`) and stays in sync when toggled from the sidebar rows. The menu
  * closes on a pick, Escape, a click outside it, or a click into the app (its frame takes the focus from this window).
  */
 const NAME_MENU_SCRIPT = `(() => {
@@ -704,10 +973,20 @@ const NAME_MENU_SCRIPT = `(() => {
   const menu = document.getElementById("name-menu");
   const open = document.getElementById("name-open");
   const copy = document.getElementById("name-copy");
+  const pin = document.getElementById("name-pin");
+  const share = document.getElementById("name-share");
   const said = copy.querySelector("span");
   const origin = new URL(open.href).origin;
-  const base = "/a/" + location.pathname.split("/")[2];
+  const slug = location.pathname.split("/")[2] || "";
+  const app = decodeURIComponent(slug);
+  const base = "/a/" + slug;
   const items = () => [...menu.querySelectorAll(".mi")];
+  const syncPin = () => {
+    if (!pin || !window.openbeltPinned) return;
+    const pinned = window.openbeltPinned().has(app);
+    pin.dataset.pinned = pinned ? "1" : "0";
+    pin.querySelector("span").textContent = pinned ? "Unpin from sidebar" : "Pin to sidebar";
+  };
   const show = (on, keys) => {
     menu.hidden = !on;
     btn.setAttribute("aria-expanded", String(on));
@@ -715,10 +994,22 @@ const NAME_MENU_SCRIPT = `(() => {
     const at = location.pathname.slice(base.length) || "/";
     open.href = origin + "/_open?to=" + encodeURIComponent(at + location.search + location.hash);
     said.textContent = "Copy link";
+    syncPin();
     if (keys) items()[0].focus();
   };
   btn.addEventListener("click", (e) => show(menu.hidden, e.detail === 0));
   open.addEventListener("click", () => show(false));
+  share?.addEventListener("click", () => show(false));
+  pin?.addEventListener("click", () => {
+    if (pin.getAttribute("aria-busy") === "true") return;
+    const next = pin.dataset.pinned !== "1";
+    window.openbeltTogglePin?.(app, next, pin).then((ok) => {
+      if (!ok) return;
+      syncPin();
+      show(false);
+    });
+  });
+  addEventListener("openbelt:sidebar", syncPin);
   copy.addEventListener("click", () => {
     navigator.clipboard.writeText(location.href).then(
       () => { said.textContent = "Copied"; setTimeout(() => show(false), 700); },
@@ -738,49 +1029,132 @@ const NAME_MENU_SCRIPT = `(() => {
   });
 })()`
 
-export const appFrame = (name: string, src: string, panel: FramePanel) => {
+const toastIcon = (name: "circleCheck" | "key") =>
+  icon(name).replace('class="icon"', 'class="toast-icon"')
+
+/**
+ * A remix just made (the remix page lands on /a/<app>?remixed=<the secrets it still needs, comma separated>). With nothing
+ * missing, a one-line status toast says it's ready. Otherwise an ask, like the notification and device asks, names the
+ * secrets its functions need, with Add secret, which opens the first one's page (settings.ts secretPage; that page leads
+ * to the next). The address loses the query.
+ */
+const REMIXED_SCRIPT = `(() => {
+  const at = new URL(location.href);
+  if (!at.searchParams.has("remixed")) return;
+  const needs = at.searchParams.get("remixed").split(",").filter((n) => /^[A-Za-z0-9_]+$/.test(n));
+  at.searchParams.delete("remixed");
+  history.replaceState(history.state, "", at.pathname + at.search + at.hash);
+  const app = decodeURIComponent(location.pathname.split("/")[2] || "");
+  const toast = document.createElement("div");
+  toast.setAttribute("role", "status");
+  const close = () => toast.remove();
+  if (needs.length === 0) {
+    toast.className = "toast toast-status";
+    toast.innerHTML = ${JSON.stringify(toastIcon("circleCheck"))} + '<span class="toast-title">Your remix is ready</span>';
+    document.body.append(toast);
+    setTimeout(close, 4000);
+    return;
+  }
+  toast.className = "toast";
+  toast.innerHTML = ${JSON.stringify(toastIcon("key"))} + '<h2 class="toast-title"></h2><div class="toast-actions"><a class="btn btn-primary">Add secret</a><button type="button" class="btn btn-ghost">Not now</button></div>';
+  toast.querySelector(".toast-title").textContent = "Add your " + needs.join(", ") + " to finish your remix?";
+  toast.querySelector(".btn-primary").href = "/secrets/" + encodeURIComponent(app) + "/" + encodeURIComponent(needs[0]);
+  toast.querySelector(".btn-ghost").addEventListener("click", close);
+  document.body.append(toast);
+})()`
+
+export const appFrame = (name: string, src: string, panel: FramePanel, shell: FrameShell) => {
   const shown = panel.access !== "none"
+  const canPin = panel.form !== null
 
   const config: PanelConfig = { ...panel, app: name, icons: PANEL_ICONS }
 
+  const mobMenu = `<button type="button" class="sb-icbtn app-mob-menu" data-open-drawer aria-label="Open sidebar">${icon("panelLeft")}</button>`
+
+  const canvasHeader = `<header class="head">${mobMenu}${nameMenu(name, src, canPin, panel.pinned === true, panel.access === "manage", shell.tile)}${shown ? `<button class="panel-toggle" id="panel-toggle" data-act="toggle" aria-expanded="false" aria-controls="panel" aria-label="App details" title="App details">${PANEL_ICONS.panel}</button>` : ""}</header>`
+  const content = `<main class="stage"><div class="frame"><iframe title="${escape(name)}" data-src="${escape(src)}" allow="clipboard-write; fullscreen" allowfullscreen></iframe><script>${FRAME_SCRIPT}</script><script>${DEVICE_SCRIPT}</script></div></main>`
+
   return `<!doctype html>
 <html lang="en" data-theme="system"><head>
+<script>${THEME_SCRIPT}</script>
+${switcherPreconnect(shell.top.switcher)}
+${NAV_PREFETCH}
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${escape(name)} · OpenBelt</title><link rel="icon" href="/favicon.svg" type="image/svg+xml">${PWA_HEAD}
-<script>${THEME_SCRIPT}</script>
-<style>${tokensCss}${baseCss}${componentsCss}${AVATAR_CSS}
-${FRAME_CSS}${NAME_MENU_CSS}${shown ? PANEL_CSS : ""}${PALETTE_CSS}${DEVICE_CSS}
+<style>${MAIN_CSS}${APP_FRAME_CSS}${NAME_MENU_CSS}${shown ? PANEL_CSS : ""}${DEVICE_CSS}
 </style></head><body>
-<header class="head"><a class="home" href="/" aria-label="All apps">${markSvg.replace("<svg ", '<svg class="home-logo" aria-hidden="true" ')}</a><svg class="divider" viewBox="0 0 8 18" aria-hidden="true"><path d="M6 2 2 16" fill="none" stroke="currentColor" stroke-width="1"/></svg>${nameMenu(name, src)}${shown ? `<button class="panel-toggle" id="panel-toggle" data-act="toggle" aria-expanded="false" aria-controls="panel" aria-label="App details" title="App details">${PANEL_ICONS.panel}</button>` : ""}</header>
-<main class="stage"><div class="frame"><iframe title="${escape(name)}" data-src="${escape(src)}" allow="clipboard-write; fullscreen" allowfullscreen></iframe><script>${FRAME_SCRIPT}</script><script>${DEVICE_SCRIPT}</script></div>${shown ? `<aside class="side-panel" id="panel" aria-label="App details"></aside>` : ""}</main>
+${workspaceShell(
+  {
+    ...shell.top,
+    workspace: panel.workspace,
+    admin: shell.admin,
+    here: null,
+    activeApp: name,
+    mobileHeader: false,
+    shellClass: "ob-app-shell",
+    canvasHeader,
+    aside: shown ? `<aside class="side-panel" id="panel" aria-label="App details"></aside>` : "",
+    paletteApp: { name, panel: shown, manage: panel.access === "manage" },
+  },
+  content,
+)}
+<script>${MAIN_SCRIPT}</script>
 <script>${NAME_MENU_SCRIPT}</script>
-<script>${paletteScript({ name, panel: shown, manage: panel.access === "manage" })}</script>
+<script>${REMIXED_SCRIPT}</script>
 ${shown ? `<script type="application/json" id="panel-config">${scriptJson(config)}</script><script>${PANEL_SCRIPT}</script>` : ""}
 </body></html>`
 }
 
 /**
- * The public host's page load of a public app: the OpenBelt bar (the logo to OpenBelt, the app's name, Sign in to its workspace,
- * back to the app there), then the app's page in a frame on the same address. The frame's own request (Sec-Fetch-Dest: iframe)
+ * The public host's page load of a public app: the OpenBelt bar (the logo to OpenBelt, then the app's name, a menu with Remix
+ * and Copy link), then the app's page in a frame on the same address. The frame's own request (Sec-Fetch-Dest: iframe)
  * gets the page itself, so does anything that isn't a browser opening the page; the address bar follows the page.
  */
-export const publicFrame = (name: string, home: string, signIn: string) => `<!doctype html>
+export const publicFrame = (name: string, home: string, remix: string) => `<!doctype html>
 <html lang="en" data-theme="system"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${escape(name)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<style>${tokensCss}${baseCss}${FRAME_CSS}
-.home.brand { width: auto; padding: 0 10px 0 10px; }
-.home.brand b { font: 600 14px/1 var(--openbelt-font-body); color: var(--openbelt-color-primary); }
-.head .name { flex: 1; }
-.signin { height: 32px; padding: 0 12px; border-radius: var(--openbelt-radius-sm); display: inline-flex; align-items: center; color: inherit; font: 550 13px/1 var(--openbelt-font-body); text-decoration: none; flex: none; }
-.signin:hover, .signin:focus-visible { background: var(--openbelt-color-subtle); }
-.signin:active { transform: translateY(1px); }
-@media (max-width: 560px) { .home.brand b { display: none; } .home.brand { width: 36px; padding: 0; } }
+<style>${tokensCss}${baseCss}${PUBLIC_FRAME_CSS}${NAME_MENU_CSS}
 </style></head><body>
-<header class="head"><a class="home brand" href="${escape(home)}" aria-label="OpenBelt">${markSvg.replace("<svg ", '<svg class="home-logo" aria-hidden="true" ')}<b>OpenBelt</b></a><svg class="divider" viewBox="0 0 8 18" aria-hidden="true"><path d="M6 2 2 16" fill="none" stroke="currentColor" stroke-width="1"/></svg><span class="name">${escape(name)}</span><a class="signin" href="${escape(signIn)}">Sign in</a></header>
+<header class="head"><a class="home" href="${escape(home)}" aria-label="OpenBelt">${markSvg.replace("<svg ", '<svg class="home-logo" aria-hidden="true" ')}</a><svg class="divider" viewBox="0 0 8 18" aria-hidden="true"><path d="M6 2 2 16" fill="none" stroke="currentColor" stroke-width="1"/></svg><div class="namemenu"><button class="namebtn" id="name-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="name-menu"><span>${escape(name)}</span>${icon("chevronDown")}</button><div class="menu" id="name-menu" role="menu" hidden><a class="mi" role="menuitem" href="${escape(remix)}">${icon("gitFork")}Remix</a><button class="mi" id="name-copy" role="menuitem">${icon("copy")}<span>Copy link</span></button></div></div></header>
 <main class="stage"><div class="frame"><iframe title="${escape(name)}" allow="clipboard-write; fullscreen" allowfullscreen></iframe></div></main>
 <script>${PUBLIC_FRAME_SCRIPT}</script>
+<script>${PUBLIC_MENU_SCRIPT}</script>
 </body></html>`
+
+/** The public bar's name menu: Remix (a link) and Copy link. It closes on a pick, Escape, a click outside it, or a click into the app. */
+const PUBLIC_MENU_SCRIPT = `(() => {
+  const btn = document.getElementById("name-btn");
+  const menu = document.getElementById("name-menu");
+  const copy = document.getElementById("name-copy");
+  const said = copy.querySelector("span");
+  const items = () => [...menu.querySelectorAll(".mi")];
+  const show = (on, keys) => {
+    menu.hidden = !on;
+    btn.setAttribute("aria-expanded", String(on));
+    if (!on) return;
+    said.textContent = "Copy link";
+    if (keys) items()[0].focus();
+  };
+  btn.addEventListener("click", (e) => show(menu.hidden, e.detail === 0));
+  copy.addEventListener("click", () => {
+    navigator.clipboard.writeText(location.href).then(
+      () => { said.textContent = "Copied"; setTimeout(() => show(false), 700); },
+      () => { said.textContent = "Couldn't copy"; },
+    );
+  });
+  document.addEventListener("pointerdown", (e) => { if (!menu.hidden && !e.target.closest(".namemenu")) show(false); });
+  addEventListener("blur", () => show(false));
+  document.addEventListener("keydown", (e) => {
+    if (menu.hidden) return;
+    if (e.key === "Escape") { show(false); btn.focus(); return; }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const list = items();
+    const i = list.indexOf(document.activeElement);
+    list[(i + (e.key === "ArrowDown" ? 1 : list.length - 1)) % list.length].focus();
+  });
+})()`
 
 /**
  * The public frame's script: the page loads at this address (with its hash) with the keyboard, and the address bar and title follow it.

@@ -2,8 +2,9 @@ import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { Schema } from "effect"
 import pkg from "../package.json" with { type: "json" }
+import { hasMark, iconProblem } from "../packages/platform/src/marks.ts"
 import type * as Catalog from "../packages/platform/src/providers.ts"
-import { indexSource, providerFiles } from "./providers.ts"
+import { ICON_UNSAFE_SVG, indexSource, providerFiles } from "./providers.ts"
 import { STARTERS } from "../packages/platform/src/starters.ts"
 
 const ROOT = resolve(import.meta.dir, "..")
@@ -38,9 +39,9 @@ for (const file of files.filter((f) => f.startsWith(".github/") && /\.ya?ml$/.te
   for (const [, body] of source.matchAll(
     /uses: actions\/upload-artifact@[^\n]+\n([\s\S]*?)(?=\n      -|\n  [a-z]|$)/g,
   )) {
-    if (!/^\s+path: \.verify\/ci-evidence\/\s*$/m.test(body ?? ""))
+    if (!/^\s+path: (\.verify\/ci-evidence|dist\/server)\/\s*$/m.test(body ?? ""))
       problems.push(
-        `${file}: upload only .verify/ci-evidence/ from scripts/ci-evidence.ts; raw verification evidence contains credentials.`,
+        `${file}: upload only .verify/ci-evidence/ from scripts/ci-evidence.ts (raw verification evidence contains credentials), or dist/server/ (the compiled server's archives, scanned as they are built).`,
       )
   }
 }
@@ -297,6 +298,16 @@ for (const file of platformFiles.filter((f) => !f.startsWith(`${PLATFORM}runtime
     )
 }
 
+// Work an event starts and doesn't wait for, left running as a detached fiber, holds no turn: its storage is refused, and it once
+// rolled back other events' writes (scripts/turnless-rollback.ts). It is a Runtime.tell (other objects only) or an
+// ObjectState.ownEvent (this object).
+for (const file of platformFiles.filter((f) => !f.startsWith(`${PLATFORM}runtime/`))) {
+  if (/\bEffect\.(forkDetach|forkDaemon|runFork)\(/.test(read(file)))
+    problems.push(
+      `${file}: use Runtime.tell (work on other objects) or ObjectState.ownEvent (work on this object), not Effect.forkDetach/forkDaemon/runFork: a fiber an event leaves running holds no turn, and the kernel refuses its storage.`,
+    )
+}
+
 const tablesIn = (f: string) => {
   const text = read(f)
 
@@ -394,10 +405,26 @@ const publicProblem = (url: string) => {
 const CHANGES =
   /(^|[^a-z])(write|manage|admin|delete|modify|send|compose|full|repo)([^a-z]|$)|^https:\/\/mail\.google\.com\/?$|^https:\/\/www\.googleapis\.com\/auth\/(?!.*\.readonly$)/i
 
-if (read(`${PROVIDERS}/index.ts`) !== indexSource(providerFiles()))
+const discoveredProviders = providerFiles()
+
+if (read(`${PROVIDERS}/index.ts`) !== indexSource(discoveredProviders))
   problems.push(
     `${PROVIDERS}/index.ts doesn't match the provider files in ${PROVIDERS}: run bun run providers index (it writes index.ts from the folder; don't edit it by hand).`,
   )
+
+for (const dup of discoveredProviders.duplicateIcons)
+  problems.push(`${PROVIDERS}/${dup}: keep one icon file per provider or family.`)
+
+for (const icon of discoveredProviders.iconFiles) {
+  const bytes = new Uint8Array(readFileSync(join(ROOT, PROVIDERS, icon.file)))
+  const why = iconProblem(icon.type, bytes)
+
+  if (why !== undefined) problems.push(`${PROVIDERS}/${icon.file}: ${why}.`)
+  else if (icon.type === "image/svg+xml" && ICON_UNSAFE_SVG.test(new TextDecoder().decode(bytes)))
+    problems.push(
+      `${PROVIDERS}/${icon.file}: a catalog SVG icon cannot contain scripts, event handlers, javascript: URLs or foreignObject.`,
+    )
+}
 
 if (catalog !== undefined) {
   const byUrl = new Map<string, string>()
@@ -411,6 +438,11 @@ if (catalog !== undefined) {
     if (p.id !== family && p.id !== `${family}-${entry}`)
       problems.push(
         `${file}: its id is "${p.id}": an entry's id is its family's folder name ("${family}", for the family's one entry or its MCP server) or <family>-<entry> ("${family}-${entry}"). Set one of those, or move the file to the folder its id names, then bun run providers index.`,
+      )
+
+    if (!hasMark({ connection: p.id, provider: p.id }, p.name))
+      problems.push(
+        `${file}: "${p.id}" has no icon: run bun run providers icons ${p.id} (or add its mark to packages/platform/src/marks.ts).`,
       )
 
     const urls = [
@@ -466,7 +498,7 @@ for (const [, copied] of read("Dockerfile").matchAll(/^COPY (scripts\/\S+\.ts) /
   for (const [, name] of read(copied ?? "").matchAll(/^import [^;]*?from "([^"]+)"/gm)) {
     if (name !== undefined && !name.startsWith(".") && !/^(node|bun):/.test(name) && name !== "bun")
       problems.push(
-        `${copied}: imports "${name}", and the image (Dockerfile) installs packages only where packages/platform resolves them, so this script can't load there (a container once failed to start for it). Import it through packages/platform/src (scripts/data.ts imports runtime/localdb.ts), or take what it needs from there.`,
+        `${copied}: imports "${name}", and the image (Dockerfile) installs packages only where packages/platform resolves them, so this script can't load there (a container once failed to start for it). Put it in packages/platform/src (backups are runtime/backups.ts for this reason), or take what it needs from there.`,
       )
   }
 }
@@ -611,13 +643,11 @@ const COPY_WORDS = 8
 const COPY_KEPT = new Set<string>([
   "${escape(p.name)} is already added as ${escape(p.id)}. Add it again under another name, for a second account or workspace.",
   "${escape(workspace)} has no group of that name: it may have been deleted.",
-  "Ask your agent to call an OpenBelt tool, then refresh.",
   "Go back to your agent; you can close this tab.",
   "It uses the ${escape(maker)} OAuth app your workspace already set up.",
   "Once per workspace. You can also do it later, on its page.",
   "Paste it here, never into a chat with an agent.",
   "Signed in as ${escape(c.email)}. Your agent made this workspace and its apps; claimed, it's yours: you're its admin, its apps open for you and whoever you invite, and the agent goes on working, as you.",
-  "Signed in as ${escape(c.person.email)}. Your apps, data and connections live in it; you're its first admin, and others join when you invite them.",
   "Your access to ${escape(label)} is off, so ${app} can",
   "Your own account, or the workspace's while you have none.",
 ])
@@ -668,6 +698,119 @@ for (const starter of STARTERS)
     problems.push(
       `packages/platform/starters/${starter.name}: its gallery picture is ${starter.picture.kind === "missing" ? "missing" : "of other files or data than it has now"}: run bun run starters:pictures and commit what it writes.`,
     )
+
+// Every MCP tool description stays concise (apps.ts enforces the same 700-character limit at runtime).
+const MCP_TOOL_DESCRIPTION_MAX = 700
+
+const readLiteral = (
+  text: string,
+  from: number,
+  constants: ReadonlyMap<string, string>,
+): string | undefined => {
+  let at = from
+
+  while (at < text.length && /\s/.test(text[at] ?? "")) at += 1
+
+  const quote = text[at]
+
+  if (quote !== '"' && quote !== "'" && quote !== "`") return undefined
+
+  let out = ""
+
+  const escapes = new Map([
+    ["n", "\n"],
+    ["t", "\t"],
+  ])
+
+  for (at += 1; at < text.length; at += 1) {
+    const c = text[at]
+
+    if (c === "\\") {
+      const next = text[at + 1] ?? ""
+
+      out += escapes.get(next) ?? next
+      at += 1
+      continue
+    }
+
+    if (c === quote)
+      return quote === "`"
+        ? out.replaceAll(
+            /\$\{([A-Z0-9_]+)\}/g,
+            (whole, name: string) => constants.get(name) ?? whole,
+          )
+        : out
+
+    out += c
+  }
+
+  return undefined
+}
+
+const numericConstants = (text: string) =>
+  new Map(
+    [...text.matchAll(/\bconst\s+([A-Z][A-Z0-9_]*)\s*=\s*(\d[\d_]*)\b/g)].map((m) => [
+      m[1] ?? "",
+      (m[2] ?? "").replaceAll("_", ""),
+    ]),
+  )
+
+const mcpDescriptions: Array<{
+  readonly file: string
+  readonly name: string
+  readonly text: string
+}> = []
+
+const mcpConsts = numericConstants(mcpSource)
+
+for (const m of mcpSource.matchAll(/\bTool\.make\(\s*"([^"]+)"\s*,\s*\{\s*description:\s*/g)) {
+  const text = readLiteral(mcpSource, m.index + m[0].length, mcpConsts)
+
+  if (text !== undefined)
+    mcpDescriptions.push({ file: `${PLATFORM}mcp.ts`, name: m[1] ?? "", text })
+}
+
+for (const [file, symbol, name] of [
+  [`${PLATFORM}mcp.ts`, "APP_PICTURE_DESCRIPTION", "app_picture"],
+  [`${PLATFORM}mcp.ts`, "SEARCH_DESCRIPTION", "search"],
+  [`${PLATFORM}two-tools.ts`, "CALL_DESCRIPTION", "call"],
+] as const) {
+  const src = read(file)
+  const hit = new RegExp(`\\bconst\\s+${symbol}\\s*=\\s*`).exec(src)
+
+  const text =
+    hit === null ? undefined : readLiteral(src, hit.index + hit[0].length, numericConstants(src))
+
+  if (text !== undefined) mcpDescriptions.push({ file, name, text })
+}
+
+const mgmtSource = read(`${PLATFORM}management.ts`)
+
+const mgmtConsts = numericConstants(mgmtSource)
+
+for (const m of mgmtSource.matchAll(/\boperation\(\{\s*name:\s*"([^"]+)"\s*,\s*description:\s*/g)) {
+  const text = readLiteral(mgmtSource, m.index + m[0].length, mgmtConsts)
+
+  if (text !== undefined)
+    mcpDescriptions.push({ file: `${PLATFORM}management.ts`, name: m[1] ?? "", text })
+}
+
+if (mcpDescriptions.length < 90)
+  problems.push(
+    `scripts/guard.ts: found only ${mcpDescriptions.length} MCP tool descriptions (expected at least 90): update the guard pattern if tool definitions moved.`,
+  )
+
+for (const { file, name, text } of mcpDescriptions) {
+  if (text.length > MCP_TOOL_DESCRIPTION_MAX)
+    problems.push(
+      `${file}: MCP tool "${name}" description is ${text.length} characters (max ${MCP_TOOL_DESCRIPTION_MAX}): trim it so tool schemas stay compact.`,
+    )
+
+  if (text.includes("OpenBelt hosts small apps"))
+    problems.push(
+      `${file}: MCP tool "${name}" description repeats the server introduction ("OpenBelt hosts small apps").`,
+    )
+}
 
 if (problems.length > 0) {
   console.error(problems.map((p) => `✗ ${p}`).join("\n"))

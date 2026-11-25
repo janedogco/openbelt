@@ -1,0 +1,16 @@
+{
+  "id": "clickhouse",
+  "name": "ClickHouse",
+  "about": "ClickHouse Cloud analytics databases and SQL queries",
+  "url": "https://mcp.clickhouse.cloud/mcp",
+  "docs": "https://clickhouse.com/docs/guides/use-cases/ai-ml/MCP",
+  "signIn": "oauth",
+  "issuer": "https://mcp.clickhouse.cloud",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["mcp:access", "openid", "profile", "email"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

@@ -13,6 +13,6 @@
   "scopes": ["default"],
   "credential": "person",
   "level": "read",
-  "probed": "2026-10-28",
+  "probed": "2026-11-24",
   "note": "Register OpenBelt in Asana's developer console as an MCP app."
 }

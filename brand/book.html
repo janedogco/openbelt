@@ -788,6 +788,39 @@
               </div>
             </div>
           </div>
+          <div class="spec">
+            <h3>Empty page <code class="note">.empty.boxed</code></h3>
+            <div class="stage block">
+              <div class="empty boxed">
+                <div class="art tiles" aria-hidden="true">
+                  <i></i><i></i
+                  ><i
+                    ><svg class="icon"><use href="icons/sprite.svg#inbox" /></svg
+                  ></i>
+                </div>
+                <b>No requests</b>
+                <p>When someone asks for a connection they can't use, it shows here.</p>
+              </div>
+            </div>
+          </div>
+          <div class="spec">
+            <h3>No match <code class="note">.empty.boxed.compact</code></h3>
+            <div class="stage block">
+              <div class="empty boxed compact">
+                <b>No connections match</b>
+                <p>Try another search.</p>
+                <button class="btn btn-secondary">Clear search</button>
+              </div>
+            </div>
+          </div>
+          <div class="spec">
+            <h3>Empty section <code class="note">.empty-row</code></h3>
+            <div class="stage block">
+              <div class="empty-row">
+                No API tokens yet<button class="btn btn-secondary">Make one</button>
+              </div>
+            </div>
+          </div>
         </section>
 
         <section id="floating">
@@ -853,6 +886,33 @@
                 <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px">
                   <button class="btn btn-ghost">Cancel</button
                   ><button class="btn btn-primary">Copy prompt</button>
+                </div>
+              </dialog>
+            </div>
+          </div>
+          <div class="spec">
+            <h3>Confirm <code class="note">.confirm .btn-delete</code></h3>
+            <div class="stage tall" style="min-height: 280px">
+              <div class="scrim open"></div>
+              <dialog
+                class="confirm overlay"
+                open
+                style="
+                  position: absolute;
+                  inset: var(--openbelt-space-lg) auto auto 50%;
+                  transform: translateX(-50%);
+                  margin: 0;
+                "
+              >
+                <h2>Remove Apify?</h2>
+                <ul>
+                  <li>2 people are signed in</li>
+                  <li>1 app uses it</li>
+                  <li>Agents lose its tools right away</li>
+                </ul>
+                <div class="btns">
+                  <button class="btn btn-secondary">Cancel</button
+                  ><button class="btn btn-delete">Remove</button>
                 </div>
               </dialog>
             </div>

@@ -1,0 +1,8 @@
+{
+  "id": "google-docs",
+  "name": "Google Docs",
+  "about": "Documents, reading and editing",
+  "url": "https://docsmcp.googleapis.com/mcp/v1self",
+  "docs": "https://developers.google.com/workspace/docs/api/guides/configure-mcp-server",
+  "scopes": ["https://www.googleapis.com/auth/documents.readonly"]
+}

@@ -7,6 +7,7 @@ import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import type * as Scope from "effect/Scope"
+import { input, storageFence } from "./events.ts"
 import { type RawDb, rowsOf, run } from "./sql.ts"
 
 type CallbackOptions = {
@@ -36,6 +37,20 @@ type Handler = {
 }
 
 const DEFAULT_RETRY_MS = 30_000
+
+let stopping = false
+
+/** Whether the process is stopping, as a turn reads it: through the journal (process state, not the object's), so a replay sees it. */
+const isStopping = () => input("jobs.stopping", stopping ? 1 : 0) === 1
+
+/**
+ * The process is stopping (actor.ts stopHost): no job starts from now, and one that fails is due again at once, not after its retry
+ * delay, so the next process runs it as it starts. A run cut by the stop (a call to an object that no longer starts) waited out its
+ * lease: 22 of 640 runs over a minute late in 20 stops (scripts/shutdown-wakes.ts).
+ */
+export const stopJobs = () => {
+  stopping = true
+}
 
 /** The object's jobs: what `makeCallback` registers with, and what the actor runs when the object wakes. */
 export type JobsApi = {
@@ -80,6 +95,8 @@ export const makeJobBook = async (db: RawDb): Promise<JobBook> => {
       return {
         schedule: (id, options) =>
           Effect.promise(async () => {
+            storageFence(db, "jobs.schedule")
+
             await run(
               db,
               `INSERT INTO __jobs (callback, id, run_at, payload, version) VALUES (?, ?, ?, ?, ?)
@@ -91,19 +108,23 @@ export const makeJobBook = async (db: RawDb): Promise<JobBook> => {
           }),
         cancel: (id) =>
           Effect.promise(async () => {
+            storageFence(db, "jobs.cancel")
+
             await run(db, "DELETE FROM __jobs WHERE callback = ? AND id = ?", [name, id])
             dirty = true
           }),
         pending: (prefix = "") =>
-          Effect.promise(async () =>
-            rowsOf(
+          Effect.promise(async () => {
+            storageFence(db, "jobs.pending")
+
+            return rowsOf(
               await run(
                 db,
                 "SELECT id, payload FROM __jobs WHERE callback = ? AND substr(id, 1, ?) = ? ORDER BY id",
                 [name, prefix.length, prefix],
               ),
-            ).map((row) => ({ id: String(row["id"]), payload: String(row["payload"]) })),
-          ),
+            ).map((row) => ({ id: String(row["id"]), payload: String(row["payload"]) }))
+          }),
       }
     },
   }
@@ -116,6 +137,8 @@ export const makeJobBook = async (db: RawDb): Promise<JobBook> => {
 
   const dispatch = Effect.fn("Jobs.dispatch")(function* () {
     for (;;) {
+      if (isStopping()) return
+
       const now = Date.now()
 
       const [due] = rowsOf(
@@ -163,6 +186,19 @@ export const makeJobBook = async (db: RawDb): Promise<JobBook> => {
           ]),
         )
         dirty = true
+      } else if (isStopping()) {
+        yield* Effect.promise(() =>
+          run(db, "UPDATE __jobs SET run_at = ? WHERE callback = ? AND id = ? AND version = ?", [
+            now,
+            callback,
+            id,
+            held,
+          ]),
+        )
+        yield* Effect.logWarning(
+          `job ${callback}/${id} failed as this process stops; it runs when OpenBelt starts again`,
+          exit.cause,
+        )
       } else {
         yield* Effect.logError(`job ${callback}/${id} failed; it runs again later`, exit.cause)
       }

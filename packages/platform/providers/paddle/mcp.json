@@ -1,0 +1,16 @@
+{
+  "id": "paddle",
+  "name": "Paddle",
+  "about": "SaaS billing, subscriptions and revenue reports",
+  "url": "https://mcp.paddle.com/mcp",
+  "docs": "https://mcp.paddle.com/",
+  "signIn": "oauth",
+  "issuer": "https://id.paddle.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["openid", "profile", "email", "offline_access"],
+  "credential": "workspace",
+  "level": "read",
+  "probed": "2026-11-24"
+}

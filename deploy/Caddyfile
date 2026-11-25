@@ -17,6 +17,10 @@ https:// {
 		lb_try_duration 30s
 		lb_try_interval 100ms
 		health_uri /_health
+		# An address, not "openbelt": the platform answers /_health to an address and 421 to a name that isn't its own.
+		health_headers {
+			Host 127.0.0.1
+		}
 		health_interval 250ms
 		health_timeout 1s
 		health_passes 1

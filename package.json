@@ -26,7 +26,7 @@
     "setup:check": "bun scripts/setup-check.ts",
     "fix": "oxlint --type-aware --fix; oxfmt",
     "tailnet": "bun scripts/tailnet.ts",
-    "data": "bun scripts/data.ts",
+    "data": "bun packages/platform/src/runtime/backups.ts",
     "www": "bun x serve www -l 4321",
     "grafana": "bun scripts/grafana.ts",
     "sim": "bun scripts/sim/run.ts",
@@ -35,6 +35,7 @@
   "devDependencies": {
     "@google/design.md": "0.4.0",
     "@grafana/grafana-foundation-sdk": "0.0.22",
+    "@modelcontextprotocol/conformance": "0.2.0-alpha.12",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@oxlint/plugins": "1.86.0",
     "@types/bun": "1.4.2",

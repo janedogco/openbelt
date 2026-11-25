@@ -31,6 +31,6 @@
       "expect": "\"status\":\"available\""
     }
   },
-  "probed": "2026-10-30",
+  "probed": "2026-11-24",
   "note": "A public sandbox anyone can write to: for trying apps that add and change things. Its server needs an id on a new pet, though its spec doesn't say."
 }

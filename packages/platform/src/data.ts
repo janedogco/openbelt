@@ -1,9 +1,10 @@
 import { openAggregates } from "./aggregates.ts"
-import type { DurableObjectStorage } from "./runtime/index.ts"
+import type { DurableObjectStorage, HoldingTurn } from "./runtime/index.ts"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import {
+  ANONYMOUS,
   type Change,
   Conflict,
   type DatasetName,
@@ -41,6 +42,18 @@ type Row = {
 const COLUMNS =
   "id, collection, data, author, author_name, updated_by, agent, created, updated, seq"
 
+/**
+ * A remix's chunk of a documents table (Dataset.remixRows, remixDocs): the documents of the collections bound second (a JSON array)
+ * after the seq bound first, oldest first, at most the count bound third, and past the bytes of data bound fourth only the one
+ * that crosses them.
+ */
+const chunkOf = (docs: string) =>
+  `SELECT ${COLUMNS} FROM (
+     SELECT ${COLUMNS}, SUM(length(data)) OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING) AS run FROM (
+       SELECT ${COLUMNS} FROM ${docs}
+        WHERE gone = 0 AND seq > ? AND collection IN (SELECT value FROM json_each(?)) ORDER BY seq LIMIT ?))
+   WHERE run - length(data) < ? ORDER BY seq`
+
 /** A documents table from before documents named their agent gets the column (null: no agent), so old rows read as they were. */
 const withAgentColumn = Effect.fnUntraced(function* (
   sql: DurableObjectStorage["sql"],
@@ -55,9 +68,16 @@ const withAgentColumn = Effect.fnUntraced(function* (
 })
 
 type Hooks = {
-  readonly log: (level: LogLine["level"], trace: string, message: string) => Effect.Effect<void>
-  readonly announce: (change: Change, origin: RunAuthority) => Effect.Effect<void>
-  readonly checkStorage?: (trace: string) => Effect.Effect<void, Refused>
+  readonly log: (
+    level: LogLine["level"],
+    trace: string,
+    message: string,
+  ) => Effect.Effect<void, never, HoldingTurn>
+  readonly announce: (
+    change: Change,
+    origin: RunAuthority,
+  ) => Effect.Effect<void, never, HoldingTurn>
+  readonly checkStorage?: (trace: string) => Effect.Effect<void, Refused, HoldingTurn>
   readonly label: string
   readonly committed?: (
     changes: ReadonlyArray<Committed>,
@@ -65,7 +85,7 @@ type Hooks = {
     chain: ReadonlyArray<string>,
     origin: RunAuthority,
     tree: Tree | undefined,
-  ) => Effect.Effect<void>
+  ) => Effect.Effect<void, never, HoldingTurn>
 }
 
 export type Committed = {
@@ -202,13 +222,17 @@ export type Stamp = {
   readonly by: Writer
   readonly author?: string | undefined
   readonly updatedBy?: string | undefined
+  /** A document copied from elsewhere as it was (a remix): its author's name and its own dates, instead of now. */
+  readonly kept?:
+    | { readonly authorName: string; readonly created: string; readonly updated: string }
+    | undefined
 }
 
 /** A document's who-wrote-it fields after a write: its agent is the write's own (none when moving data names updatedBy). */
 export const stampOf = (stamp: Stamp, before: Doc | null) => {
   const who = {
     author: stamp.author ?? before?.author ?? stamp.by.author,
-    authorName: stamp.author ?? before?.authorName ?? stamp.by.name,
+    authorName: stamp.kept?.authorName ?? stamp.author ?? before?.authorName ?? stamp.by.name,
     updatedBy: stamp.updatedBy ?? stamp.by.author,
   }
 
@@ -264,7 +288,7 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
     return row?.n ?? 0
   })
 
-  const commit = <A, E>(effect: Effect.Effect<A, E>) => storage.transaction(effect)
+  const commit = <A, E, R>(effect: Effect.Effect<A, E, R>) => storage.transaction(effect)
 
   const get = Effect.fn("Dataset.get")(function* (collection: string, id: string) {
     const [row] = yield* (yield* sql.exec<Row>(
@@ -285,14 +309,14 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
     before: Doc | null,
   ) {
     const next = seq() + 1
-    const now = new Date().toISOString()
+    const now = stamp.kept?.updated ?? new Date().toISOString()
 
     const doc: Doc = {
       id,
       collection,
       data,
       ...stampOf(stamp, before),
-      created: before?.created ?? now,
+      created: before?.created ?? stamp.kept?.created ?? now,
       updated: now,
       seq: next,
     }
@@ -534,6 +558,84 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
       return changes.map((change) => change.doc)
     }),
 
+    /**
+     * A remix's next chunk of `collections`' documents after seq `after`, oldest first, as SQLite writes it: one JSON array, no
+     * document in JavaScript. At most maxDocs, and past maxBytes of data only the one document that crosses it. `anonymous`: each
+     * author is "anonymous" (a remix from another workspace). `last` is the newest seq read; it stays `after` at the end.
+     */
+    remixRows: Effect.fn("Dataset.remixRows")(function* (
+      collections: ReadonlyArray<string>,
+      after: number,
+      limits: { readonly maxBytes: number; readonly maxDocs: number },
+      anonymous: boolean,
+    ) {
+      const who = anonymous
+        ? `'${ANONYMOUS.author}', '${ANONYMOUS.name}', '${ANONYMOUS.author}'`
+        : "author, author_name, updated_by"
+
+      const [row] = yield* (yield* sql.exec<{
+        rows: string | null
+        n: number
+        last: number | null
+      }>(
+        `SELECT json_group_array(json_array(collection, id, data, ${who}, created, updated) ORDER BY seq) AS rows,
+                COUNT(*) AS n, MAX(seq) AS last
+           FROM (${chunkOf(docs)})`,
+        after,
+        JSON.stringify(collections),
+        limits.maxDocs,
+        limits.maxBytes,
+      )).toArray()
+
+      return { rows: row?.rows ?? "[]", n: row?.n ?? 0, last: row?.last ?? after }
+    }),
+
+    /** The same chunk as remixRows, as documents, for a remix whose rules read each one before it is copied. */
+    remixDocs: Effect.fn("Dataset.remixDocs")(function* (
+      collections: ReadonlyArray<string>,
+      after: number,
+      limits: { readonly maxBytes: number; readonly maxDocs: number },
+    ) {
+      const rows = yield* (yield* sql.exec<Row>(
+        chunkOf(docs),
+        after,
+        JSON.stringify(collections),
+        limits.maxDocs,
+        limits.maxBytes,
+      )).toArray()
+
+      return { docs: rows.map(toDoc), last: rows.at(-1)?.seq ?? after }
+    }),
+
+    /**
+     * A chunk of a remix's documents (remix.ts RemixDocs) written in one statement, as they were where they came from: the same
+     * ids, data, authors and dates, each a new seq here in their order there. No trigger runs on them, and a page sees them on its
+     * next read (a remix is written before anyone can open it). The storage caps hold as for any write.
+     */
+    remixIn: Effect.fn("Dataset.remixIn")(function* (rows: string, n: number, trace: string) {
+      yield* commit(
+        Effect.gen(function* () {
+          const base = seq()
+
+          yield* sql.exec(
+            `INSERT OR REPLACE INTO ${docs}
+               (collection, id, data, author, author_name, updated_by, agent, created, updated, seq, born)
+             SELECT r.value ->> 0, r.value ->> 1, r.value ->> 2, r.value ->> 3, r.value ->> 4, r.value ->> 5, NULL,
+                    r.value ->> 6, r.value ->> 7, ? + r.key + 1, ? + r.key + 1
+               FROM json_each(?) AS r`,
+            base,
+            base,
+            rows,
+          )
+          kv.put(seqKey, base + n)
+
+          if (hooks.checkStorage !== undefined) yield* hooks.checkStorage(trace)
+        }),
+      )
+
+      return n
+    }),
+
     version: Effect.fnUntraced(function* (collection: string) {
       const [row] = yield* (yield* sql.exec<{ v: number }>(
         `SELECT COALESCE(MAX(seq), 0) AS v FROM ${docs} WHERE collection = ?`,
@@ -551,8 +653,10 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
       readonly chain: ReadonlyArray<string>
       readonly origin: RunAuthority
       readonly tree: Tree
-      readonly check?: () => Effect.Effect<string | undefined>
-      readonly inside: (changes: ReadonlyArray<Committed>) => Effect.Effect<void>
+      readonly check?: () => Effect.Effect<string | undefined, never, HoldingTurn>
+      readonly inside: (
+        changes: ReadonlyArray<Committed>,
+      ) => Effect.Effect<void, never, HoldingTurn>
     }) {
       const texts = yield* Effect.forEach(run.writes, (write) =>
         write.data === null ? Effect.succeed("") : Effect.orDie(sized(write.data)),
@@ -739,7 +843,7 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
 
     replay: Effect.fn("Dataset.replay")(function* (
       since: number,
-      send: (change: Change) => Effect.Effect<void>,
+      send: (change: Change) => Effect.Effect<void, never, HoldingTurn>,
     ) {
       let after = since
 

@@ -1,5 +1,5 @@
 # OpenBelt: the platform (the gateway and its Durable Objects, each a SQLite file in OPENBELT_DATA) in one image, and
-# `bun scripts/data.ts` for its backups. Chrome is for check_app. The openbelt CLI is built first, for every platform it hands
+# `bun run data` (runtime/backups.ts) for its backups. Chrome is for check_app. The openbelt CLI is built first, for every platform it hands
 # out (/install, /_cli/*; docs/cli.md), so each image serves the CLI that matches it.
 
 # cargo-zigbuild's image: zig to link for other platforms, and the macOS SDK; its Rust (1.87) is older than the CLI's
@@ -25,6 +25,11 @@ RUN touch src/main.rs && mkdir dist \
        && cp target/$t/release/openbelt$ext dist/openbelt-$t$ext; \
      done
 
+# The CLI's builds alone, for the compiled server's archive (scripts/compile/build.ts):
+#   docker buildx build --target cli-dist --output cli/dist .
+FROM scratch AS cli-dist
+COPY --from=cli /cli/dist /
+
 FROM oven/bun:1.4.0-debian
 
 # check_app's pages reach the network only through the platform's proxy (runtime/egress.ts); WebRTC sends UDP around a proxy
@@ -44,7 +49,6 @@ RUN bun install --frozen-lockfile --production --ignore-scripts \
   && bun packages/platform/node_modules/playwright-core/cli.js install --with-deps --no-shell chromium
 
 COPY packages packages
-COPY scripts/data.ts scripts/data.ts
 COPY docs docs
 COPY brand brand
 # The marketing pages the base host serves under email sign-in (welcome.ts).

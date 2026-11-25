@@ -2,13 +2,13 @@
 // on the base host's workspace picker (base.ts), and the workspace's admins see the ask on People and on the home page until they invite
 // them (or someone does). An ask lets nobody in: inviting is still the admins' to do.
 import * as Effect from "effect/Effect"
-import type { DurableObjectStorage } from "./runtime/index.ts"
+import type { DurableObjectStorage, HoldingTurn } from "./runtime/index.ts"
 
 export const openJoinAsks = Effect.fn("JoinAsks.open")(function* (
   storage: DurableObjectStorage,
   people: {
     /** Whether `email` is anywhere in the workspace's people already (in, invited or removed): their ask is settled. */
-    readonly known: (email: string) => Effect.Effect<boolean>
+    readonly known: (email: string) => Effect.Effect<boolean, never, HoldingTurn>
   },
 ) {
   const { sql } = storage

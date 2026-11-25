@@ -539,51 +539,74 @@ const discoveryParam = (name: string, p: Node): Node => {
  * OpenAPI document it describes: each method an operation named by its id
  * (`calendar.events.list`), tagged with the scopes that allow it (`calendar.readonly`), so an
  * entry's groups take what its sign-in can do. Google publishes no OpenAPI for its APIs.
+ *
+ * Methods of different resources can share one path (Gemini's `models.generateContent` and
+ * `tunedModels.generateContent` are both `POST {+model}:generateContent`): they become one
+ * operation, named by the shortest id, whose path parameters take any of their patterns.
  */
 const fromDiscovery = (doc: Node): Node => {
   const paths: Record<string, Record<string, Json>> = {}
+  const alike = new Map<string, Array<Node>>()
 
   const visit = (resource: Node) => {
     for (const method of Object.values(node(resource["methods"])).map(node)) {
-      const path = text(method["path"])
-      const verb = text(method["httpMethod"])?.toLowerCase()
-
-      if (path === undefined || verb === undefined) continue
-
-      const request = text(node(method["request"])["$ref"])
-      const at = `/${path.replace(/\{\+([^}]+)\}/g, "{$1}")}`
-
-      const about = text(method["description"])
-
-      const body = {
-        required: true,
-        content: { "application/json": { schema: { $ref: `#/components/schemas/${request}` } } },
-      }
-
-      const operation = Object.fromEntries([
-        ["operationId", text(method["id"]) ?? `${verb} ${path}`],
-        [
-          "tags",
-          list(method["scopes"]).flatMap((s) => (Predicate.isString(s) ? [scopeTag(s)] : [])),
-        ],
-        [
-          "parameters",
-          Object.entries(node(method["parameters"])).map(([name, p]) =>
-            discoveryParam(name, node(p)),
-          ),
-        ],
-        ["responses", {}],
-        ...(about === undefined ? [] : [["description", about] as const]),
-        ...(request === undefined ? [] : [["requestBody", body] as const]),
-      ])
-
-      paths[at] = { ...paths[at], [verb]: operation }
+      const key = `${text(method["httpMethod"])} ${text(method["path"])}`
+      alike.set(key, [...(alike.get(key) ?? []), method])
     }
 
     for (const child of Object.values(node(resource["resources"])).map(node)) visit(child)
   }
 
   visit(doc)
+
+  for (const group of alike.values()) {
+    const [method = {}] = group.toSorted(
+      (a, b) => (text(a["id"]) ?? "").length - (text(b["id"]) ?? "").length,
+    )
+
+    const path = text(method["path"])
+    const verb = text(method["httpMethod"])?.toLowerCase()
+
+    if (path === undefined || verb === undefined) continue
+
+    const parameters = Object.entries(node(method["parameters"])).map(([name, raw]) => {
+      const p = node(raw)
+      const patterns = group.map((m) => text(node(node(m["parameters"])[name])["pattern"]))
+      const distinct = [...new Set(patterns)]
+
+      if (distinct.length === 1) return discoveryParam(name, p)
+
+      // One method takes any value: so does the operation.
+      const pattern = patterns.includes(undefined) ? [] : [["pattern", distinct.join("|")]]
+      const rest = Object.entries(p).filter(([k]) => k !== "pattern")
+
+      return discoveryParam(name, Object.fromEntries([...rest, ...pattern]))
+    })
+
+    const request = text(node(method["request"])["$ref"])
+    const about = text(method["description"])
+
+    const scopes = group.flatMap((m) =>
+      list(m["scopes"]).flatMap((s) => (Predicate.isString(s) ? [scopeTag(s)] : [])),
+    )
+
+    const body = {
+      required: true,
+      content: { "application/json": { schema: { $ref: `#/components/schemas/${request}` } } },
+    }
+
+    const operation = Object.fromEntries([
+      ["operationId", text(method["id"]) ?? `${verb} ${path}`],
+      ["tags", [...new Set(scopes)]],
+      ["parameters", parameters],
+      ["responses", {}],
+      ...(about === undefined ? [] : [["description", about] as const]),
+      ...(request === undefined ? [] : [["requestBody", body] as const]),
+    ])
+
+    // `{+name}` (RFC 6570 reserved expansion) keeps the value's slashes: callApi reads the `+`.
+    paths[`/${path}`] = { ...paths[`/${path}`], [verb]: operation }
+  }
 
   return {
     openapi: "3.0.3",
@@ -1245,12 +1268,20 @@ export const callApi = Effect.fn("apis.call")(function* <R = never>(
   let init: CallInit
 
   if (binding.kind === "http") {
-    const path = binding.path.replace(/\{([^}]+)\}/g, (whole, name: string) => {
-      const p = binding.params.find((q) => q.in === "path" && q.name === name)
-      const v = p === undefined ? undefined : given[p.key]
+    const path = binding.path.replace(
+      /\{(\+?)([^}]+)\}/g,
+      (whole, reserved: string, name: string) => {
+        const p = binding.params.find((q) => q.in === "path" && q.name === name)
+        const v = p === undefined ? undefined : given[p.key]
 
-      return v === undefined ? whole : encodeURIComponent(queryValues(v).join(","))
-    })
+        if (v === undefined) return whole
+        const raw = queryValues(v).join(",")
+
+        return reserved === "+"
+          ? raw.split("/").map(encodeURIComponent).join("/")
+          : encodeURIComponent(raw)
+      },
+    )
 
     url = new URL(`${base.replace(/\/+$/, "")}${path}`)
 

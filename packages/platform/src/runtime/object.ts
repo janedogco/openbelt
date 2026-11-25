@@ -15,6 +15,7 @@ import type { Browser } from "./browser.ts"
 import type { Jobs } from "./jobs.ts"
 import type { WorkerLoader } from "./sandbox.ts"
 import type { DurableObjectState } from "./state.ts"
+import type { HoldingTurn } from "./storage.ts"
 
 /** A call to an object failed outside its code: it could not be reached, or it died on the way. */
 class RpcCallError extends Data.TaggedError("RpcCallError")<{
@@ -31,8 +32,14 @@ class RpcCallError extends Data.TaggedError("RpcCallError")<{
 /** What an object's `impl` returns: its methods (each an Effect, or a function to one) and the events it handles. */
 export type ObjectMembers = Record<string, unknown>
 
-/** What an `impl` may need: the object's state, its jobs, a place to run functions, and a browser. */
-export type ObjectServices = DurableObjectState | Jobs | WorkerLoader | Browser | Scope.Scope
+/** What an `impl` may need: the object's state, its jobs, a place to run functions, a browser, and a turn to hold. */
+export type ObjectServices =
+  | DurableObjectState
+  | Jobs
+  | WorkerLoader
+  | Browser
+  | Scope.Scope
+  | HoldingTurn
 
 export type ObjectImpl<Members extends ObjectMembers> = Effect.Effect<
   Effect.Effect<Members, never, ObjectServices>,

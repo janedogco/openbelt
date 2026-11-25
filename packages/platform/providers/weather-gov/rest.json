@@ -18,6 +18,6 @@
       "expect": "OKX"
     }
   },
-  "probed": "2026-10-30",
+  "probed": "2026-11-24",
   "note": "US only. A forecast is two calls: point (a latitude and longitude) names the office and grid, then gridpoint_forecast."
 }

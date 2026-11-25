@@ -2,7 +2,10 @@ export const THEME_DATA = "/*openbelt-person-theme*/null"
 
 export const THEME_SCRIPT = `{
   const preference = ${THEME_DATA}
-  const apply = (theme) => { document.documentElement.dataset.theme = theme }
+  const apply = (theme) => {
+    document.documentElement.dataset.theme = theme
+    dispatchEvent(new CustomEvent("openbelt:theme", { detail: theme }))
+  }
   let revision = 0
   const save = async (theme, action) => {
     const current = ++revision

@@ -3,7 +3,7 @@
   "name": "PokeAPI",
   "about": "Pokémon, their moves, types and items",
   "url": "https://pokeapi.co",
-  "docs": "https://pokeapi.co/docs/v2",
+  "docs": "https://pokeapi.co/v2",
   "signIn": "none",
   "level": "read",
   "api": {
@@ -17,6 +17,6 @@
       "expect": "\"name\":\"pikachu\""
     }
   },
-  "probed": "2026-10-30",
+  "probed": "2026-11-24",
   "note": "One Pokémon is about 300 KB: ask for fields (name, types.type.name, sprites.front_default)."
 }

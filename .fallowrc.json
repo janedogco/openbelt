@@ -5,6 +5,7 @@
     "scripts/**/*.ts",
     "packages/platform/src/server.ts",
     "packages/platform/src/runtime/browser-lifeline.ts",
+    "packages/platform/src/binary.ts",
     "brand/**/*.css",
     "brand/film/*.js",
     "www/**/*.{js,css}"
@@ -21,6 +22,7 @@
     "package-cycle": "off",
     "require-suppression-reason": "error",
     "unused-exports": "off",
+    "unused-types": "off",
     "unused-dev-dependencies": "off"
   },
   "ignorePatterns": [
@@ -28,6 +30,6 @@
     ".references/**",
     "packages/platform/starters/**"
   ],
-  "ignoreBinaries": ["gitleaks", "memory_pressure", "pi", "tailscale"],
+  "ignoreBinaries": ["gitleaks", "memory_pressure", "pi", "stripe", "tailscale"],
   "usedClassMembers": ["toString"]
 }

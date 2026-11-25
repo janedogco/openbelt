@@ -11,7 +11,8 @@
   // anti-slop: vendored rules that reject low-evidence patterns (tools/oxlint/anti-slop/UPSTREAM.md).
   "jsPlugins": [
     { "name": "anti-slop", "specifier": "./tools/oxlint/anti-slop/index.ts" },
-    { "name": "anti-slop-effect", "specifier": "./tools/oxlint/anti-slop/effect/index.ts" }
+    { "name": "anti-slop-effect", "specifier": "./tools/oxlint/anti-slop/effect/index.ts" },
+    { "name": "openbelt", "specifier": "./tools/oxlint/openbelt/index.ts" }
   ],
   "ignorePatterns": [
     "dist/**",
@@ -25,9 +26,15 @@
     "packages/platform/starters/**",
     // The deterministic simulator (bun run sim): it replaces the process's timers, clock and randomness, and drives the runtime
     // from outside, which is everything the platform's rules forbid. Spike code, not yet made to their standard.
-    "scripts/sim/**"
+    "scripts/sim/**",
+    // The replayer (bun scripts/replay.ts): the same, for a recorded journal: it reads untyped JSON lines and drives the runtime
+    // from outside with them. Its recorder, runtime/journal.ts, is platform code and held to the rules.
+    "scripts/replay.ts",
+    "scripts/replay-worker.ts"
   ],
   "rules": {
+    // Bun 1.4 S3 multipart uploads of a Bun.file body hang on some sizes (nightly backups and the journal uploader).
+    "openbelt/no-bun-file-s3-write": "error",
     "oxc/no-accumulating-spread": "error",
     "anti-slop/no-array-filter-map": "error",
     "anti-slop/no-reduce-accumulator-copy": "error",
@@ -135,6 +142,7 @@
       "files": [
         "packages/platform/src/runtime/**",
         "packages/platform/src/server.ts",
+        "packages/platform/src/binary.ts",
         "packages/platform/src/platform.ts"
       ],
       "rules": {

@@ -1,0 +1,16 @@
+{
+  "id": "paypal",
+  "name": "PayPal",
+  "about": "Payments, orders, invoices and disputes",
+  "url": "https://mcp.paypal.com/mcp",
+  "docs": "https://developer.paypal.com/ai-tools/mcp-server",
+  "signIn": "oauth",
+  "issuer": "https://mcp.paypal.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": [],
+  "credential": "workspace",
+  "level": "read",
+  "probed": "2026-11-24"
+}

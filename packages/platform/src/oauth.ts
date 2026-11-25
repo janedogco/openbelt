@@ -1,5 +1,5 @@
 import type { SqlValue } from "./runtime/index.ts"
-import type { DurableObjectStorage } from "./runtime/index.ts"
+import type { DurableObjectStorage, HoldingTurn } from "./runtime/index.ts"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
@@ -481,7 +481,7 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
     } satisfies Pair
   })
 
-  const commit = <A, E>(effect: Effect.Effect<A, E>) => storage.transaction(effect)
+  const commit = <A, E, R>(effect: Effect.Effect<A, E, R>) => storage.transaction(effect)
 
   const stored = Effect.fnUntraced(function* (id: string) {
     const [row] = yield* rows<ClientRow & { fetched: number | null }>(
@@ -710,7 +710,7 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
   const pollDevice = Effect.fnUntraced(function* (
     deviceCode: string,
     client: string,
-  ): Effect.fn.Return<DevicePoll> {
+  ): Effect.fn.Return<DevicePoll, never, HoldingTurn> {
     yield* devices
 
     const hash = yield* hashOf(deviceCode)
@@ -894,7 +894,7 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
       deviceElsewhere?: string,
       /** What the person chose on the consent page; absent, the sign-in holds what the agent's last one held. */
       chosen?: Held,
-    ): Effect.fn.Return<Authorize> {
+    ): Effect.fn.Return<Authorize, never, HoldingTurn> {
       if (asked.clientId === "")
         return {
           kind: "page",
@@ -1076,9 +1076,9 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
     token: Effect.fnUntraced(function* (
       form: Readonly<Record<string, string>>,
       basic: { readonly id: string; readonly secret: string } | undefined,
-      active: (person: PersonId) => Effect.Effect<boolean>,
+      active: (person: PersonId) => Effect.Effect<boolean, never, HoldingTurn>,
       issuer: string,
-    ): Effect.fn.Return<TokenAnswer> {
+    ): Effect.fn.Return<TokenAnswer, never, HoldingTurn> {
       const fail = tokenFail
       const found = yield* authenticated(form, basic)
 
@@ -1091,7 +1091,7 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
         code: string,
         verifier: string,
         redirectUri: string | undefined,
-      ): Effect.fn.Return<TokenAnswer> {
+      ): Effect.fn.Return<TokenAnswer, never, HoldingTurn> {
         if (verifier === "")
           return fail(
             oauthError(
@@ -1348,7 +1348,7 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
       form: Readonly<Record<string, string>>,
       basic: { readonly id: string; readonly secret: string } | undefined,
       issuer: string,
-    ): Effect.fn.Return<TokenAnswer> {
+    ): Effect.fn.Return<TokenAnswer, never, HoldingTurn> {
       const found = yield* authenticated(form, basic)
 
       if (!found.ok) return tokenFail(found)
@@ -1463,7 +1463,7 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
     devicePoll: Effect.fnUntraced(function* (
       form: Readonly<Record<string, string>>,
       basic: { readonly id: string; readonly secret: string } | undefined,
-    ): Effect.fn.Return<DevicePoll> {
+    ): Effect.fn.Return<DevicePoll, never, HoldingTurn> {
       const found = yield* authenticated(form, basic)
 
       if (!found.ok) return { kind: "answer", answer: tokenFail(found) }

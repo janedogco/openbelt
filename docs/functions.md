@@ -1,6 +1,6 @@
 ---
 title: Functions
-description: An app's server code (functions/<name>.js, in openbelt.json "functions"): ctx, notifications (ctx.notify), all-or-nothing runs, live queries (db.query), input and output schemas, calling one (db.fn, its own tool, call_function, keys), secrets (set_secret), network and connections (uses), previews, schedules, webhooks, triggers, ctx.later, testing without waiting, function_runs, limits.
+description: An app's server code (functions/<name>.js, in openbelt.json "functions"): ctx, notifications (ctx.notify), all-or-nothing runs, live queries (db.query), input and output schemas, calling one (db.fn, its own tool, call_function, a browser agent through WebMCP, keys), secrets (set_secret), network and connections (uses), previews, schedules, webhooks, triggers, ctx.later, testing without waiting, function_runs, limits.
 ---
 
 # Functions
@@ -162,8 +162,11 @@ db.app("meetups").query("attendees", { event }).watch(render) // another app's
 }
 ```
 
-- Input that doesn't fit is refused before the run (`bad_input`); unknown keys too, unless
-  `additionalProperties` allows them. Webhook and trigger input isn't checked.
+- Input that doesn't fit is refused before the run (`bad_input`) with only the failing fields, not
+  the whole signature (`app_info` shows it); unknown keys are refused too, unless
+  `additionalProperties` allows them. A call with no input (`null`) counts as `{}` when the schema
+  takes an object with nothing required (unless the schema explicitly accepts `null`). Webhook and
+  trigger input isn't checked.
 - A result that doesn't fit fails the run (kind `output`) and keeps none of its writes.
 - Agents see it as a TypeScript signature (`app_info`; `search` gives its input schema).
   Without one they see the shape OpenBelt observed (`/* observed */`): of its input, only the
@@ -186,6 +189,12 @@ db.app("meetups").query("attendees", { event }).watch(render) // another app's
   The same key from the same caller within 24 hours answers from the run that went ok
   (`replayed: true`; another caller's key is theirs); the same key
   with other input is refused. Signed out, a key is refused (400): nobody's is theirs alone.
+- An agent in the person's browser (WebMCP): a page that imports `/sdk.js` gives it each function
+  a page may call as a tool, named as the function, with its description and input schema (a
+  query is marked read-only). It runs as `db.fn` would, as whoever is viewing; a refusal comes back
+  as the tool's result, `{ error, code, fix }`. Internal, webhook and trigger functions aren't
+  tools, on the public host only those `"public".functions` lists are, and in a preview only
+  queries of apps not deployed there. `GET /_webmcp` lists them. Browsers without WebMCP skip it.
 
 ## Secrets, network and connections: the outside world
 
@@ -208,10 +217,15 @@ A function reaches only what openbelt.json grants, and OpenBelt makes, logs and 
   secret never goes on to another host: a 3xx comes back as it is, with its `Location`, and
   `app_logs` says where it points. Fetch that URL yourself, with its host in `"network"`.
 - `"secrets"`: each `"NAME": "what it's for"`, or `{ "for", "hosts": [...] }` to pin where it may
-  go. Deploy that first, then set the value (8 to 4000 characters, no whitespace at either end,
-  no U+FFFD: copied exactly as issued) with
-  `set_secret({ app, name, value })`, using what the person gives you: never in a file, page or
-  code. The value goes only to the hosts openbelt.json
+  go. Deploy that first. An agent never holds the value: `set_secret({ app, name })` answers with
+  `url`, a page where the person types it (8 to 4000 characters, no whitespace at either end, no
+  U+FFFD: copied exactly as issued). On MCP `2026-07-28` clients that advertise URL elicitation,
+  `set_secret` opens that page through a URL elicitation round-trip and re-checks the secret once
+  the person finishes (falling back to returning `url` when cancelled or on older clients). Give them the link, tell them it keeps the key out of the
+  chat so you never see it, and wait until they say it is saved; never ask for the value, and
+  never put one in a file, page or code. A value sent to `set_secret` is refused. `set` in its
+  answer says whether the secret has a value; the same link later replaces or removes it, and
+  `value: null` removes it. The value goes only to the hosts openbelt.json
   sent it to when it was set (or `set_secret`'s `hosts`); a later deploy that sends it further
   stops it until it's set again. Only the app's owner or a workspace admin sets its secrets. `secrets.NAME` is a placeholder OpenBelt fills in on the way out, so
   the function's code never holds the value. It's a token for this run only

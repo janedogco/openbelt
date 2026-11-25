@@ -6,6 +6,8 @@ import { AwsClient } from "aws4fetch"
 import { mkdir, readdir, rename, rm, stat, statfs } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { hostNamespace } from "./actor.ts"
+import { wallNow } from "./clock.ts"
+import { input } from "./events.ts"
 import { dataDir } from "./localdb.ts"
 import { say } from "./observe.ts"
 import { positive, text } from "./settings.ts"
@@ -535,11 +537,19 @@ let dataFree: { readonly at: number; readonly bytes: number | undefined } = {
 }
 
 export const dataDiskFree = async (): Promise<number | undefined> => {
-  if (Date.now() - dataFree.at < 1000) return dataFree.bytes
+  const bytes = await diskFreeNow()
+  // The machine's disk, read in an object's turn: an input a replay answers as the recorded turn saw it (-1: unknown).
+  const seen = input("data-disk-free", bytes ?? -1)
+
+  return seen < 0 ? undefined : seen
+}
+
+const diskFreeNow = async (): Promise<number | undefined> => {
+  if (wallNow() - dataFree.at < 1000) return dataFree.bytes
 
   const fs = await statfs(join(dataDir(), hostNamespace())).catch(() => undefined)
 
-  dataFree = { at: Date.now(), bytes: fs === undefined ? undefined : fs.bavail * fs.bsize }
+  dataFree = { at: wallNow(), bytes: fs === undefined ? undefined : fs.bavail * fs.bsize }
 
   return dataFree.bytes
 }

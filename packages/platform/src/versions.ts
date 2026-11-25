@@ -1,4 +1,4 @@
-import type { DurableObjectStorage } from "./runtime/index.ts"
+import type { DurableObjectStorage, HoldingTurn } from "./runtime/index.ts"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Result from "effect/Result"
@@ -15,6 +15,7 @@ import { skillProblems } from "./skills.ts"
 import type { FileContent, LogLine, AppEdit, AppFile, VersionEntry } from "./model.ts"
 import { CONFIG_LIMITS, contractOf, Refused, AppConfig, PublicBlock, secretsOf } from "./model.ts"
 import { publicProblems } from "./public.ts"
+import type { RemixRef } from "./remix.ts"
 
 const KEEP = 20
 
@@ -304,20 +305,27 @@ const pathProblem = (path: string) => {
 }
 
 type Hooks = {
-  readonly checkStorage: (trace: string) => Effect.Effect<void, Refused>
+  readonly checkStorage: (trace: string) => Effect.Effect<void, Refused, HoldingTurn>
   /** The app's name: a skill can't take it (its own skill, OpenBelt's, has it). */
   readonly name: () => string
-  readonly log: (level: LogLine["level"], trace: string, message: string) => Effect.Effect<void>
+  readonly log: (
+    level: LogLine["level"],
+    trace: string,
+    message: string,
+  ) => Effect.Effect<void, never, HoldingTurn>
   /** `from`: the version live before, when there was one and open pages may patch themselves from it. */
-  readonly wentLive: (version: string, from: string | null) => Effect.Effect<void>
-  readonly pinned: () => Effect.Effect<ReadonlyArray<string>>
+  readonly wentLive: (
+    version: string,
+    from: string | null,
+  ) => Effect.Effect<void, never, HoldingTurn>
+  readonly pinned: () => Effect.Effect<ReadonlyArray<string>, never, HoldingTurn>
   readonly vet: (
     functions: ReadonlyArray<{
       readonly name: string
       readonly hash: string
       readonly code: string
     }>,
-  ) => Effect.Effect<ReadonlyMap<string, string>>
+  ) => Effect.Effect<ReadonlyMap<string, string>, never, HoldingTurn>
 }
 
 type Review = {
@@ -343,6 +351,8 @@ export type DeployRequest = {
   readonly trace: string
   /** Whether whoever asks may make live a version that reaches further than the live one (reachAdded): a person, an agent at level "all". */
   readonly reach: boolean
+  /** Files named by their hash, whose bytes are already here (a remix's, written by blobsIn): each one must be. */
+  readonly refs?: ReadonlyArray<RemixRef>
 }
 
 /**
@@ -620,7 +630,7 @@ export const openVersions = Effect.fn("Versions.open")(function* (
       for (const secret of secretsNamedIn(code))
         if (!declared.has(secret))
           problems.push(
-            `${path} uses the secret ${secret}, which openbelt.json doesn't list: add "secrets": {"${secret}": "what it's for"}, deploy, then set its value with set_secret (docs({ page: "functions", section: "Secrets" }))`,
+            `${path} uses the secret ${secret}, which openbelt.json doesn't list: add "secrets": {"${secret}": "what it's for"}, deploy, then give the person the link set_secret returns, where they set its value (docs({ page: "functions", section: "Secrets" }))`,
           )
 
       for (const connection of connectionsNamedIn(code))
@@ -795,6 +805,20 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     const mine = new Map<string, Entry>(keepOthers ? (base?.files ?? []) : [])
 
     for (const file of hashed) mine.set(file.path, { hash: file.hash, size: file.bytes.length })
+
+    for (const ref of request.refs ?? []) {
+      const [here] = yield* (yield* sql.exec<{ n: number }>(
+        "SELECT 1 AS n FROM blobs WHERE hash = ?",
+        ref.hash,
+      )).toArray()
+
+      if (here === undefined)
+        return yield* new Refused({
+          message: `"${ref.path}" was named by its hash (${ref.hash.slice(0, 12)}), and this app doesn't have those bytes; nothing was deployed`,
+        })
+
+      mine.set(ref.path, { hash: ref.hash, size: ref.size })
+    }
 
     const missing = remove.filter((path) => !mine.has(path))
 
@@ -1323,7 +1347,71 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     return { from, changed, pages }
   })
 
+  /** Bytes of the live version's files, by hash, for a remix's chunk (base64: it crosses processes as JSON). Others are left out. */
+  const blobsOut = Effect.fn("Versions.blobsOut")(function* (hashes: ReadonlyArray<string>) {
+    const current = yield* live()
+    const named = new Set([...(current?.files.values() ?? [])].map((f) => f.hash))
+
+    const rows = yield* (yield* sql.exec<{ hash: string; body: ArrayBuffer }>(
+      "SELECT hash, body FROM blobs WHERE hash IN (SELECT value FROM json_each(?))",
+      JSON.stringify(hashes.filter((h) => named.has(h))),
+    )).toArray()
+
+    return rows.map((r) => ({ hash: r.hash, base64: new Uint8Array(r.body).toBase64() }))
+  })
+
+  /**
+   * A remix's chunk of bytes, each checked against its hash, written before the deploy that names them (refs). Its files count
+   * toward this app's budget as a deploy's do: a chunk that would pass it, or the disk's floor, is refused and nothing of it kept.
+   */
+  const blobsIn = Effect.fn("Versions.blobsIn")(function* (
+    chunk: ReadonlyArray<{ readonly hash: string; readonly base64: string }>,
+  ) {
+    const decoded: Array<{ readonly hash: string; readonly bytes: Uint8Array }> = []
+
+    for (const c of chunk) {
+      const bytes = fromBase64(c.base64)
+
+      if (bytes === undefined || (yield* sha256(bytes)) !== c.hash)
+        return yield* new Refused({
+          message: `a remix's file (${c.hash.slice(0, 12)}) didn't arrive as it left; nothing was copied`,
+        })
+
+      decoded.push({ hash: c.hash, bytes })
+    }
+
+    yield* storage.transaction(
+      Effect.gen(function* () {
+        for (const d of decoded)
+          yield* sql.exec("INSERT OR IGNORE INTO blobs (hash, body) VALUES (?, ?)", d.hash, d.bytes)
+
+        const [row] = yield* (yield* sql.exec<{ n: number }>(
+          "SELECT COALESCE(SUM(length(body)), 0) AS n FROM blobs",
+        )).toArray()
+
+        const held = row?.n ?? 0
+        const free = yield* Effect.promise(dataDiskFree)
+
+        const problem =
+          dataLimits.versions > 0 && held > dataLimits.versions
+            ? `its files are more than this app's ${sizeOf(dataLimits.versions)} budget for deploy files (OPENBELT_VERSIONS_APP_MB). Ask the operator to raise the budget.`
+            : free === undefined || free < dataLimits.floor
+              ? "the server cannot reserve disk space for its files (OPENBELT_DATA_DISK_FLOOR_MB). Ask the operator to check disk space."
+              : undefined
+
+        if (problem !== undefined) {
+          recordRefused("storage", "versions")
+          yield* new Refused({ message: `${problem} Nothing was remixed.` })
+        }
+      }),
+    )
+
+    return decoded.length
+  })
+
   return {
+    blobsOut,
+    blobsIn,
     get,
     live,
     liveName,

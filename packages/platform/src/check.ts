@@ -184,6 +184,8 @@ const urlShown = (url: string, root: URL) =>
 
 const TOOLS_CALL = /^(?:\/_preview\/[^/]+)?\/_tools\/call$/
 
+const AI_STEP = /^(?:\/_preview\/[^/]+)?\/_ai\/step$/
+
 const decodeToolRefusal = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ tool: Schema.String, code: Schema.String })),
 )
@@ -326,7 +328,8 @@ const watch = async (
 
       if (
         FN_CALL.test(new URL(request.url()).pathname) ||
-        TOOLS_CALL.test(new URL(request.url()).pathname)
+        TOOLS_CALL.test(new URL(request.url()).pathname) ||
+        AI_STEP.test(new URL(request.url()).pathname)
       ) {
         route
           .continue({ headers: { ...request.headers(), "x-openbelt-readonly": "1" } })

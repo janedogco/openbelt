@@ -1,3 +1,4 @@
+import type { HoldingTurn } from "../runtime/index.ts"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Result from "effect/Result"
@@ -47,7 +48,10 @@ const paramsOf = (text: string) => {
       )
 }
 
-export type Takes = (connection: string, owner: string) => Effect.Effect<boolean>
+export type Takes = (
+  connection: string,
+  owner: string,
+) => Effect.Effect<boolean, never, HoldingTurn>
 
 export const openFlow = (
   ctx: Context,
@@ -280,7 +284,8 @@ export const openFlow = (
 
       const { client, redirect } = yield* registrations.clientFor(connection, signIn, origin)
       const { verifier, challenge } = yield* pkce()
-      const state = randomToken()
+      // The workspace's name leads the state: a sign-in with OpenBelt's own app comes back to the base host, which sends it on by that.
+      const state = `${new URL(origin).hostname.split(".")[0] ?? ""}.${randomToken()}`
 
       const scopes = askable([...new Set([...signIn.scopes, ...extra])])
 

@@ -12,6 +12,6 @@
   "scopes": ["openid", "email", "offline_access"],
   "credential": "person",
   "level": "all",
-  "probed": "2026-11-20",
+  "probed": "2026-11-24",
   "note": "Each generation uses the credits of the Higgsfield account that signs in."
 }

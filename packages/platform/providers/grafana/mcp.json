@@ -1,0 +1,16 @@
+{
+  "id": "grafana",
+  "name": "Grafana",
+  "about": "Dashboards, Prometheus metrics, Loki logs and alerts",
+  "url": "https://mcp.grafana.com/mcp",
+  "docs": "https://grafana.com/docs/grafana-cloud/",
+  "signIn": "oauth",
+  "issuer": "https://mcp.grafana.com/mcp",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["grafana:read", "grafana:query"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

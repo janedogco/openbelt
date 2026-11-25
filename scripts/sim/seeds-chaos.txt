@@ -1,0 +1,6 @@
+# Seeds of the chaos profile (`bun scripts/sim/run.ts --profile chaos --seeds-file scripts/sim/seeds-chaos.txt`).
+296     # an answer waiting for its commit said "saved" 30 s after the restart rolled its write back
+100364  # the same, with nobody in line: the hung transaction was not restarted until a request came, after the answer had left
+1610    # a hang whose caller was answered another way: nobody waits for it until the next request
+10001548 # put to sleep while it started: an instance started for it again, on a database about to be shut
+0..19

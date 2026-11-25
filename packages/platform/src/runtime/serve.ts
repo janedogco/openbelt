@@ -1,6 +1,8 @@
 // The HTTP front: a Bun server that answers each request with the worker's `fetch`, and bridges a page's WebSocket (a 101 from an
 // object, naming its socket) to the actor that holds it.
-import { admitted, refusal } from "./admission.ts"
+import * as Cause from "effect/Cause"
+import { damagedIn } from "./damaged.ts"
+import { admit } from "./admission.ts"
 import * as Effect from "effect/Effect"
 import * as HttpBody from "effect/http/HttpBody"
 import * as HttpServerRequest from "effect/http/HttpServerRequest"
@@ -9,6 +11,7 @@ import * as Option from "effect/Option"
 import type * as Tracer from "effect/Tracer"
 import type { Host, LocalPeer } from "./actor.ts"
 import { internalHeaders } from "./internal-key.ts"
+import { answerIncident } from "./journal-window.ts"
 import { recordOpen, recordRequest } from "./metrics.ts"
 import { linkTrace, observed, RequestSpan, say, serverTiming } from "./observe.ts"
 import { UPGRADE } from "./socket.ts"
@@ -217,15 +220,29 @@ export const serve = (options: ServeOptions) => {
           return sent
         }),
       ),
-      Effect.catchCause((cause) =>
-        Effect.logError("the worker failed", cause).pipe(
+      Effect.catchCause((cause) => {
+        if (damagedIn(Cause.squash(cause)) !== undefined)
+          return Effect.logError("damaged data file", cause).pipe(
+            Effect.as(
+              new Response(
+                "this data file is damaged and cannot be served; restore from backup\n",
+                {
+                  status: 503,
+                  headers: { "content-type": "text/plain" },
+                },
+              ),
+            ),
+          )
+
+        return Effect.logError("the worker failed", cause).pipe(
           Effect.as(new Response("internal error\n", { status: 500 })),
-        ),
-      ),
+        )
+      }),
       Effect.provideService(RequestSpan, span),
     )
 
     span.attribute("openbelt.status", String(web.status))
+    answerIncident(web.status, web.headers.has("retry-after"), span.traceId)
     spanOf.set(web, span)
 
     return web
@@ -254,14 +271,16 @@ export const serve = (options: ServeOptions) => {
     maxRequestBodySize: 4 * 1024 ** 3,
     idleTimeout: 120,
     fetch: async (request, server) => {
-      const busy = refusal(request)
+      const remote = server.requestIP(request)?.address
 
-      if (busy !== undefined) return busy
+      const response = await admit(request, remote, async (whole) => {
+        const began = performance.now()
+        const out = await answer(whole, remote)
 
-      const began = performance.now()
-      const response = await admitted(answer(request, server.requestIP(request)?.address))
+        noteRequest(whole, out, performance.now() - began)
 
-      noteRequest(request, response, performance.now() - began)
+        return out
+      })
 
       if (response.status !== 101) return response
 

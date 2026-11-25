@@ -1,0 +1,16 @@
+{
+  "id": "webflow",
+  "name": "Webflow",
+  "about": "CMS collections, web pages and publishing",
+  "url": "https://mcp.webflow.com/mcp",
+  "docs": "https://developers.webflow.com/mcp/reference/overview",
+  "signIn": "oauth",
+  "issuer": "https://mcp.webflow.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": [],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

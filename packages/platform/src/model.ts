@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
 import * as SchemaTransformation from "effect/SchemaTransformation"
 import { APP_ICON_NAMES } from "./app-icons.ts"
@@ -15,6 +16,9 @@ export type Theme = typeof Theme.Type
 
 /** The person's theme, as the gateway tells an app's page (THEME_HEADER): the page shows it before it paints (reporter.ts). */
 export const THEME_HEADER = "x-openbelt-viewer-theme"
+
+/** Whether the person wants this app's pages to reload automatically on deploy ("1" or "0"; default on). */
+export const AUTO_UPDATE_HEADER = "x-openbelt-viewer-auto-update"
 
 export const ThemeChange = Schema.Struct({
   theme: Theme,
@@ -44,7 +48,7 @@ export const ReconnectKind = Schema.Literals([
 export type ReconnectKind = typeof ReconnectKind.Type
 
 export class Refused extends Schema.TaggedError<Refused>()("Refused", {
-  code: Schema.optionalKey(Schema.Literal("storage_full")),
+  code: Schema.optionalKey(Schema.Literals(["storage_full", "needs_token", "needs_consent"])),
   /** What an agent reads: why, and what to call or run next. */
   message: Schema.String,
   /** What a person reads on a settings page instead, when the message's next step is an API call or a command: why, in a line. */
@@ -94,6 +98,14 @@ export type ErrorCode =
   | "storage_full"
   | "rate_limited"
   | "private"
+  | "aborted"
+  | "refused"
+  | "invalid_output"
+  | "unsupported_feature"
+  | "quota_exceeded"
+  | "context_too_long"
+  | "stream_interrupted"
+  | "provider_error"
 
 export class Conflict extends Schema.TaggedError<Conflict>()("Conflict", {
   message: Schema.String,
@@ -946,6 +958,11 @@ export const Level = Schema.Literals(["none", "read", "all"])
 
 export type Level = typeof Level.Type
 
+/** What a person asks an admin for on a connection: more than they have, so never none. */
+export const Want = Schema.Literals(["read", "all"])
+
+export type Want = typeof Want.Type
+
 const RunsAs = Schema.Literals(["workspace", "me", "none"])
 
 export type RunsAs = typeof RunsAs.Type
@@ -1046,6 +1063,18 @@ export const ConnectionView = Schema.Struct({
   connect: Schema.optionalKey(ConnectLink).annotate({
     description:
       "While you (or the workspace) aren't connected, or a sign-in stopped working: the link that connects it straight away (send it to the person whose account it is), and why",
+  }),
+  skills: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        uri: Schema.String,
+        name: Schema.String,
+        description: Schema.String,
+      }),
+    ),
+  ).annotate({
+    description:
+      "Playbooks (Agent Skills) this connection ships: read one with skills({ uri }) when relevant",
   }),
   problem: Schema.optionalKey(Schema.String).annotate({
     description: "Why the last refresh of its tool list failed (the list is the one before)",
@@ -1468,7 +1497,7 @@ const PublicOps = Schema.Array(Schema.Literals(PUBLIC_OPS)).check(
 /**
  * openbelt.json "public": the app's page on the public host (OPENBELT_PUBLIC_HOST), for anyone, signed in or not. Its files are
  * public; of its data and functions, only what this names, and nothing else whatever the rules say. `bar: false` takes the
- * OpenBelt bar (logo, app name, Sign in) off its pages there.
+ * OpenBelt bar (logo, then the app's name, a menu with Remix) off its pages there.
  */
 export const PublicBlock = Schema.Struct({
   bar: Schema.optionalKey(Schema.Boolean),
@@ -1488,7 +1517,23 @@ export const PublicBlock = Schema.Struct({
 
 export type PublicBlock = typeof PublicBlock.Type
 
+const AiBlock = Schema.Union([
+  Schema.Boolean,
+  Schema.Struct({
+    webSearch: Schema.optionalKey(Schema.Boolean),
+  }),
+])
+
+type AiBlock = typeof AiBlock.Type
+
+export const aiEnabledOf = (config: AppConfig | null | undefined): boolean =>
+  config?.ai === true || Predicate.isObject(config?.ai)
+
+export const aiWebSearchOf = (config: AppConfig | null | undefined): boolean =>
+  Predicate.isObject(config?.ai) && config.ai.webSearch === true
+
 export const AppConfig = Schema.Struct({
+  ai: Schema.optionalKey(AiBlock),
   public: Schema.optionalKey(PublicBlock),
   description: Schema.optionalKey(atMost(CONFIG_LIMITS.description, "description")),
   collections: Schema.optionalKey(Schema.Record(CollectionKey, CollectionEntry)),
@@ -1773,6 +1818,10 @@ export const AppInfo = Schema.Struct({
   }),
   network: Schema.Array(Schema.String).annotate({
     description: "The hosts the live version's functions may fetch (openbelt.json network)",
+  }),
+  ai: Schema.Union([Schema.Literal(false), Schema.Struct({ webSearch: Schema.Boolean })]).annotate({
+    description:
+      'Whether built-in AI inference is enabled (openbelt.json "ai"), and whether web search is allowed',
   }),
   skills: Schema.Array(
     Schema.Struct({
@@ -2160,6 +2209,9 @@ const AdminAction = Schema.Literals([
   "connections/client",
   "connections/icon",
   "connections/icon/clear",
+  "connections/remove",
+  "billing/checkout",
+  "billing/portal",
 ])
 
 export type AdminAction = typeof AdminAction.Type

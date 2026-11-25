@@ -13,7 +13,7 @@
 // (fleet.ts starts one and goes on). Prints one JSON line. Exit 0: every seed passed; 1: a seed failed; 2: a run wasn't deterministic.
 import { readFileSync, writeFileSync } from "node:fs"
 import { realNow, realSeed } from "./loop.ts"
-import { runSeed, type Profile } from "./sim.ts"
+import { runSeed, stats, type Profile } from "./sim.ts"
 import { exitWithParent } from "../../packages/platform/src/runtime/lifeline.ts"
 
 exitWithParent()
@@ -162,6 +162,7 @@ console.log(
     virtualHoursPerSecond: Number((virtualMs / 3_600_000 / wall).toFixed(3)),
     activeVirtualHoursPerSecond: Number((activeMs / 3_600_000 / wall).toFixed(4)),
     failedRequests,
+    stats,
     ...(flag("hashes") ? { hashes } : {}),
   }),
 )

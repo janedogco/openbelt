@@ -1,12 +1,13 @@
 // (bun run dev, bun run tailnet, verify), or nobody. The gateway reads it and tells a
 import { createHash, timingSafeEqual } from "node:crypto"
+import { frontDoorProved } from "./runtime/admission.ts"
 import { ADDRESS_HEADER, AUDIENCE_HEADER, FRAMED_HEADER } from "./public.ts"
 import * as Config from "effect/Config"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Redacted from "effect/Redacted"
 import * as Schema from "effect/Schema"
-import { AppName, THEME_HEADER, Viewer } from "./model.ts"
+import { AUTO_UPDATE_HEADER, AppName, THEME_HEADER, Viewer } from "./model.ts"
 
 /**
  * __Host-: the browser keeps it to the one host that set it (Secure, Path=/, no Domain), so a page
@@ -134,25 +135,16 @@ export const FRONT_DOOR_SECRET = Config.option(Config.Redacted("OPENBELT_FRONT_D
 
 const FRONT_DOOR_HEADER = "x-openbelt-front-door"
 
-const loopback = (address: string) =>
-  address === "::1" || /^(::ffff:)?127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/i.test(address)
-
 export const cameThroughFrontDoor = (
   remote: string | undefined,
   headers: Readonly<Record<string, string | undefined>>,
   secret: Option.Option<Redacted.Redacted>,
-) => {
-  if (remote !== undefined && loopback(remote)) return true
-
-  const sent = headers[FRONT_DOOR_HEADER]
-
-  if (sent === undefined || Option.isNone(secret)) return false
-
-  const want = new TextEncoder().encode(Redacted.value(secret.value))
-  const got = new TextEncoder().encode(sent)
-
-  return want.length > 0 && got.length === want.length && timingSafeEqual(want, got)
-}
+) =>
+  frontDoorProved(
+    remote,
+    headers[FRONT_DOOR_HEADER],
+    Option.isSome(secret) ? Redacted.value(secret.value) : "",
+  )
 
 export const GATEWAY_HEADERS = [
   "x-openbelt-viewer",
@@ -160,6 +152,7 @@ export const GATEWAY_HEADERS = [
   "x-openbelt-viewer-groups",
   "x-openbelt-viewer-for",
   THEME_HEADER,
+  AUTO_UPDATE_HEADER,
   "x-openbelt-caller",
   "x-openbelt-caller-env",
   "x-openbelt-path",
@@ -312,6 +305,44 @@ export const sessions = (secret: Redacted.Redacted) => {
       )
 
       return base64url(new Uint8Array(signature)).slice(0, 32)
+    }),
+
+    iconToken: Effect.fnUntraced(function* (host: string, version: string, until: number) {
+      const k = yield* key
+
+      const signature = yield* Effect.promise(() =>
+        crypto.subtle.sign("HMAC", k, new TextEncoder().encode(`icon:${host}:${version}:${until}`)),
+      )
+
+      return `${until}.${base64url(new Uint8Array(signature))}`
+    }),
+
+    verifyIconToken: Effect.fnUntraced(function* (
+      token: string | null,
+      host: string,
+      version: string,
+    ) {
+      if (token === null || token === "") return false
+
+      const [untilText = "", signature = "", extra] = token.split(".")
+      const until = Number(untilText)
+      const sig = fromBase64url(signature)
+
+      if (
+        extra !== undefined ||
+        !Number.isSafeInteger(until) ||
+        until <= Date.now() ||
+        sig === undefined
+      )
+        return false
+
+      const k = yield* key
+
+      return yield* Effect.promise(() =>
+        crypto.subtle
+          .verify("HMAC", k, sig, new TextEncoder().encode(`icon:${host}:${version}:${until}`))
+          .catch(() => false),
+      )
     }),
 
     seal: Effect.fnUntraced(function* (session: Session) {

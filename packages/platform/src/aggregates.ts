@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect"
-import type { DurableObjectStorage } from "./runtime/index.ts"
+import type { DurableObjectStorage, HoldingTurn } from "./runtime/index.ts"
 import {
   type AggregateDefinition,
   type AggregateResult,
@@ -127,8 +127,8 @@ export const openAggregates = (storage: DurableObjectStorage, dataset: DatasetNa
       name: string,
       definition: AggregateDefinition,
       owner: string | null,
-      checkStorage: () => Effect.Effect<void, Refused>,
-    ): Effect.fn.Return<AggregateResult, Refused> {
+      checkStorage: () => Effect.Effect<void, Refused, HoldingTurn>,
+    ): Effect.fn.Return<AggregateResult, Refused, HoldingTurn> {
       return yield* storage.transaction(
         Effect.gen(function* () {
           yield* create()

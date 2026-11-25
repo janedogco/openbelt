@@ -99,7 +99,7 @@ export type Client = {
   readonly clientId: string
   readonly secret: string | undefined
   readonly auth: "none" | "client_secret_post" | "client_secret_basic"
-  readonly method: "cimd" | "dcr" | "registered"
+  readonly method: "cimd" | "dcr" | "registered" | "platform"
 }
 
 /**

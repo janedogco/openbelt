@@ -1,12 +1,14 @@
 import { lookup } from "node:dns/promises"
 import * as Config from "effect/Config"
 import * as Deferred from "effect/Deferred"
+import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as References from "effect/References"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
+import { Base64 } from "effect/encoding"
 import type { HttpClientError } from "effect/http"
 import { type Json, Refused } from "./model.ts"
 import * as Runtime from "./runtime/index.ts"
@@ -21,14 +23,39 @@ export const correlation = Effect.map(References.CurrentLogAnnotations, (annotat
   }),
 )
 
-const PROTOCOL = "2025-06-18"
+const PROTOCOL = "2025-11-25"
+
+const PROTOCOL_2026 = "2026-07-28"
+
+const TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
+
+const CLIENT_INFO = { name: "openbelt", version: "1.0.0" } as const
+
+const TASK_POLL_DEFAULT_MS = 500
+
+const TASK_POLL_MIN_MS = 100
+
+const TASK_POLL_MAX_MS = 5_000
+
+const BASE64_HEADER = "=?base64?"
+
+const PLAIN_HEADER = /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/
+
+const routingNameOf = (name: string) =>
+  PLAIN_HEADER.test(name) && !name.startsWith(BASE64_HEADER)
+    ? name
+    : `${BASE64_HEADER}${Base64.encode(name)}?=`
 
 const MAX_RESULT_CHARS = 100_000
 
-/** How long a server has to answer: initialize and tools/list, and a tool call (DeepWiki takes 10-20s). */
+/** How long a server has to answer initialize and tools/list. */
 const OPEN_MS = 20_000
 
-const CALL_MS = 60_000
+/**
+ * How long a tool call may take: some run for minutes (a model run, a crawl). Waiting holds nothing: the request and every read
+ * of its streamed answer leave the object's turn (runtime/events.ts yieldOnFetch).
+ */
+const CALL_MS = 600_000
 
 export type UpstreamTool = {
   readonly name: string
@@ -42,15 +69,22 @@ export type UpstreamCredential =
   | {
       readonly kind: "unsigned"
       readonly token: string | undefined
-      readonly challenged: (challenge: string) => Effect.Effect<never, Refused>
+      readonly challenged: (challenge: string) => Effect.Effect<never, Refused, Runtime.HoldingTurn>
     }
   | {
       readonly kind: "signed_in"
       readonly token: string
-      readonly renew: Effect.Effect<string, Refused>
-      readonly turnedDown: Effect.Effect<void>
+      readonly renew: Effect.Effect<string, Refused, Runtime.HoldingTurn>
+      readonly turnedDown: Effect.Effect<void, never, Runtime.HoldingTurn>
       readonly missingScope: (scope: string) => Refused
     }
+
+export type UpstreamCallHooks = {
+  readonly onTaskStarted?: ((statusMessage: string) => Effect.Effect<void>) | undefined
+  readonly onProgress?: ((statusMessage: string) => Effect.Effect<void>) | undefined
+  readonly cancelSignal?: Deferred.Deferred<void> | undefined
+  readonly isCancelled?: (() => boolean) | undefined
+}
 
 export type Upstream = {
   readonly connection: string
@@ -315,9 +349,77 @@ const ToolsPage = Schema.Struct({
 
 const decodeToolsPage = Schema.decodeUnknownOption(Schema.fromJsonString(ToolsPage))
 
-const InitializeResult = Schema.Struct({ protocolVersion: Schema.String })
+const InitializeResult = Schema.Struct({
+  protocolVersion: Schema.String,
+  capabilities: Schema.optionalKey(
+    Schema.Struct({
+      extensions: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+    }),
+  ),
+})
 
 const decodeInitialize = Schema.decodeUnknownOption(InitializeResult)
+
+const DiscoverResult = Schema.Struct({
+  supportedVersions: Schema.Array(Schema.String),
+  capabilities: Schema.optionalKey(
+    Schema.Struct({
+      extensions: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+    }),
+  ),
+})
+
+const decodeDiscover = Schema.decodeUnknownOption(DiscoverResult)
+
+const UpstreamSkillResource = Schema.Struct({
+  uri: Schema.String,
+  digest: Schema.String,
+  size: Schema.Number,
+})
+
+const UpstreamSkillFrontmatter = Schema.StructWithRest(
+  Schema.Struct({
+    name: Schema.String,
+    description: Schema.String,
+    license: Schema.optionalKey(Schema.String),
+    compatibility: Schema.optionalKey(Schema.String),
+    metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    "allowed-tools": Schema.optionalKey(Schema.String),
+  }),
+  [Schema.Record(Schema.String, Schema.Json)],
+)
+
+const UpstreamSkillEntry = Schema.Struct({
+  uri: Schema.String,
+  frontmatter: UpstreamSkillFrontmatter,
+  resources: Schema.Array(UpstreamSkillResource),
+})
+
+export type UpstreamSkillEntry = typeof UpstreamSkillEntry.Type
+
+const SkillsPage = Schema.Struct({
+  skills: Schema.Array(UpstreamSkillEntry),
+  nextCursor: Schema.optionalKey(Schema.NullOr(Schema.String)),
+})
+
+const decodeSkillsPage = Schema.decodeUnknownOption(Schema.fromJsonString(SkillsPage))
+
+const ReadResourceResult = Schema.Struct({
+  contents: Schema.Array(
+    Schema.Struct({
+      uri: Schema.String,
+      mimeType: Schema.optionalKey(Schema.String),
+      text: Schema.optionalKey(Schema.String),
+      blob: Schema.optionalKey(Schema.String),
+    }),
+  ),
+})
+
+const decodeReadResource = Schema.decodeUnknownOption(Schema.fromJsonString(ReadResourceResult))
+
+type UpstreamResourceContent =
+  | { readonly mimeType: string; readonly text: string }
+  | { readonly mimeType: string; readonly blob: string }
 
 const ToolResult = Schema.Struct({
   content: Schema.Array(Schema.Json),
@@ -329,7 +431,38 @@ export type ToolResult = typeof ToolResult.Type
 
 const decodeToolResult = Schema.decodeUnknownOption(Schema.fromJsonString(ToolResult))
 
-type Session = { readonly id: string | undefined; readonly protocol: string }
+const TaskStatus = Schema.Literals([
+  "working",
+  "input_required",
+  "completed",
+  "failed",
+  "cancelled",
+])
+
+const UpstreamTask = Schema.Struct({
+  taskId: Schema.String,
+  status: TaskStatus,
+  statusMessage: Schema.optionalKey(Schema.String),
+  pollIntervalMs: Schema.optionalKey(Schema.Number),
+  ttlMs: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  result: Schema.optionalKey(ToolResult),
+  error: Schema.optionalKey(Schema.Struct({ code: Schema.Number, message: Schema.String })),
+})
+
+const CreateTaskReply = Schema.Struct({
+  resultType: Schema.Literal("task"),
+  ...UpstreamTask.fields,
+})
+
+const decodeCreateTask = Schema.decodeUnknownOption(Schema.fromJsonString(CreateTaskReply))
+
+const decodeTaskReply = Schema.decodeUnknownOption(Schema.fromJsonString(UpstreamTask))
+
+type Session = {
+  readonly id: string | undefined
+  readonly protocol: string
+  readonly hasSkills: boolean
+}
 
 type Sent = {
   readonly status: number
@@ -409,7 +542,21 @@ const readSse = Effect.fnUntraced(function* (stream: Answer["stream"], id: numbe
   return { reply: found, over }
 })
 
-let nextId = 1
+const metaFor2026 = () => ({
+  "io.modelcontextprotocol/protocolVersion": PROTOCOL_2026,
+  "io.modelcontextprotocol/clientInfo": CLIENT_INFO,
+  "io.modelcontextprotocol/clientCapabilities": {
+    extensions: { [TASKS_EXTENSION]: {} },
+  },
+})
+
+const JsonRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
+
+const paramsFor2026 = (params: Json | undefined) => {
+  const base = Option.getOrElse(JsonRecord(params), () => ({}))
+
+  return Object.assign({}, base, { _meta: metaFor2026() })
+}
 
 const send = Effect.fnUntraced(function* (
   upstream: Upstream,
@@ -417,9 +564,13 @@ const send = Effect.fnUntraced(function* (
   method: string,
   params: Json | undefined,
   timeoutMs: number,
+  routingName?: string,
 ) {
   const request = !method.startsWith("notifications/")
-  const id = nextId++
+  // From the turn's randomness (a journal keeps it), not a counter over the process: a replay asks with the recorded id, and
+  // finds the recorded reply to it (readSse).
+  const id = crypto.getRandomValues(new Uint32Array(1))[0] ?? 0
+  const is2026 = session?.protocol === PROTOCOL_2026
 
   const headers = new Headers({
     "content-type": "application/json",
@@ -434,8 +585,18 @@ const send = Effect.fnUntraced(function* (
 
   if (session?.id !== undefined) headers.set("mcp-session-id", session.id)
 
+  if (is2026) {
+    headers.set("mcp-method", method)
+
+    if (routingName !== undefined) headers.set("mcp-name", routingNameOf(routingName))
+  }
+
+  const wireParams = is2026 ? paramsFor2026(params) : params
+
   const message =
-    params === undefined ? { jsonrpc: "2.0", method } : { jsonrpc: "2.0", method, params }
+    wireParams === undefined
+      ? { jsonrpc: "2.0", method }
+      : { jsonrpc: "2.0", method, params: wireParams }
 
   return yield* exchange(
     {
@@ -552,6 +713,31 @@ const failed = (upstream: Upstream, method: string, sent: Sent) => {
 }
 
 const open = Effect.fnUntraced(function* (upstream: Attempt) {
+  const { credential } = upstream
+
+  // Probe MCP 2026-07-28 first (stateless discovery + Tasks extension); any older server falls straight back to initialize.
+  const discovered = yield* send(
+    upstream,
+    { id: undefined, protocol: PROTOCOL_2026, hasSkills: false },
+    "server/discover",
+    {},
+    OPEN_MS,
+  ).pipe(Effect.option)
+
+  if (Option.isSome(discovered)) {
+    const found = Option.getOrUndefined(decodeDiscover(discovered.value.reply?.result))
+
+    if (found !== undefined && found.supportedVersions.includes(PROTOCOL_2026))
+      return {
+        id: undefined,
+        protocol: PROTOCOL_2026,
+        hasSkills: found.capabilities?.extensions?.["io.modelcontextprotocol/skills"] !== undefined,
+      }
+
+    if (discovered.value.status === 401 && credential.kind === "signed_in" && !upstream.renewed)
+      return undefined
+  }
+
   const sent = yield* send(
     upstream,
     undefined,
@@ -559,7 +745,7 @@ const open = Effect.fnUntraced(function* (upstream: Attempt) {
     {
       protocolVersion: PROTOCOL,
       capabilities: {},
-      clientInfo: { name: "openbelt", version: "1.0.0" },
+      clientInfo: CLIENT_INFO,
     },
     OPEN_MS,
   )
@@ -569,9 +755,8 @@ const open = Effect.fnUntraced(function* (upstream: Attempt) {
   // A 2026-07-28 server has no initialize or sessions: every request stands alone.
   const sessionless = sent.reply?.error?.code === -32601 || [400, 404, 405].includes(sent.status)
 
-  if (result === undefined && sessionless) return { id: undefined, protocol: "2026-07-28" }
-
-  const { credential } = upstream
+  if (result === undefined && sessionless)
+    return { id: undefined, protocol: PROTOCOL_2026, hasSkills: true }
 
   if (result === undefined && sent.status === 401 && credential.kind === "signed_in") {
     if (!upstream.renewed) return undefined
@@ -581,7 +766,10 @@ const open = Effect.fnUntraced(function* (upstream: Attempt) {
 
   if (result === undefined) return yield* failed(upstream, "initialize", sent)
 
-  const session: Session = { id: sent.session, protocol: result.protocolVersion }
+  const hasSkills =
+    result.capabilities?.extensions?.["io.modelcontextprotocol/skills"] !== undefined
+
+  const session: Session = { id: sent.session, protocol: result.protocolVersion, hasSkills }
 
   yield* send(upstream, session, "notifications/initialized", undefined, OPEN_MS)
 
@@ -629,6 +817,7 @@ export const upstreamClient = () => {
     method: string,
     params: Json,
     timeoutMs: number,
+    routingName?: string,
   ) {
     let upstream: Attempt = { ...first, renewed: false }
 
@@ -657,7 +846,7 @@ export const upstreamClient = () => {
     if (opened === undefined) return yield* Effect.die("a session opens or fails")
 
     let session = opened
-    let sent = yield* send(upstream, session, method, params, timeoutMs)
+    let sent = yield* send(upstream, session, method, params, timeoutMs, routingName)
 
     const again = Effect.fnUntraced(function* () {
       yield* drop(upstream, session)
@@ -667,7 +856,7 @@ export const upstreamClient = () => {
       if (next === undefined) return yield* failed(upstream, "initialize", { ...sent, status: 401 })
 
       session = next
-      sent = yield* send(upstream, session, method, params, timeoutMs)
+      sent = yield* send(upstream, session, method, params, timeoutMs, routingName)
 
       return sent
     })
@@ -747,13 +936,148 @@ export const upstreamClient = () => {
       return tools
     }),
 
-    callTool: Effect.fnUntraced(function* (upstream: Upstream, tool: string, args: Json) {
+    callTool: Effect.fnUntraced(function* (
+      upstream: Upstream,
+      tool: string,
+      args: Json,
+      hooks?: UpstreamCallHooks,
+    ) {
       const result = yield* request(
         upstream,
         "tools/call",
         { name: tool, arguments: args },
         CALL_MS,
+        tool,
       )
+
+      const created = Option.getOrUndefined(decodeCreateTask(result))
+
+      if (created !== undefined) {
+        if (hooks?.onTaskStarted !== undefined) {
+          yield* hooks.onTaskStarted(
+            created.statusMessage ?? `Running ${upstream.connection}.${tool}...`,
+          )
+        }
+
+        const started = Date.now()
+
+        const deadline =
+          created.ttlMs !== undefined && created.ttlMs !== null && created.ttlMs > 0
+            ? started + Math.min(created.ttlMs, CALL_MS)
+            : started + CALL_MS
+
+        let current: typeof UpstreamTask.Type = created
+
+        while (current.status === "working") {
+          if (hooks?.isCancelled?.() === true) {
+            yield* request(
+              upstream,
+              "tasks/cancel",
+              { taskId: current.taskId },
+              OPEN_MS,
+              current.taskId,
+            ).pipe(Effect.ignore)
+
+            return yield* new Refused({
+              message: `${upstream.connection}'s task for ${tool} was cancelled`,
+            })
+          }
+
+          const remaining = deadline - Date.now()
+
+          if (remaining <= 0) {
+            return yield* new Refused({
+              message: `${upstream.connection}'s task for ${tool} didn't finish within ${Math.round((deadline - started) / 1000)}s: try again later`,
+            })
+          }
+
+          const rawPoll = current.pollIntervalMs ?? TASK_POLL_DEFAULT_MS
+
+          const waitMs = Math.min(
+            remaining,
+            Math.max(TASK_POLL_MIN_MS, Math.min(TASK_POLL_MAX_MS, rawPoll)),
+          )
+
+          // Release the object's turn between polls so other connection calls and cancellation run freely.
+          if (hooks?.cancelSignal !== undefined) {
+            yield* Runtime.holdingTimeout(Duration.millis(waitMs))(
+              Runtime.idle(Deferred.await(hooks.cancelSignal)),
+            )
+          } else {
+            yield* Runtime.idle(Effect.sleep(Duration.millis(waitMs)))
+          }
+
+          if (hooks?.isCancelled?.() === true) {
+            yield* request(
+              upstream,
+              "tasks/cancel",
+              { taskId: current.taskId },
+              OPEN_MS,
+              current.taskId,
+            ).pipe(Effect.ignore)
+
+            return yield* new Refused({
+              message: `${upstream.connection}'s task for ${tool} was cancelled`,
+            })
+          }
+
+          const polled = yield* request(
+            upstream,
+            "tasks/get",
+            { taskId: current.taskId },
+            OPEN_MS,
+            current.taskId,
+          )
+
+          const next = Option.getOrUndefined(decodeTaskReply(polled))
+
+          if (next === undefined) {
+            return yield* new Refused({
+              message: `${upstream.connection}'s tasks/get reply for ${tool} wasn't a valid task`,
+            })
+          }
+
+          current = next
+
+          if (
+            current.status === "working" &&
+            current.statusMessage !== undefined &&
+            hooks?.onProgress !== undefined
+          )
+            yield* hooks.onProgress(current.statusMessage)
+        }
+
+        if (current.status === "completed") {
+          if (current.result === undefined) {
+            return yield* new Refused({
+              message: `${upstream.connection}'s task for ${tool} completed without a tool result`,
+            })
+          }
+
+          return capped(current.result)
+        }
+
+        if (current.status === "failed") {
+          const detail =
+            current.error !== undefined
+              ? `error ${current.error.code}: ${current.error.message}`
+              : (current.statusMessage ?? "the task failed")
+
+          return yield* new Refused({
+            message: `${upstream.connection}'s task for ${tool} failed (${redact(detail, tokenOf(upstream)).slice(0, 500)})`,
+          })
+        }
+
+        if (current.status === "cancelled") {
+          return yield* new Refused({
+            message: `${upstream.connection}'s task for ${tool} was cancelled${current.statusMessage === undefined ? "" : `: ${redact(current.statusMessage, tokenOf(upstream)).slice(0, 300)}`}`,
+          })
+        }
+
+        return yield* new Refused({
+          message: `${upstream.connection}'s task for ${tool} paused for interactive input (input_required), which OpenBelt doesn't forward to upstream connections yet`,
+        })
+      }
 
       const decoded = Option.getOrUndefined(decodeToolResult(result))
 
@@ -764,6 +1088,69 @@ export const upstreamClient = () => {
       }
 
       return capped(decoded)
+    }),
+
+    listSkills: Effect.fnUntraced(function* (upstream: Upstream) {
+      const opened = yield* sessionOf({ ...upstream, renewed: false }).pipe(
+        Effect.orElseSucceed(() => undefined),
+      )
+
+      const empty: ReadonlyArray<UpstreamSkillEntry> = []
+
+      if (opened !== undefined && !opened.hasSkills) return empty
+
+      const skills: Array<UpstreamSkillEntry> = []
+      let cursor: string | undefined
+
+      for (let page = 0; page < 10; page++) {
+        const result = yield* request(
+          upstream,
+          "skills/list",
+          cursor === undefined ? {} : { cursor },
+          OPEN_MS,
+        ).pipe(Effect.orElseSucceed(() => undefined))
+
+        if (result === undefined) break
+
+        const decoded = Option.getOrUndefined(decodeSkillsPage(result))
+
+        if (decoded === undefined) break
+
+        skills.push(...decoded.skills)
+        cursor = decoded.nextCursor ?? undefined
+
+        if (cursor === undefined || skills.length >= 50) break
+      }
+
+      return skills.slice(0, 50)
+    }),
+
+    readSkillResource: Effect.fnUntraced(function* (upstream: Upstream, uri: string) {
+      const result = yield* request(upstream, "resources/read", { uri }, OPEN_MS).pipe(
+        Effect.orElseSucceed(() => undefined),
+      )
+
+      if (result === undefined) return undefined
+
+      const first = Option.getOrUndefined(decodeReadResource(result))?.contents[0]
+
+      if (first === undefined) return undefined
+
+      const mimeType = first.mimeType ?? "text/markdown"
+
+      if (first.text !== undefined) {
+        const content: UpstreamResourceContent = { mimeType, text: first.text }
+
+        return content
+      }
+
+      if (first.blob !== undefined) {
+        const content: UpstreamResourceContent = { mimeType, blob: first.blob }
+
+        return content
+      }
+
+      return undefined
     }),
   }
 }

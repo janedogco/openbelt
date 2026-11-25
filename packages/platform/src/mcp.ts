@@ -1,5 +1,4 @@
 import * as Runtime from "./runtime/index.ts"
-import { outside as offTurn } from "./runtime/events.ts"
 import SERVER_ICON from "../../../brand/logo/tile-light.svg" with { type: "text" }
 import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
 import * as Config from "effect/Config"
@@ -7,9 +6,12 @@ import * as Redacted from "effect/Redacted"
 import * as Context from "effect/Context"
 import * as Data from "effect/Data"
 import * as Deferred from "effect/Deferred"
+import * as Duration from "effect/Duration"
 import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
+import { Base64 } from "effect/encoding"
 import * as Exit from "effect/Exit"
+import * as HttpBody from "effect/http/HttpBody"
 import * as HttpEffect from "effect/http/HttpEffect"
 import * as HttpRouter from "effect/http/HttpRouter"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
@@ -23,6 +25,7 @@ import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import * as Struct from "effect/Struct"
 import { AGENT_CHARS, Fields, forAgent, keepFields } from "./answers.ts"
+import { freeWorkspaceRefusalMessage } from "./billing.ts"
 import { queryWords, wordsIn } from "./words.ts"
 import { Checker, type Person } from "./check.ts"
 import { readCheckArgs } from "./check-args.ts"
@@ -58,7 +61,7 @@ import {
   uploadLinkQuery,
 } from "./files.ts"
 import { deleteUpload, storeUpload } from "./uploads.ts"
-import { openManagement } from "./management.ts"
+import { openManagement, READONLY_MANAGEMENT_TOOLS } from "./management.ts"
 import {
   CALL_DESCRIPTION,
   CALL_INPUT,
@@ -141,9 +144,15 @@ import {
 } from "./model.ts"
 import WorkspaceDO from "./workspace.ts"
 import ApexDO, { APEX, slugOf, workspaceNameProblem } from "./apex.ts"
-import { idOfNewWorkspace } from "./workspace-names.ts"
-import { parseSkillUri, SCHEME, SKILL_FILE, type SkillEntry, type SkillFile } from "./skills.ts"
-import { SECRET_LENGTH } from "./redaction.ts"
+import { idOfNewWorkspace, openWorkspaceNames } from "./workspace-names.ts"
+import {
+  CONNECTION_NAMESPACE,
+  parseSkillUri,
+  SCHEME,
+  SKILL_FILE,
+  type SkillEntry,
+  type SkillFile,
+} from "./skills.ts"
 import { type RuleOp, signedOutWarnings } from "./rules.ts"
 import { AUDIENCE_HEADER, PUBLIC_HOST, publicUrl, reachesOf } from "./public.ts"
 import { outsideHeaders, SIGNIN, type SignIn } from "./session.ts"
@@ -151,6 +160,27 @@ import { REACH, resolvesPrivate, textOf, urlProblem } from "./upstream.ts"
 import { MAX_LIMIT } from "./data.ts"
 import AppDO, { CHANGES_DEFAULT_LIMIT, CHANGES_WAIT_MAX_S, joinHint } from "./app.ts"
 import { flowProblem, label, stepProblem } from "./steps.ts"
+import {
+  type ActiveTask,
+  CHANGES_TASK_WAIT_MAX_S,
+  completeToolResponse,
+  createTaskResponse,
+  MAX_ACTIVE_TASKS,
+  missingTasksCapabilityResponse,
+  newTaskId,
+  openTasks,
+  sleepAbortable,
+  TASK_DEFAULT_POLL_MS,
+  TASK_DEFAULT_TTL_MS,
+  TASK_FAST_PATH_MS,
+  taskableCallOf,
+  taskAckResponse,
+  taskErrorResponse,
+  taskGetResponse,
+  taskHeaderProblem,
+  taskRpcOf,
+  TASKS_EXTENSION,
+} from "./tasks.ts"
 import { positive } from "./runtime/settings.ts"
 import { STARTERS } from "./starters.ts"
 
@@ -439,6 +469,35 @@ const StarterAdd = Tool.make("starter_add", {
   failure: Refused,
 })
 
+const RemixApp = Tool.make("remix_app", {
+  description:
+    "Remix an app: a new app in this workspace, the caller's own, made from another app and live at once. It copies the live version's files (functions and skills too) and the documents the caller may read, with their ids and authors; never a secret's value or a connection, and the remix isn't public until its owner makes it so. app is an app of this workspace the caller can open, or with workspace a public app of another workspace (https://<app>--<workspace>.<public host>). needs lists the secrets its functions name that the remix has no value for: set each with set_secret. Then change it like any app (app_files, deploy_app with edits).",
+  parameters: Schema.Struct({
+    app: AppName.annotate({ description: "The app to remix" }),
+    workspace: Schema.optionalKey(WorkspaceName).annotate({
+      description:
+        "The workspace of a public app, when it isn't this one: the part after -- in its public address",
+    }),
+    as: Schema.optionalKey(AppName).annotate({
+      description:
+        "The remix's name. Default: the app's name with -remix (potluck-remix); give one when this workspace already has an app by that name",
+    }),
+  }),
+  success: Traced({
+    app: Schema.String,
+    url: Schema.String,
+    files: Schema.Number,
+    docs: Schema.Number.annotate({
+      description: "How many documents were copied",
+    }),
+    needs: Schema.Array(Schema.String).annotate({
+      description: "Secrets its functions name that the remix has no value for yet",
+    }),
+    next: Schema.String,
+  }),
+  failure: Refused,
+})
+
 const PreviewReset = Tool.make("preview_reset", {
   description:
     "Delete a preview environment's data on every app in it (or only app's), to start a test over. The versions there stay; live data is untouched; open pages in the environment reload. An environment with no deploys or writes for 7 days is deleted by itself.",
@@ -456,7 +515,7 @@ const PreviewReset = Tool.make("preview_reset", {
 
 const AppInfoTool = Tool.make("app_info", {
   description:
-    "An app's URL (and public: its URL for anyone, or null), owner, live version and files (unreadable: null, or why this OpenBelt can't read its openbelt.json; pages and functions then stop until it's deployed again), the last 20 versions, usage, its live collections (about, docs, lastWrite, writable, rules, a sample: the newest document you may read), its functions (kind, signature, schemas, own tool, triggers: schedule, webhook, data:<op>:<collection>, and last run), what they may reach (network, secrets and whether each is set, uses), webhooks (URL, verify, secret yet?), runs booked with ctx.later, schedules (next, last) and the preview environments it's in (version, previewUrl, note, other apps, collections there).",
+    "An app's URL (and public: its public URL or null), owner, live version and files (unreadable: null, or why openbelt.json couldn't be read; pages and functions stop until redeployed), last 20 versions, usage, live collections (about, docs, lastWrite, writable, rules, sample: newest document you may read), functions (kind, signature, schemas, own tool, triggers: schedule, webhook, data:<op>:<collection>, last run), reach (network, secrets and set status, uses), webhooks (URL, verify, secret set), ctx.later runs, schedules (next, last) and preview environments (version, previewUrl, note, other apps, collections).",
   parameters: Schema.Struct({ app: AppName }),
   success: Traced(AppInfo.fields),
   failure: Refused,
@@ -595,7 +654,7 @@ const CollectionList = Tool.make("collection_list", {
 }).annotate(Tool.Readonly, true)
 
 const CollectionChanges = Tool.make("collection_changes", {
-  description: `What changed in an app's collection since a cursor, oldest first: to follow a collection (a task queue, a channel) without reading it all again. Returns { changes: [{ op, doc }], cursor }: pass cursor back as since. No since: from now; since 0: from the beginning. wait (seconds, up to ${CHANGES_WAIT_MAX_S}) holds the call until something changes; with nothing by then, changes is []. Each document shows once, as it is now (a delete: data null); for every single write, use a trigger. reset: true means since is from before a reset: drop what you kept. preview: "<env>" for that environment's data.`,
+  description: `What changed in an app's collection since a cursor, oldest first: to follow a collection (a task queue, a channel) without reading it all again. Returns { changes: [{ op, doc }], cursor }: pass cursor back as since. No since: from now; since 0: from the beginning. wait (seconds, up to ${CHANGES_WAIT_MAX_S}, or up to ${CHANGES_TASK_WAIT_MAX_S} when the client supports MCP Tasks) holds the call until something changes; with nothing by then, changes is []. Each document shows once, as it is now (a delete: data null); for every single write, use a trigger. reset: true means since is from before a reset: drop what you kept. preview: "<env>" for that environment's data.`,
   parameters: Schema.Struct({
     app: AppName,
     collection: Collection,
@@ -605,9 +664,11 @@ const CollectionChanges = Tool.make("collection_changes", {
       }),
     ),
     wait: Schema.optionalKey(
-      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: CHANGES_WAIT_MAX_S })).annotate({
-        description: `Seconds to wait for a change when there's none yet (0-${CHANGES_WAIT_MAX_S}, default 0). Keep it under your client's tool timeout`,
-      }),
+      Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: CHANGES_TASK_WAIT_MAX_S })).annotate(
+        {
+          description: `Seconds to wait for a change when there's none yet (0-${CHANGES_WAIT_MAX_S} synchronous, up to ${CHANGES_TASK_WAIT_MAX_S} with MCP Tasks, default 0)`,
+        },
+      ),
     ),
     limit: Schema.optionalKey(
       Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: LIST_MAX })).annotate({
@@ -1217,7 +1278,7 @@ const CallFunction = Tool.make("call_function", {
     function: FunctionName,
     input: Schema.optionalKey(Schema.Json).annotate({
       description:
-        'Its input, any JSON value (default null), as its openbelt.json line describes. With as "schedule": default the schedule\'s input; "webhook": the delivery\'s body; "data": { collection, id } (the change is made from the document as it is now; op, doc, before to set them)',
+        'Its input, any JSON value (default null, or {} when its schema takes an object with nothing required), as its openbelt.json line describes. With as "schedule": default the schedule\'s input; "webhook": the delivery\'s body; "data": { collection, id } (the change is made from the document as it is now; op, doc, before to set them)',
     }),
     as: Schema.optionalKey(Schema.Literals(["schedule", "webhook", "data", "later"])).annotate({
       description:
@@ -1327,7 +1388,7 @@ const WebhookSecret = Tool.make("webhook_secret", {
 
 const FileUploadUrl = Tool.make("file_upload_url", {
   description:
-    "Upload files (pictures, PDFs, audio, video) from your computer to an app's files (where pages' files.put puts them): this gives one link that stores up to count files (1 by default, 100 at most) in the next 10 minutes. POST each file's bytes to it with its name, one request per file, several at once if you like (for f in *.jpg; do curl -sS --data-binary @\"$f\" -H \"x-openbelt-file-name: $f\" '<upload>'; done); its type comes from the name (photo.jpg, plan.pdf) unless you send a Content-Type; never base64 a file into a tool call. Each answers { id, url, name, type, size, sha256 }, as files.put does. The app must exist (deploy_app first); then name each file in one of its documents (collection_add with the answer, or its url, which is what an <img> or link uses), or the file is deleted after 24 hours. For a file at a public URL, file_from_url. No shell to send from? A file only the person has goes in through the page: give it an upload button (files.put) and ask them to use it.",
+    "Upload files (pictures, PDFs, audio, video) from your computer to an app's files: returns a 10-minute link storing up to count files (default 1, max 100) plus a ready curl command. POST each file's bytes with header x-openbelt-file-name (never base64 into a tool call); each answers { id, url, name, type, size, sha256 }. The app must exist (deploy_app first); reference each file in a document (collection_add) or it is deleted after 24 hours. For a public URL, use file_from_url; with no shell, add a files.put upload button on the page.",
   parameters: Schema.Struct({
     app: AppName,
     count: Schema.optionalKey(
@@ -1376,36 +1437,98 @@ const FileFromUrl = Tool.make("file_from_url", {
 
 const SetSecret = Tool.make("set_secret", {
   description:
-    'Store a secret an app\'s functions send (an API key) with the value the person gave you (not from a file). List it in openbelt.json "secrets" ({ "MAPS_API_KEY": "what it\'s for" }), its API\'s host in "network"; code writes ctx.secrets.MAPS_API_KEY, a placeholder filled in on the way out (give a JSON or form body its content-type, or it goes in as it is). The value is sealed: never shown again or in a page or another app; it goes only to the hosts it was set for (hosts), one value for live and previews. An echo of it is redacted only as sent, JSON- or URL-encoded (not base64): pin it to hosts that don\'t return what they\'re sent. value: null removes it. Only the app\'s owner or a workspace admin.',
+    'Get the link where a person gives an app a secret its functions send (an API key). You never hold the value: give the person url, say it keeps the key out of this chat, and wait until they say it is saved. Never ask for the value or send one (a value is refused). First list the secret in openbelt.json "secrets" ({ "MAPS_API_KEY": "what it\'s for" }) and its API\'s host in "network", and deploy; code writes ctx.secrets.MAPS_API_KEY, a placeholder filled in on the way out. The value is sealed, never shown again, and goes only to the hosts it was set for (hosts). set says whether it has a value now. value: null removes it. Only the app\'s owner or a workspace admin.',
   parameters: Schema.Struct({
     app: AppName,
     name: SecretName,
-    value: Schema.NullOr(
-      Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(SECRET_LENGTH.max)),
-    ).annotate({
-      description: `The secret exactly as issued (${SECRET_LENGTH.min} to ${SECRET_LENGTH.max} characters, no whitespace at either end), or null to remove it`,
+    value: Schema.optionalKey(Schema.NullOr(Schema.String)).annotate({
+      description:
+        "Only null, to remove the secret. Never the secret itself: the person types it at url",
     }),
     hosts: Schema.optionalKey(Schema.Array(NetworkHost)).annotate({
       description:
-        'The only hosts it may be sent to, e.g. ["api.example.com"]. Default: where the live openbelt.json sends it now (its "hosts", else "network"); an openbelt.json deployed later that sends it anywhere else stops it until it\'s set again',
+        'The only hosts it may be sent to, e.g. ["api.example.com"], carried in url. Default: where the live openbelt.json sends it now (its "hosts", else "network"); an openbelt.json deployed later that sends it anywhere else stops it until it\'s set again',
     }),
   }),
   success: Traced({
     app: Schema.String,
     name: Schema.String,
-    set: Schema.Boolean,
+    set: Schema.Boolean.annotate({ description: "Whether it has a value now" }),
     at: Schema.NullOr(Schema.String),
     about: Schema.NullOr(Schema.String).annotate({
       description:
-        'Its line in the live openbelt.json "secrets" (null: not listed there yet, so functions can\'t read it)',
+        "Its line in the live openbelt.json \"secrets\" (null: not listed there yet, so functions can't read it and the page can't set it)",
     }),
     hosts: Schema.NullOr(Schema.Array(Schema.String)).annotate({
-      description: "The only hosts it may go to (null: removed)",
+      description: "The only hosts a value set at url goes to (null: removed, or not listed yet)",
     }),
-    note: Schema.String,
+    url: Schema.String.annotate({
+      description: "The page where the person types the value: give it to them as it is",
+    }),
+    next: Schema.String,
   }),
   failure: Refused,
 })
+
+const setSecretInput = Schema.decodeUnknownSync(McpSchema.ToolJson)(
+  Schema.toJsonSchemaDocument(SetSecret.parametersSchema).schema,
+)
+
+const setSecretOutput = Schema.decodeUnknownSync(McpSchema.ToolOutputJson)(
+  Schema.toJsonSchemaDocument(SetSecret.successSchema).schema,
+)
+
+const decodeSetSecret = Schema.decodeUnknownEffect(SetSecret.parametersSchema)
+
+const encodeSetSecret = Schema.encodeSync(SetSecret.successSchema)
+
+const setSecretReply = (value: typeof SetSecret.successSchema.Type) => {
+  const encoded = encodeSetSecret(value)
+
+  return new McpSchema.CallToolResult({
+    structuredContent: encoded,
+    content: [{ type: "text", text: JSON.stringify(encoded) }],
+  })
+}
+
+const ElicitAction = Schema.decodeUnknownOption(
+  Schema.Struct({ action: Schema.Literals(["accept", "decline", "cancel"]) }),
+)
+
+const supportsUrlElicitation = (request: {
+  readonly protocolVersion: string
+  readonly clientCapabilities: McpSchema.ClientCapabilities
+}) =>
+  request.protocolVersion === "2026-07-28" &&
+  request.clientCapabilities.elicitation?.url !== undefined
+
+const elicitActionOf = (
+  request: {
+    readonly inputResponses?: Readonly<Record<string, Readonly<Record<string, Json>>>> | undefined
+  },
+  key: string,
+) =>
+  Option.getOrUndefined(
+    Option.flatMap(Option.fromNullishOr(request.inputResponses?.[key]), (raw) =>
+      Option.map(ElicitAction(raw), (r) => r.action),
+    ),
+  )
+
+const elicitUrl = (key: string, message: string, url: string, state: string) =>
+  new McpSchema.InputRequired({
+    requestState: state,
+    inputRequests: {
+      [key]: {
+        method: "elicitation/create",
+        params: {
+          mode: "url",
+          message,
+          url,
+          elicitationId: crypto.randomUUID(),
+        },
+      },
+    },
+  })
 
 const WebhookTest = Tool.make("webhook_test", {
   description:
@@ -1543,6 +1666,13 @@ const Tools = Toolkit.make(
     Tool.Meta,
     cli(["starter add <starter>", "Add a starter app to the workspace, as yours (--app names it)"]),
   ),
+  RemixApp.annotate(
+    Tool.Meta,
+    cli([
+      "app remix <app>",
+      "Remix an app you can open, as your own (--as names it; a public app elsewhere, by its workspace)",
+    ]),
+  ),
   AppListTool.annotate(
     Tool.Meta,
     cli(["app list", "Every app in the workspace, newest first, a page at a time"]),
@@ -1604,13 +1734,6 @@ const Tools = Toolkit.make(
     Tool.Meta,
     cli(["fn webhook-test <app>.<function> <body>", "Send a webhook a test delivery"]),
   ),
-  SetSecret.annotate(
-    Tool.Meta,
-    cli([
-      "app secret <app> <name> [value]",
-      "Set a secret an app's functions send (the value from stdin when left out)",
-    ]),
-  ),
   PreviewSideEffects.annotate(
     Tool.Meta,
     cli([
@@ -1663,15 +1786,43 @@ const UploadTools = Toolkit.make(
   ),
 )
 
+const SEARCH_DESCRIPTION =
+  'Search first, for anything on OpenBelt. search({ query: "<the task or its data: deploy an app, set a secret, expense reports, pokemon>" }) gives the operations that do it (each with its input schema: run one with call({ tool, args })), the few apps the workspace already has that match (yours and the ones many people use first; each function with its input schema and the exact call_function call; collections; skills, read with call({ tool: "skills", args: { uri } })), and the few connections, and starters (ready apps; starter_add adds one). search({ query: "" }) lists every operation. Before building, use an app that fits instead of making it again; if nothing fits, build without it.'
+
 /** OpenBelt's own tools, each its own label on openbelt_mcp_tool_calls_total (any other name a client sends counts as "unknown"). */
 const TOOL_NAMES: ReadonlySet<string> = new Set([
   ...Object.keys(Tools.tools),
   ...Object.keys(UploadTools.tools),
   CheckApp.name,
   ConnectionCall.name,
+  SetSecret.name,
   "search",
   "call",
 ])
+
+/** MCP tools whose calls only read (never change data, deploy, or launch a check_app browser). */
+const READONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
+  ...Object.values(Tools.tools)
+    .filter((tool) => Context.get(tool.annotations, Tool.Readonly))
+    .map((tool) => tool.name),
+  ...READONLY_MANAGEMENT_TOOLS,
+  "search",
+  "app_picture",
+])
+
+/**
+ * Whether an MCP HTTP request counts against OPENBELT_RATE_WRITES_PER_MINUTE: DELETE always does;
+ * POST does only when its body carries a mutating tools/call (not initialize, notifications,
+ * tools/list, skills, task reads, or read-only tools). Every request still counts against
+ * OPENBELT_RATE_PER_MINUTE.
+ */
+export const mcpRequestIsWrite = (method: string, body: string): boolean => {
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false
+
+  if (method !== "POST") return true
+
+  return callsIn(unwrapCall(body)).some((call) => !READONLY_MCP_TOOLS.has(call.tool))
+}
 
 /** How many workspaces one person may make with workspace_create in an hour (counted by ApexDO, with those made in the browser). */
 const WORKSPACES_PER_HOUR = 5
@@ -1731,11 +1882,38 @@ const lostSession = (body: string, session: string, reason: string, trace: strin
     { status: 404 },
   )
 
-/** Read a response's body to the end, so the request scope it holds closes. */
-const drain = (response: HttpServerResponse.HttpServerResponse) =>
-  Predicate.isTagged(response.body, "Stream")
-    ? Effect.orDie(Stream.runDrain(response.body.stream))
-    : Effect.void
+/**
+ * A reply read to its end. One message is answered as JSON, as the server answers a result that is ready when its response
+ * starts (whether it is depends on the scheduler); more than one (a notification went ahead of the result) stay SSE.
+ */
+const LIST_CHANGED = /^data: \{"jsonrpc":"2\.0","method":"notifications\/[a-z]+\/list_changed"/
+
+const whole = (response: HttpServerResponse.HttpServerResponse) => {
+  const body = response.body
+
+  if (!Predicate.isTagged(body, "Stream")) return Effect.succeed(response)
+
+  return Stream.mkUint8Array(body.stream).pipe(
+    Effect.orDie,
+    Effect.map((bytes) => {
+      const all = new TextDecoder()
+        .decode(bytes)
+        .split("\n")
+        .filter((line) => line.startsWith("data: "))
+
+      // A list_changed the server broadcasts to replies in flight (its tools registered at the McpDO's start, by a scheduler task
+      // that may run before or after the first request begins) is dropped: there are no subscriptions here, a client sees new tools
+      // when it lists again (layerHttp's allowSubscriptions), and with it the reply's shape depended on that timing.
+      const events = all.filter((line) => !LIST_CHANGED.test(line))
+
+      const [only] = events
+
+      return events.length === 1 && only !== undefined
+        ? HttpServerResponse.setBody(response, HttpBody.text(only.slice(6), "application/json"))
+        : HttpServerResponse.setBody(response, HttpBody.uint8Array(bytes, body.contentType))
+    }),
+  )
+}
 
 /** A write made as a check's test person, for `user`: judged by the collection's rules, as that person's page would be. */
 const testActor = (user: string, person: Writer): Actor => ({
@@ -1907,6 +2085,35 @@ const skillError = (id: string | number, code: number, message: string) =>
 const toolError = (message: string) =>
   new McpSchema.CallToolResult({ isError: true, content: [{ type: "text", text: message }] })
 
+const encodeCallToolResult = Schema.encodeSync(McpSchema.CallToolResult)
+
+const decodeWireRecord = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
+)
+
+const wireCallToolResult = (result: McpSchema.CallToolResult): Readonly<Record<string, Json>> =>
+  decodeWireRecord(JSON.stringify(encodeCallToolResult(result)))
+
+const decodeCollectionChanges = Schema.decodeUnknownEffect(CollectionChanges.parametersSchema)
+
+const encodeCollectionChanges = Schema.encodeSync(CollectionChanges.successSchema)
+
+const decodeExecute = Schema.decodeUnknownEffect(Execute.parametersSchema)
+
+const encodeExecute = Schema.encodeSync(Execute.successSchema)
+
+const decodeCallFunction = Schema.decodeUnknownEffect(CallFunction.parametersSchema)
+
+const encodeCallFunction = Schema.encodeSync(CallFunction.successSchema)
+
+const CHECK_TASK_WAIT_MS = 60_000
+
+const CHECK_TASK_SLOT_STEP_MS = 2_000
+
+const PICTURE_TASK_WAIT_MS = 60_000
+
+const PICTURE_TASK_POLL_MS = 400
+
 export default class McpDO extends Runtime.DurableObject(
   "McpDO",
   Effect.gen(function* () {
@@ -1943,6 +2150,27 @@ export default class McpDO extends Runtime.DurableObject(
     /** One workspace's share of the machine's browsers, so a busy one leaves the others theirs. */
     const checksPerWorkspace = Math.max(1, Math.floor(checksAtOnce / 2))
 
+    const tryTakeCheckSlot = (workspaceSlot: string) => {
+      const ours = Runtime.takeSlot(workspaceSlot, checksPerWorkspace)
+
+      if (ours === undefined) return { slot: undefined, full: "workspace" as const }
+
+      const machine = Runtime.takeSlot("check", checksAtOnce)
+
+      if (machine !== undefined)
+        return {
+          slot: () => {
+            machine()
+            ours()
+          },
+          full: "machine" as const,
+        }
+
+      ours()
+
+      return { slot: undefined, full: "machine" as const }
+    }
+
     const signIn = yield* SIGNIN.pipe(Effect.orDie)
     const publicHost = yield* PUBLIC_HOST.pipe(Effect.orDie)
     const uploads = (yield* UPLOADS.pipe(Effect.orDie)) === "on"
@@ -1956,8 +2184,11 @@ export default class McpDO extends Runtime.DurableObject(
 
     return Effect.gen(function* () {
       const { kv } = state.storage
+      const tasks = yield* openTasks(state.storage)
+      // Another workspace by its name, for a remix of its public app: the directory each process holds (workspace-names.ts).
+      const workspaceNames = yield* openWorkspaceNames((known) => apex.workspaceDirectory(known))
 
-      const caller = () => ({
+      const readCaller = () => ({
         workspace: decodeWorkspaceId(kv.get("workspace")),
         workspaceName: decodeWorkspaceName(kv.get("workspaceName")),
         user: kv.get<string>("user") ?? "",
@@ -1970,6 +2201,12 @@ export default class McpDO extends Runtime.DurableObject(
         /** The agent acting for the person on this request (its writes carry it), if any. */
         agent: kv.get<string>("agent") || undefined,
       })
+
+      type CallerSnapshot = ReturnType<typeof readCaller>
+
+      let pinnedCaller: CallerSnapshot | undefined
+
+      const caller = () => pinnedCaller ?? readCaller()
 
       /** What the calling sign-in or token holds, for the workspace's own routes. */
       const held = (): Held => ({ apps: caller().apps, level: caller().level })
@@ -2091,9 +2328,29 @@ export default class McpDO extends Runtime.DurableObject(
         const id = idOfNewWorkspace(name)
         const there = workspaces.getByName(id)
 
+        const claimed = yield* apex.claim(name, viewer, me.workspace)
+
+        if (claimed.kind === "limit") {
+          const billingOrigin = new URL(me.origin)
+
+          billingOrigin.hostname = [
+            claimed.workspace.name,
+            ...billingOrigin.hostname.split(".").slice(1),
+          ].join(".")
+
+          return fail(
+            403,
+            "not_allowed",
+            freeWorkspaceRefusalMessage(
+              claimed.workspace.name,
+              `${billingOrigin.origin}/admin/billing`,
+            ),
+          )
+        }
+
         const made =
+          claimed.kind === "claimed" &&
           !(Runtime.hasFile("WorkspaceDO", id) && (yield* there.inUse())) &&
-          (yield* apex.claim(name, viewer)) &&
           (yield* there.found(viewer))
 
         if (!made)
@@ -2313,21 +2570,31 @@ export default class McpDO extends Runtime.DurableObject(
           caller().apps,
         )
 
-        const owned = yield* Effect.forEach(
-          own,
-          (r) => Effect.map(skillsOf(r.id, r.name), (entries) => entries.slice(0, 1)),
-          { concurrency: 8 },
+        const [owned, shipped] = yield* Runtime.away(
+          Effect.all([
+            Effect.forEach(
+              own,
+              (r) => Effect.map(skillsOf(r.id, r.name), (entries) => entries.slice(0, 1)),
+              { concurrency: 8 },
+            ),
+            Effect.forEach(
+              skilled.slice(0, SKILL_PAGE),
+              (r) => Effect.map(skillsOf(r.id, r.name), (entries) => entries.slice(1)),
+              { concurrency: 8 },
+            ),
+          ]),
         )
 
-        const shipped = yield* Effect.forEach(
-          skilled.slice(0, SKILL_PAGE),
-          (r) => Effect.map(skillsOf(r.id, r.name), (entries) => entries.slice(1)),
-          { concurrency: 8 },
-        )
+        const connSkills =
+          offset === 0 && caller().apps === "every"
+            ? (yield* remote(workspace().connectionSkills(caller().person, caller().origin)).pipe(
+                Effect.orElseSucceed(() => []),
+              )).map((item) => item.entry)
+            : []
 
         const seen = new Set<string>()
 
-        const skills = [...owned.flat(), ...shipped.flat()].filter((e) =>
+        const skills = [...connSkills, ...owned.flat(), ...shipped.flat()].filter((e) =>
           seen.has(e.uri) ? false : (seen.add(e.uri), true),
         )
 
@@ -2369,6 +2636,25 @@ export default class McpDO extends Runtime.DurableObject(
 
       /** One skill's entry by its SKILL.md's URI (listed or not). */
       const getSkill = Effect.fnUntraced(function* (uri: string) {
+        const parsed = parseSkillUri(uri)
+
+        if (parsed?.app === CONNECTION_NAMESPACE) {
+          if (caller().apps !== "every")
+            return yield* new Refused({
+              message: `this agent is limited to specific apps and can't read connection skill ${uri}`,
+            })
+
+          const list = yield* remote(workspace().connectionSkills(caller().person, caller().origin))
+          const found = list.find((item) => item.entry.uri === uri)
+
+          if (found === undefined)
+            return yield* new Refused({
+              message: `no accessible connection skill at ${uri}: skills lists the ones you may read`,
+            })
+
+          return found.entry
+        }
+
         const { record } = yield* skillAt(uri)
         const found = (yield* apps.getByName(record.id).skills()).find((e) => e.uri === uri)
 
@@ -2382,6 +2668,19 @@ export default class McpDO extends Runtime.DurableObject(
 
       /** One file of a skill, by its URI. */
       const readSkill = Effect.fnUntraced(function* (uri: string) {
+        const parsed = parseSkillUri(uri)
+
+        if (parsed?.app === CONNECTION_NAMESPACE) {
+          if (caller().apps !== "every")
+            return yield* new Refused({
+              message: `this agent is limited to specific apps and can't read connection skill ${uri}`,
+            })
+
+          return yield* remote(
+            workspace().connectionSkillRead(caller().person, caller().origin, uri),
+          )
+        }
+
         const { record, path } = yield* skillAt(uri)
         const file: SkillFile | null = yield* apps.getByName(record.id).skillFile(path)
 
@@ -2674,12 +2973,15 @@ export default class McpDO extends Runtime.DurableObject(
           : { ...answer, note: unreadNote(params.function, ran.unread) }
       })
 
-      const callConcurrently = Effect.fnUntraced(function* (params: {
-        readonly app: string
-        readonly function: string
-        readonly inputs: ReadonlyArray<Json>
-        readonly preview?: string | boolean | undefined
-      }) {
+      const callConcurrently = Effect.fnUntraced(function* (
+        params: {
+          readonly app: string
+          readonly function: string
+          readonly inputs: ReadonlyArray<Json>
+          readonly preview?: string | boolean | undefined
+        },
+        onProgress?: (status: string) => void,
+      ) {
         const trace = newTrace()
         const { record, target, me } = yield* appOf(params.app)
         const env = yield* whereOf(params.app, record.id, params.preview)
@@ -2691,20 +2993,38 @@ export default class McpDO extends Runtime.DurableObject(
           workspace().whoami(caller().workspaceName, caller().person),
         )
 
-        const ran = yield* Effect.forEach(
-          params.inputs,
-          (input) =>
-            remote(
-              target.call(
-                env,
-                params.function,
-                input,
-                { email: user, name: user, groups },
-                trace,
-                {},
+        const started = Date.now()
+        let completed = 0
+        const total = params.inputs.length
+
+        const ran = yield* Runtime.away(
+          Effect.forEach(
+            params.inputs,
+            (input) =>
+              remote(
+                target.call(
+                  env,
+                  params.function,
+                  input,
+                  { email: user, name: user, groups },
+                  trace,
+                  {},
+                ),
+              ).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    completed += 1
+
+                    if (onProgress !== undefined) {
+                      const secs = ((Date.now() - started) / 1000).toFixed(1)
+
+                      onProgress(`${completed}/${total} function runs completed (${secs}s)`)
+                    }
+                  }),
+                ),
               ),
-            ),
-          { concurrency: "unbounded" },
+            { concurrency: "unbounded" },
+          ),
         )
 
         yield* wrote(env)
@@ -3194,10 +3514,12 @@ export default class McpDO extends Runtime.DurableObject(
           { owner: caller().user, person: caller().person },
         )
 
-        return yield* Effect.forEach(
-          records,
-          (r) => Effect.map(apps.getByName(r.id).listing(), (l) => ({ r, ...l })),
-          { concurrency: 8 },
+        return yield* Runtime.away(
+          Effect.forEach(
+            records,
+            (r) => Effect.map(apps.getByName(r.id).listing(), (l) => ({ r, ...l })),
+            { concurrency: 8 },
+          ),
         )
       })
 
@@ -3208,10 +3530,12 @@ export default class McpDO extends Runtime.DurableObject(
       const catalog = Effect.fnUntraced(function* (
         records: ReadonlyArray<{ readonly id: string; readonly name: string }>,
       ) {
-        const listed = yield* Effect.forEach(
-          records,
-          (r) => Effect.map(apps.getByName(r.id).listing(), (l) => ({ r, ...l })),
-          { concurrency: 8 },
+        const listed = yield* Runtime.away(
+          Effect.forEach(
+            records,
+            (r) => Effect.map(apps.getByName(r.id).listing(), (l) => ({ r, ...l })),
+            { concurrency: 8 },
+          ),
         )
 
         const views = yield* remote(
@@ -3747,7 +4071,7 @@ export default class McpDO extends Runtime.DurableObject(
             ...(tools === undefined ? [] : yield* remote(workspace().toolWarnings(tools))),
             ...unset.map(
               (secret) =>
-                `the secret ${secret} isn't set yet, so a function that sends it is refused: set_secret({ app: "${app}", name: "${secret}", value }) with the value the person gives you (never in a file)`,
+                `the secret ${secret} isn't set yet, so a function that sends it is refused: set_secret({ app: "${app}", name: "${secret}" }) returns a link where the person types its value (never ask for it, in chat or a file)`,
             ),
             ...widenedSecrets,
             ...(yield* apps.getByName(record.id).exposedFunctions(deployed.version)),
@@ -3959,6 +4283,70 @@ export default class McpDO extends Runtime.DurableObject(
           }
         }),
 
+        remix_app: Effect.fn("tool.remix_app")(function* ({ app, workspace: from, as }) {
+          const trace = newTrace()
+
+          yield* atLevel("live", "remix an app (the remix goes live)")
+          const me = caller()
+          const name = as ?? (yield* workspace().remixName(app, me.workspaceName))
+          const problem = appNameProblem(name) ?? hostProblem(name, me.workspaceName)
+
+          if (problem !== undefined) return yield* new Refused({ message: problem })
+
+          yield* deployAllowed()
+
+          if (!(yield* mayUse(name))) return yield* outsideApps(name)
+
+          // This workspace by its id, whatever name asked for it: a name it had before a rename is still this one, and its
+          // apps are this agent's only as far as its own apps go.
+          const asked =
+            from === undefined || from === me.workspaceName
+              ? null
+              : yield* workspaceNames.named(from)
+
+          const there = asked === null || asked.id === me.workspace ? null : asked
+
+          if (there !== null && publicHost === "")
+            return yield* new Refused({
+              message:
+                "this OpenBelt has no public host, so no app of another workspace is public here: remix an app of this workspace (leave workspace out)",
+            })
+
+          // An app of this workspace the caller's sign-in or token doesn't reach is no source either.
+          if (there === null && !(yield* mayUse(app))) return yield* outsideApps(app)
+
+          const made = yield* remote(
+            workspace().remix(
+              there === null
+                ? { workspace: me.workspace, app, url: url(app) }
+                : {
+                    workspace: there.id,
+                    app,
+                    url: publicUrl(me.origin, app, there.name, publicHost),
+                  },
+              name,
+              { email: me.user, person: me.person },
+              {
+                origin: me.origin,
+                workspaceName: me.workspaceName,
+                reach: me.level === "all",
+                apps: me.apps,
+              },
+              trace,
+            ),
+          )
+
+          return {
+            app: name,
+            url: url(name),
+            files: made.files,
+            docs: made.docs,
+            needs: made.needs,
+            next: `Send the person the url.${made.needs.length === 0 ? "" : ` Its functions name ${made.needs.join(", ")}, and a remix copies no secret: call set_secret({ app: "${name}", name }) for each and give the person the link it returns, where they type the value.`} Change it like any app, checked before it goes live: app_files({ app: "${name}" }), deploy_app with edits and preview: "<change>", check_app there, then promote_app.`,
+            trace,
+          }
+        }),
+
         preview_reset: Effect.fn("tool.preview_reset")(function* ({ env, app }) {
           const trace = newTrace()
 
@@ -4048,33 +4436,6 @@ export default class McpDO extends Runtime.DurableObject(
                 ? `${signing} The secret was shown when it was made (${made.at}) and isn't shown again: rotate: true makes a new one.`
                 : signing,
             test,
-            trace,
-          }
-        }),
-
-        set_secret: Effect.fn("tool.set_secret")(function* (params) {
-          const trace = newTrace()
-          const { target, me } = yield* appOf(params.app)
-
-          yield* through(params.app, me, "reach", undefined, "set or remove its secrets")
-
-          const done = yield* remote(
-            target.setSecret(params.name, params.value, caller().user, trace, params.hosts),
-          )
-
-          const to = done.hosts === null || done.hosts.length === 0 ? null : done.hosts.join(", ")
-          const listed = done.declared.includes(params.name)
-
-          return {
-            app: params.app,
-            name: params.name,
-            set: done.set,
-            at: done.at,
-            about: done.about,
-            hosts: done.hosts,
-            note: !done.set
-              ? `${params.name} is removed: ctx.secrets.${params.name} now throws.`
-              : `${to === null ? `It goes to no host: secrets.hmac("${params.name}", text) signs with it while "network" lists none` : `Its functions send it as ctx.secrets.${params.name} (a placeholder OpenBelt fills in on the way out), only to ${to}; secrets.hmac signs with it while "network" lists no other host`}${listed ? "" : ` (the live openbelt.json doesn't list it under "secrets" yet: add it and deploy before a function reads it)`}. An openbelt.json that sends it anywhere else stops it until it's set again. It isn't shown again; set it again to change it.`,
             trace,
           }
         }),
@@ -4348,6 +4709,12 @@ export default class McpDO extends Runtime.DurableObject(
 
         collection_changes: Effect.fn("tool.collection_changes")(function* (params) {
           const { app, collection, since, wait, limit, preview } = params
+
+          if (wait !== undefined && wait > CHANGES_WAIT_MAX_S)
+            return yield* new Refused({
+              message: `wait is 0-${CHANGES_WAIT_MAX_S}s for synchronous calls (up to ${CHANGES_TASK_WAIT_MAX_S}s when the client declares ${TASKS_EXTENSION})`,
+            })
+
           const { record, target, me } = yield* appOf(app)
           const env = yield* whereOf(app, record.id, preview)
 
@@ -4494,7 +4861,7 @@ export default class McpDO extends Runtime.DurableObject(
         }),
       })
 
-      const checkApp = Effect.fn("tool.check_app")(function* (
+      const prepareCheckApp = Effect.fn("tool.check_app.prepare")(function* (
         params: typeof CheckApp.parametersSchema.Type,
         trace: string,
       ) {
@@ -4544,7 +4911,6 @@ export default class McpDO extends Runtime.DurableObject(
 
         const env = yield* envOf(preview)
 
-        // A check clicks and saves as a page would: in a preview that changes a draft, on live it changes live, unless it's read-only.
         if (env !== undefined)
           yield* atLevel("draft", `run a check of ${app} in a preview environment`)
         else if (readonly !== true)
@@ -4569,13 +4935,13 @@ export default class McpDO extends Runtime.DurableObject(
 
         yield* testGroupsAllowed(app, record.owner, together, people)
 
-        // A check reaches the app it checks and, in a preview, the preview's other apps its person may open and its agent may use:
-        // its sessions carry that list, and every other app refuses them (gateway.ts onAppHost).
+        const snap = caller()
+
         const reached = yield* Effect.filter(
           together.filter((other) => other !== app),
           (other) =>
             Effect.map(
-              workspace().appStanding(other, caller().person, caller().apps),
+              workspace().appStanding(other, snap.person, snap.apps),
               (found) => found !== null && found.reached && found.standing !== "none",
             ),
         )
@@ -4583,35 +4949,49 @@ export default class McpDO extends Runtime.DurableObject(
         const bound = yield* apps.getByName(record.id).tools(env)
         const tools = bound !== null && Object.keys(bound).length > 0
 
-        // At most checksAtOnce Chromes on the machine (each about 150 MB; 25 at once took a 4 GB machine to its limit), and at most
-        // checksPerWorkspace of them for one workspace: a check waits up to CHECK_WAIT_MS for both, outside the object's turn so the
-        // person's other calls go on meanwhile.
-        const workspaceSlot = `check-${caller().workspace}`
+        return {
+          app,
+          workspaceSlot: `check-${snap.workspace}`,
+          workspaceName: snap.workspaceName,
+          target: {
+            by: snap.person,
+            scope: { kind: "apps" as const, apps: [app, ...reached] },
+            root:
+              params.public === true
+                ? publicUrl(snap.origin, app, snap.workspaceName, publicHost)
+                : env === undefined
+                  ? appUrl(snap.origin, app)
+                  : previewUrl(app, env),
+            path: path ?? "",
+            steps,
+            width: width ?? 1024,
+            screenshot: screenshot === true ? ("report" as const) : ("none" as const),
+            blockWrites: readonly === true,
+            people,
+            others: reached.map((other) => appOrigin(snap.origin, other)),
+            trace,
+            tools,
+            card: null,
+          },
+        }
+      })
 
-        const free = yield* Effect.promise(() =>
-          offTurn(async () => {
+      const checkApp = Effect.fn("tool.check_app")(function* (
+        params: typeof CheckApp.parametersSchema.Type,
+        trace: string,
+      ) {
+        const prepared = yield* prepareCheckApp(params, trace)
+
+        const free = yield* Runtime.away(
+          Effect.promise(async () => {
             let full: "workspace" | "machine" = "machine"
 
             for (let waited = 0; waited < CHECK_WAIT_MS; waited += 250) {
-              const ours = Runtime.takeSlot(workspaceSlot, checksPerWorkspace)
+              const got = tryTakeCheckSlot(prepared.workspaceSlot)
 
-              if (ours === undefined) full = "workspace"
-              else {
-                const machine = Runtime.takeSlot("check", checksAtOnce)
+              if (got.slot !== undefined) return got
 
-                if (machine !== undefined)
-                  return {
-                    slot: () => {
-                      machine()
-                      ours()
-                    },
-                    full,
-                  }
-
-                ours()
-                full = "machine"
-              }
-
+              full = got.full
               // oxlint-disable-next-line no-await-in-loop -- polling for a free browser, one look at a time
               await new Promise((resolve) => setTimeout(resolve, 250))
             }
@@ -4626,35 +5006,19 @@ export default class McpDO extends Runtime.DurableObject(
           return yield* new Refused({
             message:
               free.full === "workspace"
-                ? `${checksPerWorkspace} of ${caller().workspaceName}'s checks were running for ${CHECK_WAIT_MS / 1000} s: let one finish, then try check_app again.`
+                ? `${checksPerWorkspace} of ${prepared.workspaceName}'s checks were running for ${CHECK_WAIT_MS / 1000} s: let one finish, then try check_app again.`
                 : `${checksAtOnce} checks were running on this server for ${CHECK_WAIT_MS / 1000} s: try check_app again in a minute.`,
           })
         }
 
         const checked = yield* checker
-          .check({
-            by: caller().person,
-            scope: { kind: "apps", apps: [app, ...reached] },
-            root:
-              params.public === true
-                ? publicUrl(caller().origin, app, caller().workspaceName, publicHost)
-                : env === undefined
-                  ? appUrl(caller().origin, app)
-                  : previewUrl(app, env),
-            path: path ?? "",
-            steps,
-            width: width ?? 1024,
-            screenshot: screenshot === true ? "report" : "none",
-            blockWrites: readonly === true,
-            people,
-            others: reached.map((other) => appOrigin(caller().origin, other)),
-            trace,
-            tools,
-            card: null,
-          })
+          .check(prepared.target)
           .pipe(Effect.ensuring(Effect.sync(slot)))
 
-        return { result: { app, ...checked.report, trace }, image: checked.screenshot }
+        return {
+          result: { app: prepared.app, ...checked.report, trace },
+          image: checked.screenshot,
+        }
       })
 
       const checkAppTool = Layer.effectDiscard(
@@ -4825,8 +5189,7 @@ export default class McpDO extends Runtime.DurableObject(
                 "search <query...>",
                 "Find the operations, and the workspace's apps, functions, collections and connections, that match",
               ]),
-              description:
-                'Search first, for anything on OpenBelt. search({ query: "<the task or its data: deploy an app, set a secret, expense reports, pokemon>" }) gives the operations that do it (each with its input schema: run one with call({ tool, args })), the few apps the workspace already has that match (yours and the ones many people use first; each function with its input schema and the exact call_function call; collections; skills, read with call({ tool: "skills", args: { uri } })), and the few connections, and starters (ready apps; starter_add adds one). search({ query: "" }) lists every operation. Before building, use an app that fits instead of making it again; if nothing fits, build without it.',
+              description: SEARCH_DESCRIPTION,
               inputSchema: SEARCH_INPUT,
               outputSchema: SEARCH_OUTPUT,
             }),
@@ -4870,21 +5233,23 @@ export default class McpDO extends Runtime.DurableObject(
                 const found0 = yield* foundApps(query, FOUND)
 
                 const inputs = new Map(
-                  yield* Effect.forEach(
-                    found0,
-                    ({ r }) =>
-                      apps
-                        .getByName(r.id)
-                        .functionsWithInput()
-                        .pipe(
-                          Effect.map(
-                            (fs) => [r.name, new Map(fs.map((f) => [f.name, f.input]))] as const,
+                  yield* Runtime.away(
+                    Effect.forEach(
+                      found0,
+                      ({ r }) =>
+                        apps
+                          .getByName(r.id)
+                          .functionsWithInput()
+                          .pipe(
+                            Effect.map(
+                              (fs) => [r.name, new Map(fs.map((f) => [f.name, f.input]))] as const,
+                            ),
+                            Effect.orElseSucceed(
+                              () => [r.name, new Map<string, JsonSchema | null>()] as const,
+                            ),
                           ),
-                          Effect.orElseSucceed(
-                            () => [r.name, new Map<string, JsonSchema | null>()] as const,
-                          ),
-                        ),
-                    { concurrency: 8 },
+                      { concurrency: 8 },
+                    ),
                   ),
                 )
 
@@ -4929,18 +5294,39 @@ export default class McpDO extends Runtime.DurableObject(
                   workspace().findConnections(caller().person, caller().origin, query, 5),
                 ).pipe(Effect.orElseSucceed(() => []))
 
-                const connectionsFound = found.map(({ view }) => ({
-                  connection: view.connection,
-                  level: view.level,
-                  matchedToolCount: view.tools.length,
-                  schemasExpanded: false,
-                  inspect: { tool: "connections", input: { connection: view.connection } },
-                  tools: view.tools.map((t) => ({
-                    tool: t.tool,
-                    description: t.description,
-                    usable: t.usable,
-                  })),
-                }))
+                const connSkillList =
+                  caller().apps === "every"
+                    ? yield* remote(
+                        workspace().connectionSkills(caller().person, caller().origin),
+                      ).pipe(Effect.orElseSucceed(() => []))
+                    : []
+
+                const connectionsFound = found.map(({ view }) => {
+                  const skills = connSkillList
+                    .filter((item) => item.connection === view.connection)
+                    .slice(0, 5)
+                    .map((item) => ({
+                      uri: item.entry.uri,
+                      name: item.entry.frontmatter.name,
+                      about: item.entry.frontmatter.description.split("\n")[0] ?? "",
+                    }))
+
+                  const base = {
+                    connection: view.connection,
+                    level: view.level,
+                    matchedToolCount: view.tools.length,
+                    schemasExpanded: false,
+                    inspect: { tool: "connections", input: { connection: view.connection } },
+                    tools: view.tools.map((t) => ({
+                      tool: t.tool,
+                      description: t.description,
+                      usable: t.usable,
+                      call: `connection_call({ tool: "${t.tool}", input })`,
+                    })),
+                  }
+
+                  return skills.length === 0 ? base : { ...base, skills }
+                })
 
                 const notAdded = yield* remote(workspace().catalogFor(query, 3)).pipe(
                   Effect.orElseSucceed(() => []),
@@ -4957,7 +5343,7 @@ export default class McpDO extends Runtime.DurableObject(
                 }))
 
                 const ran =
-                  'Run an operation with call({ tool, args }), args fitting its input. Run an app\'s function with its call (call_function). call({ tool: "app_info", args: { app } }) gives an app in full; call({ tool: "connections", args: { connection, search } }) a connection\'s tools\' input schemas.'
+                  "Run an operation with call({ tool, args }), args fitting its input. Run an app's function with its call (call_function); run a connection's tool with its call (connection_call). call({ tool: \"app_info\", args: { app } }) gives an app in full; call({ tool: \"connections\", args: { connection, search } }) a connection's tools' input schemas."
 
                 const limited = caller().apps
 
@@ -5014,6 +5400,123 @@ export default class McpDO extends Runtime.DurableObject(
         }),
       )
 
+      const setSecretTool = Layer.effectDiscard(
+        Effect.gen(function* () {
+          const registry = yield* McpServer.McpServer
+
+          yield* registry.addTool({
+            tool: new McpSchema.Tool({
+              name: SetSecret.name,
+              _meta: cli([
+                "app secret <app> <name>",
+                "The link where a person sets a secret an app's functions send",
+              ]),
+              description: Tool.getDescription(SetSecret),
+              inputSchema: setSecretInput,
+              outputSchema: setSecretOutput,
+            }),
+            annotations: Context.empty(),
+            handle: Effect.fn("tool.set_secret")(function* (payload) {
+              const trace = newTrace()
+              const request = yield* McpSchema.McpRequestContext
+
+              return yield* decodeSetSecret(payload ?? {}).pipe(
+                Effect.mapError(
+                  (e) =>
+                    new Refused({
+                      message: `set_secret's arguments don't fit its parameters: ${e.message.replaceAll(/\s*\n\s*/g, " ")}`,
+                    }),
+                ),
+                Effect.flatMap((params) =>
+                  Effect.gen(function* () {
+                    const { target, me } = yield* appOf(params.app)
+
+                    yield* through(params.app, me, "reach", undefined, "set or remove its secrets")
+
+                    const link = `${caller().origin}/secrets/${params.app}/${params.name}${params.hosts === undefined ? "" : `?hosts=${params.hosts.join(",")}`}`
+
+                    if (Predicate.isString(params.value))
+                      return yield* new Refused({
+                        message: `set_secret takes no value, so the one you sent was not stored: an agent never holds a secret. Give the person this link, where they type it themselves, and tell them it keeps the key out of this chat: ${link}. If the value came from them in this chat, tell them to make a new key, because this one is in the transcript.`,
+                      })
+
+                    if (params.value === null) {
+                      const gone = yield* remote(
+                        target.setSecret(params.name, null, caller().user, trace, params.hosts),
+                      )
+
+                      return setSecretReply({
+                        app: params.app,
+                        name: params.name,
+                        set: false,
+                        at: null,
+                        about: gone.about,
+                        hosts: null,
+                        url: link,
+                        next: `${params.name} is removed: ctx.secrets.${params.name} now throws. To set it again, give the person url.`,
+                        trace,
+                      })
+                    }
+
+                    const facts = yield* target.secretFacts(params.name, params.hosts)
+                    const action = elicitActionOf(request, "secret")
+
+                    if (
+                      action === undefined &&
+                      facts.hosts !== null &&
+                      facts.set === null &&
+                      supportsUrlElicitation(request)
+                    ) {
+                      return elicitUrl(
+                        "secret",
+                        `Set ${params.name} for ${params.app} in OpenBelt (keeps the secret out of chat):`,
+                        link,
+                        JSON.stringify({ app: params.app, name: params.name }),
+                      )
+                    }
+
+                    const next =
+                      facts.hosts === null
+                        ? `${params.app}'s live openbelt.json doesn't list ${params.name} under "secrets" yet, so the page can't set it: add "secrets": { "${params.name}": "what it's for" } and its API's host in "network", deploy, then give the person url.`
+                        : action === "accept"
+                          ? facts.set !== null
+                            ? `${params.name} is saved and ready for ${params.app}'s functions.`
+                            : `${params.name} is not saved yet. Give the person url so they can save it in OpenBelt, then try again.`
+                          : action === "decline"
+                            ? `The person declined to set ${params.name}. Ask if they want to set it later at url.`
+                            : `Give the person url. Tell them it keeps the key out of this chat, so you never see it, and to say when it is saved. Never ask for the key.${facts.set === null ? "" : " It has a value now: the page replaces or removes it."}`
+
+                    return setSecretReply({
+                      app: params.app,
+                      name: params.name,
+                      set: facts.set !== null,
+                      at: facts.set?.at ?? null,
+                      about: facts.about,
+                      hosts: facts.hosts,
+                      url: link,
+                      next,
+                      trace,
+                    })
+                  }),
+                ),
+                Effect.catchTag("Refused", (e) =>
+                  Effect.succeed(toolError(`${e.message} (trace ${trace})`)),
+                ),
+                Effect.catchDefect((defect) =>
+                  Effect.logError(`set_secret failed (trace ${trace})`, defect).pipe(
+                    Effect.as(
+                      toolError(
+                        `set_secret failed inside the platform. Try again; if it keeps failing, report trace ${trace}`,
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            }),
+          })
+        }),
+      ).pipe(Layer.provide(McpServer.McpServer.layer))
+
       const connectionCallTool = Layer.effectDiscard(
         Effect.gen(function* () {
           const registry = yield* McpServer.McpServer
@@ -5030,10 +5533,11 @@ export default class McpDO extends Runtime.DurableObject(
               outputSchema: connectionCallOutput,
             }),
             annotations: Context.empty(),
-            handle: (payload) => {
+            handle: Effect.fn("tool.connection_call")(function* (payload) {
               const trace = newTrace()
+              const request = yield* McpSchema.McpRequestContext
 
-              return decodeConnectionCall(payload ?? {}).pipe(
+              return yield* decodeConnectionCall(payload ?? {}).pipe(
                 Effect.flatMap((params) =>
                   goesTo(caller().level, "live")
                     ? workspace()
@@ -5046,15 +5550,33 @@ export default class McpDO extends Runtime.DurableObject(
                           caller().origin,
                         )
                         .pipe(
-                          Effect.map((called) =>
-                            calledResult(
+                          Effect.map((called) => {
+                            const action = elicitActionOf(request, "connect")
+
+                            if (
+                              action === undefined &&
+                              called.kind === "not_run" &&
+                              called.connect !== undefined &&
+                              supportsUrlElicitation(request)
+                            ) {
+                              const connection = params.tool.split(".")[0] ?? params.tool
+
+                              return elicitUrl(
+                                "connect",
+                                `${called.connect.why} Open OpenBelt to connect ${connection}:`,
+                                called.connect.url,
+                                JSON.stringify({ tool: params.tool }),
+                              )
+                            }
+
+                            return calledResult(
                               params.tool,
                               called.kind === "not_run"
                                 ? called
                                 : { ...called, result: keepFields(called.result, params.fields) },
                               trace,
-                            ),
-                          ),
+                            )
+                          }),
                         )
                     : Effect.succeed(
                         calledResult(
@@ -5108,7 +5630,7 @@ export default class McpDO extends Runtime.DurableObject(
                   ),
                 ),
               )
-            },
+            }),
           })
         }),
       ).pipe(Layer.provide(McpServer.McpServer.layer))
@@ -5132,6 +5654,7 @@ export default class McpDO extends Runtime.DurableObject(
         skillTemplate,
         checkAppTool,
         appPictureTool,
+        setSecretTool,
         connectionCallTool,
         searchTool,
         callTool,
@@ -5151,7 +5674,7 @@ export default class McpDO extends Runtime.DurableObject(
               }),
             ],
             instructions: guide.instructions,
-            extensions: { "io.modelcontextprotocol/skills": {} },
+            extensions: { "io.modelcontextprotocol/skills": {}, [TASKS_EXTENSION]: {} },
             path: "/mcp",
             // No subscriptions: an open subscriptions/listen stream kept the McpDO alive after its
             // client had gone. Function tools are synced before each tools/list and tools/call
@@ -5181,13 +5704,12 @@ export default class McpDO extends Runtime.DurableObject(
       const saved = () => kv.get<ReadonlyArray<SavedSession>>("mcp:sessions") ?? []
 
       /**
-       * `body` to the MCP server as a request like `template`, on `session` when given.
+       * `body` to the MCP server as a request like `template`, on `session` when given, answered whole.
        *
-       * toHandled gives the request its own scope and closes it once the response is handed over,
-       * and the MCP server ties a reply's queue to that scope. A reply that is still being written
-       * then (a notification went out ahead of the result, so it streams as SSE) would lose its
-       * queue and reach the client as an empty 200: the scope moves to the response's stream, and
-       * closes when the body has been sent.
+       * The server streams a reply (SSE) when anything reaches it before the result (a notification), and its tool goes on
+       * writing it after. Read to the end here, before toHandled closes the request's scope (the reply's queue lives in it),
+       * the reply is complete when the request's event answers: the tool and everything after it (observed's note) run in
+       * that event, holding the object's turn, never after it has ended.
        */
       const handle = Effect.fnUntraced(function* (
         template: HttpServerRequest,
@@ -5214,7 +5736,9 @@ export default class McpDO extends Runtime.DurableObject(
         const sent: Array<HttpServerResponse.HttpServerResponse> = []
 
         yield* HttpEffect.toHandled(serve, (_, response) =>
-          Effect.sync(() => sent.push(HttpEffect.scopeTransferToStream(response))),
+          Effect.map(whole(response), (answered) => {
+            sent.push(answered)
+          }),
         ).pipe(Effect.provideService(HttpServerRequest, fromWeb(request)))
 
         return sent[0] ?? HttpServerResponse.empty({ status: 500 })
@@ -5231,9 +5755,6 @@ export default class McpDO extends Runtime.DurableObject(
         }
 
         const initialized = yield* handle(template, session.initialize, undefined)
-
-        yield* drain(initialized)
-
         const started = initialized.headers[SESSION]
 
         if (started === undefined) {
@@ -5243,7 +5764,7 @@ export default class McpDO extends Runtime.DurableObject(
           })
         }
 
-        yield* drain(yield* handle(template, INITIALIZED, started))
+        yield* handle(template, INITIALIZED, started)
         known.set(id, started)
         yield* Effect.logInfo(`MCP session ${id} restarted after this instance was evicted`)
 
@@ -5333,7 +5854,7 @@ export default class McpDO extends Runtime.DurableObject(
               Effect.annotateLogs({ tool: call.tool, outcome: judged.outcome, ms, agent }),
               Effect.annotateLogs(app === "" ? {} : { app }),
             ),
-            Effect.forkDetach(
+            Runtime.tell(
               workspace()
                 .toolCalled({
                   at: new Date().toISOString(),
@@ -5365,15 +5886,14 @@ export default class McpDO extends Runtime.DurableObject(
 
       /**
        * `respond`'s answer to a body with tools/call in it, each call kept (note) and each error given the trace (settleBody). A
-       * call the reply never answers (the session was lost, the stream ended) is kept as invalid (a 4xx) or a defect. A streamed
-       * reply's outcomes come after its span has ended, so only the span of a whole one names them.
+       * call the reply never answers (the session was lost) is kept as invalid (a 4xx) or a defect.
        */
-      const observed = Effect.fnUntraced(function* (
+      const observed = Effect.fnUntraced(function* <R>(
         calls: ReadonlyArray<CallOnWire>,
         session: string,
         credential: string,
         trace: string,
-        respond: Effect.Effect<HttpServerResponse.HttpServerResponse>,
+        respond: Effect.Effect<HttpServerResponse.HttpServerResponse, never, R>,
       ) {
         const started = Date.now()
         const pending = new Map(calls.map((call) => [call.id, call] as const))
@@ -5508,6 +6028,761 @@ export default class McpDO extends Runtime.DurableObject(
         )
       })
 
+      type TaskWorkContext = {
+        readonly taskId: string
+        readonly entry: ActiveTask
+        readonly snap: CallerSnapshot
+      }
+
+      const runFastOrTask = Effect.fnUntraced(function* (options: {
+        readonly rpcId: string | number
+        readonly tool: string
+        readonly args: Json
+        readonly trace: string
+        readonly session: string
+        readonly credential: string
+        readonly initialStatus: string
+        readonly fastPathMs: number
+        readonly ttlMs?: number
+        readonly pollIntervalMs?: number
+        readonly work: (
+          ctx: TaskWorkContext,
+        ) => Effect.Effect<Readonly<Record<string, Json>>, Refused>
+      }) {
+        if (tasks.activeCount() >= MAX_ACTIVE_TASKS) {
+          return completeToolResponse(
+            options.rpcId,
+            wireCallToolResult(
+              toolError(
+                `too many background tasks are already running (${MAX_ACTIVE_TASKS} max): wait for one to finish or cancel it before starting another (trace ${options.trace})`,
+              ),
+            ),
+          )
+        }
+
+        const snap = caller()
+        const taskId = newTaskId()
+        const entry = tasks.register(taskId, options.tool, options.initialStatus)
+        const done = Deferred.makeUnsafe<Readonly<Record<string, Json>>>()
+        const started = Date.now()
+        const targetWorkspace = workspaces.getByName(snap.workspace)
+
+        const runEvent = Effect.gen(function* () {
+          const outcome = yield* options.work({ taskId, entry, snap }).pipe(
+            Effect.catchTag("Refused", (e) =>
+              Effect.succeed(
+                wireCallToolResult(toolError(`${e.message} (trace ${options.trace})`)),
+              ),
+            ),
+            Effect.catchDefect((defect) =>
+              Effect.logError(`task ${options.tool} (${taskId}) failed`, defect).pipe(
+                Effect.as(
+                  wireCallToolResult(
+                    toolError(
+                      `${options.tool} failed inside the platform. Try again; if it keeps failing, report trace ${options.trace}`,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          )
+
+          if (!entry.promoted) {
+            Deferred.doneUnsafe(done, Exit.succeed(outcome))
+
+            return
+          }
+
+          if (entry.cancelled) return
+
+          yield* tasks.complete(taskId, outcome)
+
+          const isErr = outcome["isError"] === true
+          const ms = Date.now() - started
+
+          yield* Runtime.recordToolCall(options.tool, isErr ? "refused" : "ok", ms)
+          yield* Runtime.tell(
+            targetWorkspace
+              .toolCalled({
+                at: new Date().toISOString(),
+                trace: options.trace,
+                person: snap.user,
+                client: clientOf(options.session),
+                session: options.session,
+                credential: options.credential,
+                tool: options.tool,
+                app: appOfArgs(options.args),
+                args: keptArgs(options.tool, options.args),
+                outcome: isErr ? "refused" : "ok",
+                ms,
+                error: isErr ? "task completed with tool error" : "",
+              })
+              .pipe(Effect.ignore),
+          )
+        }).pipe(
+          Effect.annotateLogs({ trace: options.trace, task: taskId, tool: options.tool }),
+          Effect.ensuring(Effect.sync(() => tasks.unregister(taskId))),
+        )
+
+        yield* state.ownEvent(`task.${options.tool}`, runEvent)
+
+        if (options.fastPathMs > 0) {
+          const waited = yield* Runtime.holdingTimeout(Duration.millis(options.fastPathMs))(
+            Runtime.idle(
+              Effect.raceFirst(
+                Deferred.await(done).pipe(
+                  Effect.map((result) => ({ kind: "done" as const, result })),
+                ),
+                Deferred.await(entry.promote).pipe(Effect.as({ kind: "promote" as const })),
+              ),
+            ),
+          )
+
+          if (Option.isSome(waited) && waited.value.kind === "done")
+            return completeToolResponse(options.rpcId, waited.value.result)
+        }
+
+        entry.promoted = true
+
+        const created = yield* tasks.create({
+          taskId,
+          tool: options.tool,
+          statusMessage: entry.statusMessage,
+          ttlMs: options.ttlMs ?? TASK_DEFAULT_TTL_MS,
+          pollIntervalMs: options.pollIntervalMs ?? TASK_DEFAULT_POLL_MS,
+        })
+
+        return createTaskResponse(options.rpcId, created)
+      })
+
+      const answerTaskRpc = Effect.fnUntraced(function* (
+        request: HttpServerRequest,
+        rpc: NonNullable<ReturnType<typeof taskRpcOf>>,
+      ) {
+        const headerProblem = taskHeaderProblem(request.headers, rpc)
+
+        if (headerProblem !== undefined)
+          return taskErrorResponse(rpc.id, -32020, headerProblem, 400)
+
+        if (!rpc.hasTaskCapability) return missingTasksCapabilityResponse(rpc.id)
+
+        if (rpc.method === "tasks/update")
+          return taskErrorResponse(
+            rpc.id,
+            -32601,
+            "OpenBelt tasks do not pause for tasks/update input",
+          )
+
+        if (rpc.taskId === undefined || rpc.taskId === "")
+          return taskErrorResponse(rpc.id, -32602, "params.taskId is required")
+
+        if (rpc.method === "tasks/get") {
+          const found = yield* tasks.get(rpc.taskId)
+
+          if (found === undefined)
+            return taskErrorResponse(rpc.id, -32602, `Unknown or expired task "${rpc.taskId}"`)
+
+          return taskGetResponse(rpc.id, found)
+        }
+
+        const cancelled = yield* tasks.cancel(rpc.taskId)
+
+        if (cancelled === "missing")
+          return taskErrorResponse(rpc.id, -32602, `Unknown or expired task "${rpc.taskId}"`)
+
+        if (cancelled === "terminal")
+          return taskErrorResponse(
+            rpc.id,
+            -32602,
+            `Task "${rpc.taskId}" is already in a terminal state`,
+          )
+
+        return taskAckResponse(rpc.id)
+      })
+
+      const answerTaskableCall = Effect.fnUntraced(function* (
+        call: NonNullable<ReturnType<typeof taskableCallOf>>,
+        session: string,
+        credential: string,
+        trace: string,
+      ) {
+        if (call.name === "check_app") {
+          const noNotes: ReadonlyArray<string> = []
+
+          const read = Option.match(SentFields(call.args), {
+            onNone: () => ({ args: call.args, notes: noNotes }),
+            onSome: readCheck,
+          })
+
+          if ("refused" in read)
+            return completeToolResponse(
+              call.id,
+              wireCallToolResult(refusedCheck(read.refused, trace, undefined)),
+            )
+
+          const parsed = yield* Effect.result(
+            decodeCheckApp(read.args).pipe(
+              Effect.mapError(
+                (e) =>
+                  new Refused({
+                    message: `check_app's arguments don't fit its parameters: ${e.message.replaceAll(/\s*\n\s*/g, " ")}. Each step is { action, ... }; docs page debugging lists every action.`,
+                  }),
+              ),
+            ),
+          )
+
+          if (Result.isFailure(parsed))
+            return completeToolResponse(
+              call.id,
+              wireCallToolResult(refusedCheck(parsed.failure.message, trace, undefined)),
+            )
+
+          const params = parsed.success
+          const prepared = yield* Effect.result(prepareCheckApp(params, trace))
+
+          if (Result.isFailure(prepared))
+            return completeToolResponse(
+              call.id,
+              wireCallToolResult(refusedCheck(prepared.failure.message, trace, params)),
+            )
+
+          const ready = prepared.success
+
+          return yield* runFastOrTask({
+            rpcId: call.id,
+            tool: "check_app",
+            args: call.args,
+            trace,
+            session,
+            credential,
+            initialStatus: `Checking ${ready.app}...`,
+            fastPathMs: TASK_FAST_PATH_MS,
+            work: Effect.fnUntraced(function* ({ entry }: TaskWorkContext) {
+              let slot: (() => void) | undefined
+              let full: "workspace" | "machine" = "machine"
+              const waitStart = Date.now()
+
+              while (slot === undefined && !entry.cancelled) {
+                const got = tryTakeCheckSlot(ready.workspaceSlot)
+
+                if (got.slot !== undefined) {
+                  slot = got.slot
+                  break
+                }
+
+                full = got.full
+
+                const waitedMs = Date.now() - waitStart
+
+                if (waitedMs >= CHECK_TASK_WAIT_MS) break
+
+                entry.statusMessage = `Waiting for a browser slot (${Math.floor(waitedMs / 1000)}s)...`
+
+                const chunkMs = Math.min(CHECK_TASK_SLOT_STEP_MS, CHECK_TASK_WAIT_MS - waitedMs)
+
+                yield* Runtime.away(sleepAbortable(chunkMs, entry.controller.signal))
+              }
+
+              if (entry.cancelled) {
+                if (slot !== undefined) slot()
+
+                return wireCallToolResult(refusedCheck("cancelled", trace, params))
+              }
+
+              if (slot === undefined) {
+                return wireCallToolResult(
+                  refusedCheck(
+                    full === "workspace"
+                      ? `${checksPerWorkspace} of ${ready.workspaceName}'s checks were running for ${CHECK_TASK_WAIT_MS / 1000} s: let one finish, then try check_app again.`
+                      : `${checksAtOnce} checks were running on this server for ${CHECK_TASK_WAIT_MS / 1000} s: try check_app again in a minute.`,
+                    trace,
+                    params,
+                  ),
+                )
+              }
+
+              entry.statusMessage = `Running browser check on ${ready.app}...`
+
+              const checked = yield* checker
+                .check(ready.target)
+                .pipe(Effect.ensuring(Effect.sync(slot)))
+
+              const base = { app: ready.app, ...checked.report, trace }
+
+              const encoded = encodeCheckApp(
+                read.notes.length === 0 ? base : { ...base, notes: read.notes },
+              )
+
+              const content: Array<Json> = [{ type: "text", text: JSON.stringify(encoded) }]
+
+              if (checked.screenshot !== undefined) {
+                content.push({
+                  type: "image",
+                  data: Base64.encode(checked.screenshot),
+                  mimeType: "image/jpeg",
+                })
+              }
+
+              return { structuredContent: encoded, content }
+            }),
+          })
+        }
+
+        if (call.name === "app_picture") {
+          const parsed = yield* Effect.result(decodeAppPicture(call.args))
+
+          if (Result.isFailure(parsed))
+            return completeToolResponse(
+              call.id,
+              wireCallToolResult(
+                toolError(
+                  `app_picture's arguments don't fit its parameters: ${parsed.failure.message.replaceAll(/\s*\n\s*/g, " ")} (trace ${trace})`,
+                ),
+              ),
+            )
+
+          const { app, theme } = parsed.success
+          const found = yield* Effect.result(appOf(app))
+
+          if (Result.isFailure(found))
+            return completeToolResponse(
+              call.id,
+              wireCallToolResult(toolError(`${found.failure.message} (trace ${trace})`)),
+            )
+
+          const { target } = found.success
+          const wantTheme = theme ?? "light"
+          let picture = yield* remote(target.picture(wantTheme))
+
+          if (picture !== null) {
+            const encoded = encodeAppPicture({
+              app,
+              picture: { theme: picture.theme, version: picture.version, taken: picture.at },
+              trace,
+            })
+
+            return completeToolResponse(call.id, {
+              structuredContent: encoded,
+              content: [
+                { type: "text", text: JSON.stringify(encoded) },
+                { type: "image", data: picture.image, mimeType: "image/webp" },
+              ],
+            })
+          }
+
+          return yield* runFastOrTask({
+            rpcId: call.id,
+            tool: "app_picture",
+            args: call.args,
+            trace,
+            session,
+            credential,
+            initialStatus: `Capturing picture for ${app}...`,
+            fastPathMs: 0,
+            work: Effect.fnUntraced(function* ({ entry }: TaskWorkContext) {
+              const deadline = Date.now() + PICTURE_TASK_WAIT_MS
+
+              while (picture === null && !entry.cancelled && Date.now() < deadline) {
+                yield* Runtime.away(
+                  sleepAbortable(
+                    Math.min(PICTURE_TASK_POLL_MS, Math.max(50, deadline - Date.now())),
+                    entry.controller.signal,
+                  ),
+                )
+
+                if (entry.cancelled) break
+
+                picture = yield* remote(target.picture(wantTheme))
+              }
+
+              const encoded = encodeAppPicture({
+                app,
+                picture:
+                  picture === null
+                    ? null
+                    : { theme: picture.theme, version: picture.version, taken: picture.at },
+                trace,
+              })
+
+              const content: Array<Json> = [{ type: "text", text: JSON.stringify(encoded) }]
+
+              if (picture !== null)
+                content.push({ type: "image", data: picture.image, mimeType: "image/webp" })
+
+              return { structuredContent: encoded, content }
+            }),
+          })
+        }
+
+        if (call.name === "connection_call") {
+          const parsed = yield* Effect.result(decodeConnectionCall(call.args))
+
+          if (Result.isFailure(parsed))
+            return completeToolResponse(
+              call.id,
+              wireCallToolResult(
+                calledResult(
+                  "",
+                  {
+                    kind: "not_run",
+                    outcome: "refused",
+                    message: `connection_call's arguments don't fit its parameters: ${parsed.failure.message.replaceAll(/\s*\n\s*/g, " ")}`,
+                    connect: undefined,
+                    ms: 0,
+                  },
+                  trace,
+                ),
+              ),
+            )
+
+          const params = parsed.success
+          const snap = caller()
+
+          if (!goesTo(snap.level, "live"))
+            return completeToolResponse(
+              call.id,
+              wireCallToolResult(
+                calledResult(
+                  params.tool,
+                  {
+                    kind: "not_run",
+                    outcome: "refused",
+                    message: levelRefusal(
+                      snap.level,
+                      "live",
+                      `call ${params.tool} (a call to a connection leaves OpenBelt)`,
+                      snap.user,
+                    ),
+                    connect: undefined,
+                    ms: 0,
+                  },
+                  trace,
+                ),
+              ),
+            )
+
+          const ws = workspaces.getByName(snap.workspace)
+          const mcpActor = state.id.toString()
+
+          return yield* runFastOrTask({
+            rpcId: call.id,
+            tool: "connection_call",
+            args: call.args,
+            trace,
+            session,
+            credential,
+            initialStatus: `Calling ${params.tool}...`,
+            fastPathMs: TASK_FAST_PATH_MS,
+            work: Effect.fnUntraced(function* ({ taskId, entry }: TaskWorkContext) {
+              entry.onCancel = () =>
+                Runtime.tell(ws.connectionCallCancel(taskId).pipe(Effect.ignore))
+
+              const called = yield* ws.connectionCall(
+                snap.person,
+                params.tool,
+                params.input ?? {},
+                params.as,
+                trace,
+                snap.origin,
+                { id: taskId, mcpActor },
+              )
+
+              return wireCallToolResult(
+                calledResult(
+                  params.tool,
+                  called.kind === "not_run"
+                    ? called
+                    : { ...called, result: keepFields(called.result, params.fields) },
+                  trace,
+                ),
+              )
+            }),
+          })
+        }
+
+        if (call.name === "collection_changes") {
+          const parsed = yield* Effect.result(decodeCollectionChanges(call.args))
+
+          if (Result.isFailure(parsed))
+            return completeToolResponse(
+              call.id,
+              wireCallToolResult(
+                toolError(
+                  `collection_changes's arguments don't fit its parameters: ${parsed.failure.message.replaceAll(/\s*\n\s*/g, " ")} (trace ${trace})`,
+                ),
+              ),
+            )
+
+          const { app, collection, since, wait, limit, preview } = parsed.success
+          const waitSec = wait ?? 0
+
+          if (waitSec === 0) return undefined
+
+          const checked = yield* Effect.result(
+            Effect.gen(function* () {
+              const { record, target, me } = yield* appOf(app)
+              const env = yield* whereOf(app, record.id, preview)
+              const reader = readerFor(me, yield* through(app, me, "read", env, "read its data"))
+
+              return { target, env, reader }
+            }),
+          )
+
+          if (Result.isFailure(checked))
+            return completeToolResponse(
+              call.id,
+              wireCallToolResult(toolError(`${checked.failure.message} (trace ${trace})`)),
+            )
+
+          const { target, env, reader } = checked.success
+          const pageLimit = limit ?? CHANGES_DEFAULT_LIMIT
+
+          const initial = yield* remote(
+            target.changes(env, reader, {
+              collection,
+              since,
+              waitMs: 0,
+              limit: pageLimit,
+            }),
+          )
+
+          if (initial.changes.length > 0) {
+            const encoded = encodeCollectionChanges({ ...initial, trace })
+
+            return completeToolResponse(call.id, {
+              structuredContent: encoded,
+              content: [{ type: "text", text: JSON.stringify(encoded) }],
+            })
+          }
+
+          const startCursor = initial.cursor
+          const initialReset = initial.reset
+
+          return yield* runFastOrTask({
+            rpcId: call.id,
+            tool: "collection_changes",
+            args: call.args,
+            trace,
+            session,
+            credential,
+            initialStatus: `Watching ${app}/${collection} since ${startCursor} (up to ${waitSec}s)...`,
+            fastPathMs: 0,
+            ttlMs: waitSec * 1000 + 60_000,
+            work: Effect.fnUntraced(function* ({ taskId, entry }: TaskWorkContext) {
+              entry.onCancel = () => Runtime.tell(target.cancelChanges(taskId).pipe(Effect.ignore))
+
+              const deadline = Date.now() + waitSec * 1000
+              let cursor = startCursor
+              let reset = initialReset
+
+              while (!entry.cancelled) {
+                const leftMs = deadline - Date.now()
+
+                if (leftMs <= 0) break
+
+                const chunkMs = Math.min(CHANGES_WAIT_MAX_S * 1000, leftMs)
+
+                const polled = yield* Runtime.away(
+                  Effect.raceFirst(
+                    remote(
+                      target.changes(env, reader, {
+                        collection,
+                        since: cursor,
+                        waitMs: chunkMs,
+                        limit: pageLimit,
+                        waiterId: taskId,
+                      }),
+                    ),
+                    Deferred.await(entry.cancelDeferred).pipe(Effect.as(null)),
+                  ),
+                )
+
+                if (polled === null || entry.cancelled) break
+
+                cursor = polled.cursor
+
+                if (polled.reset === true) reset = true
+
+                if (polled.changes.length > 0) {
+                  const encoded = encodeCollectionChanges(
+                    reset === true
+                      ? { changes: polled.changes, cursor, reset: true, trace }
+                      : { changes: polled.changes, cursor, trace },
+                  )
+
+                  return {
+                    structuredContent: encoded,
+                    content: [{ type: "text", text: JSON.stringify(encoded) }],
+                  }
+                }
+              }
+
+              const encoded = encodeCollectionChanges(
+                reset === true
+                  ? { changes: [], cursor, reset: true, trace }
+                  : { changes: [], cursor, trace },
+              )
+
+              return {
+                structuredContent: encoded,
+                content: [{ type: "text", text: JSON.stringify(encoded) }],
+              }
+            }),
+          })
+        }
+
+        if (call.name === "execute") {
+          const parsed = yield* Effect.result(decodeExecute(call.args))
+
+          if (Result.isFailure(parsed))
+            return completeToolResponse(
+              call.id,
+              wireCallToolResult(
+                toolError(
+                  `execute's arguments don't fit its parameters: ${parsed.failure.message.replaceAll(/\s*\n\s*/g, " ")} (trace ${trace})`,
+                ),
+              ),
+            )
+
+          const params = parsed.success
+
+          const envCheck = yield* Effect.result(
+            Effect.gen(function* () {
+              yield* params.preview === undefined
+                ? atLevel("live", "run code on live apps")
+                : atLevel("draft", "run code in a preview environment")
+
+              return yield* envOf(params.preview)
+            }),
+          )
+
+          if (Result.isFailure(envCheck))
+            return completeToolResponse(
+              call.id,
+              wireCallToolResult(toolError(`${envCheck.failure.message} (trace ${trace})`)),
+            )
+
+          const env = envCheck.success
+
+          return yield* runFastOrTask({
+            rpcId: call.id,
+            tool: "execute",
+            args: call.args,
+            trace,
+            session,
+            credential,
+            initialStatus: "Running execute script...",
+            fastPathMs: TASK_FAST_PATH_MS,
+            work: Effect.fnUntraced(function* ({ entry, snap }: TaskWorkContext) {
+              const notes = new Set<string>()
+
+              const ran = yield* runCode({
+                code: params.code,
+                input: params.input ?? null,
+                answer: (op) => {
+                  pinnedCaller = snap
+
+                  return workspaceAnswer(op, env, trace, notes).pipe(
+                    Effect.ensuring(
+                      Effect.sync(() => {
+                        pinnedCaller = undefined
+                      }),
+                    ),
+                  )
+                },
+                owner: { workspace: snap.workspace, person: snap.person },
+                signal: entry.controller.signal,
+                onProgress: (status) => {
+                  entry.statusMessage = status
+                },
+              })
+
+              if (env !== undefined && !entry.cancelled) {
+                pinnedCaller = snap
+                yield* wrote(env).pipe(
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      pinnedCaller = undefined
+                    }),
+                  ),
+                )
+              }
+
+              const runNote = [...(ran.note === null ? [] : [ran.note]), ...notes].join(" ")
+
+              const encoded = encodeExecute({
+                ...ran,
+                note: runNote === "" ? null : runNote,
+                trace,
+              })
+
+              return {
+                structuredContent: encoded,
+                content: [{ type: "text", text: JSON.stringify(encoded) }],
+              }
+            }),
+          })
+        }
+
+        if (call.name === "call_function") {
+          const parsed = yield* Effect.result(decodeCallFunction(call.args))
+
+          if (Result.isFailure(parsed)) return undefined
+
+          const params = parsed.success
+          const inputs = params.inputs
+
+          if (
+            inputs === undefined ||
+            params.input !== undefined ||
+            params.key !== undefined ||
+            params.as !== undefined
+          )
+            return undefined
+
+          return yield* runFastOrTask({
+            rpcId: call.id,
+            tool: "call_function",
+            args: call.args,
+            trace,
+            session,
+            credential,
+            initialStatus: `Running ${params.app}.${params.function} (${inputs.length} inputs)...`,
+            fastPathMs: TASK_FAST_PATH_MS,
+            work: Effect.fnUntraced(function* ({ entry, snap }: TaskWorkContext) {
+              pinnedCaller = snap
+
+              const ran = yield* callConcurrently(
+                {
+                  app: params.app,
+                  function: params.function,
+                  inputs,
+                  preview: params.preview,
+                },
+                (status) => {
+                  entry.statusMessage = status
+                },
+              ).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    pinnedCaller = undefined
+                  }),
+                ),
+              )
+
+              const encoded = encodeCallFunction(ran)
+
+              return {
+                structuredContent: encoded,
+                content: [{ type: "text", text: JSON.stringify(encoded) }],
+              }
+            }),
+          })
+        }
+
+        return undefined
+      })
+
       const respond = Effect.fnUntraced(function* (
         request: HttpServerRequest,
         body: string,
@@ -5530,6 +6805,48 @@ export default class McpDO extends Runtime.DurableObject(
               ),
             ),
           )
+
+        const taskRpc = taskRpcOf(body)
+
+        if (taskRpc !== undefined)
+          return yield* answerTaskRpc(request, taskRpc).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logError(`${taskRpc.method} failed`, cause).pipe(
+                Effect.as(
+                  taskErrorResponse(
+                    taskRpc.id,
+                    -32603,
+                    `${taskRpc.method} failed inside the platform; try again (trace ${trace})`,
+                  ),
+                ),
+              ),
+            ),
+          )
+
+        const taskable = taskableCallOf(body)
+
+        if (taskable !== undefined) {
+          const answered = yield* answerTaskableCall(
+            taskable,
+            claimed ?? "",
+            request.headers["x-openbelt-credential"] ?? "",
+            trace,
+          ).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logError(`taskable ${taskable.name} failed`, cause).pipe(
+                Effect.as(
+                  taskErrorResponse(
+                    taskable.id,
+                    -32603,
+                    `${taskable.name} failed inside the platform; try again (trace ${trace})`,
+                  ),
+                ),
+              ),
+            ),
+          )
+
+          if (answered !== undefined) return answered
+        }
 
         if (claimed === undefined) {
           const response = yield* handle(request, body, undefined)
@@ -5577,6 +6894,21 @@ export default class McpDO extends Runtime.DurableObject(
         savedSession: (id: string) => Effect.sync(() => saved().find((s) => s.id === id)),
         adopt: (session: SavedSession) =>
           Effect.sync(() => kv.put("mcp:sessions", [session, ...saved()].slice(0, KEEP_SESSIONS))),
+        taskProgress: Effect.fnUntraced(function* (
+          taskId: string,
+          status: string,
+          promote = false,
+        ) {
+          const live = tasks.getActive(taskId)
+
+          if (live !== undefined) {
+            live.statusMessage = status
+
+            if (promote) Deferred.doneUnsafe(live.promote, Exit.void)
+          }
+
+          yield* tasks.updateStatus(taskId, status)
+        }),
 
         fetch: Effect.gen(function* () {
           const request = yield* HttpServerRequest

@@ -233,6 +233,12 @@ The heading is "Sign in". Each workspace still checks who may enter, and keeps i
   `POST /_ops/signin-links` with `{"email": "..."}` and the admin token, or
   `bun run workspace signin-link <email>` (on `bun run dev`, with no other options). That's how to test
   as one of the workspace's people: open the link on the signed-out port.
+- A new server has no admin and often no mail service yet. `POST /_ops/claims` with the admin token
+  gives a claim link for a workspace that exists and has no admin (a new server's default workspace):
+  `{"workspace", "url", "expires"}`, at `<workspace host>/claim/<code>`. The first person to open it
+  types an email and becomes the admin, signed in, with no code. It works once, for an hour
+  (`OPENBELT_CLAIM_TTL_SECONDS`), and a new one replaces the one before. Once the workspace has an
+  admin it's a 409. It doesn't need trials and doesn't turn them on.
 - The session lasts 30 days. Its cookie is the workspace host's alone; an app's host gets its own the
   first time it's opened, through a one-time ticket good for a minute, and only in the browser that app's host sent to sign
   in (a nonce in its cookie), so nobody can hand someone a link that signs them in as somebody else.
@@ -358,6 +364,8 @@ stays available; another workspace can open outside the installed window because
 
 Apps keep their separate origins inside the workspace frame. On phones, its header is 48px tall,
 with a 44px-tall touch target for the OpenBelt icon.
+
+Each app can also be installed on its own from its right side panel (**Install app** on desktop, **Add to Home Screen** on mobile). Each installed app lives on its own host (`<app>--<workspace>.<domain>`) with its own manifest (`/_pwa/manifest.webmanifest`), rendered PNG icons (`/_pwa/icon-{180,192,512}.png` from its colour and icon or initial), standalone launch entry (`/_app`) and compact install page (`/_install`). Keeping each app on its own origin lets you install individual apps alongside the OpenBelt workspace app without scope conflicts, keeps browser storage and device permissions isolated per app, and updates automatically when new versions go live. Supported Chromium browsers install directly via `navigator.install` or the browser's native install prompt on `/_install`; Safari on macOS and iOS shows Add to Dock / Add to Home Screen steps. Private apps refuse their manifest, icons and `/_install` to people without access.
 
 Only the installed, standalone window shows **Refresh app**, in the workspace person menu and on Settings (`/settings`, a phone's Settings tab). App frames show the OpenBelt logo symbol as the link back to all apps, followed by the app name, with no wordmark, refresh button or update notice.
 It checks for OpenBelt updates when opened, brought to the foreground, reconnected, and every five

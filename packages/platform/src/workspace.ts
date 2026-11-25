@@ -8,6 +8,8 @@ import {
 import * as Runtime from "./runtime/index.ts"
 import { objectFileId } from "./runtime/object-id.ts"
 import * as Config from "effect/Config"
+import * as Deferred from "effect/Deferred"
+import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Option from "effect/Option"
@@ -23,8 +25,11 @@ import {
   type Asked,
   doneNotice,
   type AsksData,
+  type NavCounts,
+  needsOf,
   type Notice,
   type PersonDetail,
+  type RequestData,
   type WorkspaceData,
   refusedNotice,
 } from "./settings.ts"
@@ -52,6 +57,7 @@ import {
   levelRefusal,
   storedApps,
   type AppTools,
+  type ConnectionView,
   CredentialOwner,
   type Environment,
   type ErrorCode,
@@ -75,6 +81,7 @@ import {
   type AdminAction,
   isAdminAction,
   type SettingsAction,
+  type Want,
 } from "./model.ts"
 import { reachedBy, reaches, seenBy, standingOf } from "./door.ts"
 import { dialsLine } from "./dials.ts"
@@ -84,15 +91,43 @@ import ApexDO, { APEX, MAX_WORKSPACE_NAMES } from "./apex.ts"
 import { type Admission, type Member, openPeople, refusalOf, type TokenCheck } from "./people.ts"
 import { endSessionsOf, openLogin } from "./login.ts"
 import { openJoinAsks } from "./joins.ts"
-import { APP_SEPARATOR, appUrl, hostProblem, MAX_LABEL } from "./hosts.ts"
+import { APP_SEPARATOR, appNameRoom, appUrl, hostProblem, MAX_LABEL } from "./hosts.ts"
 import { STARTER_WRITER, STARTERS } from "./starters.ts"
+import { fitted, REMIX_CALLS, REMIX_CHUNK, type RemixedFrom, remixNameOf } from "./remix.ts"
+import { openClaims } from "./claims.ts"
 import { openTrial, shutUntilClaimed } from "./trials.ts"
+import {
+  BILLING_CONFIG,
+  type BillingSnapshot,
+  openBilling,
+  PaidPlan,
+  type Plan,
+  type StripeEventPayload,
+} from "./billing.ts"
+import {
+  AI_CONFIG,
+  SIWC_MANAGE_URL,
+  type ResolvedAiAuth,
+  aiStatusOf,
+  apiKeyFromConfig,
+  siwcAuthorizeUrl,
+  siwcExchangeCode,
+  siwcPkce,
+  siwcRefreshToken,
+  siwcRevokeToken,
+} from "./ai.ts"
 import { keepFields } from "./answers.ts"
 import { REACH, sealing, textOf } from "./upstream.ts"
 import { openPush, type PushMessage, type PushSubscription } from "./push.ts"
 import { openHosts, SIGNIN } from "./session.ts"
 import AppDO from "./app.ts"
-import { type DirectoryEntry, type Listed, openDirectory, type PageAsk } from "./directory.ts"
+import {
+  type DirectoryEntry,
+  type Listed,
+  openDirectory,
+  type PageAsk,
+  type Seen,
+} from "./directory.ts"
 
 type Row = { name: string; id: string; owner: string; created: string; description: string }
 
@@ -190,6 +225,10 @@ class WorkspaceObject extends Runtime.DurableObject(
 
     const outside = openHosts(yield* SIGNIN.pipe(Effect.orDie))
 
+    const billingConfig = yield* BILLING_CONFIG.pipe(Effect.orDie)
+
+    const aiConfig = yield* AI_CONFIG.pipe(Effect.orDie)
+
     return Effect.gen(function* () {
       const { sql } = state.storage
 
@@ -234,6 +273,33 @@ class WorkspaceObject extends Runtime.DurableObject(
       yield* sql.exec(`CREATE TABLE IF NOT EXISTS data_usage (
         app_id TEXT PRIMARY KEY, bytes INTEGER NOT NULL)`)
 
+      yield* sql.exec(`CREATE TABLE IF NOT EXISTS app_auto_update (
+        email TEXT NOT NULL, app_id TEXT NOT NULL, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+        changed TEXT NOT NULL, PRIMARY KEY (email, app_id))`)
+
+      yield* sql.exec(`CREATE TABLE IF NOT EXISTS ai_credentials (
+        person TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        host_id TEXT NOT NULL,
+        email TEXT,
+        scopes TEXT NOT NULL,
+        access_token TEXT NOT NULL,
+        refresh_token TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        updated TEXT NOT NULL)`)
+
+      yield* sql.exec(`CREATE TABLE IF NOT EXISTS ai_pending (
+        state TEXT PRIMARY KEY,
+        person TEXT NOT NULL,
+        verifier TEXT NOT NULL,
+        nonce TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        client_id TEXT,
+        host_id TEXT NOT NULL,
+        return_to TEXT NOT NULL,
+        created INTEGER NOT NULL)`)
+
       const filesUsed = Effect.fnUntraced(function* () {
         const [row] = yield* (yield* sql.exec<{ n: number | null }>(
           "SELECT SUM(bytes) AS n FROM file_usage",
@@ -241,6 +307,16 @@ class WorkspaceObject extends Runtime.DurableObject(
 
         return row?.n ?? 0
       })
+
+      const dataUsed = Effect.fnUntraced(function* () {
+        const [row] = yield* (yield* sql.exec<{ n: number | null }>(
+          "SELECT SUM(bytes) AS n FROM data_usage",
+        )).toArray()
+
+        return row?.n ?? 0
+      })
+
+      const billing = yield* openBilling(state.storage, billingConfig)
 
       const appDirectory = yield* openDirectory(state.storage)
 
@@ -250,7 +326,9 @@ class WorkspaceObject extends Runtime.DurableObject(
        * time (10 minutes), so one every 2 seconds keeps at most about 300 awake for it; an app that wakes for anything else sends
        * its entry at once (app.ts), so the ones in use are filled in first.
        */
-      const fill: () => Effect.Effect<void> = Effect.fn("WorkspaceDO.fill")(function* () {
+      const fill: () => Effect.Effect<void, never, Runtime.HoldingTurn> = Effect.fn(
+        "WorkspaceDO.fill",
+      )(function* () {
         const unindexed = yield* appDirectory.unindexed(500)
 
         yield* Effect.forEach(unindexed, (id) => appDirectory.reindex(id), { discard: true })
@@ -282,7 +360,7 @@ class WorkspaceObject extends Runtime.DurableObject(
         yield* fillJob.schedule("next", { at: Date.now() + wait, payload: {} }).pipe(Effect.orDie)
       })
 
-      const fillNow = (): Effect.Effect<void> => fill()
+      const fillNow = (): Effect.Effect<void, never, Runtime.HoldingTurn> => fill()
       const fillJob = yield* Runtime.makeCallback("directory_fill", fillNow)
 
       if (
@@ -331,7 +409,9 @@ class WorkspaceObject extends Runtime.DurableObject(
         }
       })
 
-      const expire: () => Effect.Effect<void> = Effect.fn("WorkspaceDO.expire")(function* () {
+      const expire: () => Effect.Effect<void, never, Runtime.HoldingTurn> = Effect.fn(
+        "WorkspaceDO.expire",
+      )(function* () {
         const idle = yield* (yield* sql.exec<{ name: string }>(
           "SELECT name FROM environments WHERE touched <= ?",
           Date.now() - idleMs,
@@ -355,7 +435,7 @@ class WorkspaceObject extends Runtime.DurableObject(
         yield* schedule()
       })
 
-      const expireNow = (): Effect.Effect<void> => expire()
+      const expireNow = (): Effect.Effect<void, never, Runtime.HoldingTurn> => expire()
       const expiryJob = yield* Runtime.makeCallback("preview_expiry", expireNow)
 
       yield* schedule()
@@ -452,6 +532,68 @@ class WorkspaceObject extends Runtime.DurableObject(
         return undefined
       })
 
+      const sidebarOf = Effect.fnUntraced(function* (
+        viewer: string | null,
+        seen: Seen,
+        pre?: {
+          readonly opened?: ReadonlyArray<{ readonly app: Listed; readonly opened: string }>
+          readonly allApps?: ReadonlyArray<Listed> | undefined
+        },
+      ) {
+        const pinned = viewer === null ? [] : yield* appDirectory.pinnedBy(viewer, seen)
+        const pinnedIds = new Set(pinned.map((a) => a.id))
+        const need = SIDEBAR_RECENT + pinned.length
+
+        const opened =
+          viewer === null
+            ? []
+            : pre?.opened !== undefined &&
+                (need <= JUMP_BACK_IN || pre.opened.length < JUMP_BACK_IN)
+              ? pre.opened
+              : yield* appDirectory.openedBy(viewer, need, seen)
+
+        const recent: Array<{ readonly app: Listed; readonly time: string }> = []
+        const recentIds = new Set<string>()
+
+        for (const item of opened) {
+          if (pinnedIds.has(item.app.id) || recentIds.has(item.app.id)) continue
+          recent.push({ app: item.app, time: item.opened })
+          recentIds.add(item.app.id)
+
+          if (recent.length >= SIDEBAR_RECENT) break
+        }
+
+        if (recent.length < SIDEBAR_RECENT) {
+          const fallback =
+            pre?.allApps !== undefined
+              ? [...pre.allApps].toSorted((a, b) =>
+                  (b.updated ?? b.created).localeCompare(a.updated ?? a.created),
+                )
+              : (yield* appDirectory.page(
+                  {
+                    q: "",
+                    sort: "updated",
+                    offset: 0,
+                    limit: SIDEBAR_RECENT + pinnedIds.size + 6,
+                    seen,
+                  },
+                  null,
+                )).apps
+
+          for (const item of fallback) {
+            if (pinnedIds.has(item.id) || recentIds.has(item.id)) continue
+            recent.push({ app: item, time: item.updated ?? item.created })
+            recentIds.add(item.id)
+
+            if (recent.length >= SIDEBAR_RECENT) break
+          }
+        }
+
+        const counts = yield* appDirectory.countsFor(viewer, seen)
+
+        return { pinned, recent, counts }
+      })
+
       /**
        * The app `name`, who can view it (as the workspace keeps it) and what `viewer` may do with its panel in the frame: manage it
        * (its owner, a workspace admin), see its link and who can view it (a member who may open it), or nothing. Null when there's
@@ -468,7 +610,22 @@ class WorkspaceObject extends Runtime.DurableObject(
         const admission = viewer === null ? null : yield* people.admit(viewer)
         const person = admission?.kind === "member" ? admission.person : null
 
-        return { record: found.record, view: found.view, access: standingOf(person, found.owned) }
+        const pinned =
+          person !== null && (yield* appDirectory.isPinned(person.email, found.record.id))
+
+        const [look] = yield* (yield* sql.exec<{ color: string | null; icon: string | null }>(
+          "SELECT color, icon FROM directory WHERE app_id = ? LIMIT 1",
+          found.record.id,
+        )).toArray()
+
+        return {
+          record: found.record,
+          view: found.view,
+          access: standingOf(person, found.owned),
+          pinned,
+          color: look?.color ?? null,
+          icon: look?.icon ?? null,
+        }
       })
 
       const describe = Effect.fn("WorkspaceDO.describe")(function* (
@@ -487,7 +644,89 @@ class WorkspaceObject extends Runtime.DurableObject(
       const previewLive = (env: string) =>
         kv.get<{ readonly by: string; readonly at: string }>(`preview-live:${env}`) ?? null
 
-      const push = yield* openPush(state.storage, yield* sealing(Redacted.value(secretsKey)))
+      const aiSealer = yield* sealing(Redacted.value(secretsKey))
+      const push = yield* openPush(state.storage, aiSealer)
+
+      const aiAuthForPerson = Effect.fnUntraced(function* (personEmail: string | null) {
+        if (aiConfig.stub === "on") return { kind: "stub" as const } satisfies ResolvedAiAuth
+
+        if (personEmail !== null) {
+          const [row] = yield* (yield* sql.exec<{
+            client_id: string
+            email: string | null
+            scopes: string
+            access_token: string
+            refresh_token: string
+            expires_at: number
+          }>(
+            "SELECT client_id, email, scopes, access_token, refresh_token, expires_at FROM ai_credentials WHERE person = ?",
+            personEmail,
+          )).toArray()
+
+          if (row !== undefined) {
+            const access = yield* aiSealer.open(row.access_token, personEmail)
+            const refresh = yield* aiSealer.open(row.refresh_token, personEmail)
+
+            if (access !== undefined && row.expires_at > Date.now() + 60_000) {
+              return {
+                kind: "siwc" as const,
+                accessToken: access,
+                baseUrl: aiConfig.baseUrl,
+                email: row.email,
+              }
+            }
+
+            if (refresh !== undefined) {
+              const refreshed = yield* Runtime.away(
+                Effect.promise(() =>
+                  siwcRefreshToken({
+                    clientId: row.client_id,
+                    refreshToken: refresh,
+                    previousScopes: row.scopes.split(/\s+/).filter(Boolean),
+                    previousEmail: row.email,
+                  }),
+                ),
+              )
+
+              if (refreshed.ok) {
+                const sealedAccess = yield* aiSealer.seal(refreshed.accessToken, personEmail)
+                const sealedRefresh = yield* aiSealer.seal(refreshed.refreshToken, personEmail)
+                yield* sql.exec(
+                  `UPDATE ai_credentials
+                   SET email = ?, scopes = ?, access_token = ?, refresh_token = ?, expires_at = ?, updated = ?
+                   WHERE person = ?`,
+                  refreshed.email,
+                  refreshed.scopes.join(" "),
+                  sealedAccess,
+                  sealedRefresh,
+                  refreshed.expiresAt,
+                  new Date().toISOString(),
+                  personEmail,
+                )
+
+                return {
+                  kind: "siwc" as const,
+                  accessToken: refreshed.accessToken,
+                  baseUrl: aiConfig.baseUrl,
+                  email: refreshed.email,
+                }
+              }
+            }
+          }
+        }
+
+        const apiKey = apiKeyFromConfig(aiConfig)
+
+        if (apiKey !== null) {
+          return {
+            kind: "api_key" as const,
+            apiKey,
+            baseUrl: aiConfig.baseUrl,
+          }
+        }
+
+        return null
+      })
 
       const disconnect = Effect.fnUntraced(function* (
         email: string,
@@ -495,12 +734,18 @@ class WorkspaceObject extends Runtime.DurableObject(
         why: string,
         kind: "removed" | "regrouped" | "signed_out",
       ) {
-        if (kind === "removed") yield* push.forget(email)
+        if (kind === "removed") {
+          yield* push.forget(email)
+          yield* sql.exec("DELETE FROM app_auto_update WHERE email = ?", email)
+          yield* sql.exec("DELETE FROM app_pins WHERE person = ?", email)
+          yield* sql.exec("DELETE FROM ai_credentials WHERE person = ?", email)
+          yield* sql.exec("DELETE FROM ai_pending WHERE person = ?", email)
+        }
 
-        const closed = yield* Effect.forEach(
-          ids,
-          (id) => appDOs.getByName(id).disconnect(email, why, kind),
-          { concurrency: 8 },
+        const closed = yield* Runtime.away(
+          Effect.forEach(ids, (id) => appDOs.getByName(id).disconnect(email, why, kind), {
+            concurrency: 8,
+          }),
         )
 
         return closed.reduce((sum, n) => sum + n, 0)
@@ -571,6 +816,7 @@ class WorkspaceObject extends Runtime.DurableObject(
         outside,
         toolCalls,
         hours,
+        billing.checkConnectionAccessControls,
       )
 
       yield* hours.fill()
@@ -622,7 +868,39 @@ class WorkspaceObject extends Runtime.DurableObject(
         connections.forgetGroup,
         listed,
         () => shutUntilClaimed(state.storage),
+        {
+          checkAddPerson: billing.checkPeopleLimit,
+          checkScim: billing.checkScim,
+        },
       )
+
+      const billingSnapshot = Effect.fnUntraced(function* () {
+        const [peopleRow] = yield* (yield* sql.exec<{ n: number }>(
+          "SELECT COUNT(*) AS n FROM people WHERE removed IS NULL",
+        )).toArray()
+
+        const [appsRow] = yield* (yield* sql.exec<{ n: number }>(
+          "SELECT COUNT(*) AS n FROM apps",
+        )).toArray()
+
+        const fileBytes = yield* filesUsed()
+        const dataBytes = yield* dataUsed()
+
+        return {
+          workspaceId: Schema.decodeUnknownSync(WorkspaceId)(state.id.toString()),
+          enabled: billing.enabled,
+          record: yield* billing.record(),
+          limits: yield* billing.limits(),
+          usage: {
+            people: peopleRow?.n ?? 0,
+            apps: appsRow?.n ?? 0,
+            dataBytes,
+            fileBytes,
+            storageBytes: dataBytes + fileBytes,
+          },
+          priceConfigured: billing.priceConfigured,
+        } satisfies BillingSnapshot
+      })
 
       if (state.storage.kv.get("apex_listed") !== true)
         yield* listJob.schedule("all", { after: "1 second", payload: "*" }).pipe(Effect.orDie)
@@ -630,6 +908,8 @@ class WorkspaceObject extends Runtime.DurableObject(
       const login = yield* openLogin(state.storage, people)
 
       const trial = openTrial(state.storage, people)
+
+      const ownerClaim = yield* openClaims(state.storage, people, login)
 
       const joinAsks = yield* openJoinAsks(state.storage, {
         known: (email) => Effect.map(people.standing(email), (s) => s.status !== "none"),
@@ -820,15 +1100,38 @@ class WorkspaceObject extends Runtime.DurableObject(
         }
       })
 
+      const appNames = Effect.fnUntraced(function* () {
+        return new Map((yield* (yield* sql.exec<Row>(APPS)).toArray()).map((r) => [r.id, r.name]))
+      })
+
+      /** The apps waiting for `person` to allow their accounts, on connections they can use (Connections' Needs you). */
+      const appAsks = Effect.fnUntraced(function* (
+        person: Person,
+        views: ReadonlyArray<ConnectionView>,
+        names: ReadonlyMap<string, string>,
+      ) {
+        return (yield* connections.asks(person.id)).flatMap((a) => {
+          const name = names.get(a.app)
+          const view = views.find((v) => v.connection === a.connection)
+
+          return name === undefined || view === undefined || view.level === "none"
+            ? []
+            : [{ app: name, connection: a.connection, asked: a.asked }]
+        })
+      })
+
       /** Who gets each connection, for its page: everyone's level, then each group and exception that sets one. */
       const whoHas = Effect.fnUntraced(function* () {
         const { everyone, levels } = yield* results()
         const groups = yield* people.groups()
         const byName = new Map(groups.map((g) => [g.name, g]))
 
+        const uses = yield* Effect.forEach(levels, (l) => connections.uses(l.connection))
+
         return Object.fromEntries(
-          levels.map((l) => {
+          levels.map((l, i) => {
             const who: WhoHas = {
+              uses: uses[i] ?? { people: 0, workspace: false, apps: 0 },
               everyone: l.everyone,
               groups: Object.entries(l.groups).map(([name, level]) => {
                 const group = byName.get(name)
@@ -1011,6 +1314,98 @@ class WorkspaceObject extends Runtime.DurableObject(
             }
 
           return done({ requests: yield* joinAsks.pending() })
+        }
+
+        if (route === "workspace/billing" && method === "GET") {
+          if (caller.role !== "admin")
+            return {
+              status: 403,
+              body: {
+                error: "reading workspace billing requires a workspace admin",
+                code: "not_admin",
+                trace,
+              },
+            }
+
+          const snap = yield* billingSnapshot()
+
+          return done({
+            workspaceId: snap.workspaceId,
+            enabled: snap.enabled,
+            plan: snap.record.plan,
+            effectivePlan: snap.record.effectivePlan,
+            status: snap.record.status,
+            hasCustomer: snap.record.stripeCustomerId !== null,
+            hasSubscription: snap.record.stripeSubscriptionId !== null,
+            currentPeriodEnd: snap.record.currentPeriodEnd,
+            limits: {
+              maxWorkspaces: snap.limits.maxWorkspaces,
+              maxPeople: snap.limits.maxPeople,
+              maxApps: snap.limits.maxApps,
+              maxStorageBytes: snap.limits.maxStorageBytes,
+              publicApps: snap.limits.publicApps,
+              connectionAccessControls: snap.limits.connectionAccessControls,
+              scim: snap.limits.scim,
+            },
+            usage: snap.usage,
+          })
+        }
+
+        if (route === "workspace/billing/checkout" && method === "POST") {
+          if (caller.role !== "admin")
+            return {
+              status: 403,
+              body: {
+                error: "starting billing checkout requires a workspace admin",
+                code: "not_admin",
+                trace,
+              },
+            }
+
+          const asked = yield* Schema.decodeUnknownEffect(
+            Schema.fromJsonString(Schema.Struct({ plan: PaidPlan })),
+          )(text).pipe(
+            Effect.mapError(
+              () =>
+                new Refused({
+                  message: 'send {"plan":"pro"}',
+                  said: "Choose Pro.",
+                }),
+            ),
+          )
+
+          const session = yield* billing.createCheckout(
+            Schema.decodeUnknownSync(WorkspaceId)(state.id.toString()),
+            asked.plan,
+            caller.email,
+            origin,
+          )
+
+          yield* Effect.logInfo(
+            `${caller.email} started Stripe checkout for ${asked.plan} (${session.id})`,
+          ).pipe(Effect.annotateLogs({ trace, workspace: state.id.toString() }))
+
+          return done({ id: session.id, url: session.url, plan: asked.plan })
+        }
+
+        if (route === "workspace/billing/portal" && method === "POST") {
+          if (caller.role !== "admin")
+            return {
+              status: 403,
+              body: {
+                error: "opening the billing portal requires a workspace admin",
+                code: "not_admin",
+                trace,
+              },
+            }
+
+          const portal = yield* billing.createPortal(origin)
+
+          yield* Effect.logInfo(`${caller.email} opened Stripe billing portal`).pipe(
+            Effect.annotateLogs({ trace, workspace: state.id.toString() }),
+          )
+
+          return done({ url: portal.url })
         }
 
         if (route === "me/signins" && method === "GET")
@@ -1294,72 +1689,81 @@ class WorkspaceObject extends Runtime.DurableObject(
           Match.orElse(() => `workspace/${action}`),
         )
 
-        const body = Match.value(action).pipe(
-          Match.when("people/invite", () => ({
-            email: field("email"),
-            role: field("role") || "member",
-          })),
-          Match.when(Match.is("people/remove"), () => ({ person: field("person") })),
-          Match.when("people/role", () => ({ person: field("person"), role: field("role") })),
-          Match.when("joining", () => ({ joining: field("joining") })),
-          Match.when("rename", () => ({ to: field("name") })),
-          Match.when("scim/token", () => ({ label: field("label") })),
-          Match.when(Match.is("scim/revoke", "people/tokens/revoke"), () => ({ id: field("id") })),
-          Match.when("groups/create", () =>
-            field("icon") === ""
-              ? { name: field("name") }
-              : { name: field("name"), icon: field("icon") },
-          ),
-          Match.when("groups/delete", () => ({ name: field("name") })),
-          Match.when("groups/icon", () => ({ name: field("name"), icon: field("icon") })),
-          Match.when("groups/add", () =>
-            field("people") === ""
-              ? { group: field("group"), person: field("person") }
-              : { group: field("group"), people: field("people").split(",") },
-          ),
-          Match.when("groups/remove", () => ({ group: field("group"), person: field("person") })),
-          Match.when("access", () => ({
-            connection: field("connection"),
-            who: field("who"),
-            level: field("level") || "unset",
-          })),
-          Match.when("access/tool", () => ({
-            connection: field("connection"),
-            tool: field("tool"),
-            change: field("change") || "enable",
-          })),
-          Match.when(Match.is("access/asks/grant", "access/asks/close"), () =>
-            field("person") === ""
-              ? {
-                  connection: field("connection"),
-                  want: field("want"),
-                  people: field("people"),
-                }
-              : { connection: field("connection"), want: field("want"), person: field("person") },
-          ),
-          Match.when("connections/client", () =>
-            field("secret") === ""
-              ? { clientId: field("clientId") }
-              : { clientId: field("clientId"), secret: field("secret") },
-          ),
-          // The workspace's icon takes the same fields as a connection's, without naming one.
-          Match.when(Match.is("connections/icon", "icon"), (a) => {
-            const image = { type: field("type"), base64: field("base64") }
+        const body = Match.value(action)
+          .pipe(
+            Match.when("people/invite", () => ({
+              email: field("email"),
+              role: field("role") || "member",
+            })),
+            Match.when(Match.is("people/remove"), () => ({ person: field("person") })),
+            Match.when("people/role", () => ({ person: field("person"), role: field("role") })),
+            Match.when("joining", () => ({ joining: field("joining") })),
+            Match.when("rename", () => ({ to: field("name") })),
+            Match.when("scim/token", () => ({ label: field("label") })),
+            Match.when(Match.is("scim/revoke", "people/tokens/revoke"), () => ({
+              id: field("id"),
+            })),
+            Match.when("groups/create", () =>
+              field("icon") === ""
+                ? { name: field("name") }
+                : { name: field("name"), icon: field("icon") },
+            ),
+            Match.when("groups/delete", () => ({ name: field("name") })),
+            Match.when("groups/icon", () => ({ name: field("name"), icon: field("icon") })),
+            Match.when("groups/add", () =>
+              field("people") === ""
+                ? { group: field("group"), person: field("person") }
+                : { group: field("group"), people: field("people").split(",") },
+            ),
+            Match.when("groups/remove", () => ({ group: field("group"), person: field("person") })),
+            Match.when("access", () => ({
+              connection: field("connection"),
+              who: field("who"),
+              level: field("level") || "unset",
+            })),
+            Match.when("access/tool", () => ({
+              connection: field("connection"),
+              tool: field("tool"),
+              change: field("change") || "enable",
+            })),
+            Match.when(Match.is("access/asks/grant", "access/asks/close"), () =>
+              field("person") === ""
+                ? {
+                    connection: field("connection"),
+                    want: field("want"),
+                    people: field("people"),
+                  }
+                : { connection: field("connection"), want: field("want"), person: field("person") },
+            ),
+            Match.when("connections/client", () =>
+              field("secret") === ""
+                ? { clientId: field("clientId") }
+                : { clientId: field("clientId"), secret: field("secret") },
+            ),
+            // The workspace's icon takes the same fields as a connection's, without naming one.
+            Match.when(Match.is("connections/icon", "icon"), (a) => {
+              const image = { type: field("type"), base64: field("base64") }
 
-            return a === "icon" ? image : { connection: field("connection"), ...image }
-          }),
-          Match.when(Match.is("connections/icon/clear", "icon/clear"), (a) =>
-            a === "icon/clear" ? {} : { connection: field("connection") },
-          ),
-          Match.when("connections/add", () =>
-            Object.fromEntries(
-              ["provider", "name", "url", "credential", "everyone"].flatMap((key) =>
-                field(key) === "" ? [] : [[key, field(key)]],
+              return a === "icon" ? image : { connection: field("connection"), ...image }
+            }),
+            Match.when("connections/remove", () => ({ name: field("connection") })),
+            Match.when(Match.is("connections/icon/clear", "icon/clear"), (a) =>
+              a === "icon/clear" ? {} : { connection: field("connection") },
+            ),
+            Match.when("connections/add", () =>
+              Object.fromEntries(
+                ["provider", "name", "url", "credential", "everyone"].flatMap((key) =>
+                  field(key) === "" ? [] : [[key, field(key)]],
+                ),
               ),
             ),
-          ),
-          Match.exhaustive,
-        )
+          )
+          .pipe(
+            Match.when(Match.is("billing/checkout", "billing/portal"), (a) =>
+              a === "billing/checkout" ? { plan: field("plan") } : {},
+            ),
+            Match.exhaustive,
+          )
 
         const before = yield* results()
         const text = JSON.stringify(body)
@@ -1377,6 +1781,18 @@ class WorkspaceObject extends Runtime.DurableObject(
         if (answer.status !== 200) return refusedNotice(refusalSaid(answer.body))
 
         const renamed = action === "rename" ? Renamed(answer.body) : Option.none()
+
+        if (action === "billing/checkout" || action === "billing/portal") {
+          const redirected = Schema.decodeUnknownOption(Schema.Struct({ url: Schema.String }))(
+            answer.body,
+          )
+
+          if (Option.isSome(redirected))
+            return {
+              ...doneNotice(adminSaid(action, told, answer.body, workspace)),
+              go: redirected.value.url,
+            }
+        }
 
         // Renamed: the page goes on at the workspace's new host (its old one sends pages there anyway).
         if (Option.isSome(renamed)) {
@@ -1471,6 +1887,8 @@ class WorkspaceObject extends Runtime.DurableObject(
         description: string | undefined,
         by: AgentApps,
         deploying = false,
+        /** The app's id, for one built before it is claimed (a remix); a new one otherwise. */
+        id: string = crypto.randomUUID(),
       ) {
         const existing = yield* app(name)
 
@@ -1503,9 +1921,15 @@ class WorkspaceObject extends Runtime.DurableObject(
           }
         }
 
+        const [counted] = yield* (yield* sql.exec<{ n: number }>(
+          "SELECT COUNT(*) AS n FROM apps",
+        )).toArray()
+
+        yield* billing.checkAppLimit(counted?.n ?? 0)
+
         const record: AppRecord = {
           name,
-          id: crypto.randomUUID(),
+          id,
           owner: user,
           created: new Date().toISOString(),
           description: description ?? "",
@@ -1694,6 +2118,365 @@ class WorkspaceObject extends Runtime.DurableObject(
         return { added: true }
       })
 
+      /**
+       * An app a remix built and never put in the workspace (its documents didn't fit, or its name was taken meanwhile), taken
+       * out by its id: what the workspace counted for it, then the app's own storage. It had no record, so nothing names it.
+       */
+      const scrapApp = Effect.fn("WorkspaceDO.scrapApp")(function* (id: string, trace: string) {
+        yield* sql.exec("DELETE FROM data_usage WHERE app_id = ?", id)
+        yield* appDOs.getByName(id).destroy(trace)
+        yield* Runtime.away(Effect.promise(() => Runtime.sleepActor(objectFileId("AppDO", id))))
+      })
+
+      /**
+       * The ids of remixes being built, kept so one a restart cut short isn't counted against the workspace's storage for
+       * good: an id kept here that this process isn't building is such a one, and is taken out the next time a remix is asked
+       * for or looked at.
+       */
+      const building = new Set<string>()
+
+      const buildsBegun = () => kv.get<ReadonlyArray<string>>("remixBuilds") ?? []
+
+      const sweepBuilds = Effect.fnUntraced(function* (trace: string) {
+        for (const id of buildsBegun()) {
+          if (building.has(id)) continue
+
+          yield* Effect.ignore(scrapApp(id, trace))
+          kv.put(
+            "remixBuilds",
+            buildsBegun().filter((begun) => begun !== id),
+          )
+          yield* Effect.logWarning(`a remix's build (${id}) was cut short by a restart: taken out`)
+        }
+      })
+
+      /** Where each remix here came from, by the remix's id. */
+      const remixedOf = () => kv.get<Readonly<Record<string, RemixedFrom>>>("remixed") ?? {}
+
+      /**
+       * App `name` here as a remix's source for `remixer` (null: someone of another workspace, who gets only a public app): its id
+       * its owner's name, and whether `remixer` opens it as a member. Null when there's no such app; whether it is public is the
+       * app's to say (AppDO.remixSource), so a private app and a missing one read the same to whoever it is private from.
+       */
+      const remixOffer = Effect.fn("WorkspaceDO.remixOffer")(function* (
+        name: string,
+        remixer: string | null,
+      ) {
+        if (shutUntilClaimed(state.storage) !== undefined) return null
+
+        const found = yield* standable(name)
+
+        if (found === null) return null
+
+        // Whether `remixer` opens it as a member does. One it is private from still gets it if it is public, as anyone does.
+        const person =
+          remixer === null
+            ? null
+            : yield* people.find(remixer).pipe(Effect.orElseSucceed(() => null))
+
+        const owner = yield* people.find(found.record.owner).pipe(Effect.orElseSucceed(() => null))
+        const entry = yield* appDirectory.listed(found.record.id)
+
+        return {
+          id: found.record.id,
+          member: standingOf(person, found.owned) !== "none",
+          // A name only: an owner with none set is nobody to another workspace, never their email.
+          by: owner !== null && owner.name !== "" && owner.name !== owner.email ? owner.name : null,
+          color: entry?.color ?? null,
+        }
+      })
+
+      const others = Runtime.namespaceOf<
+        {
+          remixOffer: (name: string, remixer: string | null) => ReturnType<typeof remixOffer>
+        },
+        WorkspaceId
+      >("WorkspaceDO")
+
+      const mcps = Runtime.namespaceOf<{
+        taskProgress: (taskId: string, status: string, promote?: boolean) => Effect.Effect<void>
+      }>("McpDO")
+
+      const activeTaskCalls = new Map<
+        string,
+        {
+          readonly cancelSignal: Deferred.Deferred<void>
+          readonly finished: Deferred.Deferred<void>
+          cancelled: boolean
+        }
+      >()
+
+      /** A remix's source, found: the app's object and who made it, or a refusal that names no private app. */
+      const remixFound = Effect.fn("WorkspaceDO.remixFound")(function* (
+        source: { readonly workspace: WorkspaceId; readonly app: string },
+        remixer: string,
+      ) {
+        const here = Schema.decodeUnknownSync(WorkspaceId)(state.id.toString())
+        const same = source.workspace === here
+
+        // A name nobody has made a workspace under is asked nothing: asking would make that workspace's file.
+        const offer = same
+          ? yield* remixOffer(source.app, remixer)
+          : Runtime.hasFile("WorkspaceDO", source.workspace)
+            ? yield* others.getByName(source.workspace).remixOffer(source.app, null)
+            : null
+
+        const none = new Refused({
+          message: `there's no app "${source.app}" you can see there, so nothing was remixed`,
+          said: `There's no app called "${source.app}" that you can see.`,
+        })
+
+        if (offer === null) return yield* none
+
+        const reader =
+          same && offer.member
+            ? ({ audience: "workspace", me: remixer } as const)
+            : ({ audience: "public" } as const)
+
+        const copy = yield* appDOs.getByName(offer.id).remixSource(reader)
+
+        // To another workspace an app that isn't public reads as one that isn't there: the same refusal, so no private app's
+        // name is confirmed. Any other refusal (it has no live version) is about an app they can see.
+        if (copy === null) return yield* none
+
+        return { here, offer, copy, reader }
+      })
+
+      /**
+       * The first name free here for a remix of `name`: the name itself, else name-2, name-3…, each cut to the `room` an app's
+       * name has here, so a name offered is one that can be taken.
+       */
+      const freeName = Effect.fnUntraced(function* (name: string, room: number) {
+        if ((yield* app(name)) === null) return name
+
+        let n = 2
+
+        while ((yield* app(fitted(name, `-${n}`, room))) !== null) n++
+
+        return fitted(name, `-${n}`, room)
+      })
+
+      /** What a remix under a name this workspace already has is told: the name is taken, and one that is free. */
+      const taken = Effect.fnUntraced(function* (name: string, room: number) {
+        const free = yield* freeName(name, room)
+
+        return new Refused({
+          message: `there's already an app "${name}" here, so nothing was remixed: remix it under another name, like "${free}"`,
+          said: `There's already an app called "${name}". Try "${free}".`,
+        })
+      })
+
+      /** What a remix of `source` would copy, for the page that asks before it does: counts and names, no contents. */
+      const remixLook = Effect.fn("WorkspaceDO.remixLook")(function* (
+        source: { readonly workspace: WorkspaceId; readonly app: string },
+        remixer: string,
+        workspaceName: string,
+      ) {
+        yield* sweepBuilds("-")
+
+        const { offer, copy } = yield* remixFound(source, remixer)
+        const room = appNameRoom(workspaceName)
+
+        return {
+          by: offer.by,
+          color: offer.color,
+          free: yield* freeName(remixNameOf(source.app, room), room),
+          // Its functions are listed by name, so they aren't counted with its pages and files.
+          files: [...copy.files, ...copy.refs].filter(
+            (f) => f.path !== "openbelt.json" && !f.path.startsWith("functions/"),
+          ).length,
+          collections: copy.collections.map((c) => ({ name: c.collection, docs: c.docs })),
+          functions: copy.functions,
+          secrets: copy.secrets,
+        }
+      })
+
+      /**
+       * A remix: `source` copied as the app `name` here, owned by `owner` (remix.ts). Its files go live as a first deploy, then
+       * its documents are written as they were; this workspace keeps where it came from and the source keeps the remix. A name
+       * already taken refuses it and offers a free one.
+       */
+      const remix = Effect.fn("WorkspaceDO.remix")(function* (
+        source: {
+          readonly workspace: WorkspaceId
+          readonly app: string
+          /** Its page, for the remix's "Remixed from". */
+          readonly url: string
+        },
+        name: string,
+        owner: { readonly email: string; readonly person: string },
+        at: {
+          readonly origin: string
+          readonly workspaceName: string
+          /**
+           * Whether whoever asks may make live a version that reaches outside (its network, secrets and connections), as
+           * deploy_app asks: a person on the page, an agent at level "all".
+           */
+          readonly reach: boolean
+          /**
+           * The apps whoever asks may use, kept with the remix as a deploy keeps them: its pages read no app its maker
+           * couldn't. A person on the page may use every app; an agent, the ones its sign-in or token holds.
+           */
+          readonly apps: AgentApps
+        },
+        trace: string,
+      ) {
+        const room = appNameRoom(at.workspaceName)
+
+        if ((yield* app(name)) !== null) return yield* yield* taken(name, room)
+
+        const { here, offer, copy, reader } = yield* remixFound(source, owner.email)
+        const from = appDOs.getByName(offer.id)
+
+        // The app is built whole before the workspace has it: its files go live and its documents are written under an id no
+        // name leads to yet, so nobody opens, writes to or deploys over a half-made remix, and one that can't be finished (its
+        // documents don't fit the workspace's storage) is taken out with nothing else touched.
+        yield* sweepBuilds(trace)
+
+        const id = crypto.randomUUID()
+        const target = appDOs.getByName(id)
+
+        building.add(id)
+        kv.put("remixBuilds", [...buildsBegun(), id])
+
+        // Built or taken out, it is no longer a build under way.
+        const settled = Effect.sync(() => {
+          building.delete(id)
+          kv.put(
+            "remixBuilds",
+            buildsBegun().filter((begun) => begun !== id),
+          )
+        })
+
+        const built = yield* Effect.gen(function* () {
+          // Its files' bytes come across in chunks of about REMIX_CHUNK, a few at once, before its first deploy names them.
+          const chunks: Array<Array<string>> = []
+          let size = REMIX_CHUNK
+
+          for (const ref of copy.refs) {
+            if (size + ref.size > REMIX_CHUNK) {
+              chunks.push([])
+              size = 0
+            }
+
+            chunks.at(-1)?.push(ref.hash)
+            size += ref.size
+          }
+
+          yield* Runtime.away(
+            Effect.forEach(
+              chunks,
+              (hashes) => Effect.flatMap(from.remixBlobs(hashes), (chunk) => target.blobsIn(chunk)),
+              { concurrency: REMIX_CALLS, discard: true },
+            ),
+          )
+
+          const deployed = yield* target.deploy(
+            name,
+            {
+              refs: copy.refs,
+              files: copy.files,
+              keepOthers: false,
+              remove: [],
+              edits: [],
+              base: undefined,
+              env: undefined,
+              by: owner.email,
+              trace,
+              reach: at.reach,
+            },
+            false,
+            { workspace: here, origin: at.origin },
+          )
+
+          // Then its documents, oldest first: the next chunk is read there while this one is written here.
+          let docs = 0
+          let after = 0
+          let chunk = yield* from.remixDocs(reader, after)
+
+          while (chunk.last > after) {
+            after = chunk.last
+
+            const [written, next] = yield* Runtime.away(
+              Effect.all([target.remixDocsIn(chunk, trace), from.remixDocs(reader, after)], {
+                concurrency: 2,
+              }),
+            )
+
+            docs += written
+            chunk = next
+          }
+
+          return { version: deployed.version, docs }
+        }).pipe(Effect.onError(() => Effect.andThen(Effect.ignore(scrapApp(id, trace)), settled)))
+
+        // The name is taken only now, with nothing between the look and the claim: another remix or a deploy may have taken it
+        // while this one was built, and then this one is taken out instead.
+        if ((yield* app(name)) !== null) {
+          yield* Effect.ignore(scrapApp(id, trace))
+          yield* settled
+
+          return yield* yield* taken(name, room)
+        }
+
+        const record = yield* claimApp(
+          name,
+          owner.email,
+          owner.person,
+          copy.description,
+          at.apps,
+          false,
+          id,
+        )
+
+        yield* settled
+
+        // A remix starts private: it may hold what its source keeps from others (a private app's documents, or the ones only
+        // its remixer may read), so its owner is the one who shares it.
+        yield* sql.exec("UPDATE apps SET view = 'private' WHERE id = ?", record.id)
+
+        const now = new Date().toISOString()
+
+        kv.put("remixed", {
+          ...remixedOf(),
+          [record.id]: {
+            workspace: source.workspace,
+            id: offer.id,
+            app: source.app,
+            by: offer.by,
+            url: source.url,
+            at: now,
+          },
+        })
+
+        // What the app said of itself while it had no record went nowhere, and it won't say it again unasked: asked now that
+        // it has one, as the directory asks an app it has no entry for. Its picture is taken as after any first deploy.
+        yield* appDirectory.put(record.id, yield* target.entry())
+        yield* target.shootSoon(appUrl(at.origin, name))
+
+        const me = yield* people.find(owner.email).pipe(Effect.orElseSucceed(() => null))
+
+        yield* appDOs.getByName(offer.id).remixed({
+          id: record.id,
+          workspace: here,
+          workspaceName: at.workspaceName,
+          app: name,
+          by: me !== null && me.name !== "" && me.name !== me.email ? me.name : null,
+          at: now,
+        })
+
+        yield* Effect.logInfo(
+          `remixed ${source.app} (${source.workspace}) as ${name} for ${owner.email}: ${copy.files.length + copy.refs.length} files, ${built.docs} documents`,
+        ).pipe(Effect.annotateLogs({ trace, workspace: here }))
+
+        return {
+          version: built.version,
+          files: copy.files.length + copy.refs.length,
+          docs: built.docs,
+          needs: yield* target.unsetSecrets(built.version),
+        }
+      })
+
       return {
         environment,
 
@@ -1832,10 +2615,54 @@ class WorkspaceObject extends Runtime.DurableObject(
         publicApp: Effect.fn("WorkspaceDO.publicApp")(function* (name: string) {
           if (shutUntilClaimed(state.storage) !== undefined) return null
 
+          // A Personal workspace's apps are its own: the public host answers none of them until it upgrades.
+          if (!(yield* billing.publicApps())) return null
+
           return yield* app(name)
         }),
 
+        /** Whether this workspace's apps may be public (its plan): the app panel asks before it makes one public. */
+        publicAppsAllowed: Effect.fn("WorkspaceDO.publicAppsAllowed")(function* () {
+          return yield* billing.publicApps()
+        }),
+
         panelOf,
+
+        /** Whether `email` wants `appId`'s pages to reload automatically on deploy (default true). */
+        autoUpdate: Effect.fn("WorkspaceDO.autoUpdate")(function* (email: string, appId: string) {
+          const [row] = yield* (yield* sql.exec<{ enabled: number }>(
+            "SELECT enabled FROM app_auto_update WHERE email = ? AND app_id = ?",
+            email,
+            appId,
+          )).toArray()
+
+          return row?.enabled !== 0
+        }),
+
+        /** Save whether `viewer` wants app `name` to reload automatically on deploy, for any member who can open it. */
+        setAutoUpdate: Effect.fn("WorkspaceDO.setAutoUpdate")(function* (
+          name: string,
+          viewer: Viewer,
+          enabled: boolean,
+        ) {
+          const found = yield* panelOf(name, viewer)
+
+          if (found === null) return yield* new Refused({ message: `there's no app "${name}"` })
+
+          if (found.access === "none")
+            return yield* new Refused({ message: `you don't have access to "${name}"` })
+
+          yield* sql.exec(
+            `INSERT INTO app_auto_update (email, app_id, enabled, changed) VALUES (?, ?, ?, ?)
+             ON CONFLICT (email, app_id) DO UPDATE SET enabled = excluded.enabled, changed = excluded.changed`,
+            viewer.email,
+            found.record.id,
+            enabled ? 1 : 0,
+            new Date().toISOString(),
+          )
+
+          return enabled
+        }),
 
         /** What an app's panel shows besides the app itself: its owner's name and its colour from the directory. */
         panelAbout: Effect.fn("WorkspaceDO.panelAbout")(function* (
@@ -1895,6 +2722,14 @@ class WorkspaceObject extends Runtime.DurableObject(
 
           const id = found.record.id
 
+          // A remix that is deleted is no remix of its source any more: the source stops counting it, wherever it is.
+          const { [id]: from, ...stillRemixes } = remixedOf()
+
+          if (from !== undefined) {
+            kv.put("remixed", stillRemixes)
+            yield* Effect.ignore(appDOs.getByName(from.id).remixesGone([id]))
+          }
+
           const envs = yield* (yield* sql.exec<{ env: string }>(
             "SELECT env FROM environment_apps WHERE app_id = ?",
             id,
@@ -1909,6 +2744,8 @@ class WorkspaceObject extends Runtime.DurableObject(
               yield* sql.exec("DELETE FROM visits WHERE app = ?", id)
               yield* sql.exec("DELETE FROM app_consents WHERE app = ?", id)
               yield* sql.exec("DELETE FROM app_asks WHERE app = ?", id)
+              yield* sql.exec("DELETE FROM app_auto_update WHERE app_id = ?", id)
+              yield* sql.exec("DELETE FROM app_pins WHERE app_id = ?", id)
               yield* sql.exec("DELETE FROM directory WHERE app_id = ?", id)
 
               // A preview environment with no app left in it goes too, as an expired one does.
@@ -1939,7 +2776,7 @@ class WorkspaceObject extends Runtime.DurableObject(
           yield* appDOs.getByName(id).destroy(trace)
 
           // Out of memory too, so nothing it cached outlives it; its next wake (if any) finds an empty file.
-          yield* Effect.promise(() => Runtime.sleepActor(objectFileId("AppDO", id)))
+          yield* Runtime.away(Effect.promise(() => Runtime.sleepActor(objectFileId("AppDO", id))))
 
           yield* Effect.logInfo(`app ${name} (${id}) deleted by ${viewer.email}`).pipe(
             Effect.annotateLogs({ trace }),
@@ -2245,8 +3082,13 @@ class WorkspaceObject extends Runtime.DurableObject(
 
         oauthDeviceDone: Effect.fn("WorkspaceDO.oauthDeviceDone")(oauth.deviceDone),
 
-        /** Where someone stands here, for the base host's consent page (people.ts standing). */
-        standing: Effect.fn("WorkspaceDO.standing")(people.standing),
+        /** Where someone stands here, for the base host's consent page and free-workspace limit (people.ts standing, billing.ts limits). */
+        standing: Effect.fn("WorkspaceDO.standing")(function* (email: string) {
+          return {
+            ...(yield* people.standing(email)),
+            plan: (yield* billing.limits()).id,
+          }
+        }),
 
         /** Someone at the work domain of whoever made this workspace asks to be let in (joins.ts): its admins, to say who decides. */
         askToJoin: Effect.fn("WorkspaceDO.askToJoin")(function* (email: string) {
@@ -2263,6 +3105,13 @@ class WorkspaceObject extends Runtime.DurableObject(
         trialUnclaimed: Effect.fn("WorkspaceDO.trialUnclaimed")(trial.unclaimed),
 
         trialClaim: Effect.fn("WorkspaceDO.trialClaim")(trial.claim),
+
+        /** A new server's claim link (claims.ts): a code while nobody is admin, whether one may be used, and its use. */
+        ownerClaimMake: Effect.fn("WorkspaceDO.ownerClaimMake")(ownerClaim.make),
+
+        ownerClaimUsable: Effect.fn("WorkspaceDO.ownerClaimUsable")(ownerClaim.usable),
+
+        ownerClaimRedeem: Effect.fn("WorkspaceDO.ownerClaimRedeem")(ownerClaim.redeem),
 
         /** Someone made this workspace at the base host: they're its first admin (people.ts found). */
         found: Effect.fn("WorkspaceDO.found")(people.found),
@@ -2563,6 +3412,21 @@ class WorkspaceObject extends Runtime.DurableObject(
           )
         }),
 
+        connectionSkills: Effect.fn("WorkspaceDO.connectionSkills")(function* (
+          person: string,
+          origin: string,
+        ) {
+          return yield* connections.skillsFor(yield* people.find(person), directory, origin)
+        }),
+
+        connectionSkillRead: Effect.fn("WorkspaceDO.connectionSkillRead")(function* (
+          person: string,
+          origin: string,
+          uri: string,
+        ) {
+          return yield* connections.skillRead(yield* people.find(person), directory, origin, uri)
+        }),
+
         connectionCall: Effect.fn("WorkspaceDO.connectionCall")(function* (
           person: string,
           tool: string,
@@ -2570,18 +3434,63 @@ class WorkspaceObject extends Runtime.DurableObject(
           as: "workspace" | "me" | undefined,
           trace: string,
           origin: string,
+          task?: { readonly id: string; readonly mcpActor: string },
         ) {
-          return yield* connections
-            .call(
-              yield* people.find(person).pipe(Effect.orDie),
-              tool,
-              input,
-              as,
-              trace,
-              directory,
-              origin,
+          const found = yield* people.find(person).pipe(Effect.orDie)
+
+          if (task === undefined) {
+            return yield* connections
+              .call(found, tool, input, as, trace, directory, origin)
+              .pipe(Effect.annotateLogs({ trace }))
+          }
+
+          const callState = {
+            cancelSignal: Deferred.makeUnsafe<void>(),
+            finished: Deferred.makeUnsafe<void>(),
+            cancelled: false,
+          }
+
+          activeTaskCalls.set(task.id, callState)
+
+          const notify = (status: string, promote: boolean) =>
+            Runtime.tell(
+              mcps
+                .getByName(task.mcpActor)
+                .taskProgress(task.id, status, promote)
+                .pipe(Effect.ignore),
             )
-            .pipe(Effect.annotateLogs({ trace }))
+
+          return yield* connections
+            .call(found, tool, input, as, trace, directory, origin, {
+              onTaskStarted: (status) => notify(status, true),
+              onProgress: (status) => notify(status, false),
+              cancelSignal: callState.cancelSignal,
+              isCancelled: () => callState.cancelled,
+            })
+            .pipe(
+              Effect.annotateLogs({ trace }),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  activeTaskCalls.delete(task.id)
+                  Deferred.doneUnsafe(callState.finished, Exit.void)
+                }),
+              ),
+            )
+        }),
+
+        connectionCallCancel: Effect.fn("WorkspaceDO.connectionCallCancel")(function* (
+          taskId: string,
+        ) {
+          const callState = activeTaskCalls.get(taskId)
+
+          if (callState === undefined) return
+
+          callState.cancelled = true
+          Deferred.doneUnsafe(callState.cancelSignal, Exit.void)
+
+          yield* Runtime.holdingTimeout(Duration.seconds(5))(
+            Runtime.idle(Deferred.await(callState.finished)),
+          )
         }),
 
         pageTools: Effect.fn("WorkspaceDO.pageTools")(function* (
@@ -2733,10 +3642,7 @@ class WorkspaceObject extends Runtime.DurableObject(
 
           const person = who.person
           const views = yield* connections.view(person, directory, origin, undefined)
-
-          const names = new Map(
-            (yield* (yield* sql.exec<Row>(APPS)).toArray()).map((r) => [r.id, r.name]),
-          )
+          const names = yield* appNames()
 
           const consents = (yield* connections.consents(person.id)).map((c) => ({
             app: names.get(c.app) ?? "(an app since deleted)",
@@ -2807,14 +3713,7 @@ class WorkspaceObject extends Runtime.DurableObject(
                   }
                 })
 
-          const asks = (yield* connections.asks(person.id)).flatMap((a) => {
-            const name = names.get(a.app)
-            const view = views.find((v) => v.connection === a.connection)
-
-            return name === undefined || view === undefined || view.level === "none"
-              ? []
-              : [{ app: name, connection: a.connection, asked: a.asked }]
-          })
+          const asks = yield* appAsks(person, views, names)
 
           const page: AccountData = {
             person: {
@@ -3034,7 +3933,7 @@ class WorkspaceObject extends Runtime.DurableObject(
               Effect.annotateLogs({ trace, workspace }),
             )
 
-          const run: Effect.Effect<Notice, Refused> = Match.value(action).pipe(
+          const run: Effect.Effect<Notice, Refused, Runtime.HoldingTurn> = Match.value(action).pipe(
             Match.when("token", () =>
               Effect.as(
                 connections.setOwnToken(person, connection, field("token"), log, origin),
@@ -3383,10 +4282,47 @@ class WorkspaceObject extends Runtime.DurableObject(
               ),
             ),
             registered: yield* connections.appsAt(),
+            platform: connections.platformAt,
             icons: yield* connections.icons(),
           }
 
           return { kind: "page" as const, page }
+        }),
+
+        billingPage: Effect.fn("WorkspaceDO.billingPage")(function* (viewer: Viewer | null) {
+          const who = yield* pageWho(viewer, null, null)
+          const admins = yield* people.admins()
+
+          if (who.kind !== "person" || who.person.role !== "admin")
+            return { kind: "refused" as const, admins }
+
+          return { kind: "page" as const, page: yield* billingSnapshot() }
+        }),
+
+        applyStripeEvent: Effect.fn("WorkspaceDO.applyStripeEvent")(function* (
+          event: StripeEventPayload,
+          trace: string,
+        ) {
+          const applied = yield* billing.applyEvent(event)
+
+          yield* Effect.logInfo(
+            `billing: Stripe event ${event.id} (${event.type}) ${applied.duplicate ? "duplicate ignored" : applied.handled ? `applied -> ${applied.record.plan} (${applied.record.status})` : "recorded (ignored type)"}`,
+          ).pipe(Effect.annotateLogs({ trace, workspace: state.id.toString() }))
+
+          return applied
+        }),
+
+        setBillingPlan: Effect.fn("WorkspaceDO.setBillingPlan")(function* (
+          plan: Plan,
+          trace: string,
+        ) {
+          const record = yield* billing.setPlan(plan)
+
+          yield* Effect.logInfo(`billing: the operator set the plan to ${plan}`).pipe(
+            Effect.annotateLogs({ trace, workspace: state.id.toString() }),
+          )
+
+          return record
         }),
 
         eventsPage: Effect.fn("WorkspaceDO.eventsPage")(function* (
@@ -3555,6 +4491,88 @@ class WorkspaceObject extends Runtime.DurableObject(
           return detail
         }),
 
+        /** The numbers beside Settings' list: what needs the viewer on Connections, and the open requests for an admin. */
+        navCounts: Effect.fn("WorkspaceDO.navCounts")(function* (
+          viewer: Viewer | null,
+          origin: string,
+        ) {
+          const who = yield* pageWho(viewer, null, null)
+
+          if (who.kind !== "person") {
+            const none: NavCounts = { needs: 0, requests: 0 }
+
+            return none
+          }
+
+          const views = yield* connections.view(who.person, directory, origin, undefined)
+
+          const needs = needsOf({
+            connections: views,
+            asks: yield* appAsks(who.person, views, yield* appNames()),
+          })
+
+          const counts: NavCounts = {
+            needs: needs.apps.size + needs.stopped.length,
+            requests:
+              who.person.role === "admin"
+                ? yield* connections.askCount(yield* people.active(EVERYONE))
+                : 0,
+          }
+
+          return counts
+        }),
+
+        /** One request's review (a connection and the level asked for): who asked, why, and who can use it now. */
+        requestPage: Effect.fn("WorkspaceDO.requestPage")(function* (
+          viewer: Viewer | null,
+          connection: string,
+          want: Want,
+        ) {
+          const who = yield* pageWho(viewer, null, null)
+          const admins = yield* people.admins()
+
+          if (who.kind !== "person" || who.person.role !== "admin")
+            return { kind: "refused" as const, admins }
+
+          const everyone = yield* people.active(EVERYONE)
+
+          const level = (yield* connections.levels(everyone)).find(
+            (l) => l.connection === connection,
+          )
+
+          if (level === undefined) return { kind: "missing" as const }
+
+          const asked = (yield* connections.askGroups(everyone)).find(
+            (g) => g.connection === connection && g.want === want,
+          )
+
+          const avatars = yield* people.avatarsAll()
+          const ids = new Map(everyone.map((p) => [p.email, p.id]))
+
+          const page: RequestData = {
+            connection,
+            want,
+            asks: (asked?.asks ?? []).map((a) => ({
+              email: a.email,
+              name: a.name,
+              avatar: avatars[ids.get(a.email) ?? ""] ?? null,
+              groups: a.groups,
+              note: a.note,
+              asked: a.asked,
+            })),
+            everyone: level.everyone,
+            groups: (yield* people.groups()).map((g) => ({
+              name: g.name,
+              icon: g.icon ?? null,
+              members: g.members.length,
+              level: level.groups[g.name] ?? level.everyone,
+            })),
+            ungrouped: everyone.filter((p) => p.groups.length === 0).length,
+          }
+
+          return { kind: "page" as const, page }
+        }),
+
         asksPage: Effect.fn("WorkspaceDO.asksPage")(function* (viewer: Viewer | null) {
           const who = yield* pageWho(viewer, null, null)
           const admins = yield* people.admins()
@@ -3615,6 +4633,17 @@ class WorkspaceObject extends Runtime.DurableObject(
 
           const admin = viewer !== null && (yield* people.standing(viewer)).admin
 
+          const jump =
+            viewer === null ? [] : yield* appDirectory.openedBy(viewer, JUMP_BACK_IN, seen)
+
+          const allApps =
+            asked.q === "" &&
+            asked.owner === undefined &&
+            asked.offset === 0 &&
+            page.apps.length === page.total
+              ? page.apps
+              : undefined
+
           return {
             ...page,
             admin,
@@ -3622,12 +4651,13 @@ class WorkspaceObject extends Runtime.DurableObject(
             avatar: viewer === null ? null : yield* people.avatarOf(viewer),
             icon: yield* people.iconOf(),
             asks: admin ? yield* joinAsks.pending() : [],
+            requests: admin ? yield* connections.askCount(yield* people.active(EVERYONE)) : 0,
             recent: yield* appDirectory.recent(
               shelf,
               new Date(Date.now() - 7 * 86_400_000).toISOString(),
               seen,
             ),
-            jump: viewer === null ? [] : yield* appDirectory.openedBy(viewer, JUMP_BACK_IN, seen),
+            jump,
             // Today's Most used and New: the apps most people opened, and the newest made.
             popular: (yield* appDirectory.page(
               {
@@ -3652,7 +4682,41 @@ class WorkspaceObject extends Runtime.DurableObject(
             // The starters added here, for the Apps page's Starters tab and Just updated: in this call, not one more.
             starters: viewer === null ? {} : yield* startersHere(),
             taken: viewer === null ? {} : yield* startersTaken(),
+            sidebar: yield* sidebarOf(viewer, seen, { opened: jump, allApps }),
           }
+        }),
+
+        /** Sidebar data for any workspace page or framed app (GET /_sidebar). */
+        sidebar: Effect.fn("WorkspaceDO.sidebar")(function* (viewer: string | null) {
+          const seen = yield* seenFor(viewer)
+          const admin = viewer !== null && (yield* people.standing(viewer)).admin
+
+          return {
+            ...(yield* sidebarOf(viewer, seen)),
+            admin,
+            avatar: viewer === null ? null : yield* people.avatarOf(viewer),
+            icon: yield* people.iconOf(),
+          }
+        }),
+
+        /** Pin or unpin an app in `viewer`'s workspace sidebar. */
+        pinApp: Effect.fn("WorkspaceDO.pinApp")(function* (
+          name: string,
+          viewer: Viewer,
+          pinned: boolean,
+        ) {
+          const found = yield* panelOf(name, viewer)
+
+          if (found === null) return yield* new Refused({ message: `there's no app "${name}"` })
+
+          if (found.access === "none")
+            return yield* new Refused({
+              message: `you don't have access to "${name}"`,
+            })
+
+          yield* appDirectory.pin(viewer.email, found.record.id, pinned, new Date().toISOString())
+
+          return { app: found.record.name, pinned }
         }),
 
         /** ⌘K (palette.ts): the apps best matching `q` for `viewer`, the ones they use most, and whether they're an admin. */
@@ -3835,8 +4899,20 @@ class WorkspaceObject extends Runtime.DurableObject(
           limit: number,
         ) {
           const used = yield* filesUsed()
+          const cap = yield* billing.storageCap(limit)
 
-          if (limit > 0 && used + bytes > limit) return { ok: false as const, used }
+          if (cap.fromPlan) {
+            const total = used + (yield* dataUsed())
+
+            if (cap.limit > 0 && total + bytes > cap.limit)
+              return {
+                ok: false as const,
+                used: total,
+                message: billing.storageRefusalMessage(cap.spec, total),
+              }
+          } else if (cap.limit > 0 && used + bytes > cap.limit) {
+            return { ok: false as const, used, message: undefined }
+          }
 
           yield* sql.exec(
             "INSERT INTO file_usage (app_id, bytes) VALUES (?, ?) ON CONFLICT (app_id) DO UPDATE SET bytes = bytes + excluded.bytes",
@@ -3844,7 +4920,7 @@ class WorkspaceObject extends Runtime.DurableObject(
             bytes,
           )
 
-          return { ok: true as const, used: used + bytes }
+          return { ok: true as const, used: used + bytes, message: undefined }
         }),
 
         dataReserve: Effect.fn("WorkspaceDO.dataReserve")(function* (
@@ -3859,17 +4935,29 @@ class WorkspaceObject extends Runtime.DurableObject(
             )
             .pipe(Effect.flatMap((rows) => rows.toArray()))
 
-          const total = (row?.total ?? 0) - (row?.previous ?? 0) + bytes
+          const dataTotal = (row?.total ?? 0) - (row?.previous ?? 0) + bytes
+          const cap = yield* billing.storageCap(limit)
 
-          if (limit > 0 && total > limit && bytes > (row?.previous ?? 0))
-            return { ok: false, total }
+          if (cap.fromPlan) {
+            const combined = dataTotal + (yield* filesUsed())
+
+            if (cap.limit > 0 && combined > cap.limit && bytes > (row?.previous ?? 0))
+              return {
+                ok: false as const,
+                total: combined,
+                message: billing.storageRefusalMessage(cap.spec, combined),
+              }
+          } else if (cap.limit > 0 && dataTotal > cap.limit && bytes > (row?.previous ?? 0)) {
+            return { ok: false as const, total: dataTotal, message: undefined }
+          }
+
           yield* sql.exec(
             "INSERT INTO data_usage (app_id, bytes) VALUES (?, ?) ON CONFLICT (app_id) DO UPDATE SET bytes = excluded.bytes",
             appId,
             bytes,
           )
 
-          return { ok: true, total }
+          return { ok: true as const, total: dataTotal, message: undefined }
         }),
 
         dataUsage: Effect.fn("WorkspaceDO.dataUsage")(function* (appId: string, bytes: number) {
@@ -3938,9 +5026,395 @@ class WorkspaceObject extends Runtime.DurableObject(
         settle: settleApp,
 
         addStarter,
+        remixOffer,
+        remixLook,
+        /** The name a remix of app `source` gets here when none is given: `<app>-remix`, or the first free count of it. */
+        remixName: Effect.fn("WorkspaceDO.remixName")(function* (
+          source: string,
+          workspaceName: string,
+        ) {
+          const room = appNameRoom(workspaceName)
+
+          return yield* freeName(remixNameOf(source, room), room)
+        }),
+        remix,
+        /** Where the app with this id was remixed from, or null for one that wasn't. */
+        remixedFrom: (id: string) => Effect.sync(() => remixedOf()[id] ?? null),
 
         /** The apps here that are starters, by starter: { tasks: { app: "tasks", owner } }. */
         startersAdded: startersHere,
+
+        aiStatusFor: Effect.fn("WorkspaceDO.aiStatusFor")(function* (
+          appName: string,
+          env: string | undefined,
+          viewer: Viewer | null,
+          test: string | null,
+          checkedBy: string | null,
+          workspaceOrigin: string,
+        ) {
+          const who = yield* pageWho(viewer, test, checkedBy)
+
+          if (who.kind === "refused") {
+            return {
+              status: 200,
+              body: aiStatusOf(aiConfig, null, false, undefined, {
+                code: "signed_out",
+                message: refusalOf("this workspace", who.admission) ?? "Sign in to this workspace",
+                fix: "Sign in to this workspace first",
+              }),
+            }
+          }
+
+          const record = yield* app(appName)
+          const meta = record === null ? null : yield* appDOs.getByName(record.id).aiMeta(env)
+
+          if (meta === null || !meta.enabled) {
+            return {
+              status: 200,
+              body: aiStatusOf(aiConfig, null, false, undefined, {
+                code: "not_allowed",
+                message: `"${appName}" does not have AI enabled`,
+                fix: 'Add "ai": true (or "ai": { "webSearch": true }) to openbelt.json and deploy',
+              }),
+            }
+          }
+
+          let personEmail: string | null = null
+
+          if (who.kind === "person") personEmail = who.person.email
+          else if (who.kind === "test_person") personEmail = who.by.email
+          else personEmail = who.by?.email ?? null
+
+          if (personEmail === null && aiConfig.stub !== "on") {
+            return {
+              status: 200,
+              body: aiStatusOf(aiConfig, null, false, undefined, {
+                code: "signed_out",
+                message: "Sign in to this workspace to use AI",
+                fix: "Sign in to this workspace first",
+              }),
+            }
+          }
+
+          const auth = yield* aiAuthForPerson(personEmail)
+          const connectUrl = `${workspaceOrigin}/_ai/connect?app=${encodeURIComponent(appName)}`
+
+          return {
+            status: 200,
+            body: aiStatusOf(aiConfig, auth, meta.webSearch, connectUrl),
+          }
+        }),
+
+        aiResolveStep: Effect.fn("WorkspaceDO.aiResolveStep")(function* (
+          appName: string,
+          env: string | undefined,
+          viewer: Viewer | null,
+          test: string | null,
+          checkedBy: string | null,
+          workspaceOrigin: string,
+        ) {
+          const who = yield* pageWho(viewer, test, checkedBy)
+
+          if (who.kind === "refused") {
+            return {
+              ok: false as const,
+              status: 403,
+              body: {
+                error: refusalOf("this workspace", who.admission) ?? "Sign in to this workspace",
+                code: "not_member",
+              },
+            }
+          }
+
+          const record = yield* app(appName)
+
+          if (record === null) {
+            return {
+              ok: false as const,
+              status: 404,
+              body: { error: `there's no app "${appName}" in this workspace`, code: "missing" },
+            }
+          }
+
+          const meta = yield* appDOs.getByName(record.id).aiMeta(env)
+
+          if (meta === null) {
+            return {
+              ok: false as const,
+              status: 404,
+              body: {
+                error:
+                  env === undefined
+                    ? `"${appName}" has no live version yet`
+                    : `"${appName}" isn't deployed into preview environment "${env}"`,
+                code: "missing",
+              },
+            }
+          }
+
+          if (!meta.enabled) {
+            return {
+              ok: false as const,
+              status: 403,
+              body: {
+                error: `"${appName}" does not have AI enabled`,
+                code: "not_allowed",
+                fix: 'Add "ai": true (or "ai": { "webSearch": true }) to openbelt.json and deploy',
+              },
+            }
+          }
+
+          let personEmail: string | null = null
+
+          if (who.kind === "person") personEmail = who.person.email
+          else if (who.kind === "test_person") personEmail = who.by.email
+          else personEmail = who.by?.email ?? null
+
+          if (personEmail === null && aiConfig.stub !== "on") {
+            return {
+              ok: false as const,
+              status: 401,
+              body: {
+                error: "Sign in to this workspace to use AI",
+                code: "signed_out",
+                fix: "Sign in to this workspace first",
+              },
+            }
+          }
+
+          const auth = yield* aiAuthForPerson(personEmail)
+          const connectUrl = `${workspaceOrigin}/_ai/connect?app=${encodeURIComponent(appName)}`
+
+          if (auth === null) {
+            return {
+              ok: false as const,
+              status: 401,
+              body: {
+                error:
+                  "Connect your ChatGPT account (or configure OPENBELT_AI_API_KEY) to use AI in this app",
+                code: "needs_token",
+                fix: "Open the connect link to sign in with ChatGPT",
+                url: connectUrl,
+              },
+            }
+          }
+
+          return {
+            ok: true as const,
+            appId: record.id,
+            auth,
+            webSearchAllowed: meta.webSearch,
+            functions: meta.functions,
+          }
+        }),
+
+        aiResolveFunction: Effect.fn("WorkspaceDO.aiResolveFunction")(function* (
+          appName: string,
+          personEmail: string | null,
+          workspaceOrigin: string,
+        ) {
+          const auth = yield* aiAuthForPerson(personEmail)
+          const connectUrl = `${workspaceOrigin}/_ai/connect?app=${encodeURIComponent(appName)}`
+
+          return { auth, connectUrl }
+        }),
+
+        aiConnectInfo: Effect.fn("WorkspaceDO.aiConnectInfo")(function* (viewer: Viewer | null) {
+          if (viewer === null) return { ok: false as const }
+          const admission = yield* people.admit(viewer)
+
+          if (admission.kind !== "member") return { ok: false as const }
+          const person = admission.person.email
+
+          const [row] = yield* (yield* sql.exec<{ email: string | null; updated: string }>(
+            "SELECT email, updated FROM ai_credentials WHERE person = ?",
+            person,
+          )).toArray()
+
+          return {
+            ok: true as const,
+            person,
+            connected: row !== undefined,
+            chatgptEmail: row?.email ?? null,
+            updated: row?.updated ?? null,
+            apiKeyConfigured: apiKeyFromConfig(aiConfig) !== null,
+            stub: aiConfig.stub === "on",
+            manageUrl: SIWC_MANAGE_URL,
+          }
+        }),
+
+        aiSiwcStart: Effect.fn("WorkspaceDO.aiSiwcStart")(function* (
+          viewer: Viewer | null,
+          redirectUri: string,
+          returnTo: string,
+        ) {
+          if (viewer === null)
+            return { ok: false as const, error: "Sign in to this workspace first" }
+          const admission = yield* people.admit(viewer)
+
+          if (admission.kind !== "member")
+            return { ok: false as const, error: "Only workspace members can connect ChatGPT" }
+          const person = admission.person.email
+
+          const [existing] = yield* (yield* sql.exec<{ client_id: string; host_id: string }>(
+            "SELECT client_id, host_id FROM ai_credentials WHERE person = ?",
+            person,
+          )).toArray()
+
+          const pkce = siwcPkce()
+          const hostId = existing?.host_id ?? `urn:uuid:${crypto.randomUUID()}`
+          const clientId = existing?.client_id ?? null
+
+          yield* sql.exec("DELETE FROM ai_pending WHERE created < ?", Date.now() - 15 * 60_000)
+          yield* sql.exec(
+            `INSERT INTO ai_pending (state, person, verifier, nonce, redirect_uri, client_id, host_id, return_to, created)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            pkce.state,
+            person,
+            pkce.verifier,
+            pkce.nonce,
+            redirectUri,
+            clientId,
+            hostId,
+            returnTo,
+            Date.now(),
+          )
+
+          const authorizeUrl = siwcAuthorizeUrl({
+            clientId,
+            redirectUri,
+            hostId,
+            state: pkce.state,
+            nonce: pkce.nonce,
+            challenge: pkce.challenge,
+          })
+
+          return { ok: true as const, authorizeUrl, state: pkce.state }
+        }),
+
+        aiSiwcFinish: Effect.fn("WorkspaceDO.aiSiwcFinish")(function* (
+          viewer: Viewer | null,
+          params: {
+            readonly code: string
+            readonly state: string
+            readonly clientId: string | null
+          },
+        ) {
+          if (viewer === null)
+            return { ok: false as const, error: "Sign in to this workspace first" }
+          const admission = yield* people.admit(viewer)
+
+          if (admission.kind !== "member")
+            return { ok: false as const, error: "Only workspace members can connect ChatGPT" }
+          const person = admission.person.email
+
+          const [pending] = yield* (yield* sql.exec<{
+            state: string
+            person: string
+            verifier: string
+            nonce: string
+            redirect_uri: string
+            client_id: string | null
+            host_id: string
+            return_to: string
+            created: number
+          }>(
+            "SELECT state, person, verifier, nonce, redirect_uri, client_id, host_id, return_to, created FROM ai_pending WHERE state = ? AND person = ?",
+            params.state,
+            person,
+          )).toArray()
+
+          if (pending === undefined)
+            return {
+              ok: false as const,
+              error: "Sign-in state expired or did not match; start again",
+            }
+
+          yield* sql.exec("DELETE FROM ai_pending WHERE state = ?", params.state)
+
+          if (Date.now() - pending.created > 15 * 60_000)
+            return { ok: false as const, error: "Sign-in session expired; start again" }
+
+          const effectiveClientId =
+            params.clientId !== null && params.clientId.trim() !== ""
+              ? params.clientId.trim()
+              : pending.client_id
+
+          if (effectiveClientId === null || effectiveClientId === "")
+            return {
+              ok: false as const,
+              error: "Missing ChatGPT client_id in callback; reconnect from the connect page",
+            }
+
+          const exchanged = yield* Runtime.away(
+            Effect.promise(() =>
+              siwcExchangeCode({
+                clientId: effectiveClientId,
+                code: params.code,
+                verifier: pending.verifier,
+                redirectUri: pending.redirect_uri,
+                nonce: pending.nonce,
+              }),
+            ),
+          )
+
+          if (!exchanged.ok) return { ok: false as const, error: exchanged.error }
+
+          const sealedAccess = yield* aiSealer.seal(exchanged.accessToken, person)
+          const sealedRefresh = yield* aiSealer.seal(exchanged.refreshToken, person)
+
+          yield* sql.exec(
+            `INSERT INTO ai_credentials (person, provider, client_id, host_id, email, scopes, access_token, refresh_token, expires_at, updated)
+             VALUES (?, 'chatgpt', ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(person) DO UPDATE SET
+               client_id = excluded.client_id,
+               host_id = excluded.host_id,
+               email = excluded.email,
+               scopes = excluded.scopes,
+               access_token = excluded.access_token,
+               refresh_token = excluded.refresh_token,
+               expires_at = excluded.expires_at,
+               updated = excluded.updated`,
+            person,
+            effectiveClientId,
+            pending.host_id,
+            exchanged.email,
+            exchanged.scopes.join(" "),
+            sealedAccess,
+            sealedRefresh,
+            exchanged.expiresAt,
+            new Date().toISOString(),
+          )
+
+          return { ok: true as const, email: exchanged.email, returnTo: pending.return_to }
+        }),
+
+        aiSiwcDisconnect: Effect.fn("WorkspaceDO.aiSiwcDisconnect")(function* (
+          viewer: Viewer | null,
+        ) {
+          if (viewer === null) return { ok: false as const }
+          const admission = yield* people.admit(viewer)
+
+          if (admission.kind !== "member") return { ok: false as const }
+          const person = admission.person.email
+
+          const [row] = yield* (yield* sql.exec<{ client_id: string; refresh_token: string }>(
+            "SELECT client_id, refresh_token FROM ai_credentials WHERE person = ?",
+            person,
+          )).toArray()
+
+          yield* sql.exec("DELETE FROM ai_credentials WHERE person = ?", person)
+          yield* sql.exec("DELETE FROM ai_pending WHERE person = ?", person)
+
+          if (row !== undefined) {
+            const refresh = yield* aiSealer.open(row.refresh_token, person)
+
+            if (refresh !== undefined)
+              yield* Runtime.away(Effect.promise(() => siwcRevokeToken(row.client_id, refresh)))
+          }
+
+          return { ok: true as const }
+        }),
       }
     })
   }),
@@ -3949,6 +5423,8 @@ class WorkspaceObject extends Runtime.DurableObject(
 /** WorkspaceDO, reached only by a workspace's id (WorkspaceId): a stub asked for by a name is a type error. */
 /** How many apps the home page's Jump back in shows: the ones the viewer opened last. */
 const JUMP_BACK_IN = 6
+
+const SIDEBAR_RECENT = 5
 
 /** The pictures a person may have, and the most one may be (a page makes an upload 256 pixels across first). */
 const AVATAR_TYPES: ReadonlyArray<string> = ["image/jpeg", "image/png", "image/webp", "image/gif"]

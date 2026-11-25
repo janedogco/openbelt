@@ -115,29 +115,211 @@ const article = (t: string) => (/^[aeiou]/.test(t) ? `an ${t}` : `a ${t}`)
 
 const MAX_MISMATCHES = 8
 
-export const misfit = (schema: JsonSchema, value: Json, at: string) => {
-  const found: Array<string> = []
+const MAX_BRIEF_PROPS = 6
 
-  const miss = (field: string, expected: string, got: string) => {
-    found.push(`${field}: expected ${expected}, got ${got}`)
+const MAX_BRIEF_ENUM = 8
+
+type Mismatch = {
+  readonly path: string
+  readonly text: string
+  /** True when the value fit the outer type and failed a constraint or a nested field. */
+  readonly detail: boolean
+}
+
+const briefType = (s: JsonSchema, depth = 0): string => {
+  if (depth > 2) return "unknown"
+
+  if (s.const !== undefined) return JSON.stringify(s.const)
+
+  if (s.enum !== undefined) {
+    const items = s.enum.slice(0, MAX_BRIEF_ENUM).map((e) => JSON.stringify(e))
+
+    if (s.enum.length > MAX_BRIEF_ENUM) items.push("…")
+
+    return items.join(" | ")
+  }
+
+  if (s.anyOf !== undefined) return s.anyOf.map((b) => briefType(b, depth + 1)).join(" | ")
+
+  const types = typesOf(s)
+
+  if (types.length === 0 && s.properties === undefined) return "unknown"
+
+  if (types.length > 1) return types.map((t) => briefType({ ...s, type: t }, depth + 1)).join(" | ")
+
+  const t = types[0] ?? "object"
+
+  if (t === "string" || t === "boolean" || t === "null") return t
+
+  if (t === "number" || t === "integer") return "number"
+
+  if (t === "array") {
+    if (depth >= 2) return "array"
+
+    return s.items === undefined ? "unknown[]" : `Array<${briefType(s.items, depth + 1)}>`
+  }
+
+  const props = Object.entries(s.properties ?? {})
+  const required = new Set(s.required ?? [])
+
+  const extra =
+    s.additionalProperties === undefined || s.additionalProperties === false
+      ? []
+      : [
+          `[key: string]: ${s.additionalProperties === true ? "unknown" : briefType(s.additionalProperties, depth + 1)}`,
+        ]
+
+  if (props.length === 0 && extra.length === 0)
+    return s.properties === undefined ? "Record<string, unknown>" : "{}"
+
+  if (depth >= 2 || props.length > MAX_BRIEF_PROPS) {
+    const keys = props
+      .slice(0, MAX_BRIEF_PROPS)
+      .map(([name]) => (IDENT.test(name) ? name : JSON.stringify(name)))
+
+    if (props.length > MAX_BRIEF_PROPS) keys.push(`… (${props.length} fields)`)
+    else if (extra.length > 0) keys.push("…")
+
+    return `{ ${keys.join(", ")} }`
+  }
+
+  const fields = props.map(([name, field]) => {
+    const key = IDENT.test(name) ? name : JSON.stringify(name)
+
+    return `${key}${required.has(name) ? "" : "?"}: ${briefType(field, depth + 1)}`
+  })
+
+  return `{ ${[...fields, ...extra].join("; ")} }`
+}
+
+const matchesDiscriminator = (branch: JsonSchema, fields: Schema.JsonObject): number => {
+  let matched = 0
+  const props = branch.properties ?? {}
+
+  for (const [name, field] of Object.entries(fields)) {
+    const spec = own(props, name)
+
+    if (spec === undefined) continue
+
+    if (spec.const !== undefined && JSON.stringify(spec.const) === JSON.stringify(field)) matched++
+    else if (
+      spec.enum !== undefined &&
+      spec.enum.some((e) => JSON.stringify(e) === JSON.stringify(field))
+    )
+      matched++
+  }
+
+  return matched
+}
+
+const knownKeyCount = (branch: JsonSchema, fields: Schema.JsonObject): number => {
+  const props = branch.properties ?? {}
+  let count = 0
+
+  for (const name of Object.keys(fields)) {
+    if (own(props, name) !== undefined) count++
+  }
+
+  return count
+}
+
+const pickBranch = (
+  evaluated: ReadonlyArray<{
+    readonly branch: JsonSchema
+    readonly mismatches: ReadonlyArray<Mismatch>
+  }>,
+  v: Json,
+): ReadonlyArray<Mismatch> | undefined => {
+  const entered = evaluated.filter((r) => r.mismatches.every((m) => m.detail))
+
+  if (entered.length === 1) return entered[0]?.mismatches
+
+  if (entered.length > 1) {
+    const fields = objectOf(v)
+
+    const scored = entered
+      .map((r) => ({
+        mismatches: r.mismatches,
+        discriminators: fields === undefined ? 0 : matchesDiscriminator(r.branch, fields),
+        knownKeys: fields === undefined ? 0 : knownKeyCount(r.branch, fields),
+        count: r.mismatches.length,
+      }))
+      .toSorted(
+        (a, b) =>
+          b.discriminators - a.discriminators || b.knownKeys - a.knownKeys || a.count - b.count,
+      )
+
+    const best = scored[0]
+    const second = scored[1]
+
+    if (best !== undefined && second !== undefined) {
+      const strictlyBetter =
+        best.discriminators !== second.discriminators ||
+        best.knownKeys !== second.knownKeys ||
+        best.count !== second.count
+
+      const grounded =
+        fields === undefined || Object.keys(fields).length === 0
+          ? best.count < second.count
+          : best.discriminators > 0 || best.knownKeys > 0
+
+      if (strictlyBetter && grounded) return best.mismatches
+    }
+  }
+
+  return undefined
+}
+
+const inspect = (schema: JsonSchema, value: Json, at: string): ReadonlyArray<Mismatch> => {
+  const found: Array<Mismatch> = []
+
+  const miss = (field: string, expected: string, got: string, detail: boolean) => {
+    found.push({ path: field, text: `${field}: expected ${expected}, got ${got}`, detail })
   }
 
   const check = (s: JsonSchema, v: Json, path: string) => {
     if (found.length >= MAX_MISMATCHES) return
 
     const types = typesOf(s)
+    const nested = path !== at
 
-    if (s.anyOf !== undefined && !s.anyOf.some((branch) => misfit(branch, v, path) === undefined)) {
-      miss(path, `one of: ${s.anyOf.map((b) => typeOf(b)).join(" | ")}`, shown(v))
-    } else if (s.const !== undefined && JSON.stringify(s.const) !== JSON.stringify(v)) {
-      miss(path, `exactly ${JSON.stringify(s.const)}`, shown(v))
+    if (s.anyOf !== undefined) {
+      const evaluated = s.anyOf.map((branch) => ({
+        branch,
+        mismatches: inspect(branch, v, path),
+      }))
+
+      if (!evaluated.some((r) => r.mismatches.length === 0)) {
+        const picked = pickBranch(evaluated, v)
+
+        if (picked !== undefined) {
+          for (const m of picked) {
+            if (found.length >= MAX_MISMATCHES) break
+
+            found.push(nested ? { ...m, detail: true } : m)
+          }
+        } else {
+          miss(path, `one of: ${s.anyOf.map((b) => briefType(b)).join(" | ")}`, shown(v), nested)
+        }
+
+        return
+      }
+    }
+
+    if (s.const !== undefined && JSON.stringify(s.const) !== JSON.stringify(v)) {
+      miss(path, `exactly ${JSON.stringify(s.const)}`, shown(v), nested)
     } else if (
       s.enum !== undefined &&
       !s.enum.some((e) => JSON.stringify(e) === JSON.stringify(v))
     ) {
-      miss(path, `one of ${s.enum.map((e) => JSON.stringify(e)).join(", ")}`, shown(v))
+      miss(path, `one of ${s.enum.map((e) => JSON.stringify(e)).join(", ")}`, shown(v), nested)
     } else if (types.length > 0 && !types.some((t) => FITS[t](v))) {
-      miss(path, types.map((t) => (t === "null" ? "null" : article(t))).join(" or "), shown(v))
+      miss(
+        path,
+        types.map((t) => (t === "null" ? "null" : article(t))).join(" or "),
+        shown(v),
+        nested,
+      )
     } else {
       within(s, v, path)
     }
@@ -145,19 +327,20 @@ export const misfit = (schema: JsonSchema, value: Json, at: string) => {
 
   const within = (s: JsonSchema, v: Json, path: string) => {
     if (Predicate.isNumber(v)) {
-      if (s.minimum !== undefined && v < s.minimum) miss(path, `a number ≥ ${s.minimum}`, shown(v))
+      if (s.minimum !== undefined && v < s.minimum)
+        miss(path, `a number ≥ ${s.minimum}`, shown(v), true)
       else if (s.maximum !== undefined && v > s.maximum)
-        miss(path, `a number ≤ ${s.maximum}`, shown(v))
+        miss(path, `a number ≤ ${s.maximum}`, shown(v), true)
     } else if (Predicate.isString(v)) {
       if (s.minLength !== undefined && v.length < s.minLength)
-        miss(path, `a string of at least ${s.minLength} characters`, shown(v))
+        miss(path, `a string of at least ${s.minLength} characters`, shown(v), true)
       else if (s.maxLength !== undefined && v.length > s.maxLength)
-        miss(path, `a string of at most ${s.maxLength} characters`, shown(v))
+        miss(path, `a string of at most ${s.maxLength} characters`, shown(v), true)
     } else if (Array.isArray(v)) {
       if (s.minItems !== undefined && v.length < s.minItems)
-        miss(path, `at least ${s.minItems} items`, shown(v))
+        miss(path, `at least ${s.minItems} items`, shown(v), true)
       else if (s.maxItems !== undefined && v.length > s.maxItems)
-        miss(path, `at most ${s.maxItems} items`, shown(v))
+        miss(path, `at most ${s.maxItems} items`, shown(v), true)
       else if (s.items !== undefined)
         for (const [i, item] of v.entries()) check(s.items, item, `${path}[${i}]`)
     } else {
@@ -176,7 +359,7 @@ export const misfit = (schema: JsonSchema, value: Json, at: string) => {
 
     for (const name of s.required ?? [])
       if (!Object.hasOwn(fields, name))
-        miss(`${path}.${name}`, `${typeOf(own(props, name) ?? {})} (required)`, "nothing")
+        miss(`${path}.${name}`, `${briefType(own(props, name) ?? {})} (required)`, "nothing", true)
 
     for (const [name, field] of Object.entries(fields)) {
       const known = own(props, name)
@@ -187,6 +370,7 @@ export const misfit = (schema: JsonSchema, value: Json, at: string) => {
           `${path}.${name}`,
           `no such field (${path} takes ${Object.keys(props).join(", ") || "no fields"})`,
           shown(field),
+          true,
         )
       else if (s.additionalProperties !== true)
         check(s.additionalProperties, field, `${path}.${name}`)
@@ -195,8 +379,26 @@ export const misfit = (schema: JsonSchema, value: Json, at: string) => {
 
   check(schema, value, at)
 
-  return found.length === 0 ? undefined : found.join("; ")
+  return found
 }
+
+export const misfit = (schema: JsonSchema, value: Json, at: string) => {
+  const found = inspect(schema, value, at)
+
+  return found.length === 0 ? undefined : found.map((m) => m.text).join("; ")
+}
+
+/**
+ * When a caller sends no input (`null`) to a function whose input schema refuses `null` but accepts
+ * `{}` (an object with only optional fields), count it as `{}` so both validation and destructuring
+ * (`({ filter }) => ...`) work without declaring `anyOf: [object, null]`.
+ */
+export const normalizeInput = (schema: JsonSchema, input: Json): Json =>
+  input === null &&
+  misfit(schema, null, "input") !== undefined &&
+  misfit(schema, {}, "input") === undefined
+    ? {}
+    : input
 
 const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 
@@ -222,7 +424,8 @@ const constraints = (s: JsonSchema) => {
   if (s.minItems !== undefined || s.maxItems !== undefined)
     notes.push(`${s.minItems ?? 0}..${s.maxItems ?? "∞"} items`)
 
-  if (s.description !== undefined) notes.push(s.description.slice(0, 80))
+  if (s.description !== undefined)
+    notes.push(s.description.length > 80 ? `${s.description.slice(0, 80)}…` : s.description)
 
   return notes.length === 0 ? "" : ` /* ${notes.join("; ").replaceAll("*/", "* /")} */`
 }

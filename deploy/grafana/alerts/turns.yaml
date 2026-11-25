@@ -1,4 +1,4 @@
-# Grafana alert rules on OpenBelt's turn lock (runtime/events.ts) and on requests piling up behind a stuck object. In the shape of the
+# Grafana alert rules on objects' turns (runtime/events.ts) and on requests piling up behind a stuck object. In the shape of the
 # ops repo's grafana/alerting.yaml (its contact points and policies: notify: ntfy goes to a phone, the rest by mail): copy these rules
 # into its openbelt-prod group to turn them on. Prod, 2026-11-22: a workspace's WorkspaceDO answered no signed-in request for 19 minutes
 # while /_health stayed green.
@@ -9,10 +9,11 @@ groups:
     folder: OpenBelt
     interval: 1m
     rules:
-      # The turn lock found its own rules broken (a self-wait, a lost turn, a foreign release, a cycle...) and went on safely: a bug in
-      # the turn code. To a phone: the "turns:" error line holds the object, the kind and /_ops/turns' view of it then.
+      # A turn rule was refused (an event's second away, storage outside its turn, a callback after its event ended, a cycle) or the
+      # kernel found its own table broken and went on safely: a bug in platform code or in the kernel. To a phone: the "turns:" error
+      # line holds the object, the kind, the place and /_ops/turns' view of it then.
       - uid: openbelt-turn-violation
-        title: OpenBelt's turn lock caught a bug
+        title: OpenBelt refused a turn rule or caught a kernel bug
         condition: C
         data:
           - refId: A
@@ -40,7 +41,7 @@ groups:
         labels:
           notify: ntfy
         annotations:
-          summary: 'The turn lock caught "{{ $labels.kind }}" and went on. Search the logs for "turns:"; bun run drive turns --prod.'
+          summary: 'Turns: "{{ $labels.kind }}" was refused or broken. Search the logs for "turns:"; bun run drive turns --prod.'
 
       # Requests piling up: requests under way stayed at least 3x their usual count (and over 50) for 3 minutes. A stuck object
       # holds every request that needs it open until its caller gives up.

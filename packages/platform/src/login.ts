@@ -2,7 +2,7 @@
 // One-time tickets carry identity between hosts, with each workspace checking access independently.
 import * as Config from "effect/Config"
 import * as Effect from "effect/Effect"
-import type { DurableObjectStorage, SqlValue } from "./runtime/index.ts"
+import type { DurableObjectStorage, HoldingTurn, SqlValue } from "./runtime/index.ts"
 import type { PersonId, Viewer } from "./model.ts"
 
 /** How long a code works, how many wrong guesses it takes, and how soon another may be sent to the same address. */
@@ -122,10 +122,10 @@ export const openLogin = Effect.fn("Login.open")(function* (
   storage: DurableObjectStorage,
   people: {
     /** Whether `email` may get a code here: a member, someone invited, or anyone not removed when joining is open. */
-    readonly mayJoin: (email: string) => Effect.Effect<boolean>
-    readonly nameOf: (email: string) => Effect.Effect<string | null>
+    readonly mayJoin: (email: string) => Effect.Effect<boolean, never, HoldingTurn>
+    readonly nameOf: (email: string) => Effect.Effect<string | null, never, HoldingTurn>
     /** Where their picture is shown from: a workspace's people say, the base host has none to say. */
-    readonly avatarOf?: (email: string) => Effect.Effect<string | null>
+    readonly avatarOf?: (email: string) => Effect.Effect<string | null, never, HoldingTurn>
   },
 ) {
   const { sql } = storage
@@ -481,6 +481,9 @@ export const openLogin = Effect.fn("Login.open")(function* (
 
       return row?.email ?? null
     }),
+
+    /** A session for `email` that the caller vouched for: a server's claim link (claims.ts). */
+    sessionFor: (email: string) => startSession(email, Date.now()),
 
     /** A link used: a session for whoever it names, once. */
     redeemLink: Effect.fnUntraced(function* (ticket: string) {

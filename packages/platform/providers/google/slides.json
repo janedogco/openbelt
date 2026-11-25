@@ -1,0 +1,8 @@
+{
+  "id": "google-slides",
+  "name": "Google Slides",
+  "about": "Presentations, slides and thumbnails",
+  "url": "https://slidesmcp.googleapis.com/mcp/v1self",
+  "docs": "https://developers.google.com/workspace/slides/api/guides/configure-mcp-server",
+  "scopes": ["https://www.googleapis.com/auth/presentations.readonly"]
+}

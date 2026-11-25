@@ -1,7 +1,8 @@
 // Random schedules against the real turn code (runtime/events.ts, storage.ts's transactions, wait.ts's idle): many objects and
-// events, side-by-side waits that end in any order, nested waits, calls into other objects (and back: cycles), callbacks from
-// outside (reenter), abandoned waits, transactions (pinTurn) and interrupted idles. Three bugs of this code reached prod or nearly
-// did, each one interleaving nobody wrote a test for; this writes thousands.
+// events, waits side by side inside one away block that end in any order (and, now and then, side by side from the turn: refused),
+// nested waits, calls into other objects (and back: cycles), callbacks from outside (reenter), abandoned waits, transactions
+// (pinTurn) and interrupted idles. Three bugs of this code reached prod or nearly did, each one interleaving nobody wrote a test
+// for; this writes thousands.
 //
 //   bun scripts/turns-fuzz.ts                    the fixed set `bun run check` runs (seeds 1..N, a few seconds)
 //   bun scripts/turns-fuzz.ts --seed 1234        one schedule, its program printed: what a failure says to rerun
@@ -11,21 +12,12 @@
 //   liveness: an event (or a wait it abandoned) never ends: nothing moved for HANG_MS;
 //   safety:   two events of one object both ran holding its turn (each critical section says who it is);
 //   leftover: everything ended, and an object still has a turn held, a line, or an event under way (turnsNow);
-//   invariant: events.ts said its own turn-keeping broke (turnViolations), whatever it then did about it.
+//   invariant: events.ts said its own turn-keeping broke (turnViolations), whatever it then did about it;
+//   fence:    storage was asked for by an event that didn't hold its object's turn.
 // Schedules use setImmediate hops and microtasks only, so a seed replays the same interleaving.
 /* oxlint-disable no-await-in-loop -- a schedule's steps run in order, and schedules one at a time: a seed is one interleaving */
 import * as Effect from "effect/Effect"
 import { parseArgs } from "node:util"
-
-// Before the runtime loads: its log level is read once. A violation's error line would bury the seed.
-process.env["OPENBELT_LOG_LEVEL"] ??= "fatal"
-
-const { event, outside, reenter, turnsNow, turnViolations } =
-  await import("../packages/platform/src/runtime/events.ts")
-
-const { makeStorage } = await import("../packages/platform/src/runtime/storage.ts")
-
-const { idle } = await import("../packages/platform/src/runtime/wait.ts")
 
 const { values } = parseArgs({
   options: {
@@ -36,6 +28,26 @@ const { values } = parseArgs({
     "keep-going": { type: "boolean" },
   },
 })
+
+// Before the runtime loads: its log level is read once. A violation's error line would bury the seed.
+process.env["OPENBELT_LOG_LEVEL"] ??= "fatal"
+
+const {
+  away,
+  event,
+  fenceTotal,
+  objectStarted,
+  reenter,
+  retireObject,
+  tell,
+  turnsNow,
+  turnViolations,
+} = await import("../packages/platform/src/runtime/events.ts")
+
+const { HOLDING_TURN, HoldingTurn, makeStorage } =
+  await import("../packages/platform/src/runtime/storage.ts")
+
+const { idle } = await import("../packages/platform/src/runtime/wait.ts")
 
 /** Nothing moved for this long, with events still under way: stuck. A schedule's events all end in a few ms. */
 const HANG_MS = 150
@@ -59,14 +71,22 @@ type Wait = {
 type Step =
   | { readonly t: "crit"; readonly hops: number }
   | { readonly t: "inline"; readonly hops: number }
-  | { readonly t: "waits"; readonly waits: ReadonlyArray<Wait> }
+  | { readonly t: "tell" }
+  /** `side`: the waits are made side by side from the turn (the 2026-11-22 shape): all but the first are refused. */
+  | { readonly t: "waits"; readonly waits: ReadonlyArray<Wait>; readonly side: boolean }
   | { readonly t: "txn"; readonly hops: number; readonly away: number }
   | { readonly t: "idle"; readonly hops: number; readonly cut: number }
   | { readonly t: "abandon"; readonly wait: Wait; readonly after: number }
 
 type Root = { readonly obj: number; readonly delay: number; readonly body: ReadonlyArray<Step> }
 
-type Program = { readonly objects: number; readonly roots: ReadonlyArray<Root> }
+type Retire = { readonly obj: number; readonly delay: number }
+
+type Program = {
+  readonly objects: number
+  readonly roots: ReadonlyArray<Root>
+  readonly retires: ReadonlyArray<Retire>
+}
 
 /** mulberry32: a seed's whole schedule. */
 const prng = (seed: number) => {
@@ -102,8 +122,10 @@ const generate = (seed: number): Program => {
     idle: knob() * 0.4,
     abandon: knob() * 0.5,
     inline: knob() * 0.3,
+    tell: knob() * 0.4,
     lead: knob(),
     fan: r.int(1, 8),
+    side: knob() * 0.3,
     slow: r.int(0, 6),
   }
 
@@ -138,8 +160,14 @@ const generate = (seed: number): Program => {
 
     if (is(p.inline)) return { t: "inline", hops: hops() }
 
+    if (is(p.tell)) return { t: "tell" }
+
     if (r.chance(0.5))
-      return { t: "waits", waits: Array.from({ length: r.int(1, p.fan) }, () => wait(depth)) }
+      return {
+        t: "waits",
+        waits: Array.from({ length: r.int(1, p.fan) }, () => wait(depth)),
+        side: r.chance(p.side),
+      }
 
     return { t: "crit", hops: hops() }
   }
@@ -160,6 +188,12 @@ const generate = (seed: number): Program => {
       delay: r.int(0, 4),
       body: body(0),
     })),
+    retires: r.chance(0.35)
+      ? Array.from({ length: r.int(1, 2) }, () => ({
+          obj: r.int(0, objects - 1),
+          delay: r.int(1, 5),
+        }))
+      : [],
   }
 }
 
@@ -184,6 +218,16 @@ const hops = async (n: number) => {
   for (let i = 0; i < n; i++) await hop()
 }
 
+/**
+ * Promise.all that waits for every one before it fails: a wait that fails (a refused call, a second away) must not leave
+ * its siblings running past the schedule's end, where the leftover oracle would take them for a held turn.
+ */
+const settleAll = async (waits: ReadonlyArray<Promise<unknown>>) => {
+  const settled = await Promise.allSettled(waits)
+
+  for (const r of settled) if (r.status === "rejected") throw r.reason
+}
+
 const runOne = async (seed: number, program: Program) => {
   // Objects of their own: a schedule left stuck (--keep-going) doesn't hold up the next.
   const actor = (obj: number) => `Fuzz${seed}-${obj}`
@@ -194,31 +238,42 @@ const runOne = async (seed: number, program: Program) => {
     failures.push(text)
   }
 
-  // The safety oracle: who runs holding each object's turn right now (nested sections of one holder count up).
-  const inside = new Map<number, { who: string; depth: number }>()
+  // The safety oracle: who runs holding each live object instance's turn right now (nested sections of one holder count up).
+  const inside = new Map<string, { who: string; depth: number }>()
+  const retiredGens = new Set<string>()
+  const genIds = Array.from({ length: program.objects }, () => 0)
 
-  const crit = async (obj: number, who: string, n: number) => {
-    const now = inside.get(obj)
+  const crit = async (obj: number, genId: number, who: string, n: number) => {
+    const slot = `${obj}@${genId}`
+    const now = inside.get(slot)
 
     if (now !== undefined && now.who !== who)
-      fail(`safety: ${who} and ${now.who} both ran holding ${actor(obj)}'s turn`)
+      fail(`safety: ${who} and ${now.who} both ran holding ${actor(obj)}#${genId}'s turn`)
 
     if (now?.who === who) now.depth++
-    else inside.set(obj, { who, depth: 1 })
+    else inside.set(slot, { who, depth: 1 })
 
     await hops(n)
 
-    const after = inside.get(obj)
+    const after = inside.get(slot)
 
     if (after === undefined || after.who !== who)
-      fail(`safety: ${after?.who ?? "nobody"} ran in ${actor(obj)}'s turn inside ${who}'s`)
-    else if (--after.depth === 0) inside.delete(obj)
+      fail(`safety: ${after?.who ?? "nobody"} ran in ${actor(obj)}#${genId}'s turn inside ${who}'s`)
+    else if (--after.depth === 0) inside.delete(slot)
+  }
+
+  const startInstance = async (obj: number) => {
+    const genId = genIds[obj] ?? 0
+    const db = { cls: "FuzzDO", execute: async () => await Promise.resolve({}) }
+
+    // The object's storage, fenced by its turn.
+    objectStarted(actor(obj), db, Promise.resolve(), new AbortController().signal)
+
+    return { genId, storage: await makeStorage(db) }
   }
 
   const storages = await Promise.all(
-    Array.from({ length: program.objects }, () =>
-      makeStorage({ cls: "FuzzDO", execute: async () => await Promise.resolve({}) }),
-    ),
+    Array.from({ length: program.objects }, async (_, obj) => (await startInstance(obj)).storage),
   )
 
   const background: Array<Promise<unknown>> = []
@@ -228,80 +283,115 @@ const runOne = async (seed: number, program: Program) => {
   const runEvent = (obj: number, steps: ReadonlyArray<Step>) => {
     const id = `E${ids++}@${obj}`
 
-    return event(actor(obj), "Fuzz", String(obj), () => runSteps(obj, id, steps), undefined, id)
+    const inner = () => {
+      const p = runSteps(obj, genIds[obj] ?? 0, id, steps)
+
+      background.push(p.catch(() => undefined))
+
+      return p
+    }
+
+    return event(actor(obj), "Fuzz", String(obj), inner, undefined, id)
   }
 
   const runWait = async (
     obj: number,
+    genId: number,
     id: string,
     w: Wait,
     callback: (n: number) => Promise<void>,
   ): Promise<void> => {
     await hops(w.lead)
-    await outsideWait(obj, id, w, callback)
+    await awayWait(obj, genId, id, w, callback)
   }
 
-  const outsideWait = (
+  const awayWait = (
     obj: number,
+    genId: number,
     id: string,
     w: Wait,
     callback: (n: number) => Promise<void>,
   ): Promise<void> =>
-    outside(async () => {
+    away(async () => {
+      if (retiredGens.has(`${obj}@${genId}`))
+        fail(`zombie-away: ${id} started an away block after ${actor(obj)}#${genId} retired`)
+
       // A call starts at once, as callOwned's does: the wait is for it (events.ts links the two, to find cycles).
       const call = w.act.t === "call" ? runEvent(w.act.obj, w.act.body) : undefined
+
+      // Awaited after `pre`: a call refused before then (a cycle) is handled, not an unhandled rejection.
+      call?.catch(() => undefined)
 
       await hops(w.pre)
 
       if (call !== undefined) await call
       else if (w.act.t === "nested")
-        await Promise.all(w.act.waits.map((inner) => runWait(obj, id, inner, callback)))
-      else if (w.act.t === "callbacks") await Promise.all(w.act.hops.map((n) => callback(n)))
+        await settleAll(w.act.waits.map((inner) => runWait(obj, genId, id, inner, callback)))
+      else if (w.act.t === "callbacks") await settleAll(w.act.hops.map((n) => callback(n)))
 
       await hops(w.post)
     })
 
-  const runSteps = async (obj: number, id: string, steps: ReadonlyArray<Step>) => {
+  const runSteps = async (obj: number, genId: number, id: string, steps: ReadonlyArray<Step>) => {
     let calls = 0
+    const storage = storages[obj]
+
     // Handed out while the event holds its turn, as functions.ts hands the sandbox its db: each call is part of the event, in its turn.
-    const callback = reenter(async (n: number) => await crit(obj, `${id}/callback${calls++}`, n))
+    const callback = reenter(
+      async (n: number) => await crit(obj, genId, `${id}/callback${calls++}`, n),
+    )
 
     for (const s of steps) {
-      if (s.t === "crit") await crit(obj, id, s.hops)
-      else if (s.t === "inline") await reenter(async () => await crit(obj, id, s.hops))()
-      else if (s.t === "waits") await Promise.all(s.waits.map((w) => runWait(obj, id, w, callback)))
-      else if (s.t === "txn") {
-        const storage = storages[obj]
+      if (s.t === "crit") await crit(obj, genId, id, s.hops)
+      else if (s.t === "inline") await reenter(async () => await crit(obj, genId, id, s.hops))()
+      else if (s.t === "tell") {
+        const slot = `${obj}@${genId}`
 
+        tell(() => {
+          if (retiredGens.has(slot))
+            fail(`zombie-tell: ${id} ran a tell after ${actor(obj)}#${genId} retired`)
+        })
+      } else if (s.t === "waits") {
+        const waits = () => settleAll(s.waits.map((w) => runWait(obj, genId, id, w, callback)))
+
+        // Side by side inside one away block, as the platform writes a fan-out; or from the turn, where the second is refused.
+        await (s.side || s.waits.length === 1 ? waits() : away(waits))
+      } else if (s.t === "txn") {
         if (storage === undefined) throw new Error("unreachable: a storage per object")
 
         await Effect.runPromise(
-          storage.transaction(
-            Effect.promise(async () => {
-              await crit(obj, id, s.hops)
+          storage
+            .transaction(
+              Effect.promise(async () => {
+                await crit(obj, genId, id, s.hops)
 
-              // Pinned: a wait inside a transaction keeps the turn.
-              if (s.away > 0) await outside(() => hops(s.away))
+                // Pinned: a wait inside a transaction keeps the turn.
+                if (s.away > 0) await away(() => hops(s.away))
 
-              await crit(obj, id, 0)
-            }),
-          ),
+                await crit(obj, genId, id, 0)
+              }),
+            )
+            .pipe(Effect.provideService(HoldingTurn, HOLDING_TURN)),
         )
       } else if (s.t === "idle") {
-        const away = idle(Effect.promise(() => hops(s.hops)))
+        const idling = idle(Effect.promise(() => hops(s.hops)))
 
         // An interrupted idle (a race lost, a timeout) takes its turn back on the way out.
         await Effect.runPromise(
           s.cut < 0
-            ? away
+            ? idling
             : Effect.raceFirst(
-                away,
+                idling,
                 Effect.promise(() => hops(s.cut)),
               ).pipe(Effect.asVoid),
         )
+
+        // Effect.raceFirst discards defects from the losing fiber's interrupt finalizer (real platform code uses
+        // Runtime.holdingTimeout, which runs reclaimTurn in Effect.ensuring and aborts on ObjectRestarted).
+        if (s.cut >= 0 && retiredGens.has(`${obj}@${genId}`)) return
       } else {
         // A call that fails (the lock refused a wait that would never end) fails its event: an answer, not a hang.
-        const abandoned = runWait(obj, id, s.wait, callback).catch(() => {
+        const abandoned = runWait(obj, genId, id, s.wait, callback).catch(() => {
           errors++
         })
 
@@ -314,6 +404,7 @@ const runOne = async (seed: number, program: Program) => {
   }
 
   const before = JSON.stringify(turnViolations())
+  const fencedBefore = fenceTotal()
 
   const roots = program.roots.map(async (root) => {
     await hops(root.delay)
@@ -322,10 +413,21 @@ const runOne = async (seed: number, program: Program) => {
     })
   })
 
+  const retires = program.retires.map(async (r) => {
+    await hops(r.delay)
+
+    const oldGen = genIds[r.obj] ?? 0
+
+    retiredGens.add(`${r.obj}@${oldGen}`)
+    retireObject(actor(r.obj))
+    genIds[r.obj] = oldGen + 1
+    storages[r.obj] = (await startInstance(r.obj)).storage
+  })
+
   const state = { settled: false }
 
   const all = (async () => {
-    await Promise.all(roots)
+    await Promise.all([...roots, ...retires])
 
     // An abandoned wait's own calls may abandon waits too, added while these end.
     for (let done = 0; done < background.length;) {
@@ -367,6 +469,9 @@ const runOne = async (seed: number, program: Program) => {
   const after = JSON.stringify(turnViolations())
 
   if (after !== before) fail(`invariant: events.ts reported ${after} (was ${before})`)
+
+  if (program.retires.length === 0 && fenceTotal() !== fencedBefore)
+    fail(`fence: refused ${fenceTotal() - fencedBefore} storage calls outside a turn`)
 
   if (failures.length === 0) return true
 

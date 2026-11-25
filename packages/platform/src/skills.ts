@@ -15,6 +15,9 @@ export const SKILL_FILE = "SKILL.md"
 
 export const SCHEME = "skill://"
 
+/** Reserved skill:// namespace for skills snapshotted from workspace MCP connections (AppName forbids "_"). */
+export const CONNECTION_NAMESPACE = "_connection"
+
 /** What a host must take (the extension's limits): more files or bytes than this in one skill is refused at deploy. */
 const SKILL_LIMITS = { files: 512, bytes: 16 * 1024 * 1024, description: 1024 } as const
 
@@ -25,7 +28,7 @@ const SkillResource = Schema.Struct({
 })
 
 /** A skill as skills/list and skills/get give it: its SKILL.md's URI, its frontmatter as written, and every file it has. */
-const SkillEntry = Schema.Struct({
+export const SkillEntry = Schema.Struct({
   uri: Schema.String,
   frontmatter: Schema.suspend(() => Frontmatter),
   resources: Schema.Array(SkillResource),
@@ -65,9 +68,58 @@ export const parseSkillUri = (uri: string) => {
 /** The app file a skill path (after skill://<app>/) names, or undefined for the app's own skill. */
 export const filePathOf = (path: string) => (path === SKILL_FILE ? undefined : `${SKILLS}/${path}`)
 
-const digestOf = (hash: string) => `sha256:${hash}`
+export const digestOf = (hash: string) => `sha256:${hash}`
 
 const NAME = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
+
+/**
+ * A collision-free Agent Skills name for an upstream connection's skill: prefixed with `<connection>-` unless it already starts
+ * with that prefix, normalized to 1-64 lowercase letters, digits and single dashes so two connections' skills never overwrite
+ * each other in a host keyed by frontmatter.name.
+ */
+export const connectionSkillName = (connection: string, raw: string) => {
+  const clean = raw
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9-]+/g, "-")
+    .replaceAll(/-{2,}/g, "-")
+    .replace(/^-+|-+$/g, "")
+
+  if (clean === "") return undefined
+
+  const prefixed = clean.startsWith(`${connection}-`) ? clean : `${connection}-${clean}`
+  const clipped = prefixed.slice(0, 64).replace(/-+$/g, "")
+
+  return NAME.test(clipped) && !clipped.includes("--") ? clipped : undefined
+}
+
+/**
+ * Rewrite the top-level `name:` field inside a SKILL.md's YAML frontmatter to `targetName` so the served SKILL.md bytes match
+ * the renamed manifest entry (SEP-2640 requires frontmatter in SKILL.md and in skills/list to match verbatim).
+ */
+export const rewriteFrontmatterName = (text: string, targetName: string) => {
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/)
+
+  if (lines[0]?.trimEnd() !== "---") return undefined
+
+  const end = lines.findIndex((line, i) => i > 0 && line.trimEnd() === "---")
+
+  if (end === -1) return undefined
+
+  const body = lines.slice(1, end)
+  const nameIdx = body.findIndex((line) => /^name\s*:/.test(line))
+
+  const nextBody =
+    nameIdx === -1
+      ? [`name: ${targetName}`, ...body]
+      : body.map((line, i) => (i === nameIdx ? `name: ${targetName}` : line))
+
+  const rewritten = ["---", ...nextBody, ...lines.slice(end)].join("\n")
+
+  return Result.match(frontmatterOf(targetName, rewritten), {
+    onSuccess: (frontmatter) => ({ text: rewritten, frontmatter }),
+    onFailure: () => undefined,
+  })
+}
 
 const nameProblem = (name: string) =>
   NAME.test(name) && !name.includes("--")
@@ -409,7 +461,7 @@ export const appSkill = (facts: AppFacts) => {
   ].join("\n")
 }
 
-const sha256 = (bytes: Uint8Array) =>
+export const sha256 = (bytes: Uint8Array) =>
   Effect.promise(() => crypto.subtle.digest("SHA-256", new Uint8Array(bytes))).pipe(
     Effect.map((digest) => new Uint8Array(digest).toHex()),
   )

@@ -28,12 +28,13 @@ export type Step =
   | "signed_in"
   | "workspace"
   | "mcp"
+  | "device"
   | "authorize"
   | "agent_signed_in"
 
 export type Kind = "person" | "agent" | "bot" | "internal" | "test"
 
-const AGENT_STEPS: ReadonlySet<Step> = new Set(["mcp", "authorize", "agent_signed_in"])
+const AGENT_STEPS: ReadonlySet<Step> = new Set(["mcp", "device", "authorize", "agent_signed_in"])
 
 const SOURCE_COOKIE = "__Host-openbelt_from"
 
@@ -139,7 +140,7 @@ export const funnel = Effect.fnUntraced(function* (
     ? "test"
     : known !== "" && onList(settings.internal, known)
       ? "internal"
-      : step === "mcp"
+      : step === "mcp" || step === "device"
         ? "agent"
         : more.email !== undefined || more.viewer !== undefined
           ? "person"

@@ -1,0 +1,17 @@
+{
+  "id": "todoist",
+  "name": "Todoist",
+  "about": "Tasks, lists, sections and labels",
+  "url": "https://ai.todoist.net/mcp",
+  "docs": "https://www.todoist.com/help/todoist/todoist-and-ai/connect-todoist-to-an-ai-assistant-xMSzFfHng",
+  "signIn": "oauth",
+  "issuer": "https://todoist.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": [],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24",
+  "note": "Todoist only offers a combined read/write OAuth scope; OpenBelt still defaults everyone to read-only."
+}

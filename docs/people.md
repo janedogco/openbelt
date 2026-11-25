@@ -143,7 +143,7 @@ Admins manage all of this in a browser too, under Workspace in Settings (`<works
   everyone gets). Under a connection, one line names the members who get something else and why ("Cy
   and Milo get all tools, via eng"); nothing when everyone gets the setting. Delete this group is at the
   foot. A group synced from a directory shows its people locked; its levels are still yours to set.
-- **View as…** (the foot of the list beside every settings page): pick anyone else to see the workspace
+- **View as…** (under You in the list beside every settings page): pick anyone else to see the workspace
   as they do: their pages, their Connections with what they can use, and the pages refused to them. A
   band across the top says "Viewing as" and their name. Nothing is changed while it's on: every
   settings change is refused, and the person isn't marked seen or joined. Their name in the band

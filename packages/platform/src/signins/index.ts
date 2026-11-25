@@ -7,6 +7,7 @@ import { type Json, newTrace, Refused } from "../model.ts"
 import { callbackOf, registrationOf } from "../oauth-client.ts"
 import { fetcherFor } from "../oauth-http.ts"
 import { normalized } from "../oauth-wire.ts"
+import { baseOriginOf, PLATFORM_APPS, platformApps } from "../platform-apps.ts"
 import type { Reach } from "../upstream.ts"
 import { type Context, connectLink, keyOf, rowsOf, type Sealer } from "./context.ts"
 import { openFlow, type Takes } from "./flow.ts"
@@ -40,6 +41,8 @@ export const openSignIns = Effect.fn("SignIns.open")(function* (
   outside: boolean,
   takes: Takes,
 ) {
+  const apps = platformApps(yield* PLATFORM_APPS.pipe(Effect.orDie))
+
   const ctx: Context = {
     storage,
     sql: storage.sql,
@@ -48,6 +51,8 @@ export const openSignIns = Effect.fn("SignIns.open")(function* (
     http: fetcherFor(reach),
     forgetSessions,
     outside,
+    apps,
+    baseOf: (origin) => baseOriginOf(origin, reach.baseHost === "" ? reach.host : reach.baseHost),
     commit: (effect) => storage.transaction(effect),
   }
 
@@ -55,7 +60,7 @@ export const openSignIns = Effect.fn("SignIns.open")(function* (
 
   const refreshJob: Runtime.Callback<Json> = yield* Runtime.makeCallback(
     "signin_refresh",
-    (payload: Json): Effect.Effect<void> =>
+    (payload: Json): Effect.Effect<void, never, Runtime.HoldingTurn> =>
       Effect.gen(function* () {
         if (Option.isNone(decodeRefreshJob(payload)))
           yield* Effect.logWarning("a signin_refresh job's payload isn't one: sweeping anyway")
@@ -78,7 +83,12 @@ export const openSignIns = Effect.fn("SignIns.open")(function* (
   const store = yield* openStore(ctx, wake)
   const registrations = yield* openRegistrations(ctx)
   const revocations = yield* openRevocation(ctx, store, registrations)
-  const refresh = openRefresh(ctx, store, registrations, revocations)
+  const state = yield* Runtime.DurableObjectState
+
+  const refresh = openRefresh(ctx, store, registrations, revocations, (what, effect) =>
+    state.ownEvent(what, effect),
+  )
+
   const flow = openFlow(ctx, store, registrations, revocations, takes)
 
   const hasCredential = Effect.fnUntraced(function* (connection: string, owner: string) {
@@ -93,6 +103,8 @@ export const openSignIns = Effect.fn("SignIns.open")(function* (
 
   return {
     hasCredential,
+    /** The issuers this deploy has OpenBelt's own app at: their sign-ins need no app of the workspace's. */
+    platformAt: apps.issuers,
     brokenOf: store.brokenOf,
     signInOf: store.signInOf,
     tokenFor: refresh.tokenFor,
@@ -173,7 +185,12 @@ export const openSignIns = Effect.fn("SignIns.open")(function* (
       )
 
       const asked = signIn.scopes.filter((s) => s !== "offline_access")
-      const granted = mine?.scope === null || mine === undefined ? undefined : scopesOf(mine.scope)
+
+      // An empty one (a GitHub App's, kept before store.ts read it as not echoed) says nothing was refused either.
+      const granted =
+        mine?.scope === null || mine === undefined || mine.scope.trim() === ""
+          ? undefined
+          : scopesOf(mine.scope)
 
       return granted === undefined
         ? { asked: [...asked], missing: [] }

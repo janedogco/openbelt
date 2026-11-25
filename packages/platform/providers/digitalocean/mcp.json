@@ -1,0 +1,16 @@
+{
+  "id": "digitalocean",
+  "name": "DigitalOcean",
+  "about": "App Platform, Droplets, databases and cloud hosting",
+  "url": "https://mcp.digitalocean.com/mcp",
+  "docs": "https://docs.digitalocean.com/reference/mcp/configure-mcp/",
+  "signIn": "oauth",
+  "issuer": "https://cloud.digitalocean.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": [],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

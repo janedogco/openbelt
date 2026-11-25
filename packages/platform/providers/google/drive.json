@@ -1,8 +1,8 @@
 {
   "id": "google-drive",
   "name": "Google Drive",
-  "about": "Files, folders and docs",
-  "url": "https://drivemcp.googleapis.com/mcp/v1",
-  "scopes": ["https://www.googleapis.com/auth/drive.readonly"],
-  "note": "A preview: enroll the Cloud project that owns your OAuth app in Google's Developer Preview Program, and tick Use this client for an AI-powered agent on its client (required from 11 November 2026)."
+  "about": "Files, folders and search",
+  "url": "https://drivemcp.googleapis.com/mcp/v1self",
+  "docs": "https://developers.google.com/workspace/drive/api/guides/configure-mcp-server",
+  "scopes": ["https://www.googleapis.com/auth/drive.readonly"]
 }

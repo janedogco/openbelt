@@ -1,6 +1,6 @@
 // zone. Each is a durable callback on the app's AppDO (makeCallback: a job in SQLite, run
 import * as Runtime from "./runtime/index.ts"
-import type { DurableObjectStorage } from "./runtime/index.ts"
+import type { DurableObjectStorage, HoldingTurn } from "./runtime/index.ts"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
@@ -20,8 +20,12 @@ type Outcome = {
 }
 
 type Hooks = {
-  readonly log: (level: LogLine["level"], trace: string, message: string) => Effect.Effect<void>
-  readonly wanted: () => Effect.Effect<Wanted>
+  readonly log: (
+    level: LogLine["level"],
+    trace: string,
+    message: string,
+  ) => Effect.Effect<void, never, HoldingTurn>
+  readonly wanted: () => Effect.Effect<Wanted, never, HoldingTurn>
   readonly run: (
     fn: string,
     input: Json,
@@ -32,7 +36,7 @@ type Hooks = {
       readonly manual: boolean
     },
     key: string,
-  ) => Effect.Effect<Outcome>
+  ) => Effect.Effect<Outcome, never, HoldingTurn>
 }
 
 type Row = {

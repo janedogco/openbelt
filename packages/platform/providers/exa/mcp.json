@@ -1,0 +1,16 @@
+{
+  "id": "exa",
+  "name": "Exa",
+  "about": "Neural web search, code context and page extraction",
+  "url": "https://mcp.exa.ai/mcp",
+  "docs": "https://exa.ai/docs/get-started/exa-mcp",
+  "signIn": "oauth",
+  "issuer": "https://auth.exa.ai",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["mcp:tools"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

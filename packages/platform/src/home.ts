@@ -9,7 +9,7 @@ import { AVATAR_CSS, tintStyle } from "./colors.ts"
 import { appPath } from "./model.ts"
 import type { Inside } from "./starters.ts"
 import type { Sort } from "./directory.ts"
-import { AGENT_MARK_CSS, AGENTS } from "./agents.ts"
+import { AGENT_MARK_CSS, AGENTS, agentMark } from "./agents.ts"
 import { CATALOG } from "./providers.ts"
 import { PALETTE_CSS, PALETTE_ICONS, paletteJs, type PaletteApp } from "./palette.ts"
 
@@ -57,6 +57,8 @@ type Home = {
   readonly workspace: string
   readonly workspaceOrigin: string
   readonly switcher: string
+  /** Workspaces the signed-in viewer can switch to from the unified top menu. */
+  readonly workspaces?: ReadonlyArray<WorkspaceChoice> | undefined
   /** Where the workspace's icon is shown from; null, its first letter stands in. */
   readonly icon: string | null
   /** The MCP address an agent signs in to by itself from here (the Connect dialog's one command). */
@@ -83,6 +85,32 @@ type Home = {
   readonly starter: string | null
   /** Every starter app (starters.ts), in order: Yours lists the first few not added beside Just updated, Starters all of them. */
   readonly starters: ReadonlyArray<StarterCard>
+  /** Pinned apps, recent apps and nav counts for the workspace sidebar. */
+  readonly sidebar: SidebarData
+}
+
+/** One app row inside the workspace sidebar (Pinned or Recent). */
+export type SidebarItem = {
+  readonly name: string
+  readonly color: string
+  /** Its Lucide icon's `<svg>` (app-icons.ts), or null for its first letter. */
+  readonly icon: string | null
+  /** ISO timestamp when opened or updated (shown on Recent rows). */
+  readonly time?: string
+}
+
+/** What the workspace sidebar lists: the viewer's pinned and recent apps, app counts, and the CSRF token for pinning. */
+export type SidebarData = {
+  readonly pinned: ReadonlyArray<SidebarItem>
+  readonly recent: ReadonlyArray<SidebarItem>
+  readonly counts: {
+    readonly all: number
+    readonly yours: number
+    readonly starters: number
+  }
+  readonly needs?: number
+  readonly requests?: number
+  readonly form?: string | null
 }
 
 /** A starter app as Apps shows it. */
@@ -163,6 +191,7 @@ const ICONS = {
     '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
   lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  minus: '<path d="M5 12h14"/>',
   terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
   inbox:
     '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
@@ -179,6 +208,8 @@ const ICONS = {
   fileText:
     '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/>',
   eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  gitFork:
+    '<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
   moreHorizontal:
     '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
@@ -187,6 +218,12 @@ const ICONS = {
     '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>',
   building:
     '<path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/><path d="M10 18h4"/>',
+  creditCard:
+    '<rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" x2="22" y1="10" y2="10"/>',
+  refreshCw: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+  download:
+    '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
 } as const
 
 // The one line a heading may carry. Keep it under about eight words (scripts/guard.ts counts them);
@@ -378,26 +415,36 @@ export type Place =
   | "people"
   | "connections"
   | "agents"
+  | "requests"
   | "activity"
+  | "billing"
   | "settings"
   | null
 
-/** The workspace's pages the person menu lists, and settings' list beside its pages: admins see every one. */
-export const WORKSPACE_PAGES: ReadonlyArray<{
+/** The workspace's pages the person menu lists, and settings' list beside its pages: everyone's first, then the admins'. */
+const WORKSPACE_PAGES: ReadonlyArray<{
   readonly place: Exclude<Place, "today" | "apps" | "you" | null>
   readonly name: string
   readonly href: string
   readonly glyph: keyof typeof ICONS
   readonly admin: boolean
 }> = [
-  { place: "people", name: "People", href: "/admin/people", glyph: "users", admin: true },
   { place: "connections", name: "Connections", href: "/connections", glyph: "plug", admin: false },
   { place: "agents", name: "Agents", href: "/agents", glyph: "bot", admin: false },
+  { place: "people", name: "People", href: "/admin/people", glyph: "users", admin: true },
+  { place: "requests", name: "Requests", href: "/admin/requests", glyph: "inbox", admin: true },
   {
     place: "activity",
     name: "Activity",
     href: "/admin/events",
     glyph: "activity",
+    admin: true,
+  },
+  {
+    place: "billing",
+    name: "Billing",
+    href: "/admin/billing",
+    glyph: "creditCard",
     admin: true,
   },
   {
@@ -409,10 +456,14 @@ export const WORKSPACE_PAGES: ReadonlyArray<{
   },
 ]
 
+/** The workspace's pages; Billing only on a server that bills (OPENBELT_STRIPE_SECRET_KEY set), not a self-hosted one. */
+export const workspacePages = (billing: boolean) =>
+  billing ? WORKSPACE_PAGES : WORKSPACE_PAGES.filter((p) => p.place !== "billing")
+
 const TOP_CSS = `
 [hidden] { display: none !important; }
 [id] { scroll-margin-top: 80px; }
-.vas { position: sticky; top: 60px; z-index: 9; display: flex; align-items: center; justify-content: center; gap: var(--openbelt-space-sm); min-height: 44px; padding: 6px var(--openbelt-space-md); background: var(--openbelt-color-action); color: var(--openbelt-color-on-action); font: var(--openbelt-type-label); }
+.vas { position: sticky; top: 0; z-index: 9; display: flex; align-items: center; justify-content: center; gap: var(--openbelt-space-sm); min-height: 44px; padding: 6px var(--openbelt-space-md); background: var(--openbelt-color-action); color: var(--openbelt-color-on-action); font: var(--openbelt-type-label); }
 .vas .avatar { --size: 22px; font-size: 10px; }
 .vas-label { font-weight: 400; white-space: nowrap; }
 .vas-person { display: inline-flex; align-items: center; gap: var(--openbelt-space-xs); min-width: 0; height: var(--openbelt-control-height); padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
@@ -438,41 +489,116 @@ const TOP_CSS = `
 .vas-items button .icon { flex: none; width: 16px; height: 16px; color: var(--openbelt-color-muted); }
 .vas-items button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vas-items button[aria-checked="true"] .icon:last-child { color: var(--openbelt-color-primary); }
-.tb { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--openbelt-color-neutral) 92%, transparent); backdrop-filter: blur(12px); border-bottom: 1px solid var(--openbelt-color-border); }
-.tb-in { display: flex; align-items: center; gap: var(--openbelt-space-md); max-width: 1240px; height: 60px; margin: 0 auto; padding: 0 var(--openbelt-space-xl); }
-.tb .wordmark { display: inline-flex; flex: none; color: var(--openbelt-color-primary); border-radius: var(--openbelt-radius-sm); transition: opacity var(--openbelt-duration) var(--openbelt-ease); }
-.tb .wordmark:hover { opacity: 0.75; }
-.tb .wordmark:active { opacity: 0.6; }
-@media (max-width: 820px), (pointer: coarse) { .tb .wordmark { padding: 13px 0; margin: -13px 0; } }
-.tb .wordmark .brand-logo { --logo-size: 18px; }
-.tb .wordmark .brand-mark { display: none; width: 28px; height: 28px; }
-.tb-ws { display: inline-flex; align-items: center; gap: 4px; max-width: 200px; height: var(--openbelt-control-height); padding: 0 6px 0 10px; border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); font: var(--openbelt-type-label); text-decoration: none; transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
-.tb-ws:hover { background: var(--openbelt-color-sidebar-selected); }
+/* Two-tone workspace shell: sidebar on --openbelt-color-sidebar, inset canvas on --openbelt-color-neutral. */
+.ob-shell { min-height: 100dvh; background: var(--openbelt-color-sidebar); display: grid; grid-template-columns: var(--sb-w, 240px) minmax(0, 1fr); transition: grid-template-columns var(--openbelt-duration) var(--openbelt-ease); }
+.ob-shell.collapsed { --sb-w: 62px; }
+.ob-sb-scrim { display: none; position: fixed; inset: 0; z-index: 45; background: rgb(0 0 0 / 0.44); backdrop-filter: blur(2px); }
+body.drawer-open .ob-sb-scrim { display: block; }
+.m-bar { display: none; position: sticky; top: 0; z-index: 20; align-items: center; gap: 4px; min-height: calc(52px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) var(--openbelt-space-md) 0; background: var(--openbelt-color-neutral); }
+.m-bar [data-open-drawer] { width: 44px; height: 44px; margin-left: -10px; }
+.ob-sb { position: sticky; top: 0; z-index: 15; height: 100dvh; display: flex; flex-direction: column; padding: 12px 10px; gap: 2px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; background: var(--openbelt-color-sidebar); }
+.ob-sb:has(#you-menu:not([hidden])) { z-index: 30; }
+.sb-top { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
+.sb-top-you { position: relative; flex: 1; min-width: 0; display: flex; }
+.tb-ws { display: inline-flex; align-items: center; gap: 6px; flex: 1; min-width: 0; width: 100%; height: 34px; padding: 0 8px 0 6px; border: 0; border-radius: var(--openbelt-radius-sm); clip-path: var(--openbelt-squircle-sm); background: none; color: var(--openbelt-color-primary); font: var(--openbelt-type-label); text-align: left; text-decoration: none; cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
+.tb-ws:hover, .tb-ws[aria-expanded="true"] { background: var(--openbelt-color-subtle); }
+.tb-ws[aria-current="page"] { background: var(--openbelt-color-sidebar-selected); }
 .tb-ws:active { transform: translateY(1px); }
-.tb-ws #workspace-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tb-ws[aria-busy="true"] { opacity: 0.6; }
-.tb-ws .icon { width: 14px; height: 14px; color: var(--openbelt-color-muted); }
-.tb-ws:has(.ws-mark) { padding-left: 5px; }
-.ws-mark { --size: 20px; width: var(--size); height: var(--size); flex: none; display: inline-grid; place-items: center; overflow: hidden; margin-right: 2px; border-radius: calc(var(--size) * 0.26); font: 600 calc(var(--size) * 0.5)/1 var(--openbelt-font-display); background: light-dark(oklch(0.93 0.05 var(--hue)), oklch(0.32 0.07 var(--hue))); color: light-dark(oklch(0.45 0.15 var(--hue)), oklch(0.86 0.1 var(--hue))); }
-.ws-mark:has(img) { background: #fff; }
+.tb-ws #workspace-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.tb-ws .icon { width: 14px; height: 14px; color: var(--openbelt-color-muted); flex: none; }
+.ws-mark { --size: 22px; width: var(--size); height: var(--size); flex: none; display: inline-grid; place-items: center; overflow: hidden; border-radius: var(--openbelt-tile-radius); font: 600 calc(var(--size) * 0.5)/1 var(--openbelt-font-display); background: light-dark(oklch(0.93 0.05 var(--hue)), oklch(0.32 0.07 var(--hue))); color: light-dark(oklch(0.45 0.15 var(--hue)), oklch(0.86 0.1 var(--hue))); }
+.ws-mark:has(img) { background: var(--openbelt-color-neutral); }
 .ws-mark img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .ws-mark.lg { --size: 44px; margin: 0; }
-.tb .grow { flex: 1; }
-.you { position: relative; flex: none; }
-.you-button { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: var(--openbelt-radius-full); corner-shape: round; background: none; cursor: pointer; }
-.you-button:hover .avatar, .you-button[aria-expanded="true"] .avatar { box-shadow: 0 0 0 3px var(--openbelt-color-subtle); }
-.you-button:active { transform: translateY(1px); }
-.you-button .avatar { --size: 32px; transition: box-shadow var(--openbelt-duration) var(--openbelt-ease); }
-.you-button .guest { display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--openbelt-radius-full); corner-shape: round; background: var(--openbelt-color-subtle); color: var(--openbelt-color-muted); }
-.you .menu { position: absolute; z-index: 20; top: calc(100% + 8px); right: 0; width: 280px; }
+.sb-icbtn { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: var(--openbelt-color-muted); cursor: pointer; flex: none; transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
+.sb-icbtn:hover, .sb-icbtn:focus-visible { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
+.sb-icbtn:active { transform: translateY(1px); }
+.sb-icbtn[aria-busy="true"] { opacity: 0.6; cursor: progress; }
+.sb-icbtn .icon { width: 16px; height: 16px; }
+.sb-theme-mob { display: none; }
+.sb-theme-mob .ic-light { display: none; }
+.sb-theme-mob .ic-dark { display: inline-flex; }
+:root[data-theme="dark"] .sb-theme-mob .ic-light { display: inline-flex; }
+:root[data-theme="dark"] .sb-theme-mob .ic-dark { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .sb-theme-mob .ic-light { display: inline-flex; }
+  :root[data-theme="system"] .sb-theme-mob .ic-dark { display: none; }
+}
+.ob-sb .pal-open { display: flex; align-items: center; gap: 9px; width: 100%; height: 32px; padding: 0 8px 0 9px; border-radius: var(--openbelt-radius-sm); clip-path: var(--openbelt-squircle-sm); mask: none; background: none; color: var(--openbelt-color-muted); font: var(--openbelt-type-label); transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
+.ob-sb .pal-open:hover { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
+.ob-sb .pal-open .icon { width: 16px; height: 16px; }
+.ob-sb .pal-open .kbd { padding: 0; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+.sb-nav { display: flex; flex-direction: column; gap: 2px; }
+.sb-btn { display: flex; align-items: center; gap: 9px; width: 100%; height: 32px; padding: 0 8px 0 9px; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: var(--openbelt-color-muted); font: var(--openbelt-type-label); text-decoration: none; text-align: left; cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
+.sb-btn:hover { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
+.sb-btn:active { transform: translateY(1px); }
+.sb-btn[aria-current="page"] { background: var(--openbelt-color-sidebar-selected); color: var(--openbelt-color-primary); }
+.sb-btn > .icon { width: 16px; height: 16px; flex: none; }
+.sb-btn .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-btn .n { flex: none; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); font-variant-numeric: tabular-nums; }
+.sb-btn[aria-current="page"] .n { color: var(--openbelt-color-primary); }
+.sb-btn .n-pill { margin-left: auto; padding: 1px 6px; border-radius: var(--openbelt-radius-full); background: var(--openbelt-color-sidebar-selected); color: var(--openbelt-color-primary); font: var(--openbelt-type-body-sm); font-variant-numeric: tabular-nums; line-height: 1.4; flex: none; }
+.sb-sec { display: flex; align-items: center; padding: 14px 9px 5px; color: var(--openbelt-color-muted); font: 550 11.5px/1.2 var(--openbelt-font-body); }
+.sb-row { position: relative; display: flex; align-items: center; border-radius: var(--openbelt-radius-sm); transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
+.sb-row:hover { background: var(--openbelt-color-subtle); }
+.sb-row:has(.sb-row-main[aria-current="page"]) { background: var(--openbelt-color-sidebar-selected); }
+.sb-row-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; height: 32px; padding: 0 8px 0 18px; border: 0; background: none; color: var(--openbelt-color-muted); font: var(--openbelt-type-label); text-decoration: none; text-align: left; cursor: pointer; }
+.sb-row:hover .sb-row-main, .sb-row-main[aria-current="page"] { color: var(--openbelt-color-primary); }
+.sb-row:hover .sb-row-main { padding-right: 30px; }
+.sb-row-main .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-row-main .n { flex: none; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); font-variant-numeric: tabular-nums; }
+.sb-row-main[aria-current="page"] .n { color: var(--openbelt-color-primary); }
+.sb-row:hover .sb-row-main .n { display: none; }
+.sb-row-act { position: absolute; right: 4px; display: inline-grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: var(--openbelt-color-muted); opacity: 0; cursor: pointer; transition: opacity var(--openbelt-duration) var(--openbelt-ease), background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
+.sb-row:hover .sb-row-act, .sb-row:focus-within .sb-row-act { opacity: 1; }
+.sb-row-act:hover { background: var(--openbelt-color-border); color: var(--openbelt-color-primary); }
+.sb-row-act[aria-busy="true"] { opacity: 0.45; cursor: progress; pointer-events: none; }
+.sb-row-act .icon { width: 13px; height: 13px; }
+@media (pointer: coarse) { .sb-row-main { padding-right: 40px; } .sb-row-act { width: 36px; height: 36px; opacity: 0.72; } .sb-row-main .n { display: none; } }
+.sb-foot { margin-top: auto; padding-top: 10px; display: flex; flex-direction: column; gap: 2px; }
+.sb-div { height: 1px; margin: 6px 6px; background: var(--openbelt-color-border); }
+.ob-shell.collapsed .tb-ws #workspace-name,
+.ob-shell.collapsed .tb-ws > .icon,
+.ob-shell.collapsed .ob-sb .pal-open > span,
+.ob-shell.collapsed .ob-sb .pal-open .kbd,
+.ob-shell.collapsed .sb-btn .t,
+.ob-shell.collapsed .sb-btn .n,
+.ob-shell.collapsed .sb-btn .n-pill,
+.ob-shell.collapsed .sb-row-main .t,
+.ob-shell.collapsed .sb-row-main .n,
+.ob-shell.collapsed .sb-row-act,
+.ob-shell.collapsed .sb-sec,
+.ob-shell.collapsed .sb-collapse-hide { display: none !important; }
+.ob-shell.collapsed .sb-top { flex-direction: column; gap: 6px; }
+.ob-shell.collapsed .sb-top-you { flex: none; width: 100%; justify-content: center; }
+.ob-shell.collapsed .sb-collapse-desk,
+.ob-shell.collapsed .tb-ws,
+.ob-shell.collapsed .ob-sb .pal-open,
+.ob-shell.collapsed .sb-btn,
+.ob-shell.collapsed .sb-row { justify-content: center; padding: 0; width: 40px; height: 36px; margin: 0 auto; }
+.ob-shell.collapsed .sb-row-main { justify-content: center; padding: 0; gap: 0; }
+.ob-shell.collapsed .you .menu { top: 50px; left: 66px; }
+.ob-canvas-wrap { padding: 8px 8px 8px 0; min-width: 0; display: flex; }
+.ob-canvas { flex: 1; min-width: 0; background: var(--openbelt-color-neutral); border-radius: var(--openbelt-radius-lg); clip-path: var(--openbelt-squircle-lg); min-height: calc(100dvh - 16px); display: flex; flex-direction: column; }
+.you .menu { position: fixed; z-index: 60; top: 52px; bottom: auto; left: 10px; right: auto; width: 260px; }
 .you .menu:focus { outline: none; }
 .you .menu form { margin: 0; }
 .you button.menu-item { font: inherit; }
 .you .head { display: flex; align-items: center; gap: 10px; padding: var(--openbelt-space-xs) var(--openbelt-space-xs) var(--openbelt-space-sm); }
-.you .head .avatar { --size: 36px; }
-.you .head b { display: block; font: var(--openbelt-type-label); }
-.you .head > div span { display: block; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); overflow: hidden; text-overflow: ellipsis; }
-.you .head > div { min-width: 0; }
+.you .head .avatar { --size: 32px; flex: none; }
+.you .head .guest { display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--openbelt-radius-full); corner-shape: round; background: var(--openbelt-color-subtle); color: var(--openbelt-color-muted); flex: none; }
+.you .head b { display: block; font: var(--openbelt-type-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.you .head > div span { display: block; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.you .head > div { min-width: 0; flex: 1; }
+.you .ws-lbl { padding: 6px 10px 3px; color: var(--openbelt-color-muted); font: 550 11px/1.2 var(--openbelt-font-body); }
+.you .ws-item .ws-mark { --size: 20px; }
+.you .ws-item .ws-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.you .ws-item .ws-check { width: 15px; height: 15px; color: var(--openbelt-color-primary); margin-left: auto; flex: none; }
+.you .ws-item.is-active { background: var(--openbelt-color-subtle); font-weight: 550; }
+.you .ws-item[aria-busy="true"] { opacity: 0.6; cursor: progress; }
+.you .ws-new { color: var(--openbelt-color-muted); }
+.you .ws-new:hover { color: var(--openbelt-color-primary); }
+.you [data-theme-status]:empty { display: none; }
 .you a.head, .you-page a.head { color: var(--openbelt-color-primary); text-decoration: none; transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
 .you a.head { border-radius: var(--openbelt-radius-sm); }
 .you a.head:hover, .you a.head:focus, .you-page a.head:hover { background: var(--openbelt-color-subtle); }
@@ -483,12 +609,11 @@ const TOP_CSS = `
 .avatar-edit { position: relative; display: inline-grid; border-radius: var(--openbelt-radius-full); cursor: pointer; transition: transform var(--openbelt-duration) var(--openbelt-ease); }
 .avatar-edit:active { transform: scale(0.96); }
 .avatar-edit input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 0; }
-.avatar-edit .edit, .avatar-edit .spin { position: absolute; inset: 0; display: grid; place-items: center; border-radius: inherit; background: rgb(0 0 0 / 0.5); color: #fff; opacity: 0; pointer-events: none; transition: opacity var(--openbelt-duration) var(--openbelt-ease); }
+.avatar-edit .edit, .avatar-edit .spin { position: absolute; inset: 0; display: grid; place-items: center; border-radius: inherit; background: rgb(0 0 0 / 0.5); color: var(--openbelt-color-on-action); opacity: 0; pointer-events: none; transition: opacity var(--openbelt-duration) var(--openbelt-ease); }
 .avatar-edit .edit .icon { width: 16px; height: 16px; }
 .avatar-edit:hover .edit, .avatar-edit:focus-within .edit { opacity: 1; }
 .avatar-edit:focus-within { outline: 2px solid var(--openbelt-color-primary); outline-offset: 2px; }
 @media (max-width: 820px), (pointer: coarse) {
-  /* No hover to find it by: the pencil sits on the picture's corner, always. */
   .avatar-edit .edit { inset: auto -3px -3px auto; width: 22px; height: 22px; opacity: 1; background: var(--openbelt-color-subtle); color: var(--openbelt-color-muted); box-shadow: 0 0 0 2px var(--openbelt-color-surface); }
   .avatar-edit .edit .icon { width: 12px; height: 12px; }
 }
@@ -514,7 +639,6 @@ const TOP_CSS = `
   .avatar-wrap:hover .avatar-clear, .avatar-clear:focus-within { opacity: 1; }
 }
 @media (max-width: 820px), (pointer: coarse) {
-  /* A tap on a picture opens a menu to change or remove it, in place of the ×. */
   .avatar-clear .reset { display: none; }
   .avatar-more { display: block; position: absolute; inset: 0; padding: 0; border: 0; border-radius: var(--openbelt-radius-full); background: none; cursor: pointer; }
   .avatar-wrap:has(.avatar-more:active) .avatar-edit { transform: scale(0.96); }
@@ -526,40 +650,80 @@ const TOP_CSS = `
 .you-page:focus { outline: none; }
 .you-page form { margin: 0; }
 .you-page button.menu-item { font: inherit; }
-.you-page .head { display: flex; align-items: center; gap: 14px; min-width: 0; padding: var(--openbelt-space-md); background: var(--openbelt-color-surface); border-radius: var(--openbelt-radius-md); }
+.you-page .head { display: flex; align-items: center; gap: 14px; min-width: 0; padding: var(--openbelt-space-md); background: var(--openbelt-color-surface); border-radius: var(--openbelt-radius-md); clip-path: var(--openbelt-squircle-md); }
 .you-page .head .avatar, .you-page .head .guest { --size: 52px; width: 52px; height: 52px; font-size: 20px; }
 .you-page .head .guest { display: grid; place-items: center; border-radius: var(--openbelt-radius-full); corner-shape: round; background: var(--openbelt-color-subtle); color: var(--openbelt-color-muted); }
 .you-page .head > div { display: grid; gap: 2px; min-width: 0; }
 .you-page .head b { font: var(--openbelt-type-label); font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .you-page .head > div > span { color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.you-page .menu-group { display: grid; background: var(--openbelt-color-surface); border-radius: var(--openbelt-radius-md); overflow: hidden; }
+.you-page .menu-group { display: grid; background: var(--openbelt-color-surface); border-radius: var(--openbelt-radius-md); clip-path: var(--openbelt-squircle-md); overflow: hidden; }
 .you-page .menu-group:empty { display: none; }
 .you-page .menu-item, .you-page .menu-choice { gap: 12px; height: 52px; padding: 0 var(--openbelt-space-md); border-radius: 0; }
 .you-page .menu-choice { padding-right: var(--openbelt-space-xs); }
 .you-page .menu-group > * + *, .you-page .menu-group > form + *, .you-page .menu-group > * + form { box-shadow: inset 0 1px 0 var(--openbelt-color-subtle); }
 .you-page .menu-item .go, .you-page .head .go { margin-left: auto; color: var(--openbelt-color-muted); }
-.you-page .menu-choice .options { padding: 3px; background: var(--openbelt-color-subtle); border-radius: var(--openbelt-radius-sm); }
-.you-page .menu-choice [role="menuitemradio"] { width: 40px; }
+.you-page .menu-choice .options { padding: 3px; background: var(--openbelt-color-subtle); border-radius: var(--openbelt-radius-sm); clip-path: var(--openbelt-squircle-sm); }
+.you-page .menu-choice [role="menuitemradio"] { width: 44px; }
 .you-page .menu-choice [role="menuitemradio"][aria-checked="true"] { background: var(--openbelt-color-neutral); }
 .you-page [data-theme-status]:empty { display: none; }
 .you-page form .menu-item, .you-page form .menu-item > .icon { color: var(--openbelt-color-error); }
-.tabbar a:hover { color: var(--openbelt-color-primary); }
-.tabbar a:active { transform: scale(0.94); }
-.page { max-width: 1240px; margin: 0 auto; padding: var(--openbelt-space-xl) var(--openbelt-space-xl) var(--openbelt-space-3xl); }
+.page { width: 100%; max-width: 1200px; margin: 0 auto; padding: var(--openbelt-space-xl) var(--openbelt-space-xl) var(--openbelt-space-3xl); }
 @media (max-width: 820px) {
-  .tb-in { height: 52px; gap: var(--openbelt-space-xs); padding: 0 var(--openbelt-space-md); }
-  .vas { top: 52px; }
-  .tb .pills, .tb .you-button { display: none; }
-  .tb .you { display: contents; }
-  .tb { backdrop-filter: none; background: var(--openbelt-color-neutral); border-bottom: 0; }
-  /* No line under the bar on a phone: once the page scrolls, it fades out under the bar instead (data-scrolled, TOP_SCRIPT). */
-  .tb::after { content: ""; position: absolute; inset: 100% 0 auto; height: 32px; background: linear-gradient(var(--openbelt-color-neutral), transparent); opacity: 0; pointer-events: none; transition: opacity var(--openbelt-duration) var(--openbelt-ease); }
-  :root[data-scrolled] .tb:not(:has(+ .vas))::after { opacity: 1; }
-  .tb .wordmark .brand-logo { display: none; }
-  .tb .wordmark .brand-mark { display: block; }
-  body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
+  .ob-shell { display: block; background: var(--openbelt-color-neutral); }
+  .m-bar { display: flex; }
+  .vas { top: calc(52px + env(safe-area-inset-top)); }
+  .sb-collapse-desk { display: none !important; }
+  .sb-theme-mob { display: inline-grid !important; width: 44px; height: 44px; }
+  .ob-sb { position: fixed; inset: 0 auto 0 0; z-index: 50; width: 278px; padding-top: max(12px, env(safe-area-inset-top)); padding-bottom: max(12px, env(safe-area-inset-bottom)); border-radius: 0 var(--openbelt-radius-lg) var(--openbelt-radius-lg) 0; transform: translateX(-104%); visibility: hidden; box-shadow: none; transition: transform var(--openbelt-duration) var(--openbelt-ease), visibility 0s linear var(--openbelt-duration); }
+  body.drawer-open .ob-sb { transform: translateX(0); visibility: visible; box-shadow: 0 0 48px rgb(0 0 0 / 0.45); transition: transform var(--openbelt-duration) var(--openbelt-ease), visibility 0s; }
+  .ob-sb:has(#you-menu:not([hidden])) { z-index: 50; }
+  .ob-shell.collapsed .tb-ws #workspace-name,
+  .ob-shell.collapsed .tb-ws > .icon,
+  .ob-shell.collapsed .ob-sb .pal-open > span:not(.kbd),
+  .ob-shell.collapsed .sb-btn .t,
+  .ob-shell.collapsed .sb-btn .n,
+  .ob-shell.collapsed .sb-btn .n-pill,
+  .ob-shell.collapsed .sb-row-main .t,
+  .ob-shell.collapsed .sb-sec,
+  .ob-shell.collapsed .sb-collapse-hide { display: revert !important; }
+  .ob-shell.collapsed .sb-top { flex-direction: row; gap: 4px; }
+  .ob-shell.collapsed .sb-top-you { flex: 1; width: auto; justify-content: flex-start; }
+  .ob-shell.collapsed .tb-ws,
+  .ob-shell.collapsed .ob-sb .pal-open,
+  .ob-shell.collapsed .sb-btn,
+  .ob-shell.collapsed .sb-row { justify-content: flex-start; width: auto; height: auto; margin: 0; }
+  .ob-shell.collapsed .tb-ws { width: 100%; padding: 0 8px 0 6px; height: 40px; }
+  .ob-shell.collapsed .ob-sb .pal-open { width: 100%; height: 40px; padding: 0 8px 0 9px; }
+  .ob-shell.collapsed .sb-btn { width: 100%; height: 40px; padding: 0 8px 0 9px; }
+  .ob-shell.collapsed .sb-row-main { justify-content: flex-start; padding: 0 6px 0 18px; gap: 9px; height: 40px; }
+  .tb-ws { height: 40px; }
+  .ob-sb .pal-open { width: 100%; height: 40px; justify-content: flex-start; padding: 0 8px 0 9px; background: none; color: var(--openbelt-color-muted); }
+  .ob-sb .pal-open .icon { width: 16px; height: 16px; }
+  .ob-sb .pal-open > span:not(.kbd) { display: inline; }
+  .ob-sb .pal-open .kbd { display: none !important; }
+  .sb-btn, .sb-row-main { height: 40px; }
+  .sb-sec { font-size: 12px; }
+  .you .menu, .ob-shell.collapsed .you .menu { top: max(60px, calc(env(safe-area-inset-top) + 52px)); left: 10px; right: 10px; width: auto; }
+  .ob-canvas-wrap { padding: 0; }
+  .ob-canvas { border-radius: 0; clip-path: none; min-height: calc(100dvh - 52px - env(safe-area-inset-top)); }
   .page { padding: var(--openbelt-space-lg) var(--openbelt-space-md) var(--openbelt-space-2xl); }
-  body:has(.tabbar) .toast { bottom: calc(72px + env(safe-area-inset-bottom)); }
+}
+@media (pointer: coarse) { .ob-sb .pal-open .kbd { display: none !important; } }
+@view-transition { navigation: auto; }
+@keyframes ob-vt-in { from { opacity: 0; } to { opacity: 1; } }
+::view-transition { background: var(--openbelt-color-sidebar); pointer-events: none; }
+::view-transition-group(*), ::view-transition-image-pair(*), ::view-transition-old(*), ::view-transition-new(*) { pointer-events: none; }
+::view-transition-old(root) { animation: none; mix-blend-mode: normal; }
+::view-transition-new(root) { animation: 220ms cubic-bezier(0.4, 0, 0.2, 1) both ob-vt-in; mix-blend-mode: normal; }
+@media (min-width: 821px) {
+  .ob-sb { view-transition-name: ob-sb; }
+  ::view-transition-group(ob-sb) { animation-duration: 160ms; animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1); }
+  ::view-transition-old(ob-sb) { animation: none; mix-blend-mode: normal; }
+  ::view-transition-new(ob-sb) { animation: 160ms cubic-bezier(0.4, 0, 0.2, 1) both ob-vt-in; mix-blend-mode: normal; }
+}
+@media (prefers-reduced-motion: reduce) {
+  @view-transition { navigation: none; }
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: 0ms !important; }
 }
 `
 
@@ -654,10 +818,6 @@ export type You = {
   readonly groups: ReadonlyArray<string>
 }
 
-/** "Admin · eng, data": the viewer's role and groups as one line. */
-const roleLine = (you: You) =>
-  `${you.role === "admin" ? "Admin" : "Member"}${you.groups.length === 0 ? "" : ` · ${you.groups.join(", ")}`}`
-
 /** A name worth showing beside the email: not empty, and not just the email's first part. */
 export const realName = (person: NonNullable<Home["viewer"]>) => {
   const given = person.name.trim()
@@ -667,80 +827,104 @@ export const realName = (person: NonNullable<Home["viewer"]>) => {
     : null
 }
 
+/** One workspace entry shown inside the unified top workspace/account menu. */
+export type WorkspaceChoice = {
+  readonly name: string
+  readonly href: string
+  readonly current: boolean
+}
+
 /**
- * The person menu: who they are (a link to You, /settings), one Settings item for the workspace's pages, the theme, Install and
- * Sign out (for an email sign-in), with no lines between them. As a page (Settings on a phone, /settings) it is the list in
- * groups, never hidden: you with your picture to change and your role, the pages you may open, the theme, Install and Sign out.
- * install.ts and pwa.ts put their items in its last group (data-menu-end).
+ * The unified workspace and account menu: who they are, their workspaces (with New workspace when base-host switching is on),
+ * Settings, Install and Sign out (for an email sign-in). Signed out, it holds only the theme (since signed-out visitors have no
+ * Settings page); as a page (`page = true`), that same signed-out view renders inline on /settings. install.ts and pwa.ts put
+ * their items in its last group (data-menu-end).
  */
 export const personMenu = (
   person: Home["viewer"],
   signOut: boolean,
-  admin: boolean,
   here: Place,
   page = false,
-  /** On the Settings page: the picture to change and the role line. */
-  you: You | null = null,
+  ws?: {
+    readonly workspace: string
+    readonly icon: string | null
+    readonly switcher: string
+    readonly workspaces?: ReadonlyArray<WorkspaceChoice> | undefined
+  },
 ) => {
-  const named = person === null ? null : realName(person)
-
   const face = person === null ? "" : viewerAvatar(person)
 
   const head =
     person === null
       ? `<div class="head"><span class="guest">${icon("user")}</span><div><b>Not signed in</b><span>Settings need a sign-in</span></div></div>`
-      : page
-        ? `<div class="head">${you === null ? face : avatarEdit(face, person.avatar !== null && person.avatar !== undefined, you.formToken, "/settings")}<div><b>${escape(named ?? person.email)}</b>${named === null ? "" : `<span>${escape(person.email)}</span>`}${you === null ? "" : `<span class="role-line">${escape(roleLine(you))}</span>`}</div></div>`
-        : `<a class="head" role="menuitem" href="/settings">${face}<div><b>${escape(initialsOf(person))}</b><span>${escape(person.email)}</span></div></a>`
+      : `<div class="head">${face}<div><b>${escape(initialsOf(person))}</b><span>${escape(person.email)}</span></div></div>`
 
-  const settings = here !== null && here !== "today" && here !== "apps"
+  const settings = here === "you"
+
+  const list =
+    ws === undefined
+      ? []
+      : ws.workspaces !== undefined && ws.workspaces.length > 0
+        ? ws.workspaces
+        : [{ name: ws.workspace, href: "/", current: true }]
+
+  const wsRows = list
+    .map((item) =>
+      item.current
+        ? `<a class="menu-item ws-item is-active" role="menuitem" href="/" data-current="true">${workspaceMark(ws?.workspace ?? item.name, ws?.icon ?? null)}<span class="ws-name">${escape(item.name)}</span>${icon("check").replace('class="icon"', 'class="icon ws-check"')}</a>`
+        : `<a class="menu-item ws-item" role="menuitem" href="${escape(item.href)}" data-ws-switch>${workspaceMark(item.name, null)}<span class="ws-name">${escape(item.name)}</span></a>`,
+    )
+    .join("")
+
+  const newWs =
+    ws !== undefined && ws.switcher !== "/"
+      ? `<a class="menu-item ws-item ws-new" role="menuitem" href="${escape(ws.switcher)}" data-ws-switch data-switcher>${icon("plus")}<span class="ws-name">New workspace</span></a>`
+      : ""
+
+  const workspacesGroup =
+    person === null || page || ws === undefined
+      ? ""
+      : `<div class="menu-sep" role="separator"></div><div class="menu-group ws-group"><div class="ws-lbl">Workspaces</div>${wsRows}${newWs}</div><div class="menu-sep" role="separator"></div>`
 
   const pages =
-    person === null
+    person === null || page
       ? ""
-      : page
-        ? `<div class="menu-group">${WORKSPACE_PAGES.flatMap((p) =>
-            admin || !p.admin
-              ? [
-                  `<a class="menu-item" role="menuitem" href="${p.href}">${icon(p.glyph)}${p.name}${icon("chevronRight").replace('class="icon"', 'class="icon go"')}</a>`,
-                ]
-              : [],
-          ).join("")}</div>`
-        : `<div class="menu-group"><a class="menu-item" role="menuitem" href="/settings"${settings ? ' aria-current="page"' : ""}>${icon("settings")}Settings</a></div>`
+      : `<div class="menu-group"><a class="menu-item" role="menuitem" href="/settings"${settings ? ' aria-current="page"' : ""}>${icon("settings")}<span>Settings</span></a></div>`
 
   const themes = THEMES.map(
     ([value, label, glyph]) =>
       `<button type="button" role="menuitemradio" aria-checked="false" aria-label="${label}" title="${label}" data-theme-choice="${value}">${icon(glyph)}</button>`,
   ).join("")
 
+  const themeGroup = `<div class="menu-group"><div class="menu-choice" role="group" aria-labelledby="you-theme"><span class="label">${icon("sunMoon")}<span id="you-theme">Theme</span></span><span class="options">${themes}</span></div><span class="label" data-theme-status></span></div>`
+
   const end = signOut
     ? `<form method="post" action="/signout"><button class="menu-item" role="menuitem" type="submit">${icon("logOut")}Sign out</button></form>`
     : ""
 
   const open = page
-    ? `<div class="menu you-page" role="menu" id="you-menu" aria-label="Settings" tabindex="-1" data-page>`
+    ? `<div class="menu you-page" role="menu" aria-label="Settings" tabindex="-1">`
     : `<div class="menu overlay" role="menu" id="you-menu" aria-labelledby="you-button" tabindex="-1" hidden>`
 
-  return `${open}${head}${pages}<div class="menu-group"><div class="menu-choice" role="group" aria-labelledby="you-theme"><span class="label">${icon("sunMoon")}<span id="you-theme">Theme</span></span><span class="options">${themes}</span></div><span class="label" data-theme-status></span></div><div class="menu-group" data-menu-end>${end}</div></div><span class="visually-hidden" data-theme-status aria-live="polite"></span>`
+  return `${open}${head}${workspacesGroup}${pages}${themeGroup}<div class="menu-group" data-menu-end>${end}</div></div><span class="visually-hidden" data-theme-status aria-live="polite"></span>`
 }
 
-/** The wordmark's mark alone (its first path), for the top bar on a phone, where the workspace sits beside it. */
+/** The wordmark's mark alone (its first path), for OpenBelt tool rows in Activity. */
 export const LOGO_MARK = `<svg class="brand-mark" viewBox="0 -1000 1000 1000" aria-hidden="true">${/<path[^>]*>/.exec(wordmarkSvg)?.[0] ?? ""}</svg>`
 
-/**
- * The top of every page of OpenBelt's own: the wordmark, the workspace (to switch), Today and Apps, a search for apps and the
- * person menu. On a phone, Today, Apps and Settings (the person menu as a page) sit in a bar at the foot instead. The search box opens
- * ⌘K (palette.ts), which finds apps and the workspace's pages.
- */
-/** What the top bar needs about who is looking, from the gateway: where to switch workspace, who they are, Sign out. */
+/** What the workspace sidebar shell needs about who is looking, from the gateway. */
 export type Top = {
   readonly switcher: string
+  /** Workspaces the signed-in viewer can switch to from the unified top menu. */
+  readonly workspaces?: ReadonlyArray<WorkspaceChoice> | undefined
   /** Where the workspace's icon is shown from (people.ts workspaceIconPath); null, its first letter stands in. */
   readonly icon: string | null
   readonly viewer: Home["viewer"]
   readonly signOut: boolean
-  /** While an admin views the workspace as someone (View as): the band that says who, under the bar. */
+  /** While an admin views the workspace as someone (View as): the band that says who. */
   readonly band?: string
+  /** Pinned apps, recent apps, nav counts, and CSRF form token for live pinning. */
+  readonly sidebar?: SidebarData | undefined
 }
 
 /** The workspace's icon: the picture an admin chose, else its first letter on its tint (as on Choose workspace). */
@@ -751,83 +935,316 @@ export const workspaceMark = (workspace: string, picture: string | null, size = 
       : `<img src="${escape(picture)}" alt="" decoding="async">`
   }</span>`
 
-export const topBar = (
+const sidebarRow = (item: SidebarItem, pinned: boolean, canPin: boolean, active = false) => {
+  const tile = `<span class="app-tile" style="--tile:${escape(item.color)};--size:18px" aria-hidden="true">${item.icon ?? escape(item.name.charAt(0))}</span>`
+
+  const action = canPin
+    ? `<button type="button" class="sb-row-act" data-sb-pin="${pinned ? "0" : "1"}" data-app="${escape(item.name)}" aria-label="${pinned ? `Unpin ${escape(item.name)}` : `Pin ${escape(item.name)}`}" title="${pinned ? "Unpin" : "Pin to sidebar"}">${icon(pinned ? "x" : "pin")}</button>`
+    : ""
+
+  const when =
+    !pinned && item.time !== undefined
+      ? `<time class="n" data-sb-ago="${escape(item.time)}">${escape(item.time.slice(0, 10))}</time>`
+      : ""
+
+  const current = active ? ' aria-current="page"' : ""
+
+  return `<div class="sb-row" data-sb-app="${escape(item.name)}"><a class="sb-row-main" href="/a/${encodeURIComponent(item.name)}" title="${escape(item.name)}"${current}>${tile}<span class="t">${escape(item.name)}</span>${when}</a>${action}</div>`
+}
+
+/** Two-tone workspace shell wrapping any OpenBelt workspace page: collapsible left sidebar + rounded inset canvas. */
+export const workspaceShell = (
   top: Top & {
     readonly workspace: string
     readonly admin: boolean
     readonly here: Place
+    readonly activeApp?: string | null | undefined
+    readonly mobileHeader?: boolean | undefined
+    readonly paletteApp?: PaletteApp | null | undefined
+    readonly shellClass?: string | undefined
+    readonly canvasHeader?: string | undefined
+    readonly aside?: string | undefined
   },
+  content: string,
 ) => {
   const at = (place: Place) => (top.here === place ? ' aria-current="page"' : "")
+  const activeApp = top.activeApp ?? null
 
-  const avatar =
-    top.viewer === null ? `<span class="guest">${icon("user")}</span>` : viewerAvatar(top.viewer)
+  const sb = top.sidebar ?? {
+    pinned: [],
+    recent: [],
+    counts: { all: 0, yours: 0, starters: 0 },
+  }
 
-  return `<header class="tb"><div class="tb-in">
-<a class="wordmark" href="/" aria-label="OpenBelt, Today">${wordmarkSvg.replace("<svg ", '<svg class="brand-logo" ')}${LOGO_MARK}</a>
-<a class="tb-ws" href="${escape(top.switcher)}" aria-label="Switch workspace">${workspaceMark(top.workspace, top.icon)}<span id="workspace-name">${escape(top.workspace)}</span>${icon("chevronsUpDown")}</a>
-<nav class="pills" aria-label="OpenBelt"><a href="/"${at("today")}>Today</a><a href="/?tab=apps"${at("apps")}>Apps</a></nav>
-<span class="grow"></span>
-${PALETTE_BUTTON}<script>${paletteScript(null)}</script>
-<div class="you"><button type="button" class="you-button" id="you-button" aria-haspopup="menu" aria-expanded="false" aria-controls="you-menu" aria-label="${top.viewer === null ? "Theme" : "You"}">${avatar}</button>${top.here === "you" ? "" : personMenu(top.viewer, top.signOut, top.admin, top.here)}</div>
-</div></header>${top.band ?? ""}
-<nav class="tabbar" aria-label="OpenBelt"><a href="/"${at("today")}>${icon("inbox")}Today</a><a href="/?tab=apps"${at("apps")}>${icon("grid")}Apps</a><a href="/settings"${top.here === "today" || top.here === "apps" || top.here === null ? "" : ' aria-current="page"'}>${icon("settings")}Settings</a></nav>`
+  const canPin = top.viewer !== null && (sb.form ?? null) !== null
+  const pinnedNames = sb.pinned.map((p) => p.name)
+  const needs = sb.needs ?? 0
+  const requests = top.admin ? (sb.requests ?? 0) : 0
+
+  const adminCurrent =
+    top.here === "people" ||
+    top.here === "requests" ||
+    top.here === "activity" ||
+    top.here === "billing" ||
+    top.here === "settings"
+
+  const youCurrent = top.here === "you"
+  const allCount = sb.counts.all > 0 ? `<span class="n">${sb.counts.all}</span>` : ""
+
+  const shellCls = top.shellClass ? `ob-shell ${top.shellClass}` : "ob-shell"
+
+  const mBar =
+    top.mobileHeader === false
+      ? ""
+      : `<header class="m-bar">
+<button type="button" class="sb-icbtn" data-open-drawer aria-label="Open sidebar">${icon("panelLeft")}</button>
+</header>
+`
+
+  const viewerNav =
+    top.viewer === null
+      ? ""
+      : `\n<a class="sb-btn" href="/connections"${at("connections")}>${icon("plug")}<span class="t">Connections</span>${needs > 0 ? `<span class="n">${needs}</span>` : ""}</a>
+<a class="sb-btn" href="/agents"${at("agents")}>${icon("bot")}<span class="t">Agents</span></a>`
+
+  const foot =
+    top.viewer !== null && top.admin
+      ? `<div class="sb-foot">
+<div class="sb-div"></div>
+<a class="sb-btn" href="/admin/people"${adminCurrent ? ' aria-current="page"' : ""}>${icon("shield")}<span class="t">Admin</span>${requests > 0 ? `<span class="n-pill">${requests}</span>` : ""}</a>
+</div>`
+      : ""
+
+  const topMenu = personMenu(top.viewer, top.signOut, top.here, false, {
+    workspace: top.workspace,
+    icon: top.icon,
+    switcher: top.switcher,
+    workspaces: top.workspaces,
+  })
+
+  return `<div class="${shellCls}" id="ob-shell" data-sb-form="${escape(sb.form ?? "")}" data-sb-pins="${escape(JSON.stringify(pinnedNames))}" data-sb-active="${escape(activeApp ?? "")}">
+<script>try{if(localStorage.getItem("openbelt.sidebar")==="1"&&matchMedia("(min-width:821px)").matches)document.getElementById("ob-shell").classList.add("collapsed")}catch{}</script>
+<div class="ob-sb-scrim" data-close-drawer></div>
+${mBar}<aside class="ob-sb" id="ob-sb" aria-label="Workspace">
+<div class="sb-top">
+<button type="button" class="sb-icbtn sb-collapse-desk" data-collapse-sidebar aria-label="Collapse sidebar" title="Collapse sidebar">${icon("panelLeft")}</button>
+<div class="you sb-top-you"><button type="button" class="tb-ws you-button" id="you-button" aria-haspopup="menu" aria-expanded="false" aria-controls="you-menu" aria-label="${escape(top.workspace)} menu"${youCurrent ? ' aria-current="page"' : ""}>${workspaceMark(top.workspace, top.icon)}<span id="workspace-name">${escape(top.workspace)}</span>${icon("chevronsUpDown")}</button>${topMenu}</div>
+<button type="button" class="sb-icbtn sb-theme-mob" data-theme-toggle aria-label="Switch theme" title="Switch theme"><span class="ic-light" aria-hidden="true">${icon("sun")}</span><span class="ic-dark" aria-hidden="true">${icon("moon")}</span></button>
+</div>
+<nav class="sb-nav" aria-label="OpenBelt">
+${PALETTE_BUTTON}
+<a class="sb-btn" href="/"${at("today")}>${icon("inbox")}<span class="t">Today</span></a>
+<a class="sb-btn" href="/?tab=apps"${at("apps")}>${icon("grid")}<span class="t">Apps</span>${allCount}</a>${viewerNav}
+</nav>
+<div class="sb-sec" data-sb-pinned-sec${sb.pinned.length === 0 ? " hidden" : ""}><span>Pinned</span></div>
+<div class="sb-nav sb-apps" data-sb-pinned${sb.pinned.length === 0 ? " hidden" : ""}>${sb.pinned.map((item) => sidebarRow(item, true, canPin, item.name === activeApp)).join("")}</div>
+<div class="sb-sec sb-collapse-hide" data-sb-recent-sec${sb.recent.length === 0 ? " hidden" : ""}><span>Recent</span></div>
+<div class="sb-nav sb-apps sb-collapse-hide" data-sb-recent${sb.recent.length === 0 ? " hidden" : ""}>${sb.recent.map((item) => sidebarRow(item, false, canPin, item.name === activeApp)).join("")}</div>
+${foot}
+</aside>
+<script>try{var y=Number(sessionStorage.getItem("openbelt.sidebar.scroll")||0);if(y>0)document.getElementById("ob-sb").scrollTop=y}catch{}</script>
+<div class="ob-canvas-wrap">${top.canvasHeader ?? ""}<div class="ob-canvas">${top.band ?? ""}${content}</div></div>${top.aside ?? ""}
+</div><script>${paletteScript(top.paletteApp ?? null)}</script>`
 }
 
 const TOP_SCRIPT = `{
   const button = document.getElementById("you-button")
   const menu = document.getElementById("you-menu")
-  // On Settings (/settings) the menu is the page: never hidden, and the avatar goes to its first item.
-  const page = menu.hasAttribute("data-page")
+  const menus = [menu, ...document.querySelectorAll(".you-page")].filter(Boolean)
   let savingTheme = false
-  const items = () => [...menu.querySelectorAll('[role^="menuitem"]')]
-  const mark = () => { for (const r of menu.querySelectorAll("[data-theme-choice]")) r.setAttribute("aria-checked", String(r.dataset.themeChoice === document.documentElement.dataset.theme)) }
+  const darkMq = matchMedia("(prefers-color-scheme: dark)")
+  const effectiveTheme = () => {
+    const chosen = document.documentElement.dataset.theme
+    return chosen === "light" || chosen === "dark" ? chosen : darkMq.matches ? "dark" : "light"
+  }
+  const items = (m) => [...m.querySelectorAll('[role^="menuitem"]')]
+  const mark = () => {
+    const active = document.documentElement.dataset.theme
+    for (const r of document.querySelectorAll("[data-theme-choice]")) {
+      const on = String(r.dataset.themeChoice === active)
+      if (r.getAttribute("role") === "menuitemradio") r.setAttribute("aria-checked", on)
+      else r.setAttribute("aria-pressed", on)
+    }
+    const toggleLabel = effectiveTheme() === "dark" ? "Switch to light" : "Switch to dark"
+    for (const t of document.querySelectorAll("[data-theme-toggle]")) {
+      t.setAttribute("aria-label", toggleLabel)
+      t.title = toggleLabel
+    }
+  }
   const show = (open, at) => {
-    // On a wide screen Settings shows You as a list (#you-list) instead of the menu as a page.
-    if (page) { if (open) (menu.offsetParent === null ? document.getElementById("you-list") : items()[0])?.focus(); return }
+    if (!menu || !button) return
     menu.hidden = !open
     button.setAttribute("aria-expanded", String(open))
     if (!open) return
     mark()
-    ;(at === "menu" ? menu : at === "last" ? items().at(-1) : items()[0])?.focus()
+    ;(at === "menu" ? menu : at === "last" ? items(menu).at(-1) : items(menu)[0])?.focus()
   }
   mark()
-  button.addEventListener("click", (e) => show(page || menu.hidden, e.detail > 0 ? "menu" : "first"))
-  button.addEventListener("keydown", (e) => { if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); show(true, e.key === "ArrowUp" ? "last" : "first", button) } })
-  menu.addEventListener("keydown", (e) => {
-    const all = items()
-    const i = all.indexOf(document.activeElement)
-    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]
-    if (step) { e.preventDefault(); all[i === -1 ? (step > 0 ? 0 : all.length - 1) : (i + step + all.length) % all.length].focus() }
-    else if (e.key === "Home" || e.key === "End") { e.preventDefault(); (e.key === "Home" ? all[0] : all.at(-1)).focus() }
-    else if (e.key === "Escape" && !page) { e.preventDefault(); e.stopPropagation(); show(false); button.focus() }
-    else if (e.key === "Tab") show(false)
-  })
-  menu.addEventListener("click", (e) => {
+  on(window, "openbelt:theme", mark)
+  on(darkMq, "change", mark)
+  if (button && menu) {
+    button.addEventListener("click", (e) => show(menu.hidden, e.detail > 0 ? "menu" : "first"))
+    button.addEventListener("keydown", (e) => { if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); show(true, e.key === "ArrowUp" ? "last" : "first", button) } })
+  }
+  for (const m of menus) {
+    const page = m !== menu
+    m.addEventListener("keydown", (e) => {
+      const all = items(m)
+      const i = all.indexOf(document.activeElement)
+      const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]
+      if (step) { e.preventDefault(); all[i === -1 ? (step > 0 ? 0 : all.length - 1) : (i + step + all.length) % all.length].focus() }
+      else if (e.key === "Home" || e.key === "End") { e.preventDefault(); (e.key === "Home" ? all[0] : all.at(-1)).focus() }
+      else if (e.key === "Escape" && !page) { e.preventDefault(); e.stopPropagation(); show(false); button?.focus() }
+      else if (e.key === "Tab" && !page) show(false)
+    })
+    m.addEventListener("click", (e) => {
+      const choice = e.target.closest("[data-theme-choice]")
+      if (!choice && e.target.closest("button.menu-item")) { if (!page) show(false); return }
+      if (!choice && e.target.closest("a.menu-item:not([data-ws-switch]), a.head") && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) { if (!page) show(false); return }
+    })
+  }
+  on(document, "click", (e) => {
     const choice = e.target.closest("[data-theme-choice]")
-    if (!choice && e.target.closest("button.menu-item")) { show(false); return }
-    if (!choice || savingTheme) return
-    // Shown in the menu, and said from a live region beside it: a menu may hold only items, groups and separators.
-    const status = document.querySelectorAll("[data-theme-status]")
-    for (const s of status) s.textContent = ""
-    savingTheme = true
-    menu.setAttribute("aria-busy", "true")
-    window.openbeltTheme(choice.dataset.themeChoice).then(mark, (error) => { for (const s of status) s.textContent = error.message }).finally(() => { savingTheme = false; menu.removeAttribute("aria-busy") })
+    if (choice) {
+      if (savingTheme) return
+      const host = choice.closest('[role="menu"], [role="group"]') ?? choice
+      const status = document.querySelectorAll("[data-theme-status]")
+      for (const s of status) s.textContent = ""
+      savingTheme = true
+      host.setAttribute("aria-busy", "true")
+      window.openbeltTheme(choice.dataset.themeChoice).then(mark, (error) => { for (const s of status) s.textContent = error.message }).finally(() => { savingTheme = false; host.removeAttribute("aria-busy") })
+      return
+    }
+    const toggle = e.target.closest("[data-theme-toggle]")
+    if (toggle) {
+      if (savingTheme) return
+      const next = effectiveTheme() === "dark" ? "light" : "dark"
+      const status = document.querySelectorAll("[data-theme-status]")
+      for (const s of status) s.textContent = ""
+      savingTheme = true
+      toggle.setAttribute("aria-busy", "true")
+      window.openbeltTheme(next).then(mark, (error) => { for (const s of status) s.textContent = error.message }).finally(() => { savingTheme = false; toggle.removeAttribute("aria-busy") })
+      return
+    }
+    if (menu && !menu.hidden && !menu.contains(e.target) && !button?.contains(e.target)) show(false)
   })
-  on(document, "click", (e) => { if (!page && !menu.hidden && !menu.contains(e.target) && !button.contains(e.target)) show(false) })
+  on(window, "blur", () => { if (menu && !menu.hidden) show(false) })
 }
 {
-  // The bars' fades, in place of lines: data-scrolled once the page leaves its top, data-below while there is page under the tab bar.
-  const root = document.documentElement
-  const edges = () => {
-    root.toggleAttribute("data-scrolled", scrollY > 0)
-    root.toggleAttribute("data-below", scrollY + innerHeight < root.scrollHeight - 1)
+  const shell = document.getElementById("ob-shell")
+  const sbNow = Date.now()
+  const sbAgo = (iso) => { if (!iso) return ""; const m = Math.max(0, Math.round((sbNow - Date.parse(iso)) / 60000)); return m < 1 ? "now" : m < 60 ? m + "m" : m < 1440 ? Math.round(m / 60) + "h" : m < 10080 ? Math.round(m / 1440) + "d" : Math.round(m / 10080) + "w" }
+  const sbEsc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c])
+  const sbFormatDates = (root) => { for (const el of root.querySelectorAll("[data-sb-ago]")) el.textContent = sbAgo(el.dataset.sbAgo) }
+  if (shell) sbFormatDates(shell)
+  const sbEl = document.getElementById("ob-sb")
+  const collapseBtn = shell?.querySelector("[data-collapse-sidebar]")
+  const mobMq = matchMedia("(max-width: 820px)")
+  const syncCollapseLabel = () => {
+    if (!collapseBtn || !shell) return
+    const label = shell.classList.contains("collapsed") ? "Expand sidebar" : "Collapse sidebar"
+    collapseBtn.setAttribute("aria-label", label)
+    collapseBtn.title = label
   }
-  const resized = new ResizeObserver(edges)
-  resized.observe(document.body)
-  life.addEventListener("abort", () => resized.disconnect())
-  on(window, "scroll", edges, { passive: true })
-  on(window, "resize", edges)
+  const syncCollapse = () => {
+    if (!shell) return
+    try { shell.classList.toggle("collapsed", localStorage.getItem("openbelt.sidebar") === "1" && !mobMq.matches) } catch {}
+    syncCollapseLabel()
+  }
+  const syncDrawerInert = () => { if (sbEl) sbEl.inert = mobMq.matches && !document.body.classList.contains("drawer-open") }
+  syncCollapseLabel()
+  syncDrawerInert()
+  on(mobMq, "change", () => { syncDrawerInert(); syncCollapse() })
+  on(window, "pageshow", syncCollapse)
+  on(window, "storage", (e) => { if (e.key === "openbelt.sidebar") syncCollapse() })
+  on(window, "pagehide", () => { if (sbEl) try { sessionStorage.setItem("openbelt.sidebar.scroll", String(sbEl.scrollTop)) } catch {} })
+  on(window, "pagereveal", (e) => {
+    if (!e.viewTransition) return
+    const from = window.navigation?.activation?.from?.url
+    if (!from) return
+    const prev = new URL(from)
+    if (prev.pathname === location.pathname && (prev.search === location.search || (prev.pathname !== "/" && !prev.pathname.startsWith("/a/")))) {
+      e.viewTransition.ready.catch(() => {})
+      e.viewTransition.finished.catch(() => {})
+      e.viewTransition.skipTransition()
+    }
+  })
+  const openDrawer = () => { document.body.classList.add("drawer-open"); syncDrawerInert() }
+  const closeDrawer = () => { document.body.classList.remove("drawer-open"); syncDrawerInert() }
+  const toggleSidebar = () => {
+    if (!shell) return
+    if (mobMq.matches) { document.body.classList.contains("drawer-open") ? closeDrawer() : openDrawer(); return }
+    const collapsed = shell.classList.toggle("collapsed")
+    try { localStorage.setItem("openbelt.sidebar", collapsed ? "1" : "0") } catch {}
+    syncCollapseLabel()
+  }
+  on(document, "click", (e) => {
+    if (e.target.closest("[data-collapse-sidebar]") && shell) { toggleSidebar(); return }
+    if (e.target.closest("[data-open-drawer]")) { openDrawer(); return }
+    if (e.target.closest("[data-close-drawer]")) { closeDrawer(); return }
+    const pinBtn = e.target.closest("[data-sb-pin]")
+    if (pinBtn) { e.preventDefault(); e.stopPropagation(); window.openbeltTogglePin?.(pinBtn.dataset.app, pinBtn.dataset.sbPin === "1", pinBtn); return }
+  })
+  on(document, "keydown", (e) => {
+    if (e.key === "Escape" && document.body.classList.contains("drawer-open")) { closeDrawer(); return }
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b" && !e.defaultPrevented && !(e.target instanceof Element && e.target.closest("input, select, textarea, [contenteditable]"))) { e.preventDefault(); toggleSidebar() }
+  })
+  const sbPinIcon = ${JSON.stringify(icon("pin"))}
+  const sbXIcon = ${JSON.stringify(icon("x"))}
+  const drawSidebarRow = (item, pinned, canPin, activeApp) => {
+    const tile = '<span class="app-tile" style="--tile:' + sbEsc(item.color) + ';--size:18px" aria-hidden="true">' + (item.icon || sbEsc(item.name.charAt(0))) + "</span>"
+    const when = !pinned && item.time ? '<time class="n" data-sb-ago="' + sbEsc(item.time) + '">' + sbEsc(sbAgo(item.time)) + "</time>" : ""
+    const act = canPin ? '<button type="button" class="sb-row-act" data-sb-pin="' + (pinned ? "0" : "1") + '" data-app="' + sbEsc(item.name) + '" aria-label="' + (pinned ? "Unpin " : "Pin ") + sbEsc(item.name) + '" title="' + (pinned ? "Unpin" : "Pin to sidebar") + '">' + (pinned ? sbXIcon : sbPinIcon) + "</button>" : ""
+    const cur = activeApp && item.name === activeApp ? ' aria-current="page"' : ""
+    return '<div class="sb-row" data-sb-app="' + sbEsc(item.name) + '"><a class="sb-row-main" href="/a/' + encodeURIComponent(item.name) + '" title="' + sbEsc(item.name) + '"' + cur + ">" + tile + '<span class="t">' + sbEsc(item.name) + "</span>" + when + "</a>" + act + "</div>"
+  }
+  window.openbeltPinned = () => {
+    try { return new Set(JSON.parse(shell?.dataset.sbPins || "[]")) } catch { return new Set() }
+  }
+  window.openbeltRefreshSidebar = async () => {
+    if (!shell) return
+    const r = await fetch("/_sidebar", { cache: "no-store" })
+    if (!r.ok) return
+    const s = await r.json()
+    const canPin = Boolean(shell.dataset.sbForm)
+    const activeApp = shell.dataset.sbActive || ""
+    shell.dataset.sbPins = JSON.stringify((s.pinned || []).map((a) => a.name))
+    const pSec = shell.querySelector("[data-sb-pinned-sec]")
+    const pList = shell.querySelector("[data-sb-pinned]")
+    const rSec = shell.querySelector("[data-sb-recent-sec]")
+    const rList = shell.querySelector("[data-sb-recent]")
+    if (pList && pSec) { pList.innerHTML = (s.pinned || []).map((a) => drawSidebarRow(a, true, canPin, activeApp)).join(""); pSec.hidden = pList.hidden = (s.pinned || []).length === 0 }
+    if (rList && rSec) { rList.innerHTML = (s.recent || []).map((a) => drawSidebarRow(a, false, canPin, activeApp)).join(""); rSec.hidden = rList.hidden = (s.recent || []).length === 0 }
+    dispatchEvent(new CustomEvent("openbelt:sidebar", { detail: s }))
+  }
+  const pinning = new Set()
+  const pinToast = (text) => {
+    const t = document.createElement("div")
+    t.className = "toast"
+    t.setAttribute("role", "status")
+    t.textContent = text
+    document.body.append(t)
+    setTimeout(() => t.remove(), 3000)
+  }
+  window.openbeltTogglePin = async (name, pinned, trigger) => {
+    const form = shell?.dataset.sbForm
+    if (!form || pinning.has(name)) return false
+    pinning.add(name)
+    const btns = [trigger, ...shell.querySelectorAll("[data-sb-pin][data-app]")].filter((b, i, a) => b && (b === trigger || b.dataset.app === name) && a.indexOf(b) === i)
+    for (const b of btns) { b.setAttribute("aria-busy", "true"); if ("disabled" in b) b.disabled = true }
+    try {
+      const r = await fetch("/a/" + encodeURIComponent(name) + "/_pin", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ form, pinned }) })
+      if (!r.ok) throw new Error(String(r.status))
+      await window.openbeltRefreshSidebar()
+      return true
+    } catch {
+      pinToast("Couldn't update pin. Try again.")
+      return false
+    } finally {
+      pinning.delete(name)
+      for (const b of btns) { b.removeAttribute("aria-busy"); if ("disabled" in b) b.disabled = false }
+    }
+  }
 }`
 
 /**
@@ -861,22 +1278,28 @@ const TAB_SWITCH = `(() => {
     const other = TABS.find((t) => t !== here()) ?? "/?tab=apps"
     setTimeout(() => fetchTab(other).catch(() => {}), 300)
   }
-  const show = async (url, push) => {
+  const show = async (url, push, skipVt = false) => {
     let html
     try { html = await fetchTab(url) } catch { location.assign(url); return }
     const next = new DOMParser().parseFromString(html, "text/html")
     if (push) { history.replaceState({ ...history.state, y: scrollY }, ""); history.pushState({ tab: url }, "", url) }
     shown = url
-    document.title = next.title
-    document.body.replaceWith(next.body)
-    for (const old of document.body.querySelectorAll("script")) {
-      const script = document.createElement("script")
-      for (const a of old.attributes) script.setAttribute(a.name, a.value)
-      script.textContent = old.textContent
-      old.replaceWith(script)
+    const sbY = document.getElementById("ob-sb")?.scrollTop ?? 0
+    try { sessionStorage.setItem("openbelt.sidebar.scroll", String(sbY)) } catch {}
+    const apply = () => {
+      document.title = next.title
+      document.body.replaceWith(next.body)
+      for (const old of document.body.querySelectorAll("script")) {
+        const script = document.createElement("script")
+        for (const a of old.attributes) script.setAttribute(a.name, a.value)
+        script.textContent = old.textContent
+        old.replaceWith(script)
+      }
+      dispatchEvent(new Event("openbelt:swap"))
+      scrollTo(0, push ? 0 : (history.state?.y ?? 0))
     }
-    dispatchEvent(new Event("openbelt:swap"))
-    scrollTo(0, push ? 0 : (history.state?.y ?? 0))
+    if (!skipVt && document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) document.startViewTransition(apply)
+    else apply()
     ahead()
   }
   const tabOf = (event) => {
@@ -891,7 +1314,7 @@ const TAB_SWITCH = `(() => {
     e.preventDefault()
     if (url !== here()) show(url, true)
   })
-  addEventListener("popstate", () => { if (location.pathname === "/" && here() !== shown) show(here(), false) })
+  addEventListener("popstate", (e) => { if (location.pathname === "/" && here() !== shown) show(here(), false, Boolean(e.hasUAVisualTransition)) })
   addEventListener("load", ahead)
 })()`
 
@@ -909,10 +1332,10 @@ const pictures = (src: string) =>
 export const MAIN_CSS = `${tokensCss}${baseCss}${componentsCss}${AVATAR_CSS}${logoCss}${TOP_CSS}${PALETTE_CSS}`
 
 /** The button that opens ⌘K: the top bar's search box, a round search button on a phone. */
-const PALETTE_BUTTON = `<button type="button" class="pal-open" data-palette aria-label="Search" aria-keyshortcuts="Meta+K Control+K">${icon("search")}<span>Search apps</span><span class="kbd" data-palette-key><span class="cmd">⌘</span>K</span></button>`
+const PALETTE_BUTTON = `<button type="button" class="pal-open" data-palette aria-label="Search" aria-keyshortcuts="Meta+K Control+K">${icon("search")}<span>Search</span><span class="kbd" data-palette-key><span class="cmd">⌘</span>K</span></button>`
 
 /** ⌘K's script for a page: OpenBelt's own (null) or an app's frame. */
-export const paletteScript = (app: PaletteApp | null) =>
+const paletteScript = (app: PaletteApp | null) =>
   paletteJs(app, Object.fromEntries(PALETTE_ICONS.map((name) => [name, icon(name)])))
 
 export const NAV_PREFETCH = `<script type="speculationrules">${JSON.stringify({
@@ -921,18 +1344,28 @@ export const NAV_PREFETCH = `<script type="speculationrules">${JSON.stringify({
       source: "document",
       where: {
         selector_matches: [
+          "/",
+          "/?tab=apps",
+          "/?tab=apps&mine=1",
+          "/?tab=starters",
           "/connections",
           "/settings",
           "/agents",
           "/admin/people",
           "/admin/groups",
-          "/admin/connections",
+          "/admin/requests",
           "/admin/events",
+          "/admin/billing",
           "/admin/connections/add",
           "/admin/workspace",
         ]
           .map((path) => `a[href="${path}"]`)
-          .concat("a[data-app]", "[data-app] > a.cover", "[data-app] a.btn-secondary")
+          .concat(
+            "a[data-app]",
+            "[data-app] > a.cover",
+            "[data-app] a.btn-secondary",
+            "a.sb-row-main",
+          )
           .join(", "),
       },
       eagerness: "moderate",
@@ -953,9 +1386,9 @@ export const MAIN_SCRIPT = `const life = (() => { window.openbeltPage?.abort(); 
 const on = (target, type, listener, options) => target.addEventListener(type, listener, { ...options, signal: life })
 const viewingAs = document.querySelector("form.vas")
 if (viewingAs) on(viewingAs, "submit", (event) => event.submitter?.setAttribute("aria-busy", "true"))
-const switcherLink = document.querySelector('[aria-label="Switch workspace"]')
-const switcherLabel = switcherLink?.querySelector("#workspace-name")
-if (switcherLabel) {
+for (const switcherLink of document.querySelectorAll("[data-ws-switch]")) {
+  const switcherLabel = switcherLink.querySelector(".ws-name")
+  if (!switcherLabel) continue
   const label = switcherLabel.textContent
   switcherLink.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || switcherLink.target === "_blank") return
@@ -965,9 +1398,13 @@ if (switcherLabel) {
   on(window, "pageshow", () => {
     switcherLabel.textContent = label
     switcherLink.removeAttribute("aria-busy")
+    const menu = document.getElementById("you-menu")
+    const button = document.getElementById("you-button")
+    if (menu) menu.hidden = true
+    button?.setAttribute("aria-expanded", "false")
   })
 }
-if (new URL(location.href).searchParams.has("open")) {
+if (!location.pathname.startsWith("/a/") && new URL(location.href).searchParams.has("open")) {
   const address = new URL(location.href)
   address.searchParams.delete("open")
   history.replaceState(null, "", address.pathname + address.search + address.hash)
@@ -1033,23 +1470,12 @@ ${THEMED_PICTURES}
 .card-more:active { transform: scale(0.92); }
 @media (hover: none) { .card-more { opacity: 1; } }
 .app-menu { position: fixed; z-index: 20; min-width: 200px; }
+.app-menu .menu-item[aria-busy="true"] { opacity: 0.55; cursor: progress; pointer-events: none; }
 .app-menu .danger, .app-menu .danger > .icon { color: var(--openbelt-color-error); }
 .app-menu .danger:hover, .app-menu .danger:focus { background: color-mix(in srgb, var(--openbelt-color-error) 10%, transparent); }
 .app-menu .head { display: none; }
 .menu-scrim { position: fixed; inset: 0; z-index: 19; }
 .menu-scrim[hidden] { display: none; }
-.confirm { width: min(420px, calc(100vw - 2 * var(--openbelt-space-md))); margin: auto; padding: var(--openbelt-space-lg); border-radius: var(--openbelt-radius-lg); background: var(--openbelt-color-neutral); color: var(--openbelt-color-primary); }
-.confirm::backdrop { background: rgb(12 11 10 / 0.32); }
-.confirm h2 { font: var(--openbelt-type-h5); letter-spacing: var(--openbelt-tracking-h5); overflow-wrap: anywhere; }
-.confirm p { margin: var(--openbelt-space-2xs) 0 0; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-md); }
-.confirm .error { color: var(--openbelt-color-error); }
-.confirm .btns { display: flex; justify-content: flex-end; gap: var(--openbelt-space-xs); margin-top: var(--openbelt-space-lg); }
-.btn-delete { background: var(--openbelt-color-error); color: #fff; }
-.btn-delete:hover { background: color-mix(in srgb, var(--openbelt-color-error) 86%, #000); }
-.btn-delete .spin { display: none; width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; corner-shape: round; animation: spin 0.7s linear infinite; }
-.btn-delete[aria-busy="true"] { opacity: 0.8; pointer-events: none; }
-.btn-delete[aria-busy="true"] .spin { display: inline-block; }
-.btn-delete[aria-busy="true"] .icon { display: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .about { color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .about:empty { display: none; }
@@ -1063,15 +1489,15 @@ ${THEMED_PICTURES}
 .row-more:hover, .row-more:focus-visible { color: var(--openbelt-color-primary); }
 .row-more:hover .icon, .row-more:focus-visible .icon { color: var(--openbelt-color-primary); transform: translateX(2px); }
 .row-more:active .icon { transform: translateX(4px); }
+@media (max-width: 820px), (pointer: coarse) { .row-more { min-height: 44px; margin: -10px 0; } }
 .jumps { display: grid; grid-auto-flow: column; grid-auto-columns: 168px; gap: var(--openbelt-space-sm); overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-inline: 4px; padding: 4px; margin: -4px; scrollbar-width: none; }
 .jumps::-webkit-scrollbar { display: none; }
 .jumps > .app { scroll-snap-align: start; }
-.app.mini .panel { --pad: var(--openbelt-space-xs); }
 .app.mini .name { font: 600 14px/1.3 var(--openbelt-font-body); }
 .app.mini time { color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
-/* The card's corners are the 12 px of Today's and Apps' cards, not the growing ones of the old grid. */
-.app.mini .panel { border-radius: 12px; corner-shape: round; }
-.app.mini .picture { border-radius: 6px 6px 0 0; corner-shape: round; }
+/* The frame of Today's and Apps' cards: 6 px of colour and a 9 px corner, not the growing ones of the old grid. */
+.app.mini .panel { --pad: 6px; border-radius: 9px; corner-shape: round; }
+.app.mini .picture { border-radius: 4px 4px 0 0; corner-shape: round; }
 /* Under a clean picture, the app's name and when it was opened. */
 .app.mini .line { display: flex; align-items: center; gap: 10px; padding-top: var(--openbelt-space-xs); }
 /* Each picture (Jump back in's and the cards') sits on its app's colour, a step darker in dark mode so the row doesn't glow.
@@ -1094,7 +1520,6 @@ ${THEMED_PICTURES}
 .more { display: flex; margin: var(--openbelt-space-lg) auto 0; }
 .more[hidden] { display: none; }
 mark { background: var(--openbelt-color-subtle); color: inherit; border-radius: 2px; }
-.empty.none { padding: var(--openbelt-space-3xl) var(--openbelt-space-md); }
 .tiles.app-mock > i:nth-child(3) { display: grid; grid-template-rows: auto auto auto 1fr; place-items: stretch; gap: 5px; padding: 12px; }
 .tiles.app-mock b { justify-self: start; }
 .tiles b { width: 46%; height: 6px; border-radius: var(--openbelt-radius-full); corner-shape: round; background: var(--openbelt-color-border-strong); }
@@ -1104,29 +1529,9 @@ mark { background: var(--openbelt-color-subtle); color: inherit; border-radius: 
 .tiles s u { flex: 1; height: 55%; border-radius: 2px; background: var(--openbelt-color-border); }
 .tiles s u:nth-child(2) { height: 100%; background: var(--openbelt-color-border-strong); }
 .tiles s u:nth-child(3) { height: 35%; }
-.connect { width: min(880px, calc(100vw - 2 * var(--openbelt-space-md))); max-height: calc(100dvh - 2 * var(--openbelt-space-md)); margin: auto; padding: var(--openbelt-space-2xl); border-radius: var(--openbelt-radius-lg); background: var(--openbelt-color-neutral); color: var(--openbelt-color-primary); }
-.connect[open] { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: var(--openbelt-space-2xl); align-items: center; }
-.connect::backdrop { background: rgb(12 11 10 / 0.32); }
-.connect .close { position: absolute; top: var(--openbelt-space-sm); right: var(--openbelt-space-sm); }
-.how { display: grid; gap: var(--openbelt-space-md); }
-.how h2 { font: var(--openbelt-type-h4); letter-spacing: var(--openbelt-tracking-h4); }
-.how .small { color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
-.how .small a { color: inherit; }
-.how .btn-primary { width: 100%; margin-top: var(--openbelt-space-xs); }
-.how .other { justify-self: center; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
-.how .other:hover { color: var(--openbelt-color-primary); }
-.connect[open] { grid-template-columns: minmax(0, 1fr); width: min(480px, calc(100vw - 2 * var(--openbelt-space-md))); }
-.how .command { margin: 0; padding: var(--openbelt-space-sm) var(--openbelt-space-md); border: 1px solid var(--openbelt-color-border); border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); font: var(--openbelt-type-mono-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
-.agent-tabs { display: flex; gap: 2px; padding: 3px; border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-subtle); }
-.agent-tabs button { flex: auto; min-width: 0; height: max(32px, calc(var(--openbelt-control-height) - 6px)); padding: 0 var(--openbelt-space-xs); border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); font-weight: 550; white-space: nowrap; cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
-.agent-tabs button:hover { color: var(--openbelt-color-primary); }
-.agent-tabs button:active { transform: translateY(1px); }
-.agent-tabs button[aria-selected="true"] { background: var(--openbelt-color-neutral); color: var(--openbelt-color-primary); }
-.agent-panel { display: grid; gap: var(--openbelt-space-md); }
-.agent-panel .btn-primary { margin-top: 0; }
 /* No apps yet: two steps in order, each a solid row with its one action. Connect turns step 1 done. */
 .start .steps { display: grid; gap: var(--openbelt-space-xs); width: min(480px, 100%); margin: var(--openbelt-space-sm) 0 0; padding: 0; list-style: none; text-align: left; }
-.start .step { display: flex; align-items: center; gap: var(--openbelt-space-sm); padding: var(--openbelt-space-sm) var(--openbelt-space-sm) var(--openbelt-space-sm) var(--openbelt-space-md); border-radius: var(--openbelt-radius-lg); background: var(--openbelt-color-subtle); }
+.start .step { display: flex; align-items: center; gap: var(--openbelt-space-sm); padding: var(--openbelt-space-sm) var(--openbelt-space-sm) var(--openbelt-space-sm) var(--openbelt-space-md); border-radius: var(--openbelt-radius-lg); clip-path: var(--openbelt-squircle-lg); background: var(--openbelt-color-subtle); }
 .start .step .n { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: var(--openbelt-radius-full); corner-shape: round; background: var(--openbelt-color-neutral); color: var(--openbelt-color-primary); font: var(--openbelt-type-body-sm); font-weight: 600; transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
 .start .step.done .n { background: var(--openbelt-color-success); color: var(--openbelt-color-on-primary); }
 .start .step .what { flex: 1; min-width: 0; }
@@ -1154,10 +1559,6 @@ mark { background: var(--openbelt-color-subtle); color: inherit; border-radius: 
 [data-starter][aria-busy="true"] { pointer-events: none; opacity: 0.8; }
 [data-starter][aria-busy="true"] .spin { display: inline-block; }
 .starter-error { margin: var(--openbelt-space-xs) 0 0; color: var(--openbelt-color-error); font: var(--openbelt-type-body-sm); }
-/* The Starters tab: rows like the apps', each starter's icon where an app's tile is, and Add, or Added in its place. */
-.starters-grid { margin-top: var(--openbelt-space-md); }
-.starter > .mark { flex: none; width: 52px; height: 52px; }
-.starter > .mark svg { display: block; width: 100%; height: 100%; }
 /* A starter's page: its picture beside what it is, Add (or Open and Remove), and what's inside; one column on a phone. */
 .crumb { display: inline-flex; align-items: center; gap: 2px; margin: var(--openbelt-space-md) 0; color: var(--openbelt-color-muted); font-weight: 550; text-decoration: none; }
 .crumb:hover { color: var(--openbelt-color-primary); }
@@ -1174,22 +1575,21 @@ mark { background: var(--openbelt-color-subtle); color: inherit; border-radius: 
 .sp-acts .btn { flex: 1; justify-content: center; }
 .sp-acts .remove { flex: none; color: var(--openbelt-color-error); }
 /* The app that already has the starter's name, above Add as journal-2 (or Open and Remove, once added). */
-.taken { display: flex; align-items: center; gap: var(--openbelt-space-sm); margin: var(--openbelt-space-lg) 0 0; padding: var(--openbelt-space-sm); border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-subtle); }
+.taken { display: flex; align-items: center; gap: var(--openbelt-space-sm); margin: var(--openbelt-space-lg) 0 0; padding: var(--openbelt-space-sm); border-radius: var(--openbelt-radius-md); clip-path: var(--openbelt-squircle-md); background: var(--openbelt-color-subtle); }
 .taken + .sp-acts { margin-top: var(--openbelt-space-xs); }
-.taken .initial { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: var(--openbelt-radius-sm); background: light-dark(color-mix(in oklab, var(--app) 22%, var(--openbelt-color-surface)), color-mix(in oklab, var(--app) 40%, var(--openbelt-color-surface))); color: var(--openbelt-color-primary); font-weight: 650; }
+.taken .initial { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: var(--openbelt-radius-sm); clip-path: var(--openbelt-squircle-sm); background: light-dark(color-mix(in oklab, var(--app) 22%, var(--openbelt-color-surface)), color-mix(in oklab, var(--app) 40%, var(--openbelt-color-surface))); color: var(--openbelt-color-primary); font-weight: 650; }
 .taken .what span { display: block; }
 .facts { display: grid; gap: var(--openbelt-space-md); margin: var(--openbelt-space-xl) 0 0; }
 .facts dt { margin-bottom: 4px; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); font-weight: 550; }
 .facts dd { margin: 0; line-height: 1.6; }
 .facts code { padding: 1px 6px; border-radius: 6px; background: var(--openbelt-color-subtle); font: var(--openbelt-type-mono-sm); }
-.prompt { display: flex; gap: var(--openbelt-space-sm); align-items: flex-start; padding: var(--openbelt-space-sm) var(--openbelt-space-sm) var(--openbelt-space-sm) var(--openbelt-space-md); border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-subtle); }
+.prompt { display: flex; gap: var(--openbelt-space-sm); align-items: flex-start; padding: var(--openbelt-space-sm) var(--openbelt-space-sm) var(--openbelt-space-sm) var(--openbelt-space-md); border-radius: var(--openbelt-radius-md); clip-path: var(--openbelt-squircle-md); background: var(--openbelt-color-subtle); }
 .prompt p { flex: 1; margin: 0; font: var(--openbelt-type-body-sm); }
 .prompt .btn { flex: none; }
 .frows { display: grid; gap: 2px; }
 .frows > .srow { min-width: 0; }
 .srow .what { flex: 1; min-width: 0; }
 .srow:active { background: var(--openbelt-color-border); }
-.starter .added { display: inline-flex; align-items: center; height: var(--openbelt-control-height); padding: 0 var(--openbelt-space-sm); border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: var(--openbelt-color-muted); font: inherit; font-weight: 550; }
 .start .step .btn-plain:hover { background: color-mix(in srgb, var(--openbelt-color-neutral) 70%, var(--openbelt-color-border)); }
 .asks { margin: var(--openbelt-space-md) 0 0; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
 .asks a { color: var(--openbelt-color-primary); }
@@ -1204,7 +1604,7 @@ mark { background: var(--openbelt-color-subtle); color: inherit; border-radius: 
   .tools .input { height: 36px; }
   /* The sort shows its choice at 13 px over a see-through 16 px select: under 16 px, iOS Safari zooms into a field it opens. */
   .tools .select { flex: none; }
-  .tools .select .shown { display: flex; align-items: center; height: 36px; padding: 0 32px 0 12px; border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-subtle); font: var(--openbelt-type-label); font-weight: 400; }
+  .tools .select .shown { display: flex; align-items: center; height: 36px; padding: 0 32px 0 12px; border-radius: var(--openbelt-radius-sm); clip-path: var(--openbelt-squircle-sm); background: var(--openbelt-color-subtle); font: var(--openbelt-type-label); font-weight: 400; }
   .tools .select select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
   .tools .select:has(select:focus-visible) .shown { box-shadow: 0 0 0 3px color-mix(in srgb, var(--openbelt-color-primary) 14%, transparent); }
   .search #clear { top: 0; height: var(--openbelt-control-height); }
@@ -1213,8 +1613,6 @@ mark { background: var(--openbelt-color-subtle); color: inherit; border-radius: 
   .jump .all { margin-left: var(--openbelt-space-md); margin-right: var(--openbelt-space-md); }
   .jumps { grid-auto-columns: 148px; padding: 4px var(--openbelt-space-md); margin: -4px 0; scroll-padding-inline: var(--openbelt-space-md); }
   .app .name { font: 600 14px/1.3 var(--openbelt-font-body); }
-  .connect { padding: var(--openbelt-space-xl) var(--openbelt-space-lg) var(--openbelt-space-lg); }
-  .connect[open] { grid-template-columns: minmax(0, 1fr); }
   .toolbar .grow { display: none; }
   .search { flex: 1 1 auto; }
   .search .kbd, .heading .kbd { display: none; }
@@ -1242,10 +1640,6 @@ mark { background: var(--openbelt-color-subtle); color: inherit; border-radius: 
   .app-menu .menu-item { height: 48px; padding: 0 var(--openbelt-space-sm); font-size: 16px; }
   .app-menu .menu-sep { display: none; }
   .menu-scrim { background: rgb(12 11 10 / 0.32); }
-  .confirm { width: 100%; max-width: none; margin: auto 0 0; padding: var(--openbelt-space-lg) var(--openbelt-space-md) calc(var(--openbelt-space-md) + env(safe-area-inset-bottom)); border-radius: var(--openbelt-radius-lg) var(--openbelt-radius-lg) 0 0; }
-  /* Side by side, Cancel first: a thumb aiming at one never lands on the other. */
-  .confirm .btns { display: grid; grid-template-columns: 1fr 1fr; gap: var(--openbelt-space-sm); }
-  .confirm .btns .btn { height: 48px; font-size: 16px; }
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .panel { --pad: var(--openbelt-space-xs); }
   .track { grid-auto-columns: 46%; }
@@ -1296,7 +1690,7 @@ const load = (from) => {
   if (from) p.set("from", String(from))
   return fetch("/?" + p, { cache: "no-store" }).then((r) => r.json()).then((page) => {
     if (mine !== asking || !grid) return
-    // No apps left (the last one deleted) and no search: the empty page (how to start, the starters) is the server's to draw.
+    // No apps left (the last one deleted) and no search: the empty boxed (how to start, the starters) is the server's to draw.
     if (page.total === 0 && !state.q) return location.reload()
     const got = document.createElement("template")
     got.innerHTML = page.html
@@ -1431,16 +1825,17 @@ starterSearch?.addEventListener("input", () => {
 })
 const dialog = document.getElementById("connect")
 if (dialog) {
-  for (const opener of document.querySelectorAll("[data-open=connect]")) opener.addEventListener("click", () => { changeApp?.close(); dialog.showModal() })
-  dialog.addEventListener("click", (e) => { if (e.target === dialog || e.target.closest("[data-close]")) dialog.close(); if (e.target.closest("[data-copy]")) document.getElementById("step-connect")?.classList.add("done"); const tab = e.target.closest("[data-agent]"); if (tab) pickAgent(tab.dataset.agent, true) })
-  const pickAgent = (id, keep) => {
-    if (!document.getElementById("agent-" + id)) return
-    for (const t of dialog.querySelectorAll("[data-agent]")) { t.setAttribute("aria-selected", String(t.dataset.agent === id)); document.getElementById("agent-" + t.dataset.agent).hidden = t.dataset.agent !== id }
-    if (keep) try { localStorage.setItem("openbelt.agent", id) } catch {}
-  }
-  try { const kept = localStorage.getItem("openbelt.agent"); if (kept) pickAgent(kept, false) } catch {}
+  const step = (name) => { for (const s of dialog.querySelectorAll("[data-step]")) s.hidden = s.dataset.step !== name }
+  dialog.addEventListener("close", () => step("pick"))
+  for (const opener of document.querySelectorAll("[data-open=connect]")) opener.addEventListener("click", () => { changeApp?.close(); step("pick"); dialog.showModal() })
+  dialog.addEventListener("click", (e) => {
+    if (e.target === dialog || e.target.closest("[data-close]")) { dialog.close(); return }
+    if (e.target.closest("[data-copy]")) document.getElementById("step-connect")?.classList.add("done")
+    const to = e.target.closest("[data-step-to]")
+    if (to) step(to.dataset.stepTo)
+  })
 }
-// The empty page (no apps yet) shows the first one an agent makes: it asks until there is one. Not the Starters tab, which has no grid either.
+// The empty boxed (no apps yet) shows the first one an agent makes: it asks until there is one. Not the Starters tab, which has no grid either.
 if (document.querySelector(".start")) {
   const poll = () => life.aborted || fetch("/?grid=1", { cache: "no-store" }).then((r) => r.json()).then((s) => { if (s.total > 0) location.reload(); else setTimeout(poll, 3000) }, () => setTimeout(poll, 3000))
   setTimeout(poll, 3000)
@@ -1470,6 +1865,14 @@ if (menu) {
     menu.querySelector(".head span").textContent = holder?.dataset.about ?? holder?.querySelector(".about")?.textContent ?? ""
     menu.querySelector('[data-act="about"]').href = "/_apps/" + encodeURIComponent(name)
     menu.querySelector('[data-act="open"]').href = location.origin + "/a/" + encodeURIComponent(name)
+    const pinBtn = menu.querySelector('[data-act="pin"]')
+    if (pinBtn) {
+      const canPin = Boolean(data.form)
+      const isPinned = window.openbeltPinned ? window.openbeltPinned().has(name) : false
+      pinBtn.hidden = !canPin
+      pinBtn.dataset.pinned = isPinned ? "1" : "0"
+      pinBtn.querySelector("span").textContent = isPinned ? "Unpin from sidebar" : "Pin to sidebar"
+    }
     menu.querySelector('[data-act="delete"]').hidden = !may
     menu.querySelector(".menu-sep").hidden = !may
     menu.hidden = false
@@ -1524,6 +1927,12 @@ if (menu) {
     if (!t) return
     const name = menu.dataset.app
     if (t.dataset.act === "open" || t.dataset.act === "about") return close(false)
+    if (t.dataset.act === "pin") {
+      if (t.getAttribute("aria-busy") === "true") return
+      const next = t.dataset.pinned !== "1"
+      window.openbeltTogglePin?.(name, next, t).then((ok) => { if (ok) close(false) })
+      return
+    }
     if (t.dataset.act === "link") {
       navigator.clipboard?.writeText(location.origin + "/a/" + encodeURIComponent(name)).catch(() => {})
       const label = t.querySelector("span")
@@ -1554,6 +1963,7 @@ if (menu) {
       if (!grid) return location.reload()
       if (!grid) return location.reload()
       for (const el of document.querySelectorAll('.app[data-app="' + CSS.escape(name) + '"]')) el.remove()
+      window.openbeltRefreshSidebar?.()
       load(0)
     } catch (failed) {
       error.textContent = failed.message
@@ -1645,7 +2055,7 @@ export const tiles = (front: string, kind = "") =>
 const STACK = tiles("<b></b><u></u><u></u><s><u></u><u></u><u></u></s>", "app-mock")
 
 /** Each agent's commands to add OpenBelt for every folder and sign in (OAuth): no token to paste. Codex signs in as it adds. */
-export const AGENT_COMMANDS = (address: string) =>
+const AGENT_COMMANDS = (address: string) =>
   [
     [
       "claude",
@@ -1661,18 +2071,75 @@ export const AGENT_COMMANDS = (address: string) =>
     ],
   ] as const
 
-/** A tab per agent, each with its commands and one Copy; the page script remembers the last tab. */
-const connectDialog = (address: string) => {
-  const agents = AGENT_COMMANDS(address)
+/** A copyable command or value box with a one-click copy button (shared by Connect an agent and Settings). */
+export const copyField = (text: string, what: string, id = "") =>
+  `<div class="copy-field"><code${id === "" ? "" : ` id="${id}"`}>${escape(text)}</code><button class="btn btn-ghost btn-square" type="button" data-copy="${escape(text)}" aria-label="Copy ${what}" title="Copy ${what}">${icon("copy")}</button></div>`
 
-  return `<dialog class="connect overlay" id="connect" aria-labelledby="connect-title">
-<button type="button" class="btn btn-ghost btn-square close" data-close aria-label="Close">${icon("x")}</button>
-<div class="how">
-<h2 id="connect-title">Connect an agent</h2>
-<div class="agent-tabs" role="tablist" aria-label="Agent">${agents.map(([id, name], i) => `<button type="button" role="tab" id="tab-${id}" aria-controls="agent-${id}" aria-selected="${i === 0}" data-agent="${id}">${escape(name)}</button>`).join("")}</div>
-${agents.map(([id, , command], i) => `<div class="agent-panel" role="tabpanel" id="agent-${id}" aria-labelledby="tab-${id}"${i === 0 ? "" : " hidden"}><pre class="command"><code>${escape(command)}</code></pre><button type="button" class="btn btn-primary btn-lg" data-copy="${escape(command)}">${icon("copy")}Copy command</button></div>`).join("\n")}
-<a class="other" href="/agents">Other agents and tokens</a>
-</div>
+/** What Copy prompt copies: any agent reads the workspace's /auth.md and connects itself. */
+const connectPrompt = (origin: string) => `Read ${origin}/auth.md, then connect to my OpenBelt`
+
+/** Styles for the shared Connect an agent sheet and empty-state picker (Home and Settings -> Agents). */
+export const AGENT_CONNECT_CSS = `dialog.agent-connect [data-step]:not([hidden]) { display: grid; gap: var(--openbelt-space-md); }
+.agent-connect .line { display: flex; align-items: center; gap: var(--openbelt-space-md); padding: var(--openbelt-space-md) var(--openbelt-space-md) var(--openbelt-space-md) var(--openbelt-space-lg); border-radius: var(--openbelt-radius-lg); clip-path: var(--openbelt-squircle-lg); background: var(--openbelt-color-surface); }
+.mark-stack { display: inline-flex; margin-right: auto; gap: var(--openbelt-space-2xs); }
+.mark-stack .agent-mark { --size: 28px; background: none; }
+.agent-connect .way { display: grid; gap: var(--openbelt-space-sm); }
+.agent-connect .way > h3, .agent-connect .lbl, .made-tabs .lbl { margin: 0; color: var(--openbelt-color-muted); font: var(--openbelt-type-label); }
+.agent-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--openbelt-space-xs); }
+.agent-tiles :is(button, a) { display: grid; justify-items: center; align-content: start; gap: 6px; padding: var(--openbelt-space-sm) 4px; border: 0; border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); color: var(--openbelt-color-primary); font: var(--openbelt-type-body-sm); text-decoration: none; cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease), transform var(--openbelt-duration) var(--openbelt-ease); }
+.agent-tiles :is(button, a):hover { background: var(--openbelt-color-subtle); }
+.agent-tiles :is(button, a):active { transform: scale(0.97); }
+.agent-tiles .agent-mark { --size: 32px; background: none; }
+.agent-connect .copy-field code, .made-panel .copy-field code { white-space: pre-wrap; }
+.agent-connect .why { margin: calc(-1 * var(--openbelt-space-xs)) 0 0; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+.agent-mark.key .icon { width: 50%; height: 50%; }
+.agent-connect [data-step] > header { display: flex; align-items: center; gap: var(--openbelt-space-xs); }
+.agent-connect [data-step] > header h2 { flex: 1; }
+.agent-connect .end { display: flex; justify-content: flex-end; gap: var(--openbelt-space-xs); }
+.agent-connect h2 { margin: 0; font: var(--openbelt-type-h5); letter-spacing: var(--openbelt-tracking-h5); }
+dialog.agent-connect .line { background: var(--openbelt-color-surface); }
+@media (max-width: 560px) {
+  .agent-connect .line { flex-wrap: wrap; padding: var(--openbelt-space-md); }
+  .agent-connect .line .btn { width: 100%; }
+  .mark-stack .agent-mark { --size: 36px; }
+  .agent-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .agent-connect .end .btn { flex: 1; }
+}`
+
+/** The first step of Connect an agent: agent icons + Copy prompt bar, then a tile per agent and one for API tokens. */
+const agentConnectPick = (origin: string, address: string, tokenInline: boolean) => {
+  const commands = AGENT_COMMANDS(address)
+
+  const tokenTile = tokenInline
+    ? `<button type="button" data-step-to="script"><span class="agent-mark key" aria-hidden="true">${icon("key")}</span><span>Token</span></button>`
+    : `<a href="/agents"><span class="agent-mark key" aria-hidden="true">${icon("key")}</span><span>Token</span></a>`
+
+  return `<div class="line"><span class="mark-stack" aria-hidden="true">${commands.map(([, name]) => agentMark(name, icon("bot"))).join("")}</span><button type="button" class="btn btn-primary btn-lg" data-copy="${escape(connectPrompt(origin))}" aria-label="Copy prompt">${icon("copy")}Copy prompt</button></div>
+<div class="way"><h3>Or run a command</h3><div class="agent-tiles">${commands.map(([id, name]) => `<button type="button" data-step-to="${id}">${agentMark(name, icon("bot"))}<span>${escape(name)}</span></button>`).join("")}${tokenTile}</div></div>`
+}
+
+/** The shared Connect an agent sheet (Home and Settings -> Agents): prompt + agent tiles, stepping into each agent's command. */
+export const agentConnectDialog = (origin: string, address: string, tokenStep?: string) => {
+  const commands = AGENT_COMMANDS(address)
+  // Claude Code and pi send a token over plain http only to the host localhost.
+  const needsToken = address.startsWith("http://") && new URL(address).hostname !== "localhost"
+
+  const viaHttp = (id: string) =>
+    needsToken && (id === "claude" || id === "pi")
+      ? `<span class="small muted">${id === "claude" ? "Claude Code" : "Pi"} signs in only over https or to localhost: here use a token.</span>`
+      : ""
+
+  const close = `<button class="btn btn-ghost btn-square" type="button" data-close aria-label="Close">${icon("x")}</button>`
+  const back = `<button class="btn btn-ghost btn-square" type="button" data-step-to="pick" aria-label="Back">${icon("chevronLeft")}</button>`
+  const pick = agentConnectPick(origin, address, tokenStep !== undefined)
+
+  return `<dialog class="sheet overlay agent-connect" id="connect" aria-labelledby="connect-title">
+<div data-step="pick"><header><h2 id="connect-title">Connect an agent</h2>${close}</header>${pick}</div>
+${commands.map(([id, name, command]) => `<div data-step="${id}" hidden><header>${back}<h2>${escape(name)}</h2>${close}</header><span class="lbl">Run this, then sign in</span>${copyField(command, "command")}${viaHttp(id)}<div class="end"><button class="btn btn-primary" type="button" data-close>Done</button></div></div>`).join("")}${
+    tokenStep === undefined
+      ? ""
+      : `\n<div data-step="script" class="newtoken-form" hidden><header>${back}<h2>New token</h2>${close}</header><p class="why">For code that calls OpenBelt with no one there to sign in, like a CI job or a server.</p>${tokenStep}</div>`
+  }
 </dialog>`
 }
 
@@ -1728,9 +2195,9 @@ ${addOrAdded(s)}
 
 /** The Starters tab: every starter, found by name or what it does. */
 const startersTab = (starters: Home["starters"]) =>
-  `<div class="grid starters-grid" id="starters">${starters.map(starterCard).join("\n")}</div>
+  `<div class="starters-grid" id="starters">${starters.map(starterCard).join("\n")}</div>
 ${STARTER_ERROR}
-<div class="empty none" id="no-starters" hidden><b>No starters match</b><p>Try another search, or ask an agent to build it.</p></div>`
+<div class="empty boxed compact none" id="no-starters" hidden><b>No starters match</b><p>Try another search, or ask an agent to build it.</p></div>`
 
 /** What's inside a starter, as its page lists it: only what it has. */
 const insideList = (inside: Inside) => {
@@ -1814,10 +2281,10 @@ ${insideList(s.inside)}
     .join("")}</div>`
 
 const start = (origin: string) =>
-  `<div class="empty page start">${STACK}<b>No apps yet</b>
+  `<div class="empty boxed start">${STACK}<b>No apps yet</b>
 <ol class="steps">
 <li class="step" id="step-connect"><span class="n">1</span><span class="what"><b>Connect an agent</b><span>Claude Code, Codex, pi or opencode</span></span><button type="button" class="btn btn-plain" data-open="connect">Connect</button></li>
-<li class="step"><span class="n">2</span><span class="what"><b>Ask it to build</b><span>${IDEA.charAt(0).toUpperCase()}${IDEA.slice(1)}</span></span><button type="button" class="btn btn-primary" data-copy="${escape(`Build me ${IDEA} on OpenBelt (${new URL(origin).host})`)}">${icon("copy")}Copy</button></li>
+<li class="step"><span class="n">2</span><span class="what"><b>Ask it to build</b><span>${IDEA.charAt(0).toUpperCase()}${IDEA.slice(1)}</span></span><button type="button" class="btn btn-plain" data-copy="${escape(`Build me ${IDEA} on OpenBelt (${new URL(origin).host})`)}">${icon("copy")}Copy</button></li>
 </ol>
 <a class="btn btn-ghost more-starters" href="${STARTERS_TAB}">Or add a starter app${icon("chevronRight")}</a></div>`
 
@@ -1829,6 +2296,7 @@ const galleryCards = (cards: ReadonlyArray<Card>, origin: string) =>
 const APP_MENU = `<div class="menu-scrim" hidden></div>
 <div class="menu overlay app-menu" role="menu" id="app-menu" tabindex="-1" hidden>
 <div class="head"><b></b><span></span></div>
+<button type="button" class="menu-item" role="menuitem" data-act="pin">${icon("pin")}<span>Pin to sidebar</span></button>
 <a class="menu-item" role="menuitem" data-act="about">${icon("info")}About</a>
 <a class="menu-item" role="menuitem" data-act="open" target="_blank" rel="noopener">${icon("externalLink")}Open in new tab</a>
 <button type="button" class="menu-item" role="menuitem" data-act="link">${icon("link")}<span>Copy link</span></button>
@@ -1874,11 +2342,9 @@ main.page { padding-top: var(--openbelt-space-xl); }
 /* An app as a card (Today and Apps): its picture on its colour, then its name and how long ago, and on Apps its ⋯, on one line. */
 .cards, .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--openbelt-space-xl) var(--openbelt-space-lg); }
 .app.pictured { display: flex; flex-direction: column; gap: 10px; min-width: 0; -webkit-tap-highlight-color: transparent; }
-.app.pictured .panel { aspect-ratio: auto; padding: 10px 10px 0; border-radius: 12px; corner-shape: round; }
-.app.pictured .picture { aspect-ratio: 16 / 9.4; border-radius: 6px 6px 0 0; corner-shape: round; }
+.app.pictured .panel { aspect-ratio: auto; padding: 6px 6px 0; border-radius: 9px; corner-shape: round; }
+.app.pictured .picture { aspect-ratio: 16 / 9.4; border-radius: 4px 4px 0 0; corner-shape: round; }
 .app.pictured .picture img { left: 0; width: 100%; }
-.app.pictured.big .panel { padding: 14px 14px 0; border-radius: 16px; }
-.app.pictured.big .picture { border-radius: 8px 8px 0 0; }
 .app.pictured .line { display: flex; align-items: center; gap: var(--openbelt-space-sm); min-width: 0; }
 .app.pictured .name { flex: 1; min-width: 0; font: 600 15px/1.3 var(--openbelt-font-body); }
 .app.pictured.small .name { font-size: 14px; }
@@ -1903,7 +2369,24 @@ main.page { padding-top: var(--openbelt-space-xl); }
 h1 + .jump .all { margin-top: var(--openbelt-space-lg); }
 h1 + .shelf-new { margin-top: var(--openbelt-space-lg); }
 .starters-rail { margin-top: var(--openbelt-space-2xl); }
-.starter-tile { display: grid; align-content: start; gap: var(--openbelt-space-2xs); padding: var(--openbelt-space-md); border-radius: var(--openbelt-radius-lg); background: var(--openbelt-color-surface); color: inherit; text-decoration: none; transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
+/* The Starters tab: scannable icon-row list (two columns on desktop, one on a phone), with readable descriptions and compact Add buttons. */
+.starters-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--openbelt-space-2xl); margin-top: var(--openbelt-space-xs); }
+.app.starter { display: flex; flex-direction: row; align-items: center; gap: 14px; padding: 14px 0; border-bottom: 0.5px solid var(--openbelt-color-border); min-width: 0; color: inherit; text-decoration: none; }
+.app.starter[hidden] { display: none; }
+.app.starter:hover .name { text-decoration: underline; text-underline-offset: 3px; }
+.app.starter > .mark { flex: none; width: 52px; height: 52px; }
+.app.starter > .mark svg { display: block; width: 100%; height: 100%; }
+.app.starter .body { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.app.starter .name { font: 600 15px/1.25 var(--openbelt-font-body); color: var(--openbelt-color-primary); }
+.app.starter .about { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+.app.starter > .btn { flex: none; padding: 0 16px; }
+.app.starter > .added { flex: none; display: inline-flex; align-items: center; height: 32px; padding: 0 8px; color: var(--openbelt-color-muted); font: var(--openbelt-type-label); }
+@media (max-width: 780px) {
+  .starters-grid { grid-template-columns: 1fr; }
+  .app.starter { padding: 13px 0; gap: 12px; }
+  .app.starter > .mark { width: 48px; height: 48px; }
+}
+.starter-tile { display: grid; align-content: start; gap: var(--openbelt-space-2xs); padding: var(--openbelt-space-md); border-radius: var(--openbelt-radius-lg); clip-path: var(--openbelt-squircle-lg); background: var(--openbelt-color-surface); color: inherit; text-decoration: none; transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
 .starter-tile:hover { background: var(--openbelt-color-subtle); }
 .starter-tile .mark svg { width: 48px; height: 48px; margin-bottom: var(--openbelt-space-xs); }
 .starter-tile b { font: var(--openbelt-type-label); font-size: 14px; }
@@ -1927,7 +2410,9 @@ h1 + .shelf-new { margin-top: var(--openbelt-space-lg); }
   .cards, .grid, .mosaic { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--openbelt-space-lg) var(--openbelt-space-sm); }
   .mosaic > .big { grid-column: span 2; grid-row: auto; }
   .mosaic > .big .picture { aspect-ratio: 16 / 9.4; }
-  .app.pictured.big .panel { padding: 12px 12px 0; border-radius: 16px; }
+  /* A phone's cards are small, so their frame is 3 px, not 6. */
+  .app:is(.mini, .pictured) .panel { --pad: 3px; padding: 3px 3px 0; border-radius: 8px; }
+  .app:is(.mini, .pictured) .picture { border-radius: 5px 5px 0 0; }
   .app.pictured .name { font-size: 14px; }
   .app.pictured.big .name { font: 600 17px/1.3 var(--openbelt-font-body); }
   .agents-line { align-items: flex-start; flex-direction: column; }
@@ -1985,6 +2470,7 @@ export const homePage = ({
   workspace,
   workspaceOrigin,
   switcher,
+  workspaces,
   icon: wsIcon,
   mcp,
   viewer,
@@ -1999,6 +2485,7 @@ export const homePage = ({
   starter,
   starters,
   band,
+  sidebar,
 }: Home) => {
   const { cards, total, q, sort } = gallery
   const email = viewer?.email ?? null
@@ -2017,7 +2504,7 @@ export const homePage = ({
     changing,
   }
 
-  const search = `<label class="find search">${icon("search")}<input class="input" id="q" placeholder="Search apps" autocomplete="off" aria-label="Search apps" value="${escape(q)}"><span class="kbd">/</span><button type="button" class="btn btn-ghost" id="clear" hidden>Clear <span class="kbd">esc</span></button></label>`
+  const search = `<label class="find search">${icon("search")}<input class="input" id="q" placeholder="Filter this list" autocomplete="off" aria-label="Search apps" value="${escape(q)}"><span class="kbd">/</span><button type="button" class="btn btn-ghost" id="clear" hidden>Clear <span class="kbd">esc</span></button></label>`
 
   const sorter = `<span class="select sort"><select class="input" id="sort" aria-label="Sort">${SORTS.map(([value, label]) => `<option value="${value}"${value === sort ? " selected" : ""}>${label}</option>`).join("")}</select>${icon("chevronDown")}</span>`
 
@@ -2035,17 +2522,19 @@ ${(() => {
     : starterDetail(open, starters, workspace, workspaceOrigin, email)
 })()}`
       : empty
-        ? `${asksNotice(asks)}${signedOut(viewer)}${start(workspaceOrigin)}`
+        ? `${asksNotice(asks)}${signedOut(viewer)}<div class="head"><h1>Apps</h1></div>${start(workspaceOrigin)}`
         : tab === "today"
           ? `${asksNotice(asks)}${signedOut(viewer)}${todayView(gallery, workspaceOrigin)}`
           : `${asksNotice(asks)}<div class="head"><h1>Apps</h1><span class="grow"></span>${search}${sorter}</div>
 ${chips(tab, mine, viewer, total, starters.length)}
 <div class="grid" id="grid">${galleryCards(cards, workspaceOrigin)}</div>
 <button type="button" class="btn btn-secondary more" id="more"${gallery.next === null ? " hidden" : ""}>Show more</button>
-<div class="empty none" id="none" hidden><div class="none-q"><b>No apps match</b><p>Try another search, or ask an agent to build it.</p><button class="btn btn-secondary" id="clear-none">Clear search</button></div><div class="none-mine"><b>No apps of yours yet</b><p>Ask an agent to build one.</p>${viewer === null ? "" : `<button type="button" class="btn btn-primary" data-open="connect">Connect an agent</button>`}</div></div>
+<div class="empty boxed compact none" id="none" hidden><div class="none-q"><b>No apps match</b><p>Try another search, or ask an agent to build it.</p><button class="btn btn-secondary" id="clear-none">Clear search</button></div><div class="none-mine"><b>No apps of yours yet</b><p>Ask an agent to build one.</p>${viewer === null ? "" : `<button type="button" class="btn btn-primary" data-open="connect">Connect an agent</button>`}</div></div>
 ${mine || starters.length === 0 ? "" : `<section class="starters-rail"><div class="sh"><h2>Starter apps</h2><a href="${STARTERS_TAB}">See all ${starters.length}</a></div><div class="rail">${starters.map(starterTile).join("")}</div>${STARTER_ERROR}</section>`}`
 
-  const dialogs = `${APP_MENU}${changing === null ? "" : changeDialog(changing)}${viewer === null && !empty ? "" : connectDialog(mcp)}`
+  const dialogs = `${APP_MENU}${changing === null ? "" : changeDialog(changing)}${viewer === null && !empty ? "" : agentConnectDialog(workspaceOrigin, mcp)}`
+
+  const here: Place = tab === "today" ? "today" : "apps"
 
   return `<!doctype html>
 <html lang="en" data-theme="system">
@@ -2058,11 +2547,32 @@ ${NAV_PREFETCH}
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${tab === "today" ? "Today" : "Apps"} · ${escape(workspace)} · OpenBelt</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">${PWA_HEAD}
-<style>${MAIN_CSS}${AGENT_MARK_CSS}${STYLE}${STORE_CSS}</style>
+<style>${MAIN_CSS}${AGENT_MARK_CSS}${AGENT_CONNECT_CSS}${STYLE}${STORE_CSS}</style>
 </head>
 <body>
-${topBar({ workspace, switcher, icon: wsIcon, viewer, signOut, band, admin, here: tab === "today" ? "today" : "apps" })}
-<main class="page ${tab}">${body}</main>
+${workspaceShell(
+  {
+    workspace,
+    switcher,
+    workspaces,
+    icon: wsIcon,
+    viewer,
+    signOut,
+    band,
+    admin,
+    here,
+    sidebar: {
+      ...sidebar,
+      form,
+      counts: {
+        all: tab === "apps" && !mine ? total : sidebar.counts.all,
+        yours: tab === "apps" && mine ? total : sidebar.counts.yours,
+        starters: starters.length,
+      },
+    },
+  },
+  `<main class="page ${tab}">${body}</main>`,
+)}
 ${dialogs}
 <script type="application/json" id="data">${JSON.stringify(data).replaceAll("<", "\\u003c")}</script>
 <script>${SCRIPT}</script>
@@ -2142,7 +2652,7 @@ const STORE_PAGE_CSS = `
 .store-body.alone { grid-template-columns: minmax(0, 1fr); max-width: 560px; }
 .store-shot.picture { aspect-ratio: auto; overflow: visible; margin: 0; padding: var(--openbelt-space-md); border-radius: var(--openbelt-radius-lg); background: var(--openbelt-color-surface); box-shadow: none; }
 .store-shot.picture img { position: static; left: auto; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; border-radius: var(--openbelt-radius-md); box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.08); }
-.info { padding: var(--openbelt-space-lg); border-radius: var(--openbelt-radius-lg); background: var(--openbelt-color-surface); }
+.info { padding: var(--openbelt-space-lg); border-radius: var(--openbelt-radius-lg); clip-path: var(--openbelt-squircle-lg); background: var(--openbelt-color-surface); }
 .info h2 { margin-bottom: var(--openbelt-space-sm); font: var(--openbelt-type-h4); letter-spacing: var(--openbelt-tracking-h4); }
 .info dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--openbelt-space-sm) var(--openbelt-space-lg); margin: 0; font: var(--openbelt-type-body-md); }
 .info dt { color: var(--openbelt-color-muted); }
@@ -2221,8 +2731,7 @@ ${NAV_PREFETCH}
 <style>${MAIN_CSS}${STYLE}${STORE_CSS}${STORE_PAGE_CSS}</style>
 </head>
 <body>
-${topBar({ ...top, workspace, admin, here: "apps" })}
-<main class="page store">${body}</main>
+${workspaceShell({ ...top, workspace, admin, here: "apps" }, `<main class="page store">${body}</main>`)}
 <script>${MAIN_SCRIPT}
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-copy]")

@@ -365,6 +365,11 @@ deploy the app again. A 409's `seq` is the document's current one.
   app: `url`), `not_allowed` (403, a workspace setting: the tool, a disabled tool, their level, no workspace
   token), `signed_out` (403), `test_person` (403), `not_member` (403), `upstream_failed` (502, the
   server didn't answer), `tool_error` (the tool ran and failed).
+- ai: `unsupported_feature` (400, capability not supported by the active provider or config),
+  `quota_exceeded` (402, provider or subscription quota reached), `context_too_long` (400, prompt
+  or files exceed context window), `refused` (422, model refused), `invalid_output` (422, output
+  failed `schema` validation), `stream_interrupted` (502, upstream SSE ended before completion),
+  `provider_error` (502, upstream AI provider error).
 - `unreachable` (status 0): OpenBelt couldn't be reached. `aborted` (status 0): the call's
   `signal` cancelled it (not reported as a browser error).
 
@@ -418,6 +423,7 @@ changed, keeping what was typed, its scripts' state and the scroll. Anything els
 added or moved, another file) reloads it, and so does a page whose viewer was removed from the workspace
 (it then shows why: [People and groups](./people.md)). Give text an agent may edit an `id` to keep it in place.
 It also reloads, once, when it reconnects after OpenBelt itself was updated with a new `/sdk.js`.
+When a viewer turns **Auto-update** off for this app in its sidebar (saved per account), deploys hold off instead of updating automatically and show an **Update available** toast with **Later** and **Reload**; forced reloads (access revoked, preview reset, data compacted) still happen right away.
 A tab hidden for 5 minutes closes its sockets, so an app nobody is looking at can sleep; shown
 again, it reconnects and replays what it missed the same way. Live updates pause while it's hidden:
 code that has to act on a change with nobody looking belongs in a trigger or a schedule, not a page.

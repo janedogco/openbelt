@@ -56,6 +56,20 @@ connections({ search: "a team lunch poll" }) // none: build without one
 OpenBelt's own tool list stays the same whatever the workspace adds: connection tools are called by
 name, `<connection>.<tool>`.
 
+### Skills from connections
+
+When an MCP server advertises MCP's skills extension (`io.modelcontextprotocol/skills`), OpenBelt
+snapshots its skills and their files (up to 50 skills, 2 MB total per connection) on add and
+`refresh`. Each skill is named `<connection>-<name>` under
+`skill://_connection/<connection>/<connection>-<name>/SKILL.md`, so two connections with the same
+skill name never collide, and its cached bytes are hashed as served so digests stay consistent until
+the next refresh.
+
+Connection skills follow the connection's access level: anyone whose effective level is `none`
+cannot see or read them. Everyone else sees them in `skills/list` (and the `skills` tool), in
+`connections`, and in `search` (which matches their names and descriptions too). Servers that don't
+advertise `io.modelcontextprotocol/skills` receive no `skills/*` calls.
+
 ## Whose token
 
 Each connection's credential belongs to one of:
@@ -91,8 +105,13 @@ person signs in to the service, in a browser, and allows OpenBelt. `connections`
 `signIn: "oauth"` for such a connection.
 
 - If a connection signs in with OAuth and isn't connected, send the person its link (`connect`
-  in `connections`, and in the refusal). They open it, sign in, and come back to the
-  connection's page. Never ask anyone for a token.
+  in `connections`, and in the refusal). On MCP `2026-07-28` clients that advertise URL
+  elicitation, `connection_call` asks the client to open that link and retries the call once the
+  person finishes (falling back to returning `connect` when cancelled or on older clients). They
+  open it, sign in, and come back to the connection's page. Never ask anyone for a token.
+- Connections on MCP `2026-07-28` that advertise or require the Tasks extension
+  (`io.modelcontextprotocol/tasks`) work automatically: OpenBelt declares the extension upstream and
+  polls `tasks/get` until the call completes.
 - The link is the person's alone and works for 10 minutes. Calls then run as the account they
   signed in with, at their level.
 - OpenBelt keeps the sign-in fresh by itself. A service that's down or busy only delays it; nobody
@@ -171,43 +190,20 @@ admin, and only once they allowed the app all of what it asks for there. Another
 calling the function, and a `later` or trigger run they started, get the workspace's token only (on a
 connection that takes only people's own tokens, the call is refused, saying so).
 
-## Google's APIs
+## Sending mail with Gmail API
 
-Google's Calendar, Sheets, Docs, Drive and Gmail APIs are in the catalog (`google-calendar-api`,
-`google-sheets-api`, `google-docs-api`, `google-drive-api`, `google-gmail-api`), read from
-Google's Discovery documents. Each person signs in with their own Google account, at the workspace's one
-Google OAuth app ([below](#signing-in-what-admins-set-up)). None needs Google's preview program,
-and none asks for a scope Google gives only apps that pass its yearly security assessment, so a
-Google app that's in production works for any Google account:
-
-- Calendar, Sheets and Docs ask to read. With everyone's level at `all`, a person's first change
-  answers with a link that asks Google for it (`calendar.events`, `spreadsheets`, `documents`).
-- Sheets and Docs reach any sheet or document the person can open, by its ID: the part of its
-  link after `/d/` (`https://docs.google.com/spreadsheets/d/<id>/edit`). A person who pastes a
-  link has given you the ID.
-- Drive asks for `drive.file`: it sees only the files made through the workspace's Google app (sheets
-  and documents made with Sheets and Docs too), not the rest of the person's Drive, so it can't
-  search it.
-- Gmail only sends (`gmail.send`): `google-gmail-api.gmail_users_messages_send` with
-  `{"userId": "me", "body": {"raw": "<the RFC 2822 message, base64url>"}}`, built in code. Reading
-  mail needs a scope from that yearly assessment.
-
-A tool is named for Google's method after the connection's name, which is the catalog's id unless
-an admin gave it another: `calendar.events.list` is `google-calendar-api.calendar_events_list`. A
-range names its tab by title; a link's `gid` is the tab's `sheetId`, which
-`google-sheets-api.sheets_spreadsheets_get` lists:
+Google's Gmail MCP server (`google-gmail`) reads, searches, labels and drafts mail, but doesn't
+send it. `google-gmail-api` is in the catalog for sending alone (`gmail.send`), read from Google's
+Discovery document and sharing the workspace's one Google OAuth app ([below](#signing-in-what-admins-set-up)):
 
 ```js
 connection_call({
-  tool: "google-sheets-api.sheets_spreadsheets_get",
-  input: { spreadsheetId: "<the ID from its link>" },
-  fields: ["sheets.properties.sheetId", "sheets.properties.title"],
-})
-connection_call({
-  tool: "google-sheets-api.sheets_spreadsheets_values_get",
-  input: { spreadsheetId: "<the ID from its link>", range: "Requests!A1:D50" },
+  tool: "google-gmail-api.gmail_users_messages_send",
+  input: { userId: "me", body: { raw: "<the RFC 2822 message, base64url>" } },
 })
 ```
+
+Any other Google REST API can still be added by its Discovery document URL (`--kind openapi --spec https://www.googleapis.com/discovery/v1/apis/<api>/<version>/rest`, [below](#apis-openapi-and-graphql)).
 
 ## Marks
 
@@ -241,21 +237,21 @@ None found, it keeps its letter. Adding it again doesn't look again once it has 
 
 ## Your settings
 
-Connections (`<workspace host>/connections`), beside Today and Apps in the sidebar, puts what needs
-you first, so it reads the same with 3 connections or 300:
+Connections (`<workspace host>/connections`) is one page with tabs, each with how many it holds:
 
-- Needs you: a sign-in that stopped working, saying when ("Notion stopped accepting your sign-in
-  yesterday"), with Connect again; and a card for each app whose page asked for your connections
-  and is still waiting: its name, what it wants ("Wants to use your GitHub and Linear"), Review and
-  Not now. Review opens the app's review page; Not now takes the card off until the page asks
-  again. No card takes a token: that happens only on OpenBelt's own pages.
-- A line naming what isn't working, and which admins to ask about it.
-- You can use: what your workspace gives you, each with what you get and where it comes from ("Read
-  only · workspace default", "All tools · eng group") or what you chose.
-- Your workspace hasn't given you: folded; open one to ask for it. A search (`/`) looks through both.
-- The apps you allowed, with their tools (revoke).
-- For an admin, Add a connection (the catalog) and Manage (Settings > Connections, below) beside
-  the title.
+- Yours: what your workspace gives you, each with its state and what you chose ("Read only, your
+  choice"), then the apps you allowed, with their tools (Revoke). A search (`/`) once there are more than 8.
+- Workspace (`?tab=workspace`, admins): every connection the workspace has, whose account and what
+  people can do, and its state (Ready, Needs setup, the workspace's sign-in stopped working, or how many
+  people connected theirs), with a line naming any that isn't working. Add a connection (the catalog)
+  is beside the title.
+- Browse (`?tab=browse`, members, once the workspace has a connection it doesn't give you): a card for
+  each, with Add to ask for it.
+- Needs you (`?tab=needs`, only while something does): your own sign-ins that stopped working, with
+  Connect again, and each app whose page asked for your connections and is still waiting ("Wants to use
+  your GitHub and Linear"), with Review and Not now (×). Review opens the app's review page; Not now
+  takes it off until the page asks again. None takes a token: that happens only on OpenBelt's own
+  pages. Its count is also beside Connections in Settings' list, from any settings page.
 
 Each connection has its own page (`/connections/<name>`):
 
@@ -296,15 +292,14 @@ them, and only they can change them (a POST from anywhere else is refused).
   page of its own: access, recent calls, Sign out), and
   your tokens for an agent that can't sign in: make one (shown once, with the `claude mcp add`
   command filled in), revoke.
-- People, Groups, Connections and Events, for admins: who is in which group and what each group
-  can use ([People and groups](./people.md#in-settings)), the workspace's connections and adding one
-  (From the catalog, below), and Events, below under For admins.
+- Under Admin, for admins: People (who is in which group and what each group can use, [People and
+  groups](./people.md#in-settings)), Requests (people's asks for more, below under For admins, with how
+  many are open), Activity and General.
 
-Settings is one centered page with its own list of pages beside it (on a phone, a menu at its
-top), and Back at the top of that list goes to the workspace's apps. The old `/_account`,
-`/admin/connections` (with a query, or for a member), `/connections?c=<name>`, `/_access` and
-`/admin/access` links still work: they go to Connections, the connection's page and Events,
-query and all.
+Settings is one centered page with its own list of pages beside it (on a phone, a row of pills at its
+top): You and, for an admin, View as…, then Connections and Agents, then the admins' pages. The old
+`/_account`, `/connections?c=<name>`, `/_access` and `/admin/access` links still work: they go to
+Connections, the connection's page and Activity, query and all.
 
 ## For admins
 
@@ -315,11 +310,13 @@ how to point it at your OpenBelt).
 ### From the catalog
 
 OpenBelt has a catalog of MCP servers it knows (Linear, Notion, Jira and Confluence, Sentry, Asana,
-Stripe, Supabase, monday.com, Dropbox, Zendesk, GitHub, Gmail, Google Calendar, Google Drive,
-DeepWiki, Cloudflare docs, fal, Higgsfield, Apify), of APIs people sign in to (Google's Calendar, Sheets, Docs, Drive and
-Gmail APIs, [above](#googles-apis)), and of APIs that need no sign-in (PokeAPI, Countries, the
-National Weather Service, Frankfurter's exchange rates, Wikipedia, xkcd, and Swagger's Petstore
-sandbox).
+Stripe, Supabase, Cloudflare, Vercel, Neon, PostHog, Datadog, Grafana, PagerDuty, GitLab, Airtable,
+PayPal, Paddle, Ramp, Webflow, Canva, Miro, ClickUp, Attio, Granola, GitHub, Google Workspace,
+DeepWiki, Microsoft Learn, AWS Knowledge, fal, Higgsfield, Apify and more; `bun run providers list`
+lists them all), of APIs people sign in to (Gmail API for sending,
+[above](#sending-mail-with-gmail-api)), and of public APIs that need no sign-in (OSV, Open-Meteo, World Bank,
+Crossref, ClinicalTrials.gov, Spaceflight News, PokeAPI, Countries, the National Weather Service,
+Frankfurter's exchange rates, Wikipedia, xkcd, and Swagger's Petstore sandbox).
 Each knows its address, how people sign in, and good defaults: whose account (each person's own,
 mostly), read only for everyone, the read-only scopes to ask for, and which tools only read when
 the server doesn't say. An API also knows its spec, the parts of it a workspace gets, fixes to what
@@ -339,11 +336,10 @@ Over HTTP it's `POST /_workspace/connections/add` with `{"provider": "linear"}`,
 override. An id the catalog doesn't have is refused, naming the closest. An API's answer has
 `tested`: its test call's tool, whether it answered as expected, and the start of what it said.
 
-In a browser, Settings > Connections (`<workspace host>/admin/connections`, admins only) lists the
+In a browser, Connections' Workspace tab (`<workspace host>/connections?tab=workspace`, admins only) lists the
 workspace's connections, each with its state: Ready, Needs setup (an OAuth app to register), the workspace's
 sign-in stopped working, or how many people connected theirs. Add a connection opens the catalog
-(search it with `/`; Gmail, Google Calendar and Google Drive are together under Google
-Workspace). A service's page asks two things, whose account and what people can do, then adds it
+(search it with `/`). A service's page asks two things, whose account and what people can do, then adds it
 and opens its page. A server not in the catalog is added by its address there too.
 
 The catalog is data: a folder per service in `packages/platform/providers/`, a file per server or
@@ -357,17 +353,23 @@ makes its test call.
 Most services need nothing: OpenBelt registers itself with the service's sign-in server when you
 add the connection. A few need more:
 
-- GitHub, Asana and Google don't let OpenBelt register itself. You register an OAuth app (the
+- GitHub, Asana and Google don't let OpenBelt register itself. Where OpenBelt has its own app there
+  ([OpenBelt's own apps](#openbelts-own-apps)), people just sign in. Otherwise you register an OAuth app (the
   service's name for a client of its sign-in) there once: their Add page, and the connection's
   page until it's done, say where, show the callback URL to give it, and take its client ID and
   secret. GitHub's OAuth apps need the secret even with PKCE. The callback URL is the same for
   every connection at that sign-in server, so all of Google's (its MCP servers and its APIs)
   share one Google OAuth app: once one has it, adding the others asks for nothing. To replace it, use the connection's
   page, or `bun run workspace connections client <name> --client-id <id> < secret.txt`.
-- Google's Workspace MCP servers are a preview: the Google Cloud project that owns your OAuth app
-  must be in the [Google Workspace Developer Preview Program](https://developers.google.com/workspace/preview),
-  and from 11 November 2026 its client must have "Use this client for an AI-powered agent" ticked
-  (set when the client is made: an older one is replaced). Google's APIs need neither.
+- Google's Workspace MCP servers (Gmail, Drive, Docs, Sheets, Slides, Calendar, Chat, Tasks and
+  Workspace Search; Workspace Search is still in Google's Developer Preview Program) use `/mcp/v1self` so tools that require interactive form elicitation are omitted
+  (OpenBelt keeps access at `none`, `read` or `all` with no mid-call approvals). For a single Google
+  account, the setup link opens Google's Personal Mode, which enables the Workspace APIs and MCP
+  services, creates a Web OAuth client with "Use this client for an AI-powered agent" ticked, and
+  skips app review and the 7-day Testing token limit. For a multi-user workspace, create a Web OAuth
+  client in Google Cloud Console with "Use this client for an AI-powered agent" ticked and the
+  Workspace MCP services enabled ([Google's setup guide](https://developers.google.com/workspace/guides/configure-mcp-servers)).
+  Google's REST APIs need neither.
 - Zendesk reads OpenBelt's client metadata document from your workspace host, so the workspace host has to be
   reachable from the internet: https, with no tailnet in front of it.
   Linear and some others refuse an `http://` callback: connect from an https workspace host
@@ -434,11 +436,16 @@ API` without one), `Browser` for a page, or for a connection call whose token it
   to narrow the history. A link `/admin/events?person=<email>&tool=<connection>.<tool>`
   (with `&app=<app>`) opens that filtered history. Change access on People, Groups or the
   connection's page.
-- Access requests on Connections (`/admin/events/requests`) groups people's asks for more by connection and level,
-  biggest first, each with where its askers' levels come from, their reasons, and the one change
-  that answers the most of them while changing the fewest who didn't ask (its counts open who
-  asked and who else it changes). Or give just them an exception each, or not now. Each person
-  asks once per connection; a request closes itself once a change answers it, or after 30 days.
+- Requests (`/admin/requests`, counted beside it in Settings' list) lists people's asks for more, a row per
+  connection and level asked for, biggest first: who asked and when. A row opens its review
+  (`/admin/requests/<connection>/<level>`): each person with their groups and why, a search and a group
+  filter, and beside it (folded on a phone) who can use the connection now, group by group. Allow gives
+  that person the level they asked for, as an exception; Not now closes their ask, and they can ask
+  again. Tick several and the bar at the foot does either for all of them. Each takes effect on the page
+  at once with Undo, and is sent once Undo has gone (5 seconds, or as you leave the page), so an undone
+  one changes nothing. Over HTTP, `GET /_workspace/access/asks` also gives each group the one change
+  that answers the most of them while changing the fewest who didn't ask. Each person asks once per
+  connection; a request closes itself once a change answers it, or after 30 days.
 
 - A connection's name is 1-30 lowercase letters, digits and dashes, starting with a letter. Its
   URL is https to a public host: an address of this machine or a private network (`10.x`,
@@ -498,7 +505,9 @@ bun run workspace connections add ghql https://api.github.com/graphql --kind gra
   their ids (`calendar.events.list` is `calendar_events_list`) and tagged with the scopes that
   allow them, short (`gmail.send`), so `--tags gmail.send` takes what that scope can do. Its
   local `$ref`s are resolved into each tool's input schema, less deep where that would pass
-  16,000 characters.
+  16,000 characters. Methods that share a path (Gemini's `models.generateContent` and
+  `tunedModels.generateContent`) are one tool, named by the shortest id, that takes any of their
+  values; a `{+name}` value keeps its slashes (`models/gemini-3.5-flash`).
 - A tool's name is the operation's `operationId` (`repos/list-for-user` is `repos_list_for_user`),
   or its method and path when it has none. Its input is the path, query and header parameters by
   name, and `body` for the request body: `{ "petId": 3 }`, `{ "body": { "name": "Rex" } }`.
@@ -507,7 +516,7 @@ bun run workspace connections add ghql https://api.github.com/graphql --kind gra
 - The token goes where the spec's security scheme says (an API key header or query parameter,
   HTTP basic, else a bearer header); `--auth bearer|basic|header:<name>|query:<name>` says
   otherwise. An API added by its spec takes a pasted token; one from the catalog that people sign
-  in to ([Google's](#googles-apis)) signs in with OAuth like an MCP server: where its protected
+  in to ([Gmail API](#sending-mail-with-gmail-api)) signs in with OAuth like an MCP server: where its protected
   resource metadata says, else at its catalog entry's issuer. Its token is refreshed once when the
   API answers 401, and a 403 for a missing scope hands the person a link that asks for it.
 - A spec of more than 300 operations isn't added until you pick its tags: the refusal lists them
@@ -630,16 +639,35 @@ Registering: OpenBelt has one registration per authorization server and workspac
 connection that signs in there. It's made in MCP's order:
 
 1. An OAuth app an admin registered (`connections client`).
-2. Else its client metadata document, `<workspace host>/_oauth/clients/<registration>.json`, when the
+2. Else OpenBelt's own app there, when the deploy has one ([below](#openbelts-own-apps)).
+3. Else its client metadata document, `<workspace host>/_oauth/clients/<registration>.json`, when the
    server takes one and can reach the workspace host (https, with no front door: not a tailnet or
    Access).
-3. Else dynamic client registration (RFC 7591).
+4. Else dynamic client registration (RFC 7591).
 
 A server that can't use the document (`invalid_client` on the way back) gets OpenBelt registered the
 other way. Sign-ins come back to their registration's callback,
 `<workspace host>/_oauth/callback/<registration>` (the authorization server's host and a hash of its
 issuer: `accounts_google_com-1a2b3c4d5e6f`). There's one per authorization server, so Gmail and
 Calendar on one Google OAuth app share it.
+
+### OpenBelt's own apps
+
+A deploy can hold one OAuth app per service that takes no self-registration, so no workspace
+registers its own: `OPENBELT_CONNECT_<FAMILY>_CLIENT_ID` and `OPENBELT_CONNECT_<FAMILY>_CLIENT_SECRET`,
+where the family is the catalog's folder (`GITHUB`, `GOOGLE`, `ASANA`). The app's one callback
+is on the base host, `https://<base host>/_oauth/callback/<family>` (`https://openbelt.com/_oauth/callback/github`).
+
+- A sign-in's state starts with the workspace's name. The base host sends the sign-in on to that
+  workspace's `/_oauth/callback/<family>`, and the workspace finishes it. The code is traded there,
+  with the PKCE verifier only the workspace holds.
+- The secret stays in the deploy's environment. No workspace stores it, so changing it reaches
+  every workspace at once.
+- An app a workspace admin registers (`connections client`) replaces OpenBelt's for that workspace.
+- Remove a family's settings and its workspaces register their own again. A sign-in made with
+  OpenBelt's app is connected again once.
+- `OPENBELT_CONNECT_<FAMILY>_ISSUER` points one at a test provider
+  (`scripts/verify/checks/platform-oauth-apps.ts`).
 
 Refreshing:
 

@@ -212,8 +212,6 @@ alone and wake no object.
 code), its data on a volume:
 
 ```sh
-OPENBELT_ADMIN_TOKEN=$(openssl rand -hex 24) \
-OPENBELT_SECRETS_KEY=$(openssl rand -hex 32) \
 OPENBELT_HOST=openbelt.example.com docker compose up -d
 ```
 
@@ -222,9 +220,15 @@ OPENBELT_HOST=openbelt.example.com docker compose up -d
   For an anonymous local sandbox, explicitly set `OPENBELT_SIGNIN=off`. To expose the port,
   explicitly set `OPENBELT_BIND`; keep authentication enabled on a shared network. An admin
   token protects administrative routes, not anonymous app reads and writes.
-- **Keep the keys** (in a `.env` beside `compose.yaml`, which compose reads). `OPENBELT_SECRETS_KEY`
+- **Keys.** When `OPENBELT_SECRETS_KEY` or `OPENBELT_ADMIN_TOKEN` are unset on a fresh volume,
+  the supervisor generates them atomically into `/data/<namespace>/secrets.key` and
+  `/data/<namespace>/admin-token.key` (`0600`) and logs their paths. `OPENBELT_SECRETS_KEY`
   seals connection tokens, apps' secrets and webhook secrets: what's sealed under one doesn't open
-  under another. `OPENBELT_ADMIN_TOKEN` mints API tokens (`/_ops/tokens`).
+  under another, so if object SQLite files already exist without `OPENBELT_SECRETS_KEY` or
+  `secrets.key`, startup refuses instead of generating a replacement key. `OPENBELT_ADMIN_TOKEN`
+  mints API tokens (`/_ops/tokens`); read the generated one with
+  `docker compose exec openbelt cat /data/openbelt/admin-token.key`, or pass explicit values in
+  `.env` beside `compose.yaml`.
 - **Hosts.** Workspaces are `<workspace>.<OPENBELT_HOST>` and apps `<app>--<workspace>.<OPENBELT_HOST>`: point
   `OPENBELT_HOST` and a wildcard DNS record (`*.<OPENBELT_HOST>`) at the machine. Every workspace and
   app is one label under `OPENBELT_HOST` (neither name holds `--`, and the two together fit a DNS
@@ -247,7 +251,9 @@ OPENBELT_HOST=openbelt.example.com docker compose up -d
 - **Public apps on a domain of their own.** `OPENBELT_PUBLIC_HOST` (under email sign-in) serves an app
   whose live openbelt.json has `public` to anyone at `<app>--<workspace>.<public host>`
   ([Apps](./apps.md#public-apps-anyone-opens-them-on-the-public-host)): `openbelt.page` beside
-  `openbelt.app`, so a public page's cookies and reputation never reach the workspaces or the sign-in.
+  `openbelt.app`, so a public page's cookies and reputation never reach the workspaces or the sign-in. `bun run dev` sets it to
+  `localtest.me` (its names all point at this machine), so a public app opens signed out at
+  `http://<app>--acme.localtest.me:1337`, on this machine only.
   One label per app means one wildcard certificate, `*.<public host>`, covers them all; Let's Encrypt
   issues it only by DNS challenge, so the front's Caddy needs a DNS-challenge build and a token that can
   edit the public host's zone (`CLOUDFLARE_DNS_API_TOKEN`). Point a wildcard record, `*.<public host>`,
@@ -353,6 +359,53 @@ is up (...)`.
 repository's container registry by commit, then as `:latest` once every check passed on that commit; a deployment
 pulls the tag it wants.
 
+## The compiled server
+
+`bun run compile` builds the platform as one Linux archive per arch, in `dist/server/`:
+
+```
+openbelt-server-2026.11.23.1308-linux-x64.tar.gz     52 MiB
+openbelt-server-2026.11.23.1308-linux-arm64.tar.gz   52 MiB
+SHA256SUMS
+```
+
+Each holds one folder: `openbelt-server` (Bun and the platform in one file, from `bun build --compile`), `VERSION`,
+and the files the platform reads at run time, at the repo's paths (`www/`, `brand/`, `docs/`, the starters, the QuickJS
+WASM, the icons, the CLI builds it hands out). Unpack it anywhere and run `openbelt-server` with the environment
+`bun packages/platform/src/server.ts` takes; it needs no Bun, checkout or `node_modules`. `openbelt-server --version`
+says its version and commit; `openbelt-server data backup|restore|restore-backup` keeps its data
+([Backups](#backups)). Chrome is not in it: check_app finds one as it does from source (`OPENBELT_CHROME_PATH`, or
+the usual places).
+
+- **Version:** CalVer from the commit's time (UTC), `YYYY.MM.DD.HHMM`, with `-dirty` when the tree had changes.
+- **Before the first build,** the CLI for every platform: `docker buildx build --target cli-dist --output cli/dist .`
+- **What it refuses:** an archive holding a path of the build machine's (the checkout, the home folder), a `._*` file,
+  a pax header or a file not owned by root, a personal detail (`scripts/scan.ts`, the mirror's scan) or a secret
+  (gitleaks). The private patterns are `~/.config/openbelt/publish-deny.txt`, or `OPENBELT_PUBLISH_DENY` in CI.
+  Published packages' files (`node_modules/`) are scanned for the build machine's paths and secrets only.
+- **x64** is built for `bun-linux-x64-baseline`, so it runs on a CPU without AVX2.
+- **How it works:** `packages/platform/src/binary.ts` is its entry. The build rewrites `import.meta.dir`, `.url` and
+  `.resolve` to the binary's own folder, so the code reads the files beside it. The platform starts its other processes
+  (a supervised process, a sandbox, Chrome's lifeline) by script path; the entry starts that script. The localdb Worker
+  is the build's second entry point. `playwright-core` reads its own files, so it loads from the folder, not the bundle.
+- **Test it on Linux, at another path.** A run where the checkout is still at the build's path can pass when the
+  archive alone would fail. On a Mac, Rosetta has no Landlock, so test x64 on an x64 machine.
+- **Verify on it:** `OPENBELT_SERVER_BIN=<folder>/openbelt-server bun run verify ...` starts every platform the checks
+  start from it, in a working folder outside the checkout (`drive/processes.ts`, `serverStart`). `bun
+scripts/verify/compare.ts <source run>/checks.json <binary run>/checks.json` lists each assertion that passed from
+  source and not from it, and exits 1 when there is one.
+
+### Releases
+
+CI builds both archives on every push (its `archive` job) and runs verify and processes on the x64 one. On main, once
+every check passed, its `release` job hands those same files to `bun scripts/compile/release.ts`, which refuses unless
+there is one version for x64 and arm64, it isn't `-dirty`, every file matches `SHA256SUMS`, and the commit both archives
+name is on `origin/main`. It writes the notes (`RELEASE.md`: files, sizes, SHA-256) and, with `--publish <owner/repo>`,
+makes the GitHub release `v<version>` there with the archives and `SHA256SUMS`; a release that exists is left alone.
+The job publishes only once the variable `OPENBELT_RELEASE_REPO` names a repository (with `OPENBELT_RELEASE_TOKEN`
+allowed to write its releases); until then it is a dry run. A release is public: setting that variable needs the owner's
+word.
+
 ## Production
 
 There is one deployed stage, prod, and no staging: a change goes from main to prod, and the canary
@@ -393,7 +446,9 @@ A deploy:
    sending to it before it stops taking connections, and its requests under way finish. Then a
    quick smoke test through its own port.
 5. Smoke-tests through the front door from where it runs. A failure goes back to the image before.
-   `--drill-rollback` does the same after a passing deploy, to practice one.
+   `--drill-rollback` does the same after a passing deploy, to practice one. Once healthy, older
+   image tags for the stage are pruned while keeping the current image, the rollback target, and the
+   CLI build cache.
 
 Every step can run again. The stage's `state.json` says what runs and what ran before; a deploy
 first puts the front and the platform back to what it says, and holds a lease so two deploys of one
@@ -567,9 +622,13 @@ Prod is one VM of its own with a public address (4 vCPUs and 8 GB, with the prov
    `OPENBELT_FRONT_ADDRESS` (the tailnet address: `/_ops` answers only from the tailnet),
    `OPENBELT_HOST`, `OPENBELT_BASE_HOST`, `OPENBELT_PUBLIC_HOST=openbelt.page`, `OPENBELT_SIGNIN=email`, `OPENBELT_SIGNIN_ALLOW`,
    `OPENBELT_MAIL_TOKEN` and `OPENBELT_MAIL_ACCOUNT`, optionally `OPENBELT_GOOGLE_CLIENT_ID` and
-   `OPENBELT_GOOGLE_CLIENT_SECRET` ([viewers.md](./viewers.md#email-sign-in)), `OPENBELT_ADMIN_TOKEN` and
+   `OPENBELT_GOOGLE_CLIENT_SECRET` ([viewers.md](./viewers.md#email-sign-in)), optionally OpenBelt's own apps for
+   connections, `OPENBELT_CONNECT_<FAMILY>_CLIENT_ID` and `_CLIENT_SECRET`
+   ([connections.md](./connections.md#openbelts-own-apps)), `OPENBELT_ADMIN_TOKEN` and
    `OPENBELT_SECRETS_KEY`, the backup's three ([Backups](#backups)), the telemetry's endpoint
-   (6) and `OPENBELT_INTERNAL_EMAILS` ([The sign-up funnel](#the-sign-up-funnel)). Keep a copy somewhere other than the laptop: a backup restored without its
+   (6), `OPENBELT_INTERNAL_EMAILS` ([The sign-up funnel](#the-sign-up-funnel)) and, to bill, `OPENBELT_STRIPE_SECRET_KEY`,
+   `OPENBELT_STRIPE_WEBHOOK_SECRET` and `OPENBELT_STRIPE_PRICE_PRO` (`bun run stripe:setup` makes the price and the webhook;
+   without the key every workspace has every feature). Keep a copy somewhere other than the laptop: a backup restored without its
    `OPENBELT_SECRETS_KEY` comes back with every secret sealed for good.
 5. **Deploy.** `bun run deploy deploy prod` from a terminal ([Deploying from a terminal](#deploying-from-a-terminal)).
    The first build on a new machine takes about 10 minutes (the CLI's stage), later ones about 2.
@@ -647,7 +706,8 @@ says `DOWN` within its timeout. It isn't scheduled anywhere yet.
 The ops machine's Grafana watches prod's logs and metrics, and mails what it finds through the same Worker: `POST
 /alert` on `openbelt-uptime.<account>.workers.dev`, with the Worker's secret `ALERT_TOKEN` as a Bearer token, takes
 Grafana's webhook (`{title, message}`) or `{subject, text, html?}` (HTML with its plain copy) and emails it to `hello@openbelt.com`. The rules are files
-in the ops repo (`grafana/alerting.yaml`), each a Loki query over `{service_name="openbelt"}`:
+in the ops repo (`grafana/alerting.yaml`), each a SQL query on the ops machine's ClickHouse, which keeps everything prod sends
+(`otel.otel_logs`, `otel.otel_traces`, `otel.otel_metrics_*`):
 
 | Alert                               | When                                                                                                                                  |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -657,9 +717,11 @@ in the ops repo (`grafana/alerting.yaml`), each a Loki query over `{service_name
 | A public app went live              | every `public app: <host> is live at version <v>` line: a version with `"public"` went live, so a page anyone can open is up. Open it |
 | OpenBelt is rate-limiting a lot     | over 50 `rate limit:` refusals in 15 minutes                                                                                          |
 
-Rules on the turn lock are in this repo, `deploy/grafana/alerts/turns.yaml`, ready to copy into that group: any
-`openbelt_turn_violations_total` (the turn lock caught a bug in itself and went on: a phone alert) and requests under way
-staying 3x their usual count (something holds them).
+Rules on objects' turns are in this repo, `deploy/grafana/alerts/turns.yaml` (PromQL, for a server's own Grafana; the ops
+machine runs the same rules in SQL): any
+`openbelt_turn_violations_total` (a turn rule refused or broken: platform code that waits twice at once or uses storage
+outside its turn, or a bug in the kernel itself: a phone alert) and requests under way staying 3x their usual count
+(something holds them).
 
 Each mails once, then again every 6 hours while it lasts; "resolved" isn't mailed. The ops machine also mails a
 digest every morning (15:00 UTC): new workspaces, public apps that went live, sign-ins, deploys, errors and limits hit.
@@ -679,6 +741,7 @@ Each step towards using OpenBelt logs one `funnel: <step>` line (`funnel.ts`), f
 | `signed_in`             | a person signed in on the base host, by code or a provider                              |
 | `workspace`             | a person made a workspace on the base host (the picker, or an agent's sign-in)          |
 | `mcp`                   | an agent reached the base host's `/mcp` with no token (the 401 that starts its sign-in) |
+| `device`                | an agent started a device sign-in on the base host (no browser of its own)              |
 | `authorize`             | the page that asks a person to let an agent in                                          |
 | `agent_signed_in`       | a person let an agent in                                                                |
 
@@ -694,7 +757,7 @@ After that, an agent's `tool call:` lines (with `agent`) are its steps. Each lin
 - `browser`, and `agent` on an agent's steps: the OAuth client's name, else what its `initialize` named, else its
   User-Agent's product.
 
-People per step in the last day, in Loki: `count(sum by (visitor) (count_over_time({service_name="openbelt"} |= "funnel: start" | kind="person" [1d])))`.
+People per step in the last day, on the ops machine's ClickHouse: `SELECT uniqExact(LogAttributes['visitor']) FROM otel.otel_logs WHERE Body LIKE 'funnel: start%' AND LogAttributes['kind'] = 'person' AND Timestamp > now() - INTERVAL 1 DAY`.
 Tag every link we share: `https://openbelt.com/?ref=<where>`.
 
 ### Closing sign-ups
@@ -716,22 +779,24 @@ in its `platform.log`; compose keeps each container's in rotated files (`docker 
 A running instance also keeps its newest lines and every finished span in memory, and answers for
 them with the admin token (`Authorization: Bearer $OPENBELT_ADMIN_TOKEN`, on the workspace host):
 
-| Ask                                | What                                                                                                                                                                                                                                                                                                                                    |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bun run drive logs`               | `GET /_ops/logs`: the newest lines, filtered by `--trace`, `--workspace`, `--app`, `--level warn` (that and worse), `--since 5m` (or an ISO time), `--text`, `--limit`                                                                                                                                                                  |
-| `bun run drive trace <id>`         | `GET /_ops/trace?id=`: one trace's spans as a tree (a span still running says so: what a stuck request waits in), with its log lines (and connection calls, and test providers' ledgers)                                                                                                                                                |
-| `bun run drive actors`             | `GET /_ops/actors`: every object with data, `awake` (held by one of this machine's processes) or `asleep`, with its id; `--state`, `--object`                                                                                                                                                                                           |
-| `bun run drive actors sleep <id>`  | `POST /_ops/actors/sleep?id=`: put one object to sleep; its next call wakes it                                                                                                                                                                                                                                                          |
-| `bun run drive metrics`            | `GET /_ops/metrics`: the metrics below, in Prometheus' text format; `--text` filters                                                                                                                                                                                                                                                    |
-| `bun run drive turns`              | `GET /_ops/turns`: each object with an event under way or in line: who has its turn and for how long, its events (holding the turn or waiting outside), and the first in line. A stuck object is one whose line grows while its owner never changes                                                                                     |
-| `bun run drive turns release <id>` | `POST /_ops/turns/release?id=`: break glass: give a stuck object's turn to the next in line, whoever holds it. It answers again without a restart (putting it to sleep doesn't: its lock outlives it)                                                                                                                                   |
-| `bun run drive snapshot`           | All of the above at once into one folder (`.verify/snapshots/<host>-<time>/`, or `--out`): turns, actors, metrics, the newest 5,000 lines, `GET /_ops/inflight` (every span under way, oldest first) and the oldest requests' traces, with `summary.md` naming each stuck object and which known shape it is. Run it before any restart |
+| Ask                                | What                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bun run drive logs`               | `GET /_ops/logs`: the newest lines, filtered by `--trace`, `--workspace`, `--app`, `--level warn` (that and worse), `--since 5m` (or an ISO time), `--text`, `--limit`                                                                                                                                                                                                                                           |
+| `bun run drive trace <id>`         | `GET /_ops/trace?id=`: one trace's spans as a tree (a span still running says so: what a stuck request waits in), with its log lines (and connection calls, and test providers' ledgers)                                                                                                                                                                                                                         |
+| `bun run drive actors`             | `GET /_ops/actors`: every object with data, `awake` (held by one of this machine's processes) or `asleep`, with its id; `--state`, `--object`                                                                                                                                                                                                                                                                    |
+| `bun run drive actors sleep <id>`  | `POST /_ops/actors/sleep?id=`: put one object to sleep; its next call wakes it                                                                                                                                                                                                                                                                                                                                   |
+| `bun run drive metrics`            | `GET /_ops/metrics`: the metrics below, in Prometheus' text format; `--text` filters                                                                                                                                                                                                                                                                                                                             |
+| `bun run drive turns`              | `GET /_ops/turns`: each object with an event under way or in line: who has its turn and for how long, its events (holding the turn, away, pinned in a transaction), and the first in line (`X (coming back)`: an event back from an away). A stuck object is one whose line grows while its owner never changes                                                                                                  |
+| `bun run drive turns release <id>` | `POST /_ops/turns/release?id=`: break glass: end the event holding a stuck object's turn and give the turn to the next in line. What is left of that event holds nothing (its storage is refused). It answers again without a restart. `drive actors sleep <id>` frees it too: the instance's mailbox retires, what was in line is refused (sending it again is safe) and the next request starts a new instance |
+| `bun run drive snapshot`           | All of the above at once into one folder (`.verify/snapshots/<host>-<time>/`, or `--out`): turns, actors, metrics, the newest 5,000 lines, `GET /_ops/inflight` (every span under way, oldest first) and the oldest requests' traces, with `summary.md` naming each stuck object and which known shape it is. Run it before any restart                                                                          |
 
 Each takes `--run <dir>` (a launched instance), `--url <workspace url> --admin-token <token>` (any
 instance), `--prod` (`~/.config/openbelt/prod.env`: its admin token, over the tailnet to `OPENBELT_FRONT_ADDRESS` while naming
 the workspace host, as `curl --resolve` does; `--env <file>` reads another), or neither (this checkout's `bun run dev`); `--json`
-prints the JSON. The turn lock checks its own rules as it goes: a broken one is an `error` line starting `turns:` with the object's
-turns, and `openbelt_turn_violations_total{kind}`. A trace id is
+prints the JSON. Every turn rule refused (a second away of one event, storage outside the turn, a callback after its event ended)
+and every rule the kernel finds broken in itself is an `error` line starting `turns:` with the object's turns, and
+`openbelt_turn_violations_total{kind}` (`concurrent-leave`, `storage-ended`, `storage-inside-away`, ..., or the table's own
+`grant-mismatch`, ...). `bun scripts/turns-ops.ts` drives each of these levers on a launched platform. A trace id is
 either OpenBelt's (`x-openbelt-trace`, the `trace` in a tool's result, `function_runs`) or the span
 trace's: both find the same request. When the instance has stopped, `logs` and `trace` read its
 log file instead (lines, no spans).
@@ -751,6 +816,7 @@ Metrics (`/_ops/metrics`), each with few labels and never a workspace, app or pa
 | `openbelt_mcp_tool_calls_total`, `openbelt_mcp_tool_call_seconds`       | agents' calls to OpenBelt's MCP tools, by `tool` (a name that isn't one: `unknown`) and `outcome` (below), and how long                                                    |
 | `openbelt_outbound_requests_total`, `openbelt_outbound_request_seconds` | requests to the outside, by `kind` (`mcp`, `oauth`, `api`, `client-document`, a function's `function`) and `outcome` (a status class, `timeout`, `unreachable`, `refused`) |
 | `openbelt_object_turn_wait_seconds`                                     | how long an event waited for its object's turn                                                                                                                             |
+| `openbelt_turn_violations_total`                                        | turn rules refused or broken, by `kind` (above): platform code waiting twice at once or using storage outside its turn, or a kernel bug                                    |
 | `openbelt_object_commits_total`                                         | durable commits of objects' writes, by the `object`'s class (`AppDO`, `WorkspaceDO`, ...): under load, several events' writes share one                                    |
 | `openbelt_sandbox_processes`, `openbelt_sandbox_boxes`                  | sandbox processes running, and the boxes (a QuickJS instance each) they hold, busy or idle                                                                                 |
 | `openbelt_sandbox_boxes_made_total`                                     | sandbox boxes made: a burst that finds them warm makes none                                                                                                                |
@@ -795,9 +861,9 @@ of CPU, at most 140 MB` (with `cpu_seconds` and `peak_mb`) as it exits, however 
   box dropped; one past its wall time, or whose caller gives up, is told to stop, and a process that
   doesn't within 2 s is ended with its other runs; the workspace's next run starts another.
 - `shutdown: <step>` with `ms`: SIGTERM or SIGINT stops the platform in order (`runtime/shutdown.ts`):
-  `/_health` answers 503 for 2 s while it still serves, then no new requests and those under way
+  `/_health` answers 503 for 600 ms while it still serves, then no new requests and those under way
   finish (5 s at most), this process's objects put to sleep (each finishing what it was doing; 6 s at
-  most), the sandbox processes ended, the OTLP export flushed, then exit; about 2 to 5 s, 22 s at most
+  most), the sandbox processes ended, the OTLP export flushed, then exit; about 1 to 4 s, 22 s at most
   (`past its deadline`). A second signal exits at once.
 - An object's answer waits for its writes to be durable after it has given its turn up, so the next
   event runs meanwhile and shares the commit: a busy app writes several times faster than one
@@ -820,7 +886,7 @@ app, not trace or the client's version. The page keeps the latest 5,000 MCP call
 across restarts. A connection call made through MCP appears in both sources, showing each
 call's own duration. Scheduled function runs and ordinary HTTP requests are not included.
 Expand a refused call for its recorded reason. Change access on People, Groups or Connections.
-Access requests on Connections groups the outstanding requests for more access.
+Requests (`/admin/requests`) lists the outstanding requests for more access.
 
 Every call an agent makes to OpenBelt's own MCP tools (`deploy_app`, `execute`, `search`, ...) is
 kept, whatever the tool, by McpDO as it answers (`tool-calls.ts`), with one of five outcomes:
@@ -1024,18 +1090,20 @@ the public host runs again.
 
 ### Request limits
 
-| Setting                                 | Default | What                                                          |
-| --------------------------------------- | ------- | ------------------------------------------------------------- |
-| `OPENBELT_RATE_PER_MINUTE`              | 3000    | requests per signed-in person/workspace, or anonymous address |
-| `OPENBELT_RATE_WRITES_PER_MINUTE`       | 600     | of those, methods other than GET, HEAD and OPTIONS            |
-| `OPENBELT_RATE_IP_EMERGENCY_PER_MINUTE` | 30000   | emergency request ceiling per address for everyone            |
-| `OPENBELT_DEPLOYS_PER_HOUR`             | 300     | deploy attempts per person/workspace                          |
+| Setting                                 | Default | What                                                                          |
+| --------------------------------------- | ------- | ----------------------------------------------------------------------------- |
+| `OPENBELT_RATE_PER_MINUTE`              | 6000    | requests per signed-in person/workspace, or anonymous address                 |
+| `OPENBELT_RATE_WRITES_PER_MINUTE`       | 3000    | of those, mutating requests (non-GET/HEAD/OPTIONS app calls, write MCP calls) |
+| `OPENBELT_RATE_IP_EMERGENCY_PER_MINUTE` | 30000   | emergency request ceiling per address for everyone                            |
+| `OPENBELT_DEPLOYS_PER_HOUR`             | 300     | deploy attempts per person/workspace                                          |
 
 Signed-in browsers and agents share the person's permanent workspace identity, not their token, session,
 app or address. Their refilling buckets are persisted in their McpDO, so opening another session,
 changing address or reaching another platform process does not reset the allowance. Colleagues
-behind one office address have separate allowances. MCP initialization and notification requests
-count too. Refusals answer 429 with `Retry-After` and a message naming the setting and when to retry.
+behind one office address have separate allowances. MCP initialization, notifications, `tools/list`
+and read-only tool calls count against `OPENBELT_RATE_PER_MINUTE`, while mutating MCP tool calls
+also count against `OPENBELT_RATE_WRITES_PER_MINUTE`. Refusals answer 429 with `Retry-After` and a
+message naming the setting and when to retry.
 
 Anonymous traffic uses address buckets in each gateway process. Every address also has the higher
 emergency ceiling, including signed-in traffic; a large office can still reach that ceiling.
@@ -1129,7 +1197,7 @@ https:// {
 }
 ```
 
-The old platform answers `/_health` 503 for its first 2 seconds of stopping, so the proxy stops
+The old platform answers `/_health` 503 for its first 600 ms of stopping, so the proxy stops
 sending to it before it stops taking connections; each object it held finishes what it was doing
 first, and wakes in the new one on its next request. A page's socket closes and the SDK opens it
 again with `?since=`, getting what changed meanwhile; an MCP session carries on. The `deploy-swap`
@@ -1146,6 +1214,8 @@ filesystem can (APFS, btrfs, XFS): 15 ms on a Mac for a test's data. `bun run da
 [--data <dir>]` puts one back with the platform stopped, setting what was there aside beside it. A
 standby is a restore into its own directory: the `standby` check restores one and answers in 455 ms,
 holding every write made before the backup. `--data` defaults to `OPENBELT_DATA`, else `~/.openbelt/data`.
+The compiled server does the same with no Bun or checkout: `openbelt-server data backup|restore|restore-backup`
+takes the same arguments ([The compiled server](#the-compiled-server)).
 
 **Continuous copies off the machine** come from the platform itself (`runtime/replicate.ts`), when
 `OPENBELT_BACKUP_URL` is set (`s3://<bucket>/<prefix>?endpoint=<host>` with `OPENBELT_BACKUP_KEY_ID` and

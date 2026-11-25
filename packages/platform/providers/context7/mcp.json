@@ -1,0 +1,17 @@
+{
+  "id": "context7",
+  "name": "Context7",
+  "maker": "Upstash",
+  "about": "Up-to-date documentation and examples for code libraries",
+  "url": "https://mcp.context7.com/mcp",
+  "docs": "https://context7.com/docs/overview",
+  "signIn": "oauth",
+  "issuer": "https://clerk.context7.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": [],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

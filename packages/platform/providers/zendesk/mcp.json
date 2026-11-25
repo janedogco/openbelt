@@ -12,6 +12,6 @@
   "scopes": ["read"],
   "credential": "person",
   "level": "read",
-  "probed": "2026-10-28",
+  "probed": "2026-11-24",
   "note": "Connect it from your workspace's https address: Zendesk reads OpenBelt's client metadata document there."
 }

@@ -1,0 +1,17 @@
+{
+  "id": "vercel",
+  "name": "Vercel",
+  "about": "Deployments, projects, domains and build logs",
+  "url": "https://mcp.vercel.com",
+  "docs": "https://vercel.com/docs/agent-resources/vercel-mcp",
+  "signIn": "oauth",
+  "issuer": "https://vercel.com",
+  "registration": {
+    "kind": "cimd"
+  },
+  "scopes": ["openid", "offline_access"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24",
+  "note": "Connect it from your workspace's https address: Vercel reads OpenBelt's client metadata document there."
+}

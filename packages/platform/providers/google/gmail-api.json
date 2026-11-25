@@ -12,5 +12,5 @@
     "groups": ["gmail.send"]
   },
   "note": "Sends mail as the person, and nothing else: reading mail needs a scope Google gives only apps that pass a yearly security review.",
-  "probed": "2026-10-31"
+  "probed": "2026-11-25"
 }

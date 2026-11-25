@@ -1,0 +1,16 @@
+{
+  "id": "huggingface",
+  "name": "Hugging Face",
+  "about": "AI models, datasets, Spaces and research papers",
+  "url": "https://huggingface.co/mcp",
+  "docs": "https://huggingface.co/docs/hub/en/agents-mcp",
+  "signIn": "oauth",
+  "issuer": "https://huggingface.co",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["read-mcp", "read-repos"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

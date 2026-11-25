@@ -1,0 +1,21 @@
+{
+  "id": "airtable",
+  "name": "Airtable",
+  "about": "Bases, tables, records and comments",
+  "url": "https://mcp.airtable.com/mcp",
+  "docs": "https://airtable.com/developers/agents",
+  "signIn": "oauth",
+  "issuer": "https://airtable.com/oauth2/v1",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": [
+    "data.records:read",
+    "schema.bases:read",
+    "data.recordComments:read",
+    "workspacesAndBases:read"
+  ],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

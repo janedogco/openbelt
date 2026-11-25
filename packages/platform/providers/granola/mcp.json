@@ -1,0 +1,16 @@
+{
+  "id": "granola",
+  "name": "Granola",
+  "about": "Meeting notes, transcripts and summaries",
+  "url": "https://mcp.granola.ai/mcp",
+  "docs": "https://docs.granola.ai/help-center/sharing/integrations/mcp",
+  "signIn": "oauth",
+  "issuer": "https://mcp-auth.granola.ai",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["mcp"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

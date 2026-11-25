@@ -1,8 +1,9 @@
 import type { SqlValue } from "../runtime/index.ts"
-import type { DurableObjectStorage } from "../runtime/index.ts"
+import type { DurableObjectStorage, HoldingTurn } from "../runtime/index.ts"
 import * as Effect from "effect/Effect"
 import { type ConnectLink, Refused } from "../model.ts"
 import { type Fetcher, normalized } from "../oauth-wire.ts"
+import type { PlatformApps } from "../platform-apps.ts"
 import type { sealing } from "../upstream.ts"
 
 export type Sealer = Effect.Success<ReturnType<typeof sealing>>
@@ -20,7 +21,11 @@ export type Context = {
   readonly http: Fetcher
   readonly forgetSessions: (match: (key: string) => boolean) => void
   readonly outside: boolean
-  readonly commit: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E>
+  /** OpenBelt's own apps at providers that take no self-registration (platform-apps.ts). */
+  readonly apps: PlatformApps
+  /** The base host beside a workspace's origin: where sign-ins with OpenBelt's own apps come back. */
+  readonly baseOf: (origin: string) => string
+  readonly commit: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R | HoldingTurn>
 }
 
 export const keyOf = (connection: string, owner: string) => `${connection}\u0000${owner}`

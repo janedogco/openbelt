@@ -7,6 +7,7 @@ import { dlopen, FFIType } from "bun:ffi"
 import { closeSync, mkdirSync, openSync } from "node:fs"
 import { join } from "node:path"
 import { hostNamespace } from "./actor.ts"
+import { input } from "./events.ts"
 import { dataDir } from "./localdb.ts"
 
 const LOCK_EX = 2
@@ -17,8 +18,21 @@ const libc = dlopen(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.
   flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
 })
 
-/** One of `count` slots named `name`, if one is free: a function that lets it go; undefined when all are taken. */
+/**
+ * One of `count` slots named `name`, if one is free: a function that lets it go; undefined when all are taken. Whether one was free
+ * depends on the whole machine: an object's turn reads it as an input (a replay answers what the recorded turn saw).
+ */
 export const takeSlot = (name: string, count: number): (() => void) | undefined => {
+  const taken = slotNow(name, count)
+
+  if (input(`slot:${name}`, taken === undefined ? 0 : 1) === 1) return taken ?? (() => undefined)
+
+  taken?.()
+
+  return undefined
+}
+
+const slotNow = (name: string, count: number): (() => void) | undefined => {
   const where = join(dataDir(), ".slots", hostNamespace())
 
   mkdirSync(where, { recursive: true })

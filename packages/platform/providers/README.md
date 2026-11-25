@@ -7,7 +7,7 @@ server or API in it, bundled with the Worker through `index.ts`:
 providers/
   google/family.json   what Google's entries share: one Google OAuth app, its quirks
   google/gmail.json    google-gmail, with what's its own (name, about, url, scopes)
-  google/sheets-api.json  google-sheets-api: an API people sign in to (an "api" block, oauth)
+  google/gmail-api.json  google-gmail-api: an API people sign in to (an "api" block, oauth)
   linear/mcp.json      linear: a family's one entry, or its MCP server, has the family's name
   pokeapi/rest.json    pokeapi: an API (an "api" block, below)
 ```
@@ -20,15 +20,31 @@ of entries cost the Worker little: 500 entries bundle to about 600 KB and load i
 
 ## Add one
 
-1. Write `<family>/<entry>.json` (below), and a `family.json` beside it for what its family's
-   entries share. Start from a file with the same sign-in (`linear/mcp.json` for OAuth with dynamic
-   registration, `github/mcp.json` for an OAuth app an admin registers, `deepwiki/mcp.json` for
-   none, `pokeapi/rest.json` for an API).
-2. `bun run providers index`: writes `index.ts` from the folder (never edited by hand).
-3. `bun run providers probe <id>`: asks the live server, with no account, how it signs in (with
+See [PLAYBOOK.md](PLAYBOOK.md) for the full wave-based onboarding process, intake gates, and scaling
+notes. For a single provider:
+
+1. `bun run providers intake <url> --docs <docs-url>` (or `--kind openapi --spec <spec-url>` /
+   `--kind graphql`): discovers sign-in metadata, checks docs liveness, tests live DCR registration
+   against allowlist traps, inspects `signIn: "none"` tools, and prints a ready-to-edit JSON
+   skeleton.
+2. Save `<family>/<entry>.json` (below), and a `family.json` beside it for what its family's
+   entries share. Start from the `intake` skeleton or a file with the same sign-in
+   (`linear/mcp.json` for OAuth with dynamic registration, `vercel/mcp.json` or `zendesk/mcp.json`
+   for CIMD, `github/mcp.json` for an OAuth app an admin registers, `deepwiki/mcp.json` for none,
+   `pokeapi/rest.json` for an API).
+3. `bun run providers icons <id>`: fetches the provider's official icon to `<family>/icon.<ext>`
+   (or `<family>/<entry>.icon.<ext>` when a family has distinct products; skipped if
+   `packages/platform/src/marks.ts` already carries its CC0 Simple Icons brand mark). Bundled icons
+   are served at `/_catalog/<id>/icon?v=<hash>` and must be valid SVG/PNG/WebP/JPEG/ICO images up to
+   64 KB with no scripts.
+4. `bun run providers index`: writes `index.ts` (entries and icon hashes) from the folder (never
+   edited by hand).
+5. `bun run providers probe <id>`: asks the live server, with no account, how it signs in (with
    OpenBelt's own discovery), and prints what doesn't match the file. Fix those, then
-   `bun run providers probe <id> --write` sets `probed` to today.
-4. `bun run check`: the guard holds every file to the rules below and says the fix.
+   `bun run providers probe <id> --write` sets `probed` to today. Full sweeps support
+   `--concurrency <n>`, `--shard <i/n>`, `--stale <days>`, and `--json`; `bun run providers stats`
+   summarizes catalog counts, icon coverage, and staleness.
+6. `bun run check`: the guard holds every file and icon to the rules below and says the fix.
 
 ## The format
 
@@ -82,7 +98,9 @@ server needs that its spec doesn't say), `{"tool": "admin_purge", "hide": true}`
 ## The guard's rules
 
 Every entry decodes with no unknown key, `index.ts` is what `bun run providers index` writes, each
-entry's `id` is its family's name or `<family>-<entry>`; every URL (an API's `spec` too) is https to
+entry's `id` is its family's name or `<family>-<entry>`; every provider has either a brand mark in
+`src/marks.ts` or a valid bundled icon (`<= 64 KB`, no active SVG scripts); every URL (an API's
+`spec` too) is https to
 a public host (a test server goes in a check,
 added by URL with `"provider"` for the defaults: `scripts/verify/checks/catalog.ts`); no two files share a `url`; a
 file whose `level` is `read` asks for no scope that changes things (`write`, `manage`, `delete`,

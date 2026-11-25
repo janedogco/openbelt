@@ -1,0 +1,17 @@
+{
+  "id": "coda",
+  "name": "Coda",
+  "about": "Docs, tables, rows and formulas",
+  "url": "https://coda.io/apis/mcp",
+  "docs": "https://coda.io/developers/apis/v1",
+  "signIn": "oauth",
+  "issuer": "https://coda.io",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["mcp:all"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24",
+  "note": "Coda's OAuth scope covers all MCP actions on your account; OpenBelt still defaults everyone to read-only."
+}

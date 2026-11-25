@@ -1,0 +1,16 @@
+{
+  "id": "fathom",
+  "name": "Fathom",
+  "about": "Meeting recordings, transcripts and summaries",
+  "url": "https://api.fathom.ai/mcp",
+  "docs": "https://developers.fathom.ai/",
+  "signIn": "oauth",
+  "issuer": "https://api.fathom.ai",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["mcp"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

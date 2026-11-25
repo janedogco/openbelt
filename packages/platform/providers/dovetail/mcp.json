@@ -1,0 +1,26 @@
+{
+  "id": "dovetail",
+  "name": "Dovetail",
+  "about": "Customer research, notes and insights",
+  "url": "https://dovetail.com/api/mcp",
+  "docs": "https://docs.dovetail.com/",
+  "signIn": "oauth",
+  "issuer": "https://auth.dovetail.com/",
+  "registration": {
+    "kind": "cimd"
+  },
+  "scopes": [
+    "search:read",
+    "note:read",
+    "project:read",
+    "insight:read",
+    "channel:read",
+    "contact:read",
+    "user:read",
+    "offline_access"
+  ],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24",
+  "note": "Connect it from your workspace's https address: Dovetail reads OpenBelt's client metadata document there."
+}

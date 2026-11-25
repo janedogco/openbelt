@@ -1,0 +1,21 @@
+{
+  "id": "crossref",
+  "name": "Crossref",
+  "about": "Scholarly papers, DOIs, journals and funders",
+  "url": "https://api.crossref.org",
+  "docs": "https://api.crossref.org/swagger-ui/index.html",
+  "signIn": "none",
+  "level": "read",
+  "api": {
+    "kind": "openapi",
+    "spec": "https://api.crossref.org/swagger-docs",
+    "test": {
+      "tool": "get_works_doi",
+      "input": {
+        "doi": "10.1038/nature12373"
+      },
+      "expect": "Nanometre-scale thermometry"
+    }
+  },
+  "probed": "2026-11-24"
+}

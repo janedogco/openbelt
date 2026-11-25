@@ -86,16 +86,13 @@ fn run(args: &[String]) -> i32 {
         "status" => status(),
         "update" => update_command(&args[1..]),
         "--version" | "-v" | "version" => {
-            println!("openbelt {}", env!("CARGO_PKG_VERSION"));
+            match update::build_id() {
+                Some(id) => println!("openbelt {} ({id})", env!("CARGO_PKG_VERSION")),
+                None => println!("openbelt {}", env!("CARGO_PKG_VERSION")),
+            }
             Ok(())
         }
-        _ => {
-            let done = server_command(args);
-            if done.is_ok() {
-                update::hint();
-            }
-            done
-        }
+        _ => server_command(args),
     };
     match result {
         Ok(()) => 0,
@@ -137,15 +134,66 @@ fn server_command(args: &[String]) -> Result<(), Error> {
             Err(Error::Usage("sign in first".into()))
         };
     };
-    let mut s = Session::open(credentials)?;
-    let cmds = commands::load(&mut s)?;
+    let url = credentials.url.clone();
+    let is_help = args.is_empty()
+        || matches!(args[0].as_str(), "help" | "--help" | "-h")
+        || args.iter().any(|a| matches!(a.as_str(), "--help" | "-h"));
+    let mut s = match Session::open(credentials) {
+        Ok(s) => s,
+        Err(_) if is_help => return offline_help(&url, args),
+        Err(e) => return Err(e.into()),
+    };
+    let cmds = match commands::load(&mut s) {
+        Ok(c) => c,
+        Err(_) if is_help => return offline_help(&url, args),
+        Err(e) => return Err(e.into()),
+    };
     // A refusal's hints name MCP calls; say them as the commands that make them.
-    in_cli_words(&mut s, &cmds, args).map_err(|e| match e {
+    let done = in_cli_words(&mut s, &cmds, args).map_err(|e| match e {
         Error::Failed(Failure::Error(m)) => {
             Error::Failed(Failure::Error(output::translate(&m, &cmds)))
         }
         other => other,
-    })
+    });
+    if done.is_ok() {
+        update::hint();
+    }
+    done
+}
+
+fn offline_help(url: &str, args: &[String]) -> Result<(), Error> {
+    let Some(cmds) = commands::load_cached(url) else {
+        for (u, s) in commands::SETUP {
+            println!("  {:<44} {}", u, dim(s));
+        }
+        println!(
+            "\n{}",
+            dim(&format!(
+                "Couldn't reach {url} — reconnect or sign in for workspace commands."
+            ))
+        );
+        return Ok(());
+    };
+    if args.is_empty() || matches!(args[0].as_str(), "help" | "--help" | "-h") {
+        commands::help_all(&cmds);
+        return Ok(());
+    }
+    match commands::find(&cmds, args) {
+        Some((cmd, _)) => {
+            commands::help_one(&cmds, cmd);
+            Ok(())
+        }
+        None if (args.len() == 1
+            || args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h"))
+            && commands::help_group(&cmds, &args[0]) =>
+        {
+            Ok(())
+        }
+        None => Err(Error::Usage(format!(
+            "openbelt has no command {}; openbelt --help lists them",
+            args.join(" ")
+        ))),
+    }
 }
 
 fn in_cli_words(s: &mut Session, cmds: &[commands::Command], args: &[String]) -> Result<(), Error> {
@@ -519,6 +567,7 @@ fn logout() -> Result<(), Error> {
         Some(c) => {
             auth::revoke(&c);
             auth::forget();
+            commands::clear_cache();
             println!("Signed out of {}.", c.url);
         }
         None => println!("Not signed in."),

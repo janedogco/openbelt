@@ -1,0 +1,16 @@
+{
+  "id": "gitlab",
+  "name": "GitLab",
+  "about": "Git repositories, merge requests, issues and CI/CD",
+  "url": "https://gitlab.com/api/v4/mcp",
+  "docs": "https://docs.gitlab.com/user/model_context_protocol/mcp_server/",
+  "signIn": "oauth",
+  "issuer": "https://gitlab.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["mcp"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

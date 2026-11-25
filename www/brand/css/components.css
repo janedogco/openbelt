@@ -129,6 +129,7 @@
   padding: 0 10px;
   border: 1px solid transparent;
   border-radius: var(--openbelt-radius-sm);
+  clip-path: var(--openbelt-squircle-sm);
   background: color-mix(in srgb, var(--openbelt-color-primary) 8%, transparent);
   color: var(--openbelt-color-primary);
   font: var(--openbelt-type-body-md);
@@ -373,6 +374,7 @@
   padding: var(--openbelt-space-sm) var(--openbelt-space-md);
   background: var(--openbelt-color-subtle);
   border-radius: var(--openbelt-radius-md);
+  clip-path: var(--openbelt-squircle-md);
 }
 
 .notice > .icon {
@@ -655,6 +657,7 @@
   padding: var(--openbelt-space-2xs);
   background: var(--openbelt-color-neutral);
   border-radius: var(--openbelt-radius-sm);
+  clip-path: var(--openbelt-squircle-sm);
 }
 
 .menu[hidden] {
@@ -892,28 +895,43 @@
   height: 20px;
 }
 
-/* A page whose content is only its empty state (.empty.page): above 820px its picture's top is at
-   the same point of the whole content panel (centred across it, a little above its middle), not
-   in the page's column, so it sits in the same place on every page whatever its header, column
-   width or how many lines follow the picture. */
-@media (min-width: 821px) and (min-height: 560px) {
-  .inset:has(.empty.page) {
-    position: relative;
-  }
+.empty .btn .icon {
+  width: 16px;
+  height: 16px;
+}
 
-  .empty.page {
-    position: absolute;
-    top: calc(50% - 150px);
-    right: 0;
-    left: 0;
-    align-content: start;
-    padding: 0 var(--openbelt-space-md);
-    pointer-events: none;
-  }
+/* Where a page's list would be and it has nothing (.empty.boxed), or a search matches nothing
+   (.empty.boxed.compact: no picture, less room): a filled card right under the page's header. */
+.empty.boxed {
+  padding: var(--openbelt-space-3xl) var(--openbelt-space-md);
+  border-radius: var(--openbelt-radius-lg);
+  clip-path: var(--openbelt-squircle-lg);
+  background: var(--openbelt-color-surface);
+}
 
-  .empty.page > * {
-    pointer-events: auto;
+.empty.boxed.compact {
+  padding: var(--openbelt-space-2xl) var(--openbelt-space-md);
+}
+
+@media (max-width: 820px) {
+  .empty.boxed {
+    padding: var(--openbelt-space-2xl) var(--openbelt-space-md);
   }
+}
+
+/* A section with nothing in it: one filled row where its list would be, saying "No … yet", with
+   at most one action at its end. <div class="empty-row">No API tokens yet<a class="btn btn-secondary">…</a></div> */
+.empty-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--openbelt-space-sm);
+  min-height: var(--openbelt-control-height);
+  padding: var(--openbelt-space-sm) var(--openbelt-space-md);
+  border-radius: var(--openbelt-radius-md);
+  clip-path: var(--openbelt-squircle-md);
+  background: var(--openbelt-color-surface);
+  color: var(--openbelt-color-muted);
 }
 
 /* An empty state's picture: three tiles fanned like a stack of cards, the front one on the page's
@@ -1342,7 +1360,10 @@
 }
 
 .switch[aria-checked="true"] {
-  background: var(--openbelt-color-success);
+  background: light-dark(
+    var(--openbelt-color-success),
+    color-mix(in oklab, var(--openbelt-color-success) 45%, var(--openbelt-color-border-strong))
+  );
 }
 
 .switch[aria-checked="true"]::after {
@@ -1491,6 +1512,7 @@
   min-height: 300px;
   padding: var(--openbelt-space-lg);
   border-radius: var(--openbelt-radius-lg);
+  clip-path: var(--openbelt-squircle-lg);
   background: var(--tile, var(--openbelt-color-primary));
   color: var(--openbelt-color-on-primary);
   color: oklch(from var(--tile, var(--openbelt-color-primary)) clamp(0, (0.6 - l) * 1000, 1) 0 0);
@@ -1589,6 +1611,7 @@
   max-height: calc(100dvh - 2 * var(--openbelt-space-xl));
   padding: var(--openbelt-space-lg);
   border-radius: var(--openbelt-radius-lg);
+  clip-path: var(--openbelt-squircle-lg);
   background: var(--openbelt-color-neutral);
   color: var(--openbelt-color-primary);
   overflow: auto;
@@ -1605,6 +1628,142 @@
     margin: auto 0 0;
     border-radius: var(--openbelt-radius-lg) var(--openbelt-radius-lg) 0 0;
     padding-bottom: max(var(--openbelt-space-lg), env(safe-area-inset-bottom));
+  }
+}
+
+/* The question before something goes for good (an app, a connection), from the foot on a phone:
+   <dialog class="confirm overlay"><h2>Remove X?</h2><ul><li>What goes with it</li></ul>
+   <div class="btns"><button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-delete">…</button></div></dialog>
+   In dark mode the card is lifted off the page, which is the same colour as neutral. */
+.confirm {
+  width: min(420px, calc(100vw - 2 * var(--openbelt-space-md)));
+  margin: auto;
+  padding: var(--openbelt-space-lg);
+  border-radius: var(--openbelt-radius-lg);
+  clip-path: var(--openbelt-squircle-lg);
+  background: var(--openbelt-color-subtle);
+  color: var(--openbelt-color-primary);
+}
+
+.confirm::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+
+:root[data-theme="light"] .confirm {
+  background: var(--openbelt-color-neutral);
+}
+
+:root[data-theme="light"] .confirm::backdrop {
+  background: rgb(12 11 10 / 0.32);
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] .confirm {
+    background: var(--openbelt-color-neutral);
+  }
+
+  :root[data-theme="system"] .confirm::backdrop {
+    background: rgb(12 11 10 / 0.32);
+  }
+}
+
+.confirm h2 {
+  font: var(--openbelt-type-h5);
+  letter-spacing: var(--openbelt-tracking-h5);
+  overflow-wrap: anywhere;
+}
+
+.confirm p {
+  margin: var(--openbelt-space-2xs) 0 0;
+  color: var(--openbelt-color-muted);
+  font: var(--openbelt-type-body-md);
+}
+
+.confirm ul {
+  display: grid;
+  gap: var(--openbelt-space-2xs);
+  margin: var(--openbelt-space-sm) 0 0;
+  padding-left: 20px;
+  font: var(--openbelt-type-body-md);
+}
+
+.confirm li::marker {
+  color: var(--openbelt-color-muted);
+}
+
+.confirm .error {
+  color: var(--openbelt-color-error);
+}
+
+.confirm .btns {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--openbelt-space-xs);
+  margin-top: var(--openbelt-space-lg);
+}
+
+.btn-delete {
+  background: var(--openbelt-color-error);
+  color: #fff;
+}
+
+.btn-delete:hover {
+  background: color-mix(in srgb, var(--openbelt-color-error) 86%, #000);
+}
+
+.btn-delete:active {
+  background: color-mix(in srgb, var(--openbelt-color-error) 76%, #000);
+}
+
+.btn-delete .spin {
+  display: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: confirm-spin 0.7s linear infinite;
+}
+
+.btn-delete[aria-busy="true"] {
+  opacity: 0.8;
+  pointer-events: none;
+}
+
+.btn-delete[aria-busy="true"] .spin {
+  display: inline-block;
+}
+
+.btn-delete[aria-busy="true"] .icon {
+  display: none;
+}
+
+@keyframes confirm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 560px) {
+  .confirm {
+    width: 100%;
+    max-width: none;
+    margin: auto 0 0;
+    padding: var(--openbelt-space-lg) var(--openbelt-space-md)
+      calc(var(--openbelt-space-md) + env(safe-area-inset-bottom));
+    border-radius: var(--openbelt-radius-lg) var(--openbelt-radius-lg) 0 0;
+  }
+
+  /* Side by side, Cancel first: a thumb aiming at one never lands on the other. */
+  .confirm .btns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--openbelt-space-sm);
+  }
+
+  .confirm .btns .btn {
+    height: 48px;
+    font-size: 16px;
   }
 }
 
@@ -1644,4 +1803,83 @@
 .choices input::before,
 .round {
   corner-shape: round;
+}
+
+/* Safari and Firefox don't draw corner-shape yet, so there squircles are drawn as clips: each corner one cubic, its
+   control points 9.09% of the corner in (where it meets the true squircle at its midpoint), at the radius Chrome draws
+   (base.css: 10, 16, 20px).
+   - A rounded box that is filled and has no line or shadow takes clip-path: var(--openbelt-squircle-sm|md|lg) beside its
+     radius; bun run brand check asks for it. Elsewhere the variable is unset, so the clip is none.
+   - A capsule is --openbelt-squircle-capsule, a mask: two long caps, each squircle at one end and sized to the height,
+     kept where both cover. It needs border-radius: 0 under it (or the round corner shows through), under
+     :not(:focus-visible).
+   - Boxes with a line or a shadow (.overlay, cards, .seg) stay round: a clip cuts the line and the shadow.
+   - A clip also cuts a focus ring, so a focused box, and one whose child is focused, keeps its round corner.
+   Delete these blocks once Safari ships corner-shape. */
+@supports not (corner-shape: squircle) {
+  :root {
+    --openbelt-squircle-sm: shape(
+      from 0 min(10px, 50%),
+      curve to min(10px, 50%) 0 with 0 calc(min(10px, 50%) * 0.0909) / calc(min(10px, 50%) * 0.0909)
+        0,
+      hline to calc(100% - min(10px, 50%)),
+      curve to 100% min(10px, 50%) with calc(100% - calc(min(10px, 50%) * 0.0909)) 0 / 100%
+        calc(min(10px, 50%) * 0.0909),
+      vline to calc(100% - min(10px, 50%)),
+      curve to calc(100% - min(10px, 50%)) 100% with 100% calc(100% - calc(min(10px, 50%) * 0.0909))
+        / calc(100% - calc(min(10px, 50%) * 0.0909)) 100%,
+      hline to min(10px, 50%),
+      curve to 0 calc(100% - min(10px, 50%)) with calc(min(10px, 50%) * 0.0909) 100% / 0
+        calc(100% - calc(min(10px, 50%) * 0.0909)),
+      close
+    );
+    --openbelt-squircle-md: shape(
+      from 0 min(16px, 50%),
+      curve to min(16px, 50%) 0 with 0 calc(min(16px, 50%) * 0.0909) / calc(min(16px, 50%) * 0.0909)
+        0,
+      hline to calc(100% - min(16px, 50%)),
+      curve to 100% min(16px, 50%) with calc(100% - calc(min(16px, 50%) * 0.0909)) 0 / 100%
+        calc(min(16px, 50%) * 0.0909),
+      vline to calc(100% - min(16px, 50%)),
+      curve to calc(100% - min(16px, 50%)) 100% with 100% calc(100% - calc(min(16px, 50%) * 0.0909))
+        / calc(100% - calc(min(16px, 50%) * 0.0909)) 100%,
+      hline to min(16px, 50%),
+      curve to 0 calc(100% - min(16px, 50%)) with calc(min(16px, 50%) * 0.0909) 100% / 0
+        calc(100% - calc(min(16px, 50%) * 0.0909)),
+      close
+    );
+    --openbelt-squircle-lg: shape(
+      from 0 min(20px, 50%),
+      curve to min(20px, 50%) 0 with 0 calc(min(20px, 50%) * 0.0909) / calc(min(20px, 50%) * 0.0909)
+        0,
+      hline to calc(100% - min(20px, 50%)),
+      curve to 100% min(20px, 50%) with calc(100% - calc(min(20px, 50%) * 0.0909)) 0 / 100%
+        calc(min(20px, 50%) * 0.0909),
+      vline to calc(100% - min(20px, 50%)),
+      curve to calc(100% - min(20px, 50%)) 100% with 100% calc(100% - calc(min(20px, 50%) * 0.0909))
+        / calc(100% - calc(min(20px, 50%) * 0.0909)) 100%,
+      hline to min(20px, 50%),
+      curve to 0 calc(100% - min(20px, 50%)) with calc(min(20px, 50%) * 0.0909) 100% / 0
+        calc(100% - calc(min(20px, 50%) * 0.0909)),
+      close
+    );
+    --openbelt-squircle-capsule:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8000' height='40' viewBox='0 0 8000 40'%3E%3Cpath d='M0 20C0 1.82 1.82 0 20 0H8000V40H20C1.82 40 0 38.18 0 20Z'/%3E%3C/svg%3E")
+        left center / auto 100% no-repeat intersect,
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8000' height='40' viewBox='0 0 8000 40'%3E%3Cpath d='M7980 0C7998.18 0 8000 1.82 8000 20C8000 38.18 7998.18 40 7980 40H0V0Z'/%3E%3C/svg%3E")
+        right center / auto 100% no-repeat;
+  }
+
+  .overlay,
+  :focus-visible,
+  :has(> :focus-visible) {
+    --openbelt-squircle-sm: none;
+    --openbelt-squircle-md: none;
+    --openbelt-squircle-lg: none;
+  }
+
+  :is(.btn, .pills > button, .chips > a):not(.round, :focus-visible) {
+    border-radius: 0;
+    mask: var(--openbelt-squircle-capsule);
+  }
 }

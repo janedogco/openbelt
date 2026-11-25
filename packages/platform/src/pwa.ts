@@ -146,9 +146,9 @@ const SCRIPT =
   const mode = matchMedia('(display-mode: standalone)');
   if (!mode.matches && navigator.standalone !== true) return;
   const current = document.querySelector('meta[name="openbelt-version"]').content;
-  const menu = document.getElementById('you-menu');
+  const menu = document.querySelector('.you-page') ?? document.getElementById('you-menu');
   const side = document.querySelector('#side');
-  if (!menu && !side) return;
+  if ((!menu && !side) || document.querySelector('main.stage > .frame')) return;
   const style = document.createElement('style');
   style.textContent = \`
     .pwa-refresh { font: inherit; cursor: pointer; }
@@ -161,11 +161,11 @@ const SCRIPT =
   const refresh = document.createElement('button');
   refresh.type = 'button';
   refresh.className = menu ? 'menu-item pwa-refresh' : 'pwa-refresh';
-  refresh.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg><span>Refresh app</span>';
+  refresh.innerHTML = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg><span>Refresh app</span>';
   if (menu) { refresh.setAttribute('role', 'menuitem'); (menu.querySelector('[data-menu-end]') ?? menu).prepend(refresh); }
   else side.append(refresh);
   // Today and Apps switch by swapping the body (home.ts, TAB_SWITCH): Refresh and its notice go into the new one.
-  addEventListener('openbelt:swap', () => { const menu = document.getElementById('you-menu'); (menu?.querySelector('[data-menu-end]') ?? menu)?.prepend(refresh); document.body.append(notice); });
+  addEventListener('openbelt:swap', () => { const menu = document.querySelector('.you-page') ?? document.getElementById('you-menu'); (menu?.querySelector('[data-menu-end]') ?? menu)?.prepend(refresh); document.body.append(notice); });
   const notice = document.createElement('aside');
   notice.className = 'toast toast-status pwa-notice'; notice.hidden = true; notice.setAttribute('role', 'status');
   const icons = ${JSON.stringify(NOTICE_ICONS)};

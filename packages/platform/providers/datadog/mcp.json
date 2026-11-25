@@ -1,0 +1,17 @@
+{
+  "id": "datadog",
+  "name": "Datadog",
+  "about": "Monitoring, logs, metrics, traces and incidents",
+  "url": "https://mcp.datadoghq.com/v1/mcp",
+  "docs": "https://docs.datadoghq.com/mcp_server/",
+  "signIn": "oauth",
+  "issuer": "https://mcp.datadoghq.com/v1/mcp",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["mcp_all"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24",
+  "note": "Uses Datadog's US1 region; override the URL with your regional host (such as mcp.datadoghq.eu) for other regions."
+}

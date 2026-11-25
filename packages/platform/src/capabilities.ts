@@ -180,7 +180,7 @@ const setSecretCommand = (app: string, name: string, origin: string) =>
   `bun run workspace secrets set ${app} ${name} --url ${origin} (it reads the value from stdin)`
 
 export const howToSet = (app: string, name: string, origin: string) =>
-  `set it with the set_secret tool: set_secret({ app: "${app}", name: "${name}", value: "..." }) (agents can set or replace a secret, never read it), or in a terminal: ${setSecretCommand(app, name, origin)}`
+  `a person sets it at ${origin}/secrets/${app}/${name} (set_secret({ app: "${app}", name: "${name}" }) returns that link: an agent hands it over and never holds the value), or in a terminal: ${setSecretCommand(app, name, origin)}`
 
 type RunSecrets = {
   readonly declared: ReadonlyMap<string, SecretDeclared>
@@ -928,7 +928,7 @@ export const unsignable = (
 
   const all = [...held.hosts, ...beyond].map((h) => JSON.stringify(h)).join(", ")
 
-  return `secrets.hmac: ${app}'s secret ${name} was set to go only to ${held.hosts.length === 0 ? "no host (secrets.hmac only)" : held.hosts.join(", ")}, and ${app}'s openbelt.json "network" lists ${beyond.join(", ")} too, where the code could send the signature, so OpenBelt won't sign with it. Take ${beyond.join(", ")} out of "network" and deploy; or, if ${beyond.length === 1 ? "that host" : "those hosts"} may have its signatures, a person sets it again pinned to them too: set_secret({ app: "${app}", name: "${name}", value: "...", hosts: [${all}] })`
+  return `secrets.hmac: ${app}'s secret ${name} was set to go only to ${held.hosts.length === 0 ? "no host (secrets.hmac only)" : held.hosts.join(", ")}, and ${app}'s openbelt.json "network" lists ${beyond.join(", ")} too, where the code could send the signature, so OpenBelt won't sign with it. Take ${beyond.join(", ")} out of "network" and deploy; or, if ${beyond.length === 1 ? "that host" : "those hosts"} may have its signatures, a person sets it again pinned to them too, at the link set_secret({ app: "${app}", name: "${name}", hosts: [${all}] }) returns`
 }
 
 export const openSecrets = Effect.fn("Secrets.open")(function* (

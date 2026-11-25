@@ -32,6 +32,8 @@ pub enum How {
         token_endpoint: String,
         access_token: String,
         refresh_token: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at: Option<u64>,
     },
 }
 
@@ -83,16 +85,123 @@ pub fn save(c: &Credentials) -> Result<(), String> {
     write_private(&file(), &serde_json::to_string_pretty(c).unwrap())
 }
 
-/// A file only you can read: it holds a token or a device code.
-fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
-    fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    fs::write(path, text).map_err(|e| format!("can't write {}: {e}", path.display()))?;
+fn create_private_dir(dir: &std::path::Path) -> Result<(), String> {
+    let existed = dir.exists();
+    fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     #[cfg(unix)]
-    {
+    if !existed {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = existed;
+    Ok(())
+}
+
+fn rename_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    match fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        #[cfg(windows)]
+        Err(_) if to.exists() => {
+            let _ = fs::remove_file(to);
+            fs::rename(from, to)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// A file only you can read: it holds a token or a device code. Written atomically (0600 temp file,
+/// fsync, rename, dir fsync) so parallel processes or crashes never leave a half-written or
+/// world-readable file.
+fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("invalid path {}", path.display()))?;
+    create_private_dir(dir)?;
+
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("credentials");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+
+    let mut chosen = None;
+    for attempt in 0u32..32 {
+        let candidate = dir.join(format!(".{name}.tmp.{pid}.{nonce}.{attempt}"));
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
+            Ok(f) => {
+                chosen = Some((candidate, f));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("can't create {}: {e}", candidate.display())),
+        }
+    }
+    let (tmp, mut f) =
+        chosen.ok_or_else(|| format!("can't create temporary file for {}", path.display()))?;
+
+    let wrote = (|| -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("can't chmod {}: {e}", tmp.display()))?;
+        }
+        use std::io::Write;
+        f.write_all(text.as_bytes())
+            .map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
+        f.sync_all()
+            .map_err(|e| format!("can't sync {}: {e}", tmp.display()))?;
+        Ok(())
+    })();
+
+    drop(f);
+    if let Err(e) = wrote {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+
+    if let Err(e) = rename_replace(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("can't write {}: {e}", path.display()));
+    }
+
+    #[cfg(unix)]
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
     }
     Ok(())
+}
+
+fn lock_credentials() -> Result<fs::File, String> {
+    let lock_path = file().with_file_name("credentials.lock");
+    if let Some(dir) = lock_path.parent() {
+        create_private_dir(dir)?;
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let f = opts
+        .open(&lock_path)
+        .map_err(|e| format!("can't open {}: {e}", lock_path.display()))?;
+    f.lock()
+        .map_err(|e| format!("can't lock {}: {e}", lock_path.display()))?;
+    Ok(f)
 }
 
 pub fn forget() {
@@ -141,39 +250,136 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    lower == "localhost"
+        || (lower.ends_with(".localhost") && lower.len() > ".localhost".len())
+        || lower == "127.0.0.1"
+        || lower == "[::1]"
+}
+
+/// Checks that an auth or MCP URL uses https:// (or http:// for localhost / loopback only)
+/// and carries no embedded userinfo.
+pub fn validate_auth_url(url: &str) -> Result<(), String> {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Err(format!("{url} isn't an http(s) URL"));
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return Err(format!(
+            "refusing URL {url}: only https:// (or http:// on localhost) is allowed"
+        ));
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!("{url} has an invalid host"));
+    }
+    let host = if authority.starts_with('[') {
+        let Some(end) = authority.find(']') else {
+            return Err(format!("{url} has an invalid IPv6 host"));
+        };
+        &authority[..=end]
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err(format!("{url} has no host"));
+    }
+    if scheme == "http" && !is_loopback_host(host) {
+        return Err(format!(
+            "refusing insecure URL {url}: use https:// (http:// is only allowed for localhost or loopback)"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_endpoint(workspace_origin: &str, url: &str) -> Result<(), String> {
+    validate_auth_url(url)?;
+    if workspace_origin
+        .to_ascii_lowercase()
+        .starts_with("https://")
+        && url.to_ascii_lowercase().starts_with("http://")
+    {
+        return Err(format!(
+            "refusing insecure OAuth endpoint {url} for {workspace_origin}"
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses HTTP 3xx redirects so OAuth/MCP tokens are never silently forwarded elsewhere.
+pub fn check_no_redirect(url: &str, res: &ureq::http::Response<ureq::Body>) -> Result<(), String> {
+    if res.status().is_redirection() {
+        let to = res
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("(no Location header)");
+        return Err(format!(
+            "refusing to follow redirect from {url} to {to}; check your workspace URL or network"
+        ));
+    }
+    Ok(())
+}
+
 /// `https://acme.openbelt.app`, from what someone typed: a host, a URL, or one with /mcp on it.
 pub fn origin(typed: &str) -> Result<String, String> {
     let t = typed.trim().trim_end_matches('/');
     let with = if t.contains("://") {
         t.to_string()
-    } else if t.ends_with(".localhost") || t.contains(".localhost:") {
-        format!("http://{t}")
     } else {
-        format!("https://{t}")
+        let bare_authority = t.split(['/', '?', '#']).next().unwrap_or("");
+        let bare_host = if bare_authority.starts_with('[') {
+            bare_authority
+                .find(']')
+                .map(|i| &bare_authority[..=i])
+                .unwrap_or(bare_authority)
+        } else {
+            bare_authority.split(':').next().unwrap_or("")
+        };
+        if is_loopback_host(bare_host) {
+            format!("http://{t}")
+        } else {
+            format!("https://{t}")
+        }
     };
-    let rest = with.split_once("://").map(|(_, r)| r).unwrap_or("");
-    let host = rest.split('/').next().unwrap_or("");
+    let Some((scheme, rest)) = with.split_once("://") else {
+        return Err(format!(
+            "{typed} isn't a workspace's address (like https://acme.openbelt.app)"
+        ));
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     if host.is_empty() {
         return Err(format!(
             "{typed} isn't a workspace's address (like https://acme.openbelt.app)"
         ));
     }
-    Ok(format!("{}://{host}", with.split_once("://").unwrap().0))
+    let origin = format!("{}://{host}", scheme.to_ascii_lowercase());
+    validate_auth_url(&origin)?;
+    Ok(origin)
 }
 
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(30)))
         .build()
         .into()
 }
 
 fn get_json(url: &str) -> Result<Value, String> {
+    validate_auth_url(url)?;
     let mut res = agent()
         .get(url)
         .call()
         .map_err(|e| format!("can't reach {url}: {e}"))?;
+    check_no_redirect(url, &res)?;
     let status = res.status();
     let text = res.body_mut().read_to_string().unwrap_or_default();
     if !status.is_success() {
@@ -203,10 +409,12 @@ fn post_oauth(url: &str, form: &[(&str, &str)]) -> Result<Value, Refused> {
         error: error.into(),
         why,
     };
+    validate_auth_url(url).map_err(|why| refused("refused", why))?;
     let mut res = agent()
         .post(url)
         .send_form(form.iter().copied())
         .map_err(|e| refused("unreachable", format!("can't reach {url}: {e}")))?;
+    check_no_redirect(url, &res).map_err(|why| refused("refused", why))?;
     let text = res.body_mut().read_to_string().unwrap_or_default();
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if let Some(e) = v.get("error") {
@@ -258,6 +466,9 @@ pub fn start(url: &str, previous: Option<&Credentials>) -> Result<Pending, Strin
         endpoint("token_endpoint")?,
         endpoint("registration_endpoint")?,
     );
+    validate_endpoint(url, &device)?;
+    validate_endpoint(url, &token_endpoint)?;
+    validate_endpoint(url, &register)?;
 
     let client_id = match previous.map(|c| &c.how) {
         Some(How::Oauth { client_id, .. }) if previous.unwrap().url == url => client_id.clone(),
@@ -266,6 +477,7 @@ pub fn start(url: &str, previous: Option<&Credentials>) -> Result<Pending, Strin
                 .post(&register)
                 .send_json(serde_json::json!({ "client_name": "OpenBelt CLI", "grant_types": [DEVICE_GRANT, "refresh_token"], "token_endpoint_auth_method": "none" }))
                 .map_err(|e| format!("can't reach {register}: {e}"))?;
+            check_no_redirect(&register, &res)?;
             let v: Value =
                 serde_json::from_str(&res.body_mut().read_to_string().unwrap_or_default())
                     .unwrap_or(Value::Null);
@@ -306,6 +518,7 @@ pub fn finish(p: &Pending) -> Result<Credentials, String> {
         device_code,
         ..
     } = p;
+    validate_endpoint(url, token_endpoint)?;
     let resource = format!("{url}/mcp");
     let deadline = Instant::now() + Duration::from_secs(p.expires.saturating_sub(now()));
     let mut every = Duration::from_secs(p.interval);
@@ -350,17 +563,51 @@ pub fn finish(p: &Pending) -> Result<Credentials, String> {
                 .ok_or("the token endpoint gave no access_token")?
                 .to_string(),
             refresh_token: t["refresh_token"].as_str().map(str::to_string),
+            expires_at: t["expires_in"].as_u64().map(|s| now().saturating_add(s)),
         },
     })
 }
 
-/// Trades the refresh token for new tokens and saves them.
-pub fn refresh(c: &mut Credentials) -> Result<(), String> {
+/// Whether a refresh adopted newer credentials already saved by another process, or called the
+/// token endpoint to mint a new pair.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Refreshed {
+    Reloaded,
+    Renewed,
+}
+
+/// Trades the refresh token for new tokens and saves them, serialized across processes so parallel
+/// CLI and `openbelt mcp` sessions share refreshed tokens instead of racing on stale ones.
+pub fn refresh(c: &mut Credentials) -> Result<Refreshed, String> {
+    let _lock = lock_credentials()?;
+
+    if let Some(disk) = load()
+        && disk.url == c.url
+        && disk.bearer() != c.bearer()
+    {
+        let disk_expired = matches!(
+            &disk.how,
+            How::Oauth {
+                expires_at: Some(exp),
+                ..
+            } if *exp <= now()
+        );
+        if !disk_expired {
+            *c = disk;
+            return Ok(Refreshed::Reloaded);
+        }
+        if disk.can_refresh() {
+            *c = disk;
+        }
+    }
+
+    let workspace = c.url.clone();
     let How::Oauth {
         client_id,
         token_endpoint,
         access_token,
         refresh_token,
+        expires_at,
     } = &mut c.how
     else {
         return Err("an API token can't be refreshed".into());
@@ -368,6 +615,7 @@ pub fn refresh(c: &mut Credentials) -> Result<(), String> {
     let Some(refresh) = refresh_token.clone() else {
         return Err("signed out: run `openbelt login`".into());
     };
+    validate_endpoint(&workspace, token_endpoint)?;
     let t = post(
         token_endpoint,
         &[
@@ -386,7 +634,9 @@ pub fn refresh(c: &mut Credentials) -> Result<(), String> {
     if let Some(r) = t["refresh_token"].as_str() {
         *refresh_token = Some(r.to_string());
     }
-    save(c)
+    *expires_at = t["expires_in"].as_u64().map(|s| now().saturating_add(s));
+    save(c)?;
+    Ok(Refreshed::Renewed)
 }
 
 /// Signs the grant out on the server (RFC 7009), best effort.

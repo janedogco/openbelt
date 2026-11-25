@@ -233,7 +233,11 @@ export const openStore = Effect.fnUntraced(function* (
     over: "new" | Version,
   ) {
     const refresh = tokens.refresh_token ?? kept.refresh
-    const scope = tokens.scope ?? kept.scope
+
+    // An empty scope says nothing about the scopes asked for (a GitHub App's: it grants permissions, not scopes), so it's read as
+    // one not echoed (RFC 6749 §5.1: what was asked), not as every scope refused.
+    const scope =
+      tokens.scope === undefined || tokens.scope.trim() === "" ? kept.scope : tokens.scope
 
     if (!TOKEN.test(tokens.access_token) || (refresh !== undefined && !TOKEN.test(refresh)))
       return yield* new Refused({

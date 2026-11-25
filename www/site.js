@@ -1,583 +1,325 @@
-const still = matchMedia("(prefers-reduced-motion: reduce)")
-
-// The hero's floating marks lean with the pointer, nearer ones more, and rest while off screen.
-const marks = document.querySelector(".marks")
-
-if (marks !== null && !still.matches && matchMedia("(pointer: fine)").matches) {
-  addEventListener(
-    "pointermove",
-    (e) => {
-      marks.style.setProperty("--px", `${(e.clientX / innerWidth - 0.5) * -28}px`)
-      marks.style.setProperty("--py", `${(e.clientY / innerHeight - 0.5) * -20}px`)
-    },
-    { passive: true },
-  )
-}
-
-if (marks !== null) {
-  new IntersectionObserver(([entry]) =>
-    marks.classList.toggle("resting", !entry?.isIntersecting),
-  ).observe(marks)
-}
-
-// A card plays its drawing while it's .on: hovered where a pointer hovers, and on a touch screen while
-// it crosses the middle of the screen (a tap there would leave :hover stuck).
-const hovers = matchMedia("(hover: hover)")
-
-const middle = new IntersectionObserver(
-  (entries) => {
-    if (hovers.matches) return
-
-    for (const entry of entries)
-      entry.target.dispatchEvent(new Event(entry.isIntersecting ? "on" : "off"))
-  },
-  { rootMargin: "-35% 0px -35% 0px" },
-)
-
-for (const card of document.querySelectorAll(".piece, .tile")) {
-  const loops = () => card.getAnimations({ subtree: true }).filter((a) => a instanceof CSSAnimation)
-
-  card.addEventListener("on", () => {
-    card.classList.add("on", "live")
-
-    for (const loop of loops()) {
-      loop.effect?.updateTiming({ iterations: Infinity })
-      loop.play()
-    }
-  })
-
-  card.addEventListener("off", () => {
-    card.classList.remove("on")
-
-    const running = loops()
-
-    for (const loop of running) {
-      const cycle = loop.effect?.getComputedTiming().currentIteration
-
-      if (cycle === null || cycle === undefined) loop.cancel()
-      else loop.effect?.updateTiming({ iterations: cycle + 1 })
-    }
-
-    void Promise.allSettled(running.map((loop) => loop.finished)).then(() =>
-      card.classList.toggle("live", card.classList.contains("on")),
-    )
-  })
-
-  card.addEventListener("pointerenter", () => {
-    if (hovers.matches) card.dispatchEvent(new Event("on"))
-  })
-
-  card.addEventListener("pointerleave", () => {
-    if (hovers.matches) card.dispatchEvent(new Event("off"))
-  })
-
-  middle.observe(card)
-}
-
-for (const marquee of document.querySelectorAll(".marquee")) {
-  marquee.addEventListener("focusin", (event) => {
-    if (!(event.target instanceof HTMLElement)) return
-
-    const mark = event.target.getBoundingClientRect()
-    const row = marquee.getBoundingClientRect()
-    marquee.scrollLeft += mark.left - row.left - (row.width - mark.width) / 2
-  })
-}
-
-let tappedMark = null
-
-let logoPress = null
-
-const dismissLogoName = () => {
-  tappedMark?.classList.remove("show-name")
-  tappedMark = null
-}
-
-addEventListener("pointerdown", (event) => {
-  if (event.pointerType !== "touch") return
-
-  dismissLogoName()
-
-  if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".marquee"))
-    document.activeElement.blur()
-
-  const row = event.target instanceof Element ? event.target.closest(".marquee") : null
-
-  if (row === null) return
-
-  const mark = Array.from(row.querySelectorAll("li")).find((item) => {
-    const box = item.getBoundingClientRect()
-
-    return (
-      event.clientX >= box.left - 6 &&
-      event.clientX <= box.right + 6 &&
-      event.clientY >= box.top - 6 &&
-      event.clientY <= box.bottom + 6
-    )
-  })
-
-  if (!(mark instanceof HTMLElement)) return
-
-  event.preventDefault()
-  tappedMark = mark
-  mark.classList.add("show-name")
-  mark.style.removeProperty("--label-shift")
-  const label = mark.querySelector("span").getBoundingClientRect()
-  const bounds = row.getBoundingClientRect()
-  const shift = Math.max(bounds.left + 4 - label.left, Math.min(0, bounds.right - 4 - label.right))
-  mark.style.setProperty("--label-shift", `${shift}px`)
-  logoPress = { x: event.clientX, y: event.clientY }
-})
-
-addEventListener("pointerup", (event) => {
-  if (logoPress === null) return
-
-  if (Math.hypot(event.clientX - logoPress.x, event.clientY - logoPress.y) > 8) dismissLogoName()
-  logoPress = null
-})
-
-addEventListener("pointercancel", () => {
-  dismissLogoName()
-  logoPress = null
-})
-
-addEventListener("keydown", (event) => {
-  if (event.key === "Escape" || event.key === "Tab") dismissLogoName()
-})
-
-// "Connect once": each strip gets a second, hidden copy of its marks so it can loop without a seam.
-if (!still.matches) {
-  for (const marquee of document.querySelectorAll(".marquee")) {
-    const list = marquee.querySelector("ul")
-
-    if (list === null) continue
-
-    const copies = Array.from(list.children, (mark) => {
-      const copy = mark.cloneNode(true)
-
-      if (copy instanceof HTMLElement) {
-        copy.setAttribute("aria-hidden", "true")
-        copy.inert = true
-      }
-
-      return copy
-    })
-
-    list.append(...copies)
-    marquee.classList.add("moving")
-  }
-}
-
-// The story: the big button starts it with sound; then the bar under the frame runs it, so nothing
-// covers the film's captions. Full screen hands over to the player's own controls.
-const film = document.querySelector(".film")
-
-const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`
-
-if (film !== null) {
-  const video = film.querySelector("video")
-  const start = film.querySelector(".film-play")
-  const toggle = film.querySelector(".film-toggle")
-  const seek = film.querySelector(".film-seek")
-  const now = film.querySelector(".film-now")
-  const mute = film.querySelector(".film-mute")
-  const full = film.querySelector(".film-full")
-  let dragging = false
-
-  const poster = new IntersectionObserver(
-    (entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return
-
-      video.poster = video.dataset.poster
-      poster.disconnect()
-    },
-    { rootMargin: "200px" },
-  )
-
-  poster.observe(video)
-
-  const show = () => {
-    const t = video.currentTime
-    const d = video.duration || Number(seek.max)
-    seek.max = String(d)
-
-    if (!dragging) seek.value = String(t)
-    seek.style.setProperty("--p", `${(Number(seek.value) / d) * 100}%`)
-    now.textContent = clock(dragging ? Number(seek.value) : t)
-  }
-
-  const tick = () => {
-    show()
-
-    if (!video.paused) requestAnimationFrame(tick)
-  }
-
-  const play = () => {
-    film.classList.add("started")
-    void video.play()
-  }
-
-  const flip = () => (video.paused || video.ended ? play() : video.pause())
-
-  start.addEventListener("click", () => {
-    play()
-    // Keyboard people keep their place (Space pauses); a tap or click shows no ring for it.
-    toggle.focus({ focusVisible: false })
-  })
-  toggle.addEventListener("click", flip)
-  // With its own controls on (full screen), the player already pauses on a click.
-  video.addEventListener("click", () => video.controls || flip())
-
-  video.addEventListener("play", () => {
-    film.classList.add("playing")
-    toggle.setAttribute("aria-label", "Pause")
-    requestAnimationFrame(tick)
-  })
-  video.addEventListener("pause", () => {
-    film.classList.remove("playing")
-    toggle.setAttribute("aria-label", "Play")
-    show()
-  })
-  video.addEventListener("loadedmetadata", show)
-  video.addEventListener("seeked", show)
-
-  seek.addEventListener("pointerdown", () => (dragging = true))
-  seek.addEventListener("input", () => {
-    film.classList.add("started")
-    video.currentTime = Number(seek.value)
-    show()
-  })
-
-  // A press that doesn't move the thumb fires no change, so letting go ends the drag too.
-  for (const end of ["change", "pointerup", "pointercancel"]) {
-    seek.addEventListener(end, () => {
-      dragging = false
-      show()
-    })
-  }
-
-  mute.addEventListener("click", () => (video.muted = !video.muted))
-  // Full screen's own controls can mute it too, so the bar follows the video, not its button.
-  video.addEventListener("volumechange", () => {
-    film.classList.toggle("muted", video.muted)
-    mute.setAttribute("aria-label", video.muted ? "Unmute" : "Mute")
-  })
-
-  full.addEventListener("click", () => {
-    film.classList.add("started")
-
-    if (video.requestFullscreen) {
-      void video.requestFullscreen().then(() => video.paused && video.play())
-    } else if (video.webkitEnterFullscreen) {
-      // iPhone Safari: only the video element goes full screen, with its own controls.
-      video.webkitEnterFullscreen()
-      void video.play()
-    }
-  })
-
-  // In full screen there's no bar, so the player shows its own controls there and only there.
-  document.addEventListener("fullscreenchange", () => {
-    video.controls = document.fullscreenElement === video
-  })
-}
-
-// Phones show :active only on a page that listens for touches.
-addEventListener("touchstart", () => {}, { passive: true })
-
-const wait = (ms) => new Promise((done) => setTimeout(done, ms))
-
-// Copy prompt copies the prompt the server wrote into #prompt (naming the OpenBelt it's on, whose
-// /start.md walks an agent through a first tool). The copy happens inside the click (a hidden field
-// and the browser's own copy), which works where the clipboard API is blocked, such as a page shown
-// inside another app. "Copied" shows only when a copy happened; otherwise the prompt is selected for
-// ⌘C. Under the hero's button, a line then says what to do with it.
-const copyNow = (text) => {
-  const focused = document.activeElement
+// Copy: the prompt or the install command, inside the click so it works where the clipboard API is blocked.
+const copyText = (text) => {
   const field = document.createElement("textarea")
-
   field.value = text
   field.setAttribute("readonly", "")
-  field.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none"
+  field.style.position = "fixed"
+  field.style.opacity = "0"
   document.body.append(field)
   field.select()
-
-  let copied = false
+  let ok = false
 
   try {
-    copied = document.execCommand("copy")
-  } catch {
-    copied = false
-  }
+    ok = document.execCommand("copy")
+  } catch {}
 
   field.remove()
 
-  if (focused instanceof HTMLElement) focused.focus()
-
-  return copied
+  if (!ok && navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {})
 }
 
-const copyNext = document.querySelector(".copy-next")
+for (const button of document.querySelectorAll("[data-copy]")) {
+  let timer
+  button.addEventListener("click", () => {
+    const source = document.getElementById(button.dataset.copy)
 
-const copyPrompt = async (button) => {
-  const source = document.getElementById(button.dataset.copy ?? "")
-  const text = (source?.textContent ?? "").replaceAll(/\s+/g, " ").trim()
-  let copied = copyNow(text)
-
-  if (!copied && navigator.clipboard !== undefined)
-    copied = await navigator.clipboard.writeText(text).then(
-      () => true,
-      () => false,
-    )
-
-  if (!copied) {
-    if (source !== null) {
-      source.hidden = false
-      getSelection()?.selectAllChildren(source)
-    }
-
-    return
-  }
-
-  button.classList.remove("copied")
-  void button.offsetWidth
-  button.classList.add("copied")
-  setTimeout(() => button.classList.remove("copied"), 1500)
-
-  if (copyNext === null || !button.classList.contains("copy-prompt")) return
-
-  // The first copy brings the line in (style.css); each copy after it nudges the line, flashes it
-  // bright and springs its check, so a press always gets an answer down here too.
-  if (copyNext.childElementCount === 0) {
-    copyNext.innerHTML =
-      '<svg class="icon" aria-hidden="true"><use href="brand/icons/sprite.svg#check" /></svg>Now paste it into your agent'
-
-    return
-  }
-
-  if (still.matches) return
-
-  const tone = getComputedStyle(document.documentElement)
-
-  copyNext.animate(
-    {
-      transform: ["translateY(-4px)", "none"],
-      color: [
-        tone.getPropertyValue("--openbelt-color-primary").trim(),
-        tone.getPropertyValue("--openbelt-color-muted").trim(),
-      ],
-    },
-    { duration: 700, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
-  )
-  copyNext
-    .querySelector(".icon")
-    ?.animate(
-      { transform: ["scale(1.6) rotate(-14deg)", "none"] },
-      { duration: 500, easing: "cubic-bezier(0.3, 1.6, 0.5, 1)" },
-    )
+    if (!source) return
+    copyText(source.textContent.trim())
+    button.classList.add("copied")
+    clearTimeout(timer)
+    timer = setTimeout(() => button.classList.remove("copied"), 1600)
+  })
 }
 
-for (const button of document.querySelectorAll("[data-copy]"))
-  button.addEventListener("click", () => void copyPrompt(button))
-
-// Start building leaves the page, which takes longer than a press shows: the button holds its
-// pressed look until the next page paints. A page the back button restores shows it at rest.
-const goers = document.querySelectorAll("a.btn, a.nav-cta")
-
-for (const link of goers)
+// A link to another page stays pressed until that page paints.
+for (const link of document.querySelectorAll('a.pill[href^="/"], .nav nav a[href^="/"]')) {
   link.addEventListener("click", (event) => {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
-      return
-
+    if (event.metaKey || event.ctrlKey || event.shiftKey) return
     link.classList.add("going")
   })
-
-addEventListener("pageshow", () => {
-  for (const link of goers) link.classList.remove("going")
-})
-
-// A demo session's terminal: the prompt, what's typed into it, and its one line of status.
-const parts = (session) => ({
-  typed: session.window.querySelector(".t-typed"),
-  prompt: session.window.querySelector(".t-prompt"),
-  status: session.window.querySelector(".t-status"),
-  text: session.window.querySelector(".t-text"),
-})
-
-// Lights what's new for a moment, again if it already was.
-const light = (el) => {
-  el.classList.remove("lit")
-  void el.offsetWidth
-  el.classList.add("lit")
 }
 
-// The demo: Ben asks Codex for a support app, a letter every 24ms, and it slides into the browser
-// once it's live; then Ana asks Claude Code to change the same app, and it changes in place. Round
-// and round, only while it's on screen. The page's HTML is its finished state, which is what
-// reduced motion shows.
-const demo = document.querySelector(".demo")
+addEventListener("pageshow", () => {
+  for (const link of document.querySelectorAll(".going")) link.classList.remove("going")
+})
 
-if (demo !== null && !still.matches) {
-  demo.classList.add("animating")
+// Sections ease in once as they reach the screen.
+const blocks = document.querySelectorAll("main > section.block")
 
-  const ease = "cubic-bezier(0.2, 0.8, 0.2, 1)"
-  const app = demo.querySelector(".app")
-  const themes = [...demo.querySelectorAll(".theme")]
-
-  // Each session: its window, the relays it lights, what it's asked, what it does, what it says.
-  const sessions = [
-    {
-      window: demo.querySelector(".s1"),
-      relays: [demo.querySelector(".r1"), demo.querySelector(".rm")],
-      prompt: "Group open Zendesk tickets by theme",
-      steps: [
-        "Reading OpenBelt's docs",
-        "Connecting to Zendesk",
-        "Writing 3 files",
-        "Checking it in a browser",
-      ],
-      done: "Live at acme.openbelt.app/support",
+if ("IntersectionObserver" in window) {
+  const seen = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        entry.target.classList.add("in")
+        seen.unobserve(entry.target)
+      }
     },
-    {
-      window: demo.querySelector(".s2"),
-      relays: [demo.querySelector(".r2"), demo.querySelector(".rm")],
-      prompt: "Link each theme to its Sentry activity",
-      steps: ["Found support on OpenBelt", "Connecting to Sentry", "Changing 2 files"],
-      done: "Added Sentry activity to each theme",
-    },
-  ]
+    { rootMargin: "0px 0px -8% 0px" },
+  )
 
-  const shown = () => demo.offsetParent !== null && document.visibilityState === "visible"
+  for (const block of blocks) seen.observe(block)
+} else {
+  for (const block of blocks) block.classList.add("in")
+}
 
-  // Nothing typed yet: the first window empty, the second waiting its turn, the browser blank.
-  const reset = () => {
-    demo.classList.remove("linked")
-    app.classList.add("empty")
+// Run the live cursor animation only while the posters canvas is on screen.
+const cursors = document.querySelector(".live-cursors")
 
-    for (const theme of themes) theme.querySelector(".trace").classList.remove("revealed")
-
-    for (const [at, session] of sessions.entries()) {
-      const p = parts(session)
-
-      p.typed.textContent = ""
-      p.status.className = "t-status blank"
-      session.window.classList.toggle("idle", at === 1)
-
-      for (const relay of session.relays) relay.classList.remove("sending", "arrived")
-    }
-  }
-
-  const run = async (session, shipped) => {
-    const p = parts(session)
-
-    for (const other of sessions) other.window.classList.toggle("idle", other !== session)
-    p.prompt.classList.add("typing")
-    await wait(350)
-
-    for (let at = 1; at <= session.prompt.length; at++) {
-      p.typed.textContent = session.prompt.slice(0, at)
-      await wait(24)
-    }
-
-    await wait(300)
-    p.prompt.classList.remove("typing")
-
-    for (const relay of session.relays) relay.classList.add("sending")
-
-    p.status.className = "t-status working"
-
-    for (const step of session.steps) {
-      p.text.textContent = `${step}…`
-      await wait(650)
-    }
-
-    for (const relay of session.relays) {
-      relay.classList.remove("sending")
-      relay.classList.add("arrived")
-    }
-
-    p.status.className = "t-status"
-    p.text.textContent = session.done
-    await shipped()
-  }
-
-  // The app arrives: it fades in, its themes settle one after another and their bars fill.
-  const arrive = () => {
-    app.classList.remove("empty")
-
-    themes.forEach((theme, at) => {
-      theme.animate(
-        { opacity: [0, 1], transform: ["translateY(8px)", "none"] },
-        { duration: 520, delay: 120 + at * 80, easing: ease, fill: "backwards" },
-      )
-      theme
-        .querySelector(".meter i")
-        .animate(
-          { transform: ["scaleX(0)", "none"] },
-          { duration: 800, delay: 260 + at * 80, easing: ease, fill: "backwards" },
-        )
-    })
-  }
-
-  // Ana's change: Sentry joins the sources, then its activity appears one theme at a time.
-  const change = async () => {
-    const zendesk = demo.querySelector(".sources .source")
-    const previousLeft = zendesk.getBoundingClientRect().left
-
-    demo.classList.add("linked")
-    zendesk.animate(
-      {
-        transform: [`translateX(${previousLeft - zendesk.getBoundingClientRect().left}px)`, "none"],
+if (cursors) {
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) cursors.classList.toggle("is-active", entry.isIntersecting)
       },
-      { duration: 500, easing: ease },
-    )
-    demo
-      .querySelector(".sources .sentry")
-      .animate(
-        { opacity: [0, 1], transform: ["translateX(8px)", "none"] },
-        { duration: 420, delay: 100, easing: ease, fill: "backwards" },
-      )
-    light(demo.querySelector(".sentry"))
+      { threshold: 0.05 },
+    ).observe(cursors)
+  } else {
+    cursors.classList.add("is-active")
+  }
+}
 
-    for (const theme of themes) {
-      const trace = theme.querySelector(".trace")
+// Round 2: while the film's stage is under the nav, the nav is dark too.
+const stage = document.querySelector(".stage")
 
-      trace.classList.add("revealed")
-      trace.animate(
-        { opacity: [0, 1], transform: ["translateY(4px)", "none"] },
-        { duration: 420, easing: ease, fill: "backwards" },
-      )
-      light(theme)
-      await wait(650)
+const bar = document.querySelector(".nav")
+
+if (stage && bar) {
+  const sync = () =>
+    bar.classList.toggle("dark-scope", stage.getBoundingClientRect().bottom > bar.offsetHeight)
+
+  addEventListener("scroll", sync, { passive: true })
+  addEventListener("resize", sync)
+  sync()
+}
+
+// The tunnel's eyes: the frame has them off; a layer of only the lit eyes (film/tunnel-eyes.*.avif, made by the film
+// lab's work/hero_encode.py) is screened over it where the pointer is, and in rings that run out from each click or tap.
+// One triangle in WebGL, drawn only while something on it moves.
+const eyes = document.querySelector("canvas.eyes")
+
+// How many clicks can ring at once, and how long each one rings, in seconds.
+const RINGS = 6
+
+const RING_LIFE = 1.8
+
+const EYES_FRAG = `precision mediump float;
+uniform sampler2D glow;
+uniform vec2 res, img, spot;
+uniform float spotOn, radius, wave;
+uniform vec4 rings[${RINGS}];
+// One click: a flash where it landed, then a wave that runs out to the edges, lights the eyes it passes and fades.
+// x: how lit the eyes are; y: the faint light of the wave front itself.
+vec2 ring(vec4 r, vec2 p) {
+  float age = r.z;
+  if (age < 0.0) return vec2(0.0);
+  float d = distance(p, r.xy);
+  float fade = 1.0 - age / ${RING_LIFE.toFixed(1)};
+  float flash = (1.0 - smoothstep(0.0, 0.4, age)) * (1.0 - smoothstep(0.0, radius * (0.3 + age), d));
+  float front = length(res) * (1.0 - pow(1.0 - min(age / 1.4, 1.0), 2.0));
+  float width = radius * (0.1 + 0.3 * age);
+  float lead = 1.0 - smoothstep(0.0, width, abs(d - front));
+  float edge = 1.0 - smoothstep(0.0, width * 0.25, abs(d - front));
+  float echo = 1.0 - smoothstep(0.0, width * 0.7, abs(d - front * 0.6));
+  float fall = wave * fade * fade;
+  return vec2(1.6 * flash + fall * (2.0 * lead + 0.7 * echo), fall * edge + 0.5 * flash);
+}
+void main() {
+  vec2 p = vec2(gl_FragCoord.x, res.y - gl_FragCoord.y);
+  float s = max(res.x / img.x, res.y / img.y);
+  vec2 uv = (p - 0.5 * res) / (img * s) + 0.5;
+  vec3 c = texture2D(glow, uv).rgb;
+  vec2 m = vec2(spotOn * (1.0 - smoothstep(0.1 * radius, radius, distance(p, spot))), 0.0);
+  for (int i = 0; i < ${RINGS}; i++) m += ring(rings[i], p);
+  gl_FragColor = vec4(c * min(m.x, 2.5) + vec3(0.45, 0.6, 1.0) * 0.09 * min(m.y, 1.0), 1.0);
+}`
+
+const startEyes = (canvas) => {
+  const gl = canvas.getContext("webgl", { alpha: false, antialias: false, depth: false })
+
+  if (!gl) return
+
+  const shader = (type, source) => {
+    const made = gl.createShader(type)
+    gl.shaderSource(made, source)
+    gl.compileShader(made)
+
+    return made
+  }
+
+  const program = gl.createProgram()
+
+  gl.attachShader(
+    program,
+    shader(gl.VERTEX_SHADER, "attribute vec2 a;void main(){gl_Position=vec4(a,0,1);}"),
+  )
+  gl.attachShader(program, shader(gl.FRAGMENT_SHADER, EYES_FRAG))
+  gl.linkProgram(program)
+
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return
+  gl.useProgram(program)
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
+  gl.enableVertexAttribArray(0)
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
+
+  const u = Object.fromEntries(
+    ["res", "img", "spot", "spotOn", "radius", "wave", "rings"].map((name) => [
+      name,
+      gl.getUniformLocation(program, name),
+    ]),
+  )
+
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches
+  const phone = matchMedia("(max-width: 640px)").matches
+  const sizes = (phone ? canvas.dataset.tall : canvas.dataset.wide).split(",").map(Number)
+  const aspect = phone ? 1350 / 1080 : 1080 / 1920
+  const scale = Math.min(devicePixelRatio || 1, 2)
+  const stageBox = canvas.parentElement
+  let width = 0
+  let height = 0
+  let imgW = sizes[0]
+  let imgH = Math.round(imgW * aspect)
+  let ready = false
+  let onScreen = true
+  let frame = 0
+  let last = 0
+  let clock = 0
+  const pointer = { x: 0, y: 0, on: 0, target: 0, seen: false }
+  const aimAt = { x: 0, y: 0 }
+  // Each click's x, y (canvas pixels) and when it landed; the oldest gives way to the next.
+  const rings = Array.from({ length: RINGS }, () => ({ x: 0, y: 0, born: -Infinity }))
+  let nextRing = 0
+  const ringData = new Float32Array(RINGS * 4)
+
+  const fit = () => {
+    width = Math.round(stageBox.clientWidth * scale)
+    height = Math.round(stageBox.clientHeight * scale)
+    canvas.width = width
+    canvas.height = height
+    gl.viewport(0, 0, width, height)
+  }
+
+  const draw = (now) => {
+    frame = 0
+    const dt = last ? Math.min((now - last) / 1000, 0.1) : 0
+    last = now
+    clock += dt
+
+    // The spot trails the pointer a little, and fades in and out.
+    const ease = 1 - Math.exp(-dt * 12)
+    pointer.x += (aimAt.x - pointer.x) * ease
+    pointer.y += (aimAt.y - pointer.y) * ease
+    pointer.on += (pointer.target - pointer.on) * (1 - Math.exp(-dt * 4))
+
+    let ringing = false
+
+    rings.forEach((ring, i) => {
+      const age = clock - ring.born
+      ringData.set([ring.x, ring.y, age <= RING_LIFE ? age : -1, 0], i * 4)
+      ringing ||= age <= RING_LIFE
+    })
+
+    gl.uniform2f(u.res, width, height)
+    gl.uniform2f(u.img, imgW, imgH)
+    gl.uniform2f(u.spot, pointer.x, pointer.y)
+    gl.uniform1f(u.spotOn, pointer.on)
+    gl.uniform1f(u.radius, Math.min(width, height) * (phone ? 0.42 : 0.3))
+    gl.uniform1f(u.wave, still ? 0 : 1)
+    gl.uniform4fv(u.rings, ringData)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+
+    const settling =
+      ringing ||
+      Math.abs(pointer.target - pointer.on) > 0.002 ||
+      Math.hypot(aimAt.x - pointer.x, aimAt.y - pointer.y) > 0.5
+
+    if (settling && onScreen && !document.hidden) frame = requestAnimationFrame(draw)
+  }
+
+  const wake = () => {
+    if (!ready || frame || !onScreen || document.hidden) return
+    last = 0
+    frame = requestAnimationFrame(draw)
+  }
+
+  const at = (event) => {
+    const box = canvas.getBoundingClientRect()
+
+    return { x: (event.clientX - box.left) * scale, y: (event.clientY - box.top) * scale }
+  }
+
+  const aim = (event) => {
+    Object.assign(aimAt, at(event))
+    pointer.target = 1
+
+    if (!pointer.seen) {
+      pointer.x = aimAt.x
+      pointer.y = aimAt.y
+      pointer.seen = true
     }
+
+    wake()
   }
 
-  const play = async () => {
-    reset()
-    await run(sessions[0], arrive)
-    await wait(2200)
+  stageBox.parentElement.addEventListener(
+    "pointermove",
+    (event) => event.pointerType === "mouse" && aim(event),
+    { passive: true },
+  )
+  stageBox.parentElement.addEventListener("pointerleave", () => {
+    pointer.target = 0
+    wake()
+  })
+  stageBox.parentElement.addEventListener("pointerdown", (event) => {
+    Object.assign(rings[nextRing], at(event), { born: clock })
+    nextRing = (nextRing + 1) % RINGS
+    wake()
+  })
 
-    for (const relay of sessions[0].relays) relay.classList.remove("arrived")
-    await run(sessions[1], change)
-    await wait(7000)
+  new IntersectionObserver((entries) => {
+    onScreen = entries[0].isIntersecting
+    wake()
+  }).observe(stageBox)
+  document.addEventListener("visibilitychange", wake)
 
-    while (!shown()) await wait(400)
+  // The layer is cut for one shape of frame: when the page crosses to the other, the frame alone stays.
+  new ResizeObserver(() => {
+    fit()
 
-    const fades = [...demo.querySelectorAll(".terminal, .app, .relay")].map((el) =>
-      el.animate({ opacity: [1, 0] }, { duration: 800, easing: ease, fill: "forwards" }),
-    )
+    if (matchMedia("(max-width: 640px)").matches !== phone) {
+      ready = false
+      canvas.classList.remove("on")
+    } else if (ready && !frame) draw(performance.now())
+  }).observe(stageBox)
 
-    await Promise.all(fades.map((fade) => fade.finished))
-    reset()
+  // The smallest layer that still covers the stage at this screen's pixels.
+  fit()
+  const need = Math.max(width, height / aspect)
+  imgW = sizes.find((size) => size >= need) ?? sizes.at(-1)
+  imgH = Math.round(imgW * aspect)
 
-    for (const fade of fades) fade.cancel()
-    await wait(500)
+  fetch(`film/tunnel-eyes.${phone ? "tall" : "wide"}.${imgW}.avif`)
+    .then((response) => response.blob())
+    .then((blob) => createImageBitmap(blob))
+    .then((bitmap) => {
+      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, bitmap)
+      ready = true
+      draw(performance.now())
+      canvas.classList.add("on")
 
-    void play()
-  }
+      return bitmap
+    })
+    .catch(() => {})
+}
 
-  void (async () => {
-    while (!shown()) await wait(400)
-
-    void play()
-  })()
+// After the page has loaded, so the frame itself stays the first thing the browser fetches and paints.
+if (eyes && "IntersectionObserver" in window && "createImageBitmap" in window) {
+  if (document.readyState === "complete") startEyes(eyes)
+  else addEventListener("load", () => startEyes(eyes), { once: true })
 }

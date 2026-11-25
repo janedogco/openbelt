@@ -1,0 +1,16 @@
+{
+  "id": "honeycomb",
+  "name": "Honeycomb",
+  "about": "Observability traces, telemetry queries and SLOs",
+  "url": "https://mcp.honeycomb.io/mcp",
+  "docs": "https://docs.honeycomb.io/integrations/mcp/concepts",
+  "signIn": "oauth",
+  "issuer": "https://ui.honeycomb.io",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["mcp:read"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

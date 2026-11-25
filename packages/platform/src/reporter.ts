@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { APP_PWA_HEAD } from "./app-pwa.ts"
 import type { Theme } from "./model.ts"
 import { FRAMED_QUERY } from "./public.ts"
 import { TIMING_JS } from "./timing.ts"
@@ -44,7 +45,7 @@ const REPORTER_JS = String.raw`(cfg) => {
       fetch(base + "/_log", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), keepalive: true }).catch(() => {});
     } catch (e) {}
   };
-  window.__openbelt = { report: (message, trace) => send("sdk", message, "", trace), version: cfg.v };
+  window.__openbelt = { report: (message, trace) => send("sdk", message, "", trace), version: cfg.v, autoUpdate: cfg.au !== false };
   addEventListener("error", (e) => {
     const t = e.target;
     if (t && t !== window && (t.src || t.href)) return send("load", "failed to load " + short(t.src || t.href), "");
@@ -112,6 +113,16 @@ const FRAME_JS = String.raw`() => {
     const to = new URL(a.href, location.href);
     if (to.host === workspace || (to.host !== location.host && to.host.endsWith("--" + workspace))) a.target = "_top";
   }, true);
+  addEventListener("message", (e) => {
+    if (e.source !== window.parent || e.origin !== location.protocol + "//" + workspace) return;
+    if (e.data && e.data.openbelt === "autoUpdate" && typeof e.data.value === "boolean") {
+      if (window.__openbelt) window.__openbelt.autoUpdate = e.data.value;
+      dispatchEvent(new CustomEvent("openbelt:autoUpdate", { detail: e.data.value }));
+    }
+    if (e.data && e.data.openbelt === "theme" && (e.data.value === "light" || e.data.value === "dark" || e.data.value === "system")) {
+      if (window.__openbeltSetTheme) window.__openbeltSetTheme(e.data.value);
+    }
+  });
 }`
   .split("\n")
   .map((line) => line.trim())
@@ -130,12 +141,14 @@ const THEME_JS = String.raw`(chosen) => {
   let shown = root.hasAttribute("data-theme") ? null : theme;
   if (shown !== null) root.dataset.theme = shown;
   window.__openbeltTheme = () => theme;
-  device.addEventListener("change", () => {
+  const sync = () => {
     if (of() === theme) return;
     theme = of();
     if (shown !== null && root.dataset.theme === shown) root.dataset.theme = shown = theme;
     dispatchEvent(new CustomEvent("openbelt:theme", { detail: theme }));
-  });
+  };
+  window.__openbeltSetTheme = (next) => { chosen = next; sync(); };
+  device.addEventListener("change", sync);
 }`
   .split("\n")
   .map((line) => line.trim())
@@ -170,8 +183,12 @@ const ROUTE_JS = String.raw`() => {
 /** The browser fetches /sdk.js beside the page's own scripts, not only once one of them imports it: a round trip less. */
 const SDK_PRELOAD = `<link rel="modulepreload" href="/sdk.js">`
 
-/** How a page is served: the person's theme, and for a route served its folder's index.html, the <base> its relative links need. */
-export type PageServed = { readonly theme: Theme; readonly base: string | null }
+/** How a page is served: the person's theme, auto-update preference, and for a route served its folder's index.html, the <base> its relative links need. */
+export type PageServed = {
+  readonly theme: Theme
+  readonly autoUpdate?: boolean
+  readonly base: string | null
+}
 
 const baseTag = (base: string | null) =>
   base === null ? "" : `<base href="${base}"><script>(${ROUTE_JS})()</script>`
@@ -183,7 +200,7 @@ const tagFor = (
   column: number,
   length: number,
 ) =>
-  `${baseTag(served.base)}${SDK_PRELOAD}<script>/* OpenBelt: reports this page's errors to app_logs and how long it took to load, shows the person's theme, and keeps the frame's address and title in step; not in your files */(${REPORTER_JS})(${JSON.stringify({ v: version, at: [line, column, length] })});(${THEME_JS})(${JSON.stringify(served.theme)});(${FRAME_JS})();(${TIMING_JS})()</script>${PAGE_STYLE}`
+  `${baseTag(served.base)}${APP_PWA_HEAD}${SDK_PRELOAD}<script>/* OpenBelt: reports this page's errors to app_logs and how long it took to load, shows the person's theme, and keeps the frame's address and title in step; not in your files */(${REPORTER_JS})(${JSON.stringify({ v: version, at: [line, column, length], au: served.autoUpdate !== false })});(${THEME_JS})(${JSON.stringify(served.theme)});(${FRAME_JS})();(${TIMING_JS})()</script>${PAGE_STYLE}`
 
 /** Where OpenBelt's tags go: first in <head>, else after the doctype, else first. */
 const headEnd = (html: string) => {
@@ -208,6 +225,7 @@ export const withPageStyle = (html: string, base: string | null) => {
 export const PAGE_TAGS_VERSION = createHash("sha256")
   .update(
     [
+      APP_PWA_HEAD,
       SDK_PRELOAD,
       PAGE_STYLE,
       REPORTER_JS,

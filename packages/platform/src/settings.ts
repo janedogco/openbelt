@@ -1,4 +1,6 @@
 import type { EventsChart, EventsData, WorkspaceEvent } from "./events.ts"
+import { type BillingSnapshot, type Plan, PLANS } from "./billing.ts"
+import { sizeOf } from "./files.ts"
 import { PWA_HEAD } from "./pwa.ts"
 import logoCss from "../../../brand/css/logo.css" with { type: "text" }
 import { THEME_SCRIPT } from "./theme.ts"
@@ -23,7 +25,7 @@ import {
   switcherPreconnect,
   tiles,
   toolSaid,
-  topBar,
+  workspaceShell,
   personMenu,
   personHref,
   avatarEdit,
@@ -34,10 +36,12 @@ import {
   AVATAR_SCRIPT,
   type Place,
   type Top,
-  WORKSPACE_PAGES,
+  workspacePages,
   headingHtml,
   sub,
-  AGENT_COMMANDS,
+  AGENT_CONNECT_CSS,
+  agentConnectDialog,
+  copyField,
   LOGO_MARK,
   workspaceMark,
 } from "./home.ts"
@@ -59,6 +63,7 @@ import {
   Level,
   type Person,
   type ViewingAs,
+  Want,
   newMemberEmail,
   actionPath,
   type AdminAction,
@@ -88,17 +93,17 @@ export type WorkspacePage =
   | { readonly kind: "person"; readonly email: string }
   | { readonly kind: "events" }
   | { readonly kind: "requests" }
-  | { readonly kind: "connections" }
+  | { readonly kind: "request"; readonly connection: string; readonly want: Want }
   | { readonly kind: "catalog" }
   | { readonly kind: "provider"; readonly id: string }
   | { readonly kind: "address" }
+  | { readonly kind: "billing" }
   | { readonly kind: "settings" }
 
 export const isConnectionsPage = (page: WorkspacePage) =>
-  page.kind === "connections" ||
-  page.kind === "catalog" ||
-  page.kind === "provider" ||
-  page.kind === "address"
+  page.kind === "catalog" || page.kind === "provider" || page.kind === "address"
+
+const decodeWant = Schema.decodeUnknownOption(Want)
 
 export const workspacePageAt = (below: string): WorkspacePage | undefined => {
   const group = /^groups\/([a-z0-9-]{1,40})$/.exec(below)?.[1]
@@ -118,10 +123,19 @@ export const workspacePageAt = (below: string): WorkspacePage | undefined => {
 
   if (provider !== undefined) return { kind: "provider", id: provider }
 
+  const [, connection, want] = /^requests\/([a-z][a-z0-9-]{0,29})\/(read|all)$/.exec(below) ?? []
+
+  if (connection !== undefined && want !== undefined)
+    return Option.match(decodeWant(want), {
+      onNone: () => undefined,
+      onSome: (w) => ({ kind: "request", connection, want: w }),
+    })
+
   return Match.value(below).pipe(
-    Match.when("connections", () => ({ kind: "connections" as const })),
+    Match.when("requests", () => ({ kind: "requests" as const })),
     Match.when("connections/add", () => ({ kind: "catalog" as const })),
     Match.when("connections/address", () => ({ kind: "address" as const })),
+    Match.when("billing", () => ({ kind: "billing" as const })),
     Match.when("workspace", () => ({ kind: "settings" as const })),
     Match.orElse(() => undefined),
   )
@@ -131,7 +145,7 @@ export const pageAfter = (
   action: SettingsAction,
   fields: Readonly<Record<string, string>>,
   ok: boolean,
-): "connections" | "agents" | WorkspacePage =>
+): "connections" | "workspace-connections" | "agents" | WorkspacePage =>
   Match.value(action).pipe(
     // Sent back to the page it came from (its notice's go), or refused there; the Agents page is anyone's.
     Match.when(Match.is("avatar", "avatar/clear"), () => "agents" as const),
@@ -197,8 +211,6 @@ export const pageAfter = (
 
       if (fields["back"] === "events") return { kind: "events" as const }
 
-      if (fields["back"] === "requests") return { kind: "requests" as const }
-
       if (fields["back"] === "connection") return "connections" as const
 
       if (fields["back"] === "person" && who.startsWith("person:"))
@@ -208,22 +220,36 @@ export const pageAfter = (
         ? { kind: "group" as const, name: who.slice("group:".length) }
         : { kind: "people" as const }
     }),
-    Match.when(Match.is("access/tool", "access/asks/grant", "access/asks/close"), () =>
-      fields["back"] === "requests" ? { kind: "requests" as const } : { kind: "events" as const },
+    Match.when("access/tool", () => ({ kind: "events" as const })),
+    Match.when(Match.is("access/asks/grant", "access/asks/close"), () =>
+      Option.match(decodeWant(fields["want"]), {
+        onNone: () => ({ kind: "requests" as const }),
+        onSome: (want) => ({
+          kind: "request" as const,
+          connection: fields["connection"] ?? "",
+          want,
+        }),
+      }),
     ),
     Match.when(
       Match.is("connections/client", "connections/icon", "connections/icon/clear"),
       () => "connections" as const,
     ),
+    Match.when("connections/remove", () =>
+      ok ? ("workspace-connections" as const) : ("connections" as const),
+    ),
     Match.when("connections/add", () => {
       const provider = fields["provider"] ?? ""
 
-      if (ok) return { kind: "connections" as const }
+      if (ok) return "workspace-connections" as const
 
       return provider === ""
         ? { kind: "address" as const }
         : { kind: "provider" as const, id: provider }
     }),
+    Match.when(Match.is("billing/checkout", "billing/portal"), () => ({
+      kind: "billing" as const,
+    })),
     Match.exhaustive,
   )
 
@@ -305,114 +331,123 @@ export const adminSaid = (
   answer: Readonly<Record<string, Json>>,
   workspace: string,
 ) =>
-  Match.value(action).pipe(
-    Match.when("people/invite", () =>
-      answer["invited"] === true
-        ? `Invited ${asked["email"]} as ${asked["role"] === "admin" ? "an admin" : "a member"}.`
-        : `${asked["email"]} is already in ${workspace}.`,
-    ),
-    Match.when("people/remove", () => {
-      const counts = Schema.decodeUnknownOption(Removed)(answer)
+  Match.value(action)
+    .pipe(
+      Match.when("people/invite", () =>
+        answer["invited"] === true
+          ? `Invited ${asked["email"]} as ${asked["role"] === "admin" ? "an admin" : "a member"}.`
+          : `${asked["email"]} is already in ${workspace}.`,
+      ),
+      Match.when("people/remove", () => {
+        const counts = Schema.decodeUnknownOption(Removed)(answer)
 
-      return `Removed ${asked["person"]}${Option.isSome(counts) ? `: ${counts.value.revoked} API ${counts.value.revoked === 1 ? "token" : "tokens"} revoked, ${counts.value.closed} open ${counts.value.closed === 1 ? "page" : "pages"} closed` : ""}.`
-    }),
-    Match.when(
-      "people/role",
-      () => `${asked["person"]} is now ${asked["role"] === "admin" ? "an admin" : "a member"}.`,
-    ),
-    Match.when(Match.is("joining", "rename", "icon", "icon/clear"), (a) =>
-      a === "icon"
-        ? "The workspace has your icon now, for everyone."
-        : a === "icon/clear"
-          ? `Removed ${workspace}'s icon: it shows its first letter again.`
-          : a === "rename"
-            ? `The workspace is called ${workspace} now. Its old names still reach it, and pages opened there come here. Signed in with an email? Sign in again here.`
-            : asked["joining"] === "invite"
-              ? `Only people invited here can join ${workspace} now.`
-              : `Anyone the front door lets in joins ${workspace} on their first visit now.`,
-    ),
-    Match.when("scim/token", () => "Made a SCIM token."),
-    Match.when(
-      "scim/revoke",
-      () =>
-        "Stopped syncing: the directory's SCIM token is revoked, and it can't change people here any more.",
-    ),
-    Match.when("groups/create", () =>
-      answer["created"] === true
-        ? `Made the group ${asked["name"]}. Add people to it below.`
-        : `There's already a group ${asked["name"]}.`,
-    ),
-    Match.when("groups/icon", () =>
-      asked["icon"] === ""
-        ? `${asked["name"]}'s icon comes from its name again.`
-        : `Changed ${asked["name"]}'s icon.`,
-    ),
-    Match.when("groups/delete", () => `Deleted the group ${asked["name"]}.`),
-    Match.when("groups/add", () => {
-      const people = (asked["people"] ?? asked["person"] ?? "").split(",")
+        return `Removed ${asked["person"]}${Option.isSome(counts) ? `: ${counts.value.revoked} API ${counts.value.revoked === 1 ? "token" : "tokens"} revoked, ${counts.value.closed} open ${counts.value.closed === 1 ? "page" : "pages"} closed` : ""}.`
+      }),
+      Match.when(
+        "people/role",
+        () => `${asked["person"]} is now ${asked["role"] === "admin" ? "an admin" : "a member"}.`,
+      ),
+      Match.when(Match.is("joining", "rename", "icon", "icon/clear"), (a) =>
+        a === "icon"
+          ? "The workspace has your icon now, for everyone."
+          : a === "icon/clear"
+            ? `Removed ${workspace}'s icon: it shows its first letter again.`
+            : a === "rename"
+              ? `The workspace is called ${workspace} now. Its old names still reach it, and pages opened there come here. Signed in with an email? Sign in again here.`
+              : asked["joining"] === "invite"
+                ? `Only people invited here can join ${workspace} now.`
+                : `Anyone the front door lets in joins ${workspace} on their first visit now.`,
+      ),
+      Match.when("scim/token", () => "Made a SCIM token."),
+      Match.when(
+        "scim/revoke",
+        () =>
+          "Stopped syncing: the directory's SCIM token is revoked, and it can't change people here any more.",
+      ),
+      Match.when("groups/create", () =>
+        answer["created"] === true
+          ? `Made the group ${asked["name"]}. Add people to it below.`
+          : `There's already a group ${asked["name"]}.`,
+      ),
+      Match.when("groups/icon", () =>
+        asked["icon"] === ""
+          ? `${asked["name"]}'s icon comes from its name again.`
+          : `Changed ${asked["name"]}'s icon.`,
+      ),
+      Match.when("groups/delete", () => `Deleted the group ${asked["name"]}.`),
+      Match.when("groups/add", () => {
+        const people = (asked["people"] ?? asked["person"] ?? "").split(",")
 
-      return `Added ${people.length === 1 ? people[0] : `${people.length} people`} to ${asked["group"]}.`
-    }),
-    Match.when("groups/remove", () => `Took ${asked["person"]} out of ${asked["group"]}.`),
-    Match.when(
-      "people/tokens/revoke",
-      () => `Revoked token ${asked["id"]}: an agent using it is refused now.`,
-    ),
-    Match.when("access", () => {
-      const who = asked["who"] ?? ""
-      const level = Schema.decodeUnknownOption(Level)(asked["level"])
-      const group = who.startsWith("group:")
-      const name = group ? who.slice("group:".length) : who.slice("person:".length)
+        return `Added ${people.length === 1 ? people[0] : `${people.length} people`} to ${asked["group"]}.`
+      }),
+      Match.when("groups/remove", () => `Took ${asked["person"]} out of ${asked["group"]}.`),
+      Match.when(
+        "people/tokens/revoke",
+        () => `Revoked token ${asked["id"]}: an agent using it is refused now.`,
+      ),
+      Match.when("access", () => {
+        const who = asked["who"] ?? ""
+        const level = Schema.decodeUnknownOption(Level)(asked["level"])
+        const group = who.startsWith("group:")
+        const name = group ? who.slice("group:".length) : who.slice("person:".length)
 
-      const words = Option.isSome(level)
-        ? LEVEL_WORDS[level.value]
-        : group
-          ? "the same as everyone"
-          : "no exception"
+        const words = Option.isSome(level)
+          ? LEVEL_WORDS[level.value]
+          : group
+            ? "the same as everyone"
+            : "no exception"
 
-      return `${connectionLabel(asked["connection"] ?? "")} for ${name === "everyone" ? "everyone" : name}: ${words}.`
-    }),
-    Match.when(
-      "access/tool",
-      () =>
-        `${asked["connection"]}.${asked["tool"]} is ${asked["change"] === "disable" ? "off" : "back on"} for everyone.`,
-    ),
-    Match.when("access/asks/grant", () => {
-      const n = Array.isArray(answer["people"]) ? answer["people"].length : 0
+        return `${connectionLabel(asked["connection"] ?? "")} for ${name === "everyone" ? "everyone" : name}: ${words}.`
+      }),
+      Match.when(
+        "access/tool",
+        () =>
+          `${asked["connection"]}.${asked["tool"]} is ${asked["change"] === "disable" ? "off" : "back on"} for everyone.`,
+      ),
+      Match.when("access/asks/grant", () => {
+        const n = Array.isArray(answer["people"]) ? answer["people"].length : 0
 
-      return `Gave ${n === 1 ? "them" : `${n} people`} ${asked["want"]} on ${connectionLabel(asked["connection"] ?? "")}, as an exception each, as they asked.`
-    }),
-    Match.when("access/asks/close", () => {
-      const n = Array.isArray(answer["people"]) ? answer["people"].length : 0
+        return `Gave ${n === 1 ? "them" : `${n} people`} ${asked["want"]} on ${connectionLabel(asked["connection"] ?? "")}, as an exception each, as they asked.`
+      }),
+      Match.when("access/asks/close", () => {
+        const n = Array.isArray(answer["people"]) ? answer["people"].length : 0
 
-      return `Not now: closed ${n === 1 ? "the ask" : `${n} asks`} for ${asked["want"]} on ${connectionLabel(asked["connection"] ?? "")}. They can ask again.`
-    }),
-    Match.when("connections/client", () => `Saved the OAuth app. People can connect it now.`),
-    Match.when(Match.is("connections/icon", "connections/icon/clear"), (done) =>
-      done === "connections/icon"
-        ? `${connectionLabel(asked["connection"] ?? "")} has your icon now, for everyone.`
-        : `Removed ${connectionLabel(asked["connection"] ?? "")}'s icon: it's back to its own.`,
-    ),
-    Match.when("connections/add", () => {
-      const added = Schema.decodeUnknownOption(Added)(answer)
+        return `Not now: closed ${n === 1 ? "the ask" : `${n} asks`} for ${asked["want"]} on ${connectionLabel(asked["connection"] ?? "")}. They can ask again.`
+      }),
+      Match.when("connections/client", () => `Saved the OAuth app. People can connect it now.`),
+      Match.when(Match.is("connections/icon", "connections/icon/clear"), (done) =>
+        done === "connections/icon"
+          ? `${connectionLabel(asked["connection"] ?? "")} has your icon now, for everyone.`
+          : `Removed ${connectionLabel(asked["connection"] ?? "")}'s icon: it's back to its own.`,
+      ),
+      Match.when("connections/remove", () => `Removed ${connectionLabel(asked["name"] ?? "")}.`),
+      Match.when("connections/add", () => {
+        const added = Schema.decodeUnknownOption(Added)(answer)
 
-      if (Option.isNone(added)) return "Added it."
+        if (Option.isNone(added)) return "Added it."
 
-      const { connection, listed } = added.value
-      const label = connectionLabel(connection.name)
+        const { connection, listed } = added.value
+        const label = connectionLabel(connection.name)
 
-      if (listed.tools !== undefined)
-        return `Added ${label}, with ${listed.tools} ${listed.tools === 1 ? "tool" : "tools"}: ${LEVEL_WORDS_ADDED[connection.everyone]}.`
+        if (listed.tools !== undefined)
+          return `Added ${label}, with ${listed.tools} ${listed.tools === 1 ? "tool" : "tools"}: ${LEVEL_WORDS_ADDED[connection.everyone]}.`
 
-      if (listed.problem !== undefined)
-        return `Added ${label}, but it isn't answering like an MCP server yet. Open it to see why.`
+        if (listed.problem !== undefined)
+          return `Added ${label}, but it isn't answering like an MCP server yet. Open it to see why.`
 
-      return connection.credential === "person"
-        ? `Added ${label}. People connect their own the first time an agent or app needs it.`
-        : `Added ${label}. Open it to connect the workspace's account, once, for everyone.`
-    }),
-    Match.exhaustive,
-  )
+        return connection.credential === "person"
+          ? `Added ${label}. People connect their own the first time an agent or app needs it.`
+          : `Added ${label}. Open it to connect the workspace's account, once, for everyone.`
+      }),
+    )
+    .pipe(
+      Match.when(Match.is("billing/checkout", "billing/portal"), (done) =>
+        done === "billing/checkout"
+          ? "Opening Stripe Checkout."
+          : "Opening the Stripe billing portal.",
+      ),
+      Match.exhaustive,
+    )
 
 const Added = Schema.Struct({
   connection: Schema.Struct({ name: Schema.String, credential: Schema.String, everyone: Level }),
@@ -450,6 +485,8 @@ export type WhoHas = {
     readonly groups: ReadonlyArray<string>
     readonly people: ReadonlyArray<{ readonly email: string; readonly name: string }>
   }
+  /** What removing it takes away, for its Remove dialog. */
+  readonly uses: { readonly people: number; readonly workspace: boolean; readonly apps: number }
 }
 
 export type Result = { readonly level: Level; readonly from: string }
@@ -493,6 +530,8 @@ export type WorkspaceData = {
     readonly status: ConnectionStatus
   }>
   readonly registered: ReadonlyArray<string>
+  /** The issuers this deploy has OpenBelt's own app at (platform-apps.ts): nothing to register there. */
+  readonly platform: ReadonlyArray<string>
   readonly icons: Readonly<Record<string, string>>
 }
 
@@ -504,27 +543,50 @@ export type ConnectionStatus = {
   readonly problem: string | null
 }
 
+/** Requests: people's asks for more, one group per connection and level asked for. */
 export type AsksData = {
   readonly groups: ReadonlyArray<{
     readonly connection: string
-    readonly want: "read" | "all"
+    readonly want: Want
     readonly asks: ReadonlyArray<{
       readonly email: string
       readonly name: string
-      readonly groups: ReadonlyArray<string>
-      readonly note: string
       readonly asked: string
-      readonly level: Level
-      readonly from: string
     }>
-    readonly sources: ReadonlyArray<readonly [string, number]>
-    readonly suggestion: {
-      readonly who: string
-      readonly answered: number
-      readonly moved: ReadonlyArray<string>
-      readonly others: ReadonlyArray<string>
-    } | null
   }>
+}
+
+/** One request's review: who asked and why, and who can use the connection now (each group at its level, the rest at everyone's). */
+export type RequestData = {
+  readonly connection: string
+  readonly want: Want
+  readonly asks: ReadonlyArray<{
+    readonly email: string
+    readonly name: string
+    readonly avatar: string | null
+    readonly groups: ReadonlyArray<string>
+    readonly note: string
+    readonly asked: string
+  }>
+  readonly everyone: Level
+  readonly groups: ReadonlyArray<{
+    readonly name: string
+    readonly icon: GroupIcon | null
+    readonly members: number
+    readonly level: Level
+  }>
+  /** How many people are in no group: they get everyone's level. */
+  readonly ungrouped: number
+}
+
+/** The numbers beside Settings' list: Connections' Needs you, and Requests' open groups (admins). */
+export type NavCounts = { readonly needs: number; readonly requests: number }
+
+/** The top bar's facts, and the counts for Settings' list. */
+export type SettingsTop = Top & {
+  readonly counts: NavCounts
+  /** Whether this server bills (OPENBELT_STRIPE_SECRET_KEY set): the list shows Billing. */
+  readonly billing: boolean
 }
 
 /** How to set up Sync with, for the dialogs' Guide link. */
@@ -667,7 +729,7 @@ const SYNC_CSS = `
 .sync-pick h2 { outline: none; }
 .sync-made header { display: flex; align-items: center; gap: var(--openbelt-space-sm); }
 .sync-made .dir-also { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--openbelt-space-sm); }
-.sync-made .val { display: flex; align-items: center; min-height: var(--openbelt-control-height); padding: 0 12px; border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-subtle); font: var(--openbelt-type-mono-sm); }
+.sync-made .val { display: flex; align-items: center; min-height: var(--openbelt-control-height); padding: 0 12px; border-radius: var(--openbelt-radius-sm); clip-path: var(--openbelt-squircle-sm); background: var(--openbelt-color-subtle); font: var(--openbelt-type-mono-sm); }
 .sync-made .once { display: flex; align-items: center; gap: 6px; margin-top: var(--openbelt-space-xs); color: var(--openbelt-color-warning); font: var(--openbelt-type-body-sm); }
 .sync-made .once .icon { width: 14px; height: 14px; flex: none; }
 .sync-made .actions { display: flex; justify-content: space-between; }
@@ -684,6 +746,8 @@ form[aria-busy="true"] :is(button, select, .input)[aria-busy="true"] { opacity: 
 main { min-width: 0; width: 100%; max-width: 864px; padding: var(--openbelt-space-lg) var(--openbelt-space-xl) var(--openbelt-space-3xl); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--openbelt-space-xl); align-content: start; }
 .top { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--openbelt-space-lg); }
 .head h1 { font: var(--openbelt-type-h2); letter-spacing: var(--openbelt-tracking-h2); }
+@media (max-width: 820px) { .head h1 { font: var(--openbelt-type-h3); letter-spacing: var(--openbelt-tracking-h3); } }
+.select select { text-overflow: ellipsis; }
 .head p { margin-top: var(--openbelt-space-2xs); color: var(--openbelt-color-muted); }
 .head-act { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--openbelt-space-md); }
 .head-act > div { flex: 1 1 auto; min-width: 0; }
@@ -697,13 +761,9 @@ main { min-width: 0; width: 100%; max-width: 864px; padding: var(--openbelt-spac
 .setup > .field { width: 100%; }
 #catalog .list { margin-top: var(--openbelt-space-xs); }
 #catalog .crow .name small { white-space: normal; }
-.cgroup { display: grid; padding: 0; }
-.cgroup > .crow { border-top: 1px solid var(--openbelt-color-border); }
-.cgroup h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--openbelt-space-2xs) var(--openbelt-space-xs); padding: var(--openbelt-space-sm) var(--openbelt-space-md); font: var(--openbelt-type-label); }
-.cgroup h3 .small { font-weight: 400; }
 
 .head h1 .state { height: 24px; padding: 0 10px; border-radius: var(--openbelt-radius-full); corner-shape: round; background: color-mix(in srgb, var(--tone) 16%, transparent); color: var(--tone); font-weight: 550; letter-spacing: 0; }
-.head .act { flex: none; display: flex; align-items: center; }
+.head .act { flex: none; display: flex; align-items: center; gap: var(--openbelt-space-xs); }
 .head .act form { margin: 0; }
 .lack { display: flex; gap: var(--openbelt-space-sm); align-items: flex-start; padding: var(--openbelt-space-md); }
 .lack > .icon { flex: none; margin-top: 2px; color: var(--openbelt-color-warning); }
@@ -752,15 +812,9 @@ section > header code, .head code { font: var(--openbelt-type-mono-sm); overflow
 .row .about code { font: var(--openbelt-type-mono-sm); }
 .row form { flex: none; }
 #consents .ntile { width: 28px; height: 28px; font-size: 13px; }
-.ctabs { display: flex; gap: var(--openbelt-space-lg); border-bottom: 1px solid var(--openbelt-color-border); }
-.ctabs a { padding: 0 0 10px; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--openbelt-color-muted); font: var(--openbelt-type-label); text-decoration: none; transition: color var(--openbelt-duration) var(--openbelt-ease), border-color var(--openbelt-duration) var(--openbelt-ease); }
-.ctabs a:hover { color: var(--openbelt-color-primary); }
-.ctabs a:active { opacity: 0.7; }
-.ctabs a[aria-current] { color: var(--openbelt-color-primary); border-bottom-color: var(--openbelt-color-primary); }
-.ctabs .n { margin-left: 4px; color: var(--openbelt-color-muted); font: var(--openbelt-type-mono-sm); }
 .cgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr)); gap: var(--openbelt-space-sm); }
 @media (max-width: 480px) { .ccard { padding: var(--openbelt-space-sm); } .ccard-top > .mark { width: 40px; height: 40px; border-radius: 10px; } }
-.ccard { display: grid; gap: 2px; align-content: start; min-width: 0; padding: var(--openbelt-space-md); border-radius: var(--openbelt-radius-lg); background: var(--openbelt-color-surface); }
+.ccard { display: grid; gap: 2px; align-content: start; min-width: 0; padding: var(--openbelt-space-md); border-radius: var(--openbelt-radius-lg); clip-path: var(--openbelt-squircle-lg); background: var(--openbelt-color-surface); }
 .ccard[hidden] { display: none; }
 .ccard-top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--openbelt-space-sm); margin-bottom: var(--openbelt-space-xs); }
 .ccard-top > .mark { width: 48px; height: 48px; border-radius: 12px; }
@@ -773,7 +827,7 @@ section > header code, .head code { font: var(--openbelt-type-mono-sm); overflow
 .tools-off { display: grid; gap: var(--openbelt-space-sm); }
 .asked-act { display: flex; align-items: center; gap: var(--openbelt-space-xs); }
 .tgroups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--openbelt-space-sm); }
-.tgroup { padding: var(--openbelt-space-md); border-radius: var(--openbelt-radius-lg); background: var(--openbelt-color-surface); }
+.tgroup { padding: var(--openbelt-space-md); border-radius: var(--openbelt-radius-lg); clip-path: var(--openbelt-squircle-lg); background: var(--openbelt-color-surface); }
 .tgroup h3 { margin: 0 0 var(--openbelt-space-xs); font: var(--openbelt-type-label); color: var(--openbelt-color-muted); }
 .tgroup h3 .n { margin-left: 4px; font: var(--openbelt-type-mono-sm); }
 .tgroup ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
@@ -791,7 +845,7 @@ section > header code, .head code { font: var(--openbelt-type-mono-sm); overflow
 .add-head .small { margin: 2px 0 0; color: var(--openbelt-color-muted); }
 .add-mark .mark { width: 48px; height: 48px; border-radius: 12px; }
 .levels { display: grid; gap: var(--openbelt-space-xs); }
-.level { display: flex; gap: var(--openbelt-space-sm); align-items: flex-start; padding: var(--openbelt-space-sm) var(--openbelt-space-md); border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-subtle); cursor: pointer; }
+.level { display: flex; gap: var(--openbelt-space-sm); align-items: flex-start; padding: var(--openbelt-space-sm) var(--openbelt-space-md); border-radius: var(--openbelt-radius-md); clip-path: var(--openbelt-squircle-md); background: var(--openbelt-color-subtle); cursor: pointer; }
 .level[hidden] { display: none; }
 .level:has(input:checked) { box-shadow: inset 0 0 0 2px var(--openbelt-color-primary); }
 .level input { margin-top: 3px; accent-color: var(--openbelt-color-action); }
@@ -803,17 +857,10 @@ section > header code, .head code { font: var(--openbelt-type-mono-sm); overflow
 #consents .marks .mark { width: 22px; height: 22px; border-radius: 6px; }
 @media (max-width: 640px) { #consents .marks { display: none; } }
 .mark { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid var(--openbelt-color-border); border-radius: var(--openbelt-tile-radius); background: var(--openbelt-color-surface); color: var(--openbelt-color-muted); font: var(--openbelt-type-label); }
-.needs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: var(--openbelt-space-sm); }
-.need { padding: var(--openbelt-space-md); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--openbelt-space-md); align-content: start; }
-.need .pair { max-width: none; }
-.need .ntile, #consents .ntile { flex: none; width: 32px; height: 32px; border-radius: var(--openbelt-radius-sm); display: grid; place-items: center; font: 600 15px/1 var(--openbelt-font-body); }
-.need .for { font-weight: 600; overflow-wrap: anywhere; }
-.need .actions { display: flex; align-items: center; gap: var(--openbelt-space-xs); }
+#consents .ntile, .nrow .ntile { flex: none; width: 32px; height: 32px; border-radius: var(--openbelt-radius-sm); display: grid; place-items: center; font: 600 15px/1 var(--openbelt-font-body); }
 .named { display: flex; align-items: center; gap: var(--openbelt-space-sm); min-width: 0; }
 .named > div { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .named > .acts { flex: none; display: flex; gap: var(--openbelt-space-xs); }
-details.names > .opt { margin-top: var(--openbelt-space-xs); padding-top: var(--openbelt-space-xs); border-top: 1px solid var(--openbelt-color-border); }
-@media (max-width: 640px) { .agrp > .named { flex-wrap: wrap; } .agrp > .named > .acts { width: 100%; margin-left: 44px; } }
 .named a { font-weight: 550; color: inherit; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .named a:hover, .crow:hover .name { text-decoration: underline; text-decoration-color: var(--openbelt-color-border-strong); text-underline-offset: 3px; }
 .crow { display: flex; align-items: center; gap: var(--openbelt-space-sm); min-width: 0; min-height: 52px; padding: var(--openbelt-space-xs) var(--openbelt-space-md); color: inherit; text-decoration: none; transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
@@ -838,8 +885,8 @@ details.list-of > summary::-webkit-details-marker, details.names > summary::-web
 details.list-of > summary > .icon { color: var(--openbelt-color-muted); transition: transform var(--openbelt-duration) var(--openbelt-ease); }
 details[open].list-of > summary > .icon { transform: rotate(180deg); }
 #connections { gap: var(--openbelt-space-xl); }
+#connections:has(> .tabs) { gap: var(--openbelt-space-md); }
 section.empty, #connections.empty { gap: var(--openbelt-space-2xs); }
-section.empty form { width: min(440px, 100%); margin-top: var(--openbelt-space-md); text-align: left; }
 .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--openbelt-space-2xs); font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); }
 .crumbs a { color: var(--openbelt-color-muted); text-decoration: none; }
 .crumbs a:hover { color: var(--openbelt-color-primary); text-decoration: underline; text-underline-offset: 3px; }
@@ -918,75 +965,150 @@ details.names > .trail { margin-top: var(--openbelt-space-xs); }
 .grant .about { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .grant b { font-weight: 550; }
 details.names > summary { list-style: none; cursor: pointer; font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); text-decoration: underline; text-underline-offset: 3px; width: fit-content; }
-details.names > .faces, details.names > .list { margin-top: var(--openbelt-space-xs); }
-.faces { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-.face { display: inline-flex; align-items: center; height: 24px; padding: 0 var(--openbelt-space-xs); border: 1px solid var(--openbelt-color-border); border-radius: var(--openbelt-radius-full); corner-shape: round; font: var(--openbelt-type-body-sm); color: inherit; text-decoration: none; }
-a.face:hover { border-color: var(--openbelt-color-border-strong); }
+details.names > .list { margin-top: var(--openbelt-space-xs); }
 .nope { color: var(--openbelt-color-error); }
 .kept .row > span:first-child { flex: none; display: inline-flex; align-self: flex-start; margin-top: 2px; }
 .kept a { color: inherit; text-decoration: none; }
 .kept a:hover b { text-decoration: underline; text-underline-offset: 3px; }
 .kept code { font: var(--openbelt-type-mono-sm); }
-.agrps { display: grid; border: 1px solid var(--openbelt-color-border); border-radius: var(--openbelt-radius-md); }
-.agrp { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--openbelt-space-sm); align-items: start; padding: var(--openbelt-space-sm) var(--openbelt-space-md); }
-.agrp .lines { display: grid; gap: 2px; min-width: 0; }
-.agrp { align-items: start; }
-.agrp .lines { grid-template-columns: 9rem minmax(0, 1fr); align-items: center; column-gap: var(--openbelt-space-sm); row-gap: var(--openbelt-space-xs); }
-.agrp .lines > b { grid-row: 1; align-self: center; }
-.agrp .lines > .level-ask { grid-column: 2; }
-.agrp .lines > details { grid-column: 1 / -1; }
-.agrp > .mark { align-self: start; }
-@media (max-width: 640px) { .agrp .lines { grid-template-columns: minmax(0, 1fr); } .agrp .lines > .level-ask { grid-column: 1; } }
-.agrp .level-ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--openbelt-space-xs); }
-.agrp .level-ask .acts { display: flex; gap: var(--openbelt-space-xs); }
-.agrp .level-ask a { color: inherit; text-decoration: underline; text-decoration-color: var(--openbelt-color-border-strong); text-underline-offset: 3px; }
-.agrp + .agrp { border-top: 1px solid var(--openbelt-color-border); }
-.quotes { display: grid; gap: 2px; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
-.agrp > .actions { gap: var(--openbelt-space-xs) var(--openbelt-space-sm); }
-.opts { display: grid; border-top: 1px solid var(--openbelt-color-border); }
-.opt { display: flex; align-items: center; gap: var(--openbelt-space-md); padding: var(--openbelt-space-sm) 0; }
-.opt + .opt { border-top: 1px solid var(--openbelt-color-border); }
-.agrp > .actions { justify-content: flex-end; }
-.opt .about { flex: 1; min-width: 0; display: grid; gap: 2px; }
-.opt b { font-weight: 550; }
-.opt form { flex: none; }
-.agrp details.names:not([open]):has(> summary[hidden]) { display: none; }
 main:has(.reqs) { max-width: 1160px; }
-.reqs { --req-cols: minmax(0, 1.1fr) 136px minmax(0, 1.6fr) 96px 112px; border: 1px solid var(--openbelt-color-border); border-radius: var(--openbelt-radius-md); overflow: hidden; }
+.reqs { --req-cols: minmax(0, 1.1fr) 136px minmax(0, 1.6fr) 96px 16px; border: 1px solid var(--openbelt-color-border); border-radius: var(--openbelt-radius-md); overflow: hidden; }
 .req-cols, .req-row { display: grid; grid-template-columns: var(--req-cols); align-items: center; gap: var(--openbelt-space-md); padding: 0 var(--openbelt-space-md); }
 .req-cols { height: 36px; background: var(--openbelt-color-surface); border-bottom: 1px solid var(--openbelt-color-border); font: var(--openbelt-type-body-sm); font-weight: 500; color: var(--openbelt-color-muted); }
 .req + .req { border-top: 1px solid var(--openbelt-color-border); }
-.req-row { min-height: 52px; padding-top: var(--openbelt-space-xs); padding-bottom: var(--openbelt-space-xs); }
+.req-row { min-height: 52px; padding-top: var(--openbelt-space-xs); padding-bottom: var(--openbelt-space-xs); color: inherit; text-decoration: none; transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
+a.req-row:hover { background: var(--openbelt-color-surface); }
+a.req-row:active { background: var(--openbelt-color-subtle); }
+.req-row > .icon { color: var(--openbelt-color-muted); }
+.req-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .req-conn, .req-who { display: flex; align-items: center; gap: var(--openbelt-space-sm); min-width: 0; }
 .req-conn .mark { width: 24px; height: 24px; }
 .req-conn b { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.req-level { justify-self: start; padding: 2px var(--openbelt-space-xs); border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-subtle); font: var(--openbelt-type-body-sm); white-space: nowrap; }
+.req-level { justify-self: start; padding: 2px var(--openbelt-space-xs); border-radius: var(--openbelt-radius-sm); clip-path: var(--openbelt-squircle-sm); background: var(--openbelt-color-subtle); font: var(--openbelt-type-body-sm); white-space: nowrap; }
 .req-level.is-all { color: var(--openbelt-color-warning); background: color-mix(in srgb, var(--openbelt-color-warning) 12%, transparent); }
 .req-faces { display: flex; flex: none; }
 .req-faces > .avatar { --size: 26px; }
 .req-faces > .avatar + .avatar { margin-left: -4px; }
-.req-who a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; text-decoration: underline; text-decoration-color: var(--openbelt-color-border-strong); text-underline-offset: 3px; }
 .req-when { font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.req .acts { display: flex; align-items: center; justify-content: end; gap: var(--openbelt-space-2xs); }
-.req .acts .btn-secondary { height: 30px; }
-@media (max-width: 820px), (pointer: coarse) { .req .acts .btn-secondary { height: var(--openbelt-control-height); } }
-.req > details.names { padding: 0 var(--openbelt-space-md) var(--openbelt-space-md) calc(var(--openbelt-space-md) + 24px + var(--openbelt-space-sm)); }
-.req > details.names[open] { background: var(--openbelt-color-surface); padding-top: var(--openbelt-space-xs); }
-.req > details.names:not([open]):has(> summary[hidden]) { display: none; }
-.req > details.names > .list { margin-top: 0; }
-.req-foot { padding: var(--openbelt-space-xs) var(--openbelt-space-md); border-top: 1px solid var(--openbelt-color-border); background: var(--openbelt-color-surface); color: var(--openbelt-color-muted); }
 @media (max-width: 760px) {
   .req-cols { display: none; }
   .req-row { grid-template-columns: minmax(0, 1fr) auto; gap: var(--openbelt-space-2xs) var(--openbelt-space-sm); padding-top: var(--openbelt-space-sm); padding-bottom: var(--openbelt-space-sm); }
   .req-conn { grid-column: 1; grid-row: 1; }
-  .req .acts { grid-column: 2; grid-row: 1 / 3; }
+  .req-row > .icon { grid-column: 2; grid-row: 1 / 4; }
   .req-level { grid-column: 1; grid-row: 2; margin-left: calc(24px + var(--openbelt-space-sm)); }
   .req-who { grid-column: 1 / -1; grid-row: 3; padding-left: calc(24px + var(--openbelt-space-sm)); font: var(--openbelt-type-body-sm); }
   .req-when { display: none; }
-  .req > details.names { padding-left: var(--openbelt-space-md); }
 }
 main:has(> #requests) { gap: var(--openbelt-space-lg); }
-.suggest a { white-space: nowrap; }
+.list > .nrow { display: flex; align-items: center; gap: var(--openbelt-space-sm); min-height: 60px; padding: 10px var(--openbelt-space-sm) 10px var(--openbelt-space-md); }
+.nrow > .mark, .nrow > .ntile { width: 32px; height: 32px; }
+.nrow .t { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.nrow .t b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nrow .t span { font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); }
+.nrow .t .warn { color: var(--openbelt-color-error); }
+.nrow .acts, .rv-row .acts { flex: none; display: flex; align-items: center; gap: var(--openbelt-space-2xs); }
+.nrow .acts .btn, .rv-row .acts .btn { height: 30px; padding: 0 var(--openbelt-space-sm); font: var(--openbelt-type-body-sm); font-weight: 550; }
+.nrow .acts .btn-square { width: 30px; padding: 0; }
+main:has(.rv) { max-width: 1160px; }
+.back { display: inline-flex; align-items: center; gap: 4px; width: fit-content; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); text-decoration: none; transition: color var(--openbelt-duration) var(--openbelt-ease); }
+.back:hover { color: var(--openbelt-color-primary); }
+.back .icon { width: 14px; height: 14px; }
+.rv-head { display: flex; align-items: center; gap: var(--openbelt-space-sm); }
+.rv-head .mark { width: 40px; height: 40px; }
+.rv-head h1 { font: var(--openbelt-type-h3); letter-spacing: var(--openbelt-tracking-h3); }
+.rv-head p { color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+.rv { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: var(--openbelt-space-lg); align-items: start; }
+.rv-main { display: grid; gap: var(--openbelt-space-sm); min-width: 0; }
+.rv-tools { display: flex; gap: var(--openbelt-space-xs); }
+.rv-tools .find { flex: 1; }
+.rv-pick { position: relative; flex: none; }
+.rv-pick > summary { list-style: none; }
+.rv-pick > summary::-webkit-details-marker { display: none; }
+.rv-pick > summary .gi { width: 15px; height: 15px; color: var(--openbelt-color-muted); }
+.rv-pick > summary > .icon:last-child { width: 14px; height: 14px; color: var(--openbelt-color-muted); }
+.rv-pick > .menu { position: absolute; z-index: 5; right: 0; top: calc(100% + 6px); width: 260px; max-height: 360px; overflow: auto; box-shadow: 0 0 0 1px var(--openbelt-color-border), 0 12px 32px rgb(0 0 0 / 0.16); }
+.rv-pick .menu-item { height: 36px; font: var(--openbelt-type-body-sm); }
+.rv-pick .menu-item .gi { width: 14px; height: 14px; color: var(--openbelt-color-muted); }
+.rv-pick .menu-item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-pick .menu-item[aria-checked="true"] { background: var(--openbelt-color-subtle); font-weight: 550; }
+.ck { flex: none; width: 18px; height: 18px; margin: 5px 2px 0 0; accent-color: var(--openbelt-color-primary); cursor: pointer; }
+.list > .rv-all { display: flex; align-items: center; gap: var(--openbelt-space-xs); min-height: 40px; padding: 0 var(--openbelt-space-md); background: var(--openbelt-color-surface); color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); cursor: pointer; }
+.rv-all .ck { margin: 0 2px 0 0; }
+.list > .rv-row { display: flex; align-items: flex-start; gap: var(--openbelt-space-sm); padding: var(--openbelt-space-sm) var(--openbelt-space-md); cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
+.rv-row:hover { background: var(--openbelt-color-surface); }
+.rv-row.sel { background: var(--openbelt-color-subtle); }
+.rv-row > .avatar { --size: 28px; margin-top: 2px; font-size: 10px; }
+.rv-row .t { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.rv-row .l1 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rv-row .l1 b { margin-right: 2px; font-weight: 550; }
+.rv-row .acts { align-self: center; }
+.rv-row .why { font: var(--openbelt-type-body-sm); }
+.rv-row .why.none { color: var(--openbelt-color-muted); }
+.p-groups .gl.none { display: inline-flex; align-items: center; height: 22px; padding: 0 var(--openbelt-space-xs); border: 1px dashed var(--openbelt-color-border-strong); border-radius: var(--openbelt-radius-full); color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+.list > .rv-done { display: flex; align-items: center; gap: var(--openbelt-space-xs); min-height: 44px; padding: 0 var(--openbelt-space-md); color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+.rv-done .icon, .rv-res .icon { flex: none; width: 16px; height: 16px; }
+.rv-done .ok, .rv-res .ok { color: var(--openbelt-color-success); }
+.rv-done b { color: var(--openbelt-color-primary); font-weight: 550; }
+.rv-done .said { flex: 1; min-width: 0; }
+.rv-done.bad .said { color: var(--openbelt-color-error); }
+.lnk { padding: 0; border: 0; background: none; color: var(--openbelt-color-primary); font: var(--openbelt-type-body-sm); font-weight: 550; text-decoration: underline; text-decoration-color: var(--openbelt-color-border-strong); text-underline-offset: 3px; cursor: pointer; }
+.lnk:hover { text-decoration-color: currentColor; }
+.lnk:active { opacity: 0.7; }
+.rv-access { position: sticky; top: 76px; display: grid; gap: var(--openbelt-space-md); padding: var(--openbelt-space-md); border-radius: var(--openbelt-radius-md); clip-path: var(--openbelt-squircle-md); background: var(--openbelt-color-subtle); }
+.rv-access > h3 { font: var(--openbelt-type-label); font-weight: 600; }
+.rv-access > p { margin-top: calc(-1 * var(--openbelt-space-sm)); color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+.rv-lvl { display: grid; gap: 6px; }
+.rv-lvl + .rv-lvl { padding-top: var(--openbelt-space-md); border-top: 1px solid var(--openbelt-color-border); }
+.rv-lvl h4 { color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+.rv-g { display: flex; align-items: center; gap: var(--openbelt-space-xs); min-height: 32px; font: var(--openbelt-type-body-sm); }
+.rv-g .gtile { --size: 28px; background: var(--openbelt-color-neutral); }
+.rv-g .gtile .icon { width: 15px; height: 15px; }
+.rv-g .nm { min-width: 0; display: grid; }
+.rv-g b { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-g i { font-style: normal; color: var(--openbelt-color-muted); }
+.morelink { justify-self: start; padding: 0; border: 0; background: none; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); text-decoration: underline; text-decoration-color: var(--openbelt-color-border-strong); text-underline-offset: 3px; cursor: pointer; }
+.morelink:hover { color: var(--openbelt-color-primary); }
+.rv-access-m { display: none; }
+.rv-bar { position: fixed; z-index: 8; left: 50%; bottom: var(--openbelt-space-lg); transform: translate(-50%, 12px); opacity: 0; pointer-events: none; display: flex; align-items: center; gap: 6px; padding: 6px; border-radius: var(--openbelt-radius-full); background: var(--openbelt-color-surface); box-shadow: 0 0 0 1px var(--openbelt-color-border), 0 12px 32px rgb(0 0 0 / 0.18); white-space: nowrap; transition: opacity var(--openbelt-duration) var(--openbelt-ease), transform var(--openbelt-duration) var(--openbelt-ease); }
+.rv-bar.on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+.rv-bar .btn { height: 32px; }
+.rv-bar .btn-square { width: 32px; }
+.rv-res { display: inline-flex; align-items: center; gap: var(--openbelt-space-xs); min-height: 32px; padding: 0 var(--openbelt-space-xs) 0 var(--openbelt-space-sm); font: var(--openbelt-type-body-sm); font-weight: 550; }
+.rv-res .lnk { margin-left: 4px; }
+@media (max-width: 820px) {
+  .rv-bar { left: 12px; right: 12px; bottom: calc(72px + env(safe-area-inset-bottom)); transform: translateY(12px); justify-content: space-between; }
+  .rv-bar.on { transform: none; }
+  .rv-bar .btn { height: 40px; }
+  .rv-bar .btn-square { width: 40px; }
+  .rv-bar .btn-primary { flex: 1; }
+}
+@media (max-width: 760px) {
+  .rv { grid-template-columns: minmax(0, 1fr); }
+  .rv-access { display: none; }
+  .rv-access-m { display: block; margin-bottom: var(--openbelt-space-2xs); border-radius: var(--openbelt-radius-md); clip-path: var(--openbelt-squircle-md); background: var(--openbelt-color-subtle); }
+  .rv-access-m > summary { list-style: none; display: flex; align-items: center; gap: var(--openbelt-space-sm); min-height: 56px; padding: var(--openbelt-space-xs) var(--openbelt-space-md); cursor: pointer; }
+  .rv-access-m > summary::-webkit-details-marker { display: none; }
+  .rv-access-m .tt { flex: 1; min-width: 0; display: grid; gap: 2px; }
+  .rv-access-m .tt b { font: var(--openbelt-type-label); font-weight: 600; }
+  .rv-access-m .tt span { color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+  .rv-access-m .stack { display: flex; gap: 0; padding-left: 6px; }
+  .rv-access-m .stack .gtile { --size: 26px; margin-left: -6px; background: var(--openbelt-color-neutral); box-shadow: 0 0 0 2px var(--openbelt-color-subtle); }
+  .rv-access-m .stack .gtile .icon { width: 14px; height: 14px; }
+  .rv-access-m > summary > .icon { color: var(--openbelt-color-muted); transition: transform var(--openbelt-duration) var(--openbelt-ease); }
+  .rv-access-m[open] > summary > .icon { transform: rotate(90deg); }
+  .rv-access-m .body { display: grid; gap: var(--openbelt-space-md); padding: 0 var(--openbelt-space-md) var(--openbelt-space-md); }
+  .list > .rv-row { display: grid; grid-template-columns: auto 28px minmax(0, 1fr); column-gap: 10px; row-gap: var(--openbelt-space-sm); padding: var(--openbelt-space-md); }
+  .rv-row > .ck { grid-column: 1; grid-row: 1; margin: 5px 0 0; }
+  .rv-row > .avatar { grid-column: 2; grid-row: 1; margin: 0; }
+  .rv-row > .t { grid-column: 3; grid-row: 1; }
+  .rv-row > .acts { grid-column: 3; grid-row: 2; gap: var(--openbelt-space-xs); }
+  .rv-row .acts .btn { height: 36px; padding: 0 var(--openbelt-space-md); font-size: 14px; }
+  .list > .rv-all { min-height: 48px; }
+  .list > .rv-done { min-height: 52px; }
+  .list > .nrow { flex-wrap: wrap; }
+  .nrow .t { flex-basis: calc(100% - 48px); }
+  .nrow > .acts { margin-left: 44px; }
+}
 .never { display: inline-flex; align-items: center; gap: var(--openbelt-space-2xs); color: var(--openbelt-color-warning); }
 .never .icon { width: 12px; height: 12px; }
 .state { flex: none; display: inline-flex; align-items: center; gap: 6px; font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); white-space: nowrap; }
@@ -1142,8 +1264,6 @@ main:has(> .event-feed) { max-width: 1160px; }
 .answer .reason { font-weight: 550; }
 .answer .fixrow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--openbelt-space-xs) var(--openbelt-space-md); }
 .answer .fixrow > details[open] { flex-basis: 100%; }
-details.names.more { display: grid; gap: var(--openbelt-space-xs); }
-details.names.more[open] > summary { margin-bottom: var(--openbelt-space-2xs); }
 .answer .grants { margin: 0; border: 0; gap: var(--openbelt-space-xs); }
 .answer .grant { align-items: center; gap: var(--openbelt-space-sm); padding: 0; border: 0; flex-wrap: wrap; }
 .answer .grant .small { color: var(--openbelt-color-muted); }
@@ -1171,9 +1291,6 @@ details.names.more[open] > summary { margin-bottom: var(--openbelt-space-2xs); }
 #who tr.add .select { width: auto; }
 #who tr.add span.select:nth-of-type(1) { flex: 1; min-width: 12rem; }
 #who tr.add span.select:nth-of-type(2) { flex: none; width: 200px; }
-details.names.inline { display: inline; }
-details.names.inline > summary { display: inline; }
-details.names.inline[open] > .faces { margin-top: var(--openbelt-space-xs); }
 #who td a { color: inherit; }
 @media (max-width: 640px) {
   #who tr:not(.add) { display: grid; padding: var(--openbelt-space-xs) 0; border-bottom: 1px solid var(--openbelt-color-border); }
@@ -1243,7 +1360,7 @@ main:has(.ppl) { max-width: 1160px; }
 }
 .ppl .who .avatar { --size: 28px; }
 .p-role { font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); }
-.p-role.is-admin { justify-self: start; padding: 2px var(--openbelt-space-xs); border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); font-weight: 500; }
+.p-role.is-admin { justify-self: start; padding: 2px var(--openbelt-space-xs); border-radius: var(--openbelt-radius-sm); clip-path: var(--openbelt-squircle-sm); background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); font-weight: 500; }
 .p-groups { display: flex; flex-wrap: wrap; gap: var(--openbelt-space-2xs); min-width: 0; }
 .p-groups a.gl { display: inline-flex; align-items: center; gap: 2px; height: 22px; padding: 0 var(--openbelt-space-xs); border: 1px solid var(--openbelt-color-border); border-radius: var(--openbelt-radius-full); corner-shape: round; color: var(--openbelt-color-primary); }
 .p-groups a.gl .icon { width: 11px; height: 11px; color: var(--openbelt-color-muted); }
@@ -1308,7 +1425,7 @@ a.chip:hover { background: var(--openbelt-color-subtle); color: var(--openbelt-c
 header.sect { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--openbelt-space-xs) var(--openbelt-space-md); margin-bottom: var(--openbelt-space-sm); }
 header.sect h2 { font: var(--openbelt-type-h5); letter-spacing: var(--openbelt-tracking-h5); display: flex; align-items: baseline; gap: var(--openbelt-space-xs); }
 .lvls { display: flex; flex-wrap: wrap; gap: var(--openbelt-space-2xs); }
-.lvl { padding: 2px var(--openbelt-space-xs); border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-subtle); color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); white-space: nowrap; }
+.lvl { padding: 2px var(--openbelt-space-xs); border-radius: var(--openbelt-radius-sm); clip-path: var(--openbelt-squircle-sm); background: var(--openbelt-color-subtle); color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); white-space: nowrap; }
 .lvl.is-all { color: var(--openbelt-color-warning); background: color-mix(in srgb, var(--openbelt-color-warning) 12%, transparent); }
 .lvl.is-read { color: var(--openbelt-color-primary); }
 #levels .setting[data-level="none"] b { color: var(--openbelt-color-muted); font-weight: 500; }
@@ -1384,6 +1501,7 @@ dialog.appsd[open] { display: block; }
 .appsd .filters button { flex: none; height: 30px; padding: 0 var(--openbelt-space-sm); border: 0; border-radius: var(--openbelt-radius-full); background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); font: var(--openbelt-type-body-sm); cursor: pointer; }
 .appsd .filters button:hover { background: var(--openbelt-color-border); }
 .appsd .filters button:active { transform: scale(0.97); }
+@supports not (corner-shape: squircle) { .appsd .filters button:not(:focus-visible) { border-radius: 0; mask: var(--openbelt-squircle-capsule); } }
 .appsd .filters button span { color: var(--openbelt-color-muted); margin-left: 4px; }
 .appsd .filters button[aria-pressed="true"] { background: var(--openbelt-color-primary); color: var(--openbelt-color-neutral); }
 .appsd .filters button[aria-pressed="true"] span { color: inherit; opacity: 0.7; }
@@ -1560,6 +1678,10 @@ document.addEventListener("click", (e) => {
   b.t = setTimeout(() => { b.innerHTML = b.dataset.was; b.setAttribute("aria-label", b.dataset.label) }, 1400)
 })`
 
+/** What a search that matched nothing shows, for FIND_SCRIPT to show and hide: "No people match", and a way back. */
+const noMatch = (what: string) =>
+  `<div class="empty boxed compact" id="none" hidden><b>No ${what} match</b><p>Try another search.</p><button class="btn btn-secondary" type="button" data-clear-find>Clear search</button></div>`
+
 const FIND_SCRIPT = `
 const find = document.getElementById("find")
 if (find) {
@@ -1579,11 +1701,14 @@ if (find) {
       d.hidden = q !== "" && !any
       if (q !== "" && any) d.open = true
     }
-    for (const g of document.querySelectorAll("main .cgroup"))
-      g.hidden = ![...g.querySelectorAll("[data-find]")].some((r) => !r.hidden)
     if (none) none.hidden = matched > 0
   }
   find.addEventListener("input", apply)
+  none?.querySelector("[data-clear-find]")?.addEventListener("click", () => {
+    find.value = ""
+    apply()
+    find.focus()
+  })
   addEventListener("keydown", (e) => {
     if (e.key !== "/" || e.target.closest("input, textarea, select")) return
     e.preventDefault()
@@ -1726,18 +1851,9 @@ const ADD_PEOPLE_SCRIPT = `{
   })
 }`
 
-const ASKS_SCRIPT = `
-for (const a of document.querySelectorAll("a[data-opens]")) {
-  const fold = document.getElementById(a.dataset.opens)
-  if (!fold) continue
-  fold.querySelector("summary").hidden = true
-  fold.addEventListener("toggle", () => a.setAttribute("aria-expanded", String(fold.open)))
-  a.addEventListener("click", (e) => { e.preventDefault(); fold.open = !fold.open })
-}`
-
 type Nav = "none" | "member" | "admin"
 
-type NavPage = Section | "connections" | "workspace"
+type NavPage = Section | "connections" | "requests" | "billing" | "workspace"
 
 /** Where each settings page sits in the top bar's person menu and settings' list (home.ts WORKSPACE_PAGES). */
 const PLACE: Record<NavPage, Place> = {
@@ -1746,18 +1862,21 @@ const PLACE: Record<NavPage, Place> = {
   groups: "people",
   sync: "people",
   connections: "connections",
+  requests: "requests",
   events: "activity",
+  billing: "billing",
   workspace: "settings",
 }
 
 /**
- * A settings page: the top bar, then the list on the left (above the page on a phone) and the page. The list holds You, then what the
- * viewer may open of the workspace's pages: admins every page, members Connections and Agents, nobody signed in nothing.
+ * A settings page: the top bar, then the list on the left (above the page on a phone) and the page. The list holds You (and an admin's
+ * View as…), then what the viewer may open of the workspace's pages: Connections and Agents, then for admins the admins' pages under
+ * Admin. Connections counts what needs the viewer, Requests the open requests; neither shows a 0. Nobody signed in gets no list.
  */
 const frame = (page: {
   readonly title: string
   readonly css: string
-  readonly top: Top
+  readonly top: SettingsTop
   readonly workspace: string
   readonly nav: Nav
   readonly here: Place
@@ -1765,21 +1884,54 @@ const frame = (page: {
   readonly address: string
   readonly script: string
 }) => {
-  const pages = WORKSPACE_PAGES.filter(
-    (p) => page.nav === "admin" || (page.nav === "member" && !p.admin),
-  )
+  const { counts } = page.top
 
-  const viewer = page.top.viewer
+  const pages = workspacePages(page.top.billing)
 
-  const you =
-    viewer === null
-      ? ""
-      : `<a href="/settings"${page.here === "you" ? ' aria-current="page"' : ""}>${viewerAvatar(viewer)}<span>You${page.nav === "admin" ? " (admin)" : ""}</span></a><span class="wsnav-sep" aria-hidden="true"></span>`
+  const link = (p: (typeof pages)[number]) => {
+    const n = Match.value(p.place).pipe(
+      Match.when("connections", () => counts.needs),
+      Match.when("requests", () => counts.requests),
+      Match.orElse(() => 0),
+    )
 
-  const list =
-    pages.length === 0
-      ? ""
-      : `<nav class="wsnav" aria-label="Settings">${you}${pages.map((p) => `<a href="${p.href}"${p.place === page.here ? ' aria-current="page"' : ""}>${icon(p.glyph)}<span>${p.name}</span></a>`).join("")}${page.nav === "admin" ? VIEW_AS_PICKER : ""}</nav>`
+    return `<a href="${p.href}"${p.place === page.here ? ' aria-current="page"' : ""}>${icon(p.glyph)}<span>${p.name}</span>${n === 0 ? "" : `<span class="count">${n}</span>`}</a>`
+  }
+
+  const showNav =
+    page.nav === "admin" &&
+    page.here !== "you" &&
+    page.here !== "connections" &&
+    page.here !== "agents"
+
+  const list = !showNav
+    ? ""
+    : `<nav class="wsnav" aria-label="Admin"><span class="wsnav-label">Admin</span>${pages
+        .filter((p) => p.admin)
+        .map(link)
+        .join("")}<span class="wsnav-sep" aria-hidden="true"></span>${VIEW_AS_PICKER}</nav>`
+
+  const sidebar =
+    page.top.sidebar === undefined
+      ? undefined
+      : {
+          ...page.top.sidebar,
+          needs: page.top.counts.needs,
+          requests: page.top.counts.requests,
+        }
+
+  const content = showNav
+    ? `${page.top.band ?? ""}<div class="adm-shell"><header class="adm-bar"><div class="adm-bar-in"><a class="tb-ws adm-back" href="/">${icon("arrowLeft")}${workspaceMark(page.workspace, page.top.icon)}<span>Back to ${escape(page.workspace)}</span></a><div class="adm-bar-col2"><span class="adm-crumb">Workspace admin</span></div></div></header><div class="wsl adm-wsl">${list}<main>${page.body}</main></div></div>`
+    : workspaceShell(
+        {
+          ...page.top,
+          workspace: page.workspace,
+          admin: page.nav === "admin",
+          here: page.here,
+          sidebar,
+        },
+        `<div class="wsl alone"><main>${page.body}</main></div>`,
+      )
 
   return `<!doctype html>
 <html lang="en" data-theme="system">
@@ -1795,9 +1947,9 @@ ${NAV_PREFETCH}
 <style>${MAIN_CSS}${AGENT_MARK_CSS}${STYLE}${WSL_CSS}${AGENTS_CSS}${page.css}</style>
 </head>
 <body>
-${topBar({ ...page.top, workspace: page.workspace, admin: page.nav === "admin", here: page.here })}
-<div class="wsl${list === "" ? " alone" : ""}">${list}<main>${page.body}</main></div>
+${content}
 <script>${page.address}
+{ const cur = document.querySelector('.wsnav [aria-current="page"]'); if (cur && matchMedia("(max-width: 820px)").matches) cur.scrollIntoView({ inline: "center", block: "nearest", behavior: "instant" }) }
 ${MAIN_SCRIPT}
 ${PAGE_SCRIPT}
 ${AVATAR_SCRIPT}
@@ -1808,10 +1960,10 @@ ${page.nav === "admin" ? VIEW_AS_SCRIPT : ""}</script>
 }
 
 /**
- * View as… at the foot of an admin's list, filled when it opens (/admin/view-as/people). Only Everyone to pick (nobody else, no groups):
+ * View as… under You in an admin's list, filled when it opens (/admin/view-as/people). Only Everyone to pick (nobody else, no groups):
  * it views as a new member at once. No people: the groups. People: People and Groups as tabs; typing searches both.
  */
-const VIEW_AS_PICKER = `<span class="wsnav-sep" aria-hidden="true"></span><button type="button" class="wsnav-btn vas-open" popovertarget="vas-pick">${icon("eye")}<span>View as…</span></button><div class="vas-pick" id="vas-pick" popover><div class="vas-top"><label class="vas-find" hidden>${icon("search")}<input class="input" type="search" placeholder="Search" autocomplete="off" aria-label="Search"></label><div class="vas-tabs" role="tablist" hidden><button type="button" role="tab" data-tab="people" aria-selected="true">People<span class="n"></span></button><button type="button" role="tab" data-tab="groups" aria-selected="false">Groups<span class="n"></span></button></div></div><div class="vas-list" role="list"><p class="small vas-note">Loading…</p></div></div>`
+const VIEW_AS_PICKER = `<button type="button" class="wsnav-btn vas-open" popovertarget="vas-pick">${icon("eye")}<span>View as…</span></button><div class="vas-pick" id="vas-pick" popover><div class="vas-top"><label class="vas-find" hidden>${icon("search")}<input class="input" type="search" placeholder="Search" autocomplete="off" aria-label="Search"></label><div class="vas-tabs" role="tablist" hidden><button type="button" role="tab" data-tab="people" aria-selected="true">People<span class="n"></span></button><button type="button" role="tab" data-tab="groups" aria-selected="false">Groups<span class="n"></span></button></div></div><div class="vas-list" role="list"><p class="small vas-note">Loading…</p></div></div>`
 
 const VIEW_AS_SCRIPT = `{
   const pick = document.getElementById("vas-pick")
@@ -1918,25 +2070,45 @@ export const viewAsBand = (as: ViewingAs, form: string, back: string) => {
 }
 
 const WSL_CSS = `
-.wsl { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--openbelt-space-xl); max-width: 1240px; margin: 0 auto; padding: 0 var(--openbelt-space-xl); }
-.wsl.alone { grid-template-columns: minmax(0, 1fr); }
-.wsl > main { max-width: 900px; padding-left: 0; padding-right: 0; }
-.wsnav { position: sticky; top: 76px; align-self: start; display: grid; gap: 2px; padding-top: var(--openbelt-space-lg); }
+.wsl.alone { width: 100%; max-width: 1000px; margin: 0 auto; padding: var(--openbelt-space-lg) var(--openbelt-space-xl) var(--openbelt-space-3xl); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--openbelt-space-lg); }
+.wsl.alone > main { max-width: 900px; padding-left: 0; padding-right: 0; }
+.adm-shell { min-height: 100dvh; background: var(--openbelt-color-neutral); color: var(--openbelt-color-primary); }
+.adm-bar { position: sticky; top: 0; z-index: 20; background: var(--openbelt-color-neutral); border-bottom: 1px solid var(--openbelt-color-border); padding-top: env(safe-area-inset-top); }
+.adm-bar-in { max-width: 1240px; margin: 0 auto; height: 54px; padding: 0 var(--openbelt-space-xl); display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--openbelt-space-xl); align-items: center; }
+.adm-back { flex: none; width: auto; justify-self: start; gap: 8px; padding: 0 var(--openbelt-space-sm); font-weight: 550; }
+.adm-bar-col2 { max-width: 900px; width: 100%; display: flex; align-items: center; justify-content: flex-end; }
+.adm-crumb { color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); font-weight: 500; white-space: nowrap; }
+.wsl.adm-wsl { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--openbelt-space-xl); max-width: 1240px; margin: 0 auto; padding: 0 var(--openbelt-space-xl) var(--openbelt-space-3xl); }
+.wsl.adm-wsl > main { max-width: 900px; padding: var(--openbelt-space-lg) 0 var(--openbelt-space-3xl); }
+.wsnav { position: sticky; top: 54px; align-self: start; display: grid; gap: 2px; padding-top: var(--openbelt-space-lg); }
+.wsnav-label { padding: var(--openbelt-space-xs) var(--openbelt-space-sm) 4px; color: var(--openbelt-color-muted); font: 550 11.5px/1.2 var(--openbelt-font-body); }
 .wsnav a { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 var(--openbelt-space-sm); border-radius: var(--openbelt-radius-sm); color: var(--openbelt-color-muted); font: var(--openbelt-type-label); text-decoration: none; transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
 .wsnav a:hover { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
 .wsnav a:active { transform: translateY(1px); }
 .wsnav a[aria-current] { background: var(--openbelt-color-sidebar-selected); color: var(--openbelt-color-primary); }
+.wsnav .icon { width: 16px; height: 16px; flex: none; }
 .wsnav .avatar { --size: 20px; flex: none; font-size: 9px; }
-@media (max-width: 820px) {
-  .wsl { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0 var(--openbelt-space-md); }
-  .wsnav { position: static; display: flex; gap: var(--openbelt-space-2xs); overflow-x: auto; margin: 0 calc(-1 * var(--openbelt-space-md)); padding: var(--openbelt-space-sm) var(--openbelt-space-md) 0; scrollbar-width: none; }
-  .wsnav a { flex: none; height: var(--openbelt-control-height); border-radius: var(--openbelt-radius-full); }
-  .wsnav a .icon, .wsnav a .avatar { display: none; }
-}
+.wsnav .count { margin-left: auto; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); font-variant-numeric: tabular-nums; }
+.wsnav a[aria-current] .count { color: var(--openbelt-color-primary); }
 .wsnav-sep { height: 1px; margin: var(--openbelt-space-sm); background: var(--openbelt-color-border); }
 .wsnav-btn { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 var(--openbelt-space-sm); border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: var(--openbelt-color-muted); font: var(--openbelt-type-label); text-align: left; cursor: pointer; white-space: nowrap; anchor-name: --vas; transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
 .wsnav-btn:hover, .wsnav-btn:has(+ :popover-open) { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
 .wsnav-btn:active { transform: translateY(1px); }
+@media (max-width: 820px) {
+  .wsl.alone { gap: var(--openbelt-space-md); padding: var(--openbelt-space-sm) var(--openbelt-space-md) var(--openbelt-space-2xl); }
+  .adm-bar-in { display: flex; justify-content: space-between; gap: 8px; padding: 0 var(--openbelt-space-md); }
+  .adm-back { padding: 0 8px 0 4px; margin-left: -4px; }
+  .adm-bar-col2 { width: auto; max-width: none; }
+  .wsl.adm-wsl { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0 var(--openbelt-space-md) var(--openbelt-space-2xl); }
+  .wsl.adm-wsl > main { padding: var(--openbelt-space-md) 0 var(--openbelt-space-2xl); }
+  .wsnav { position: static; display: flex; align-items: center; gap: var(--openbelt-space-2xs); overflow-x: auto; margin: 0 calc(-1 * var(--openbelt-space-md)); padding: var(--openbelt-space-sm) var(--openbelt-space-md); border-bottom: 1px solid var(--openbelt-color-border); scrollbar-width: none; }
+  .wsnav-label, .wsnav-sep { display: none; }
+  .wsnav a { flex: none; height: var(--openbelt-control-height); border-radius: var(--openbelt-radius-full); }
+  .wsnav a .icon, .wsnav a .avatar { display: none; }
+  .wsnav .count { margin-left: 0; }
+  .wsnav-btn { flex: none; height: var(--openbelt-control-height); border-radius: var(--openbelt-radius-full); background: none; }
+  .wsnav-btn .icon { display: none; }
+}
 .vas-pick { position: fixed; position-anchor: --vas; top: anchor(bottom); left: anchor(left); width: 300px; max-height: min(420px, 70vh); margin: 6px 0 0; padding: var(--openbelt-space-xs); border: 0; border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-neutral); color: var(--openbelt-color-primary); box-shadow: 0 12px 32px rgb(0 0 0 / 0.16), 0 0 0 1px var(--openbelt-color-border); overflow: auto; }
 .vas-find { position: relative; display: block; margin-bottom: var(--openbelt-space-xs); }
 .vas-find .icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--openbelt-color-muted); }
@@ -1951,7 +2123,7 @@ const WSL_CSS = `
 .vas-note { padding: var(--openbelt-space-xs); color: var(--openbelt-color-muted); }
 .vas-top { position: sticky; top: calc(-1 * var(--openbelt-space-xs)); z-index: 1; margin: calc(-1 * var(--openbelt-space-xs)) calc(-1 * var(--openbelt-space-xs)) 0; padding: var(--openbelt-space-xs) var(--openbelt-space-xs) 0; background: var(--openbelt-color-neutral); }
 .vas-top:not(:has(> :not([hidden]))) { display: none; }
-.vas-tabs { display: flex; gap: 2px; margin-bottom: var(--openbelt-space-xs); padding: 3px; border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-subtle); }
+.vas-tabs { display: flex; gap: 2px; margin-bottom: var(--openbelt-space-xs); padding: 3px; border-radius: var(--openbelt-radius-sm); clip-path: var(--openbelt-squircle-sm); background: var(--openbelt-color-subtle); }
 .vas-tabs button { flex: 1; height: 30px; border: 0; border-radius: 6px; background: none; color: var(--openbelt-color-muted); font: var(--openbelt-type-label); cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
 .vas-tabs button:hover { color: var(--openbelt-color-primary); }
 .vas-tabs button:active { transform: translateY(1px); }
@@ -1960,13 +2132,16 @@ const WSL_CSS = `
 .vas-sec { margin: 0; padding: var(--openbelt-space-xs) var(--openbelt-space-xs) 2px; color: var(--openbelt-color-muted); font: var(--openbelt-type-small); }
 .vas-row:not(:has(small)) { height: 44px; }
 .vas-who > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--openbelt-type-body-md); }
-.vas-tile { display: inline-grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
+.vas-tile { display: inline-grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: var(--openbelt-radius-sm); clip-path: var(--openbelt-squircle-sm); background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
 .vas-tile .icon { width: 15px; height: 15px; }
 @media (max-width: 820px) {
-  .wsnav-sep { display: none; }
-  .wsnav-btn { flex: none; height: var(--openbelt-control-height); background: var(--openbelt-color-subtle); border-radius: var(--openbelt-radius-full); }
-  .wsnav-btn .icon { display: none; }
   .vas-pick { inset: 112px 12px auto 12px; width: auto; margin: 0; }
+}
+/* Capsules this page draws itself: squircle where corner-shape isn't drawn (components.css). */
+@supports not (corner-shape: squircle) {
+  @media (max-width: 820px) {
+    :is(.wsnav a, .wsnav-btn):not(:focus-visible) { border-radius: 0; mask: var(--openbelt-squircle-capsule); }
+  }
 }
 `
 
@@ -1975,7 +2150,7 @@ const pagePath = (here: NavPage) => (here === "agents" ? "/agents" : `/admin/${h
 
 const shell = (
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   nav: Nav,
   here: NavPage | "",
   body: string,
@@ -2005,30 +2180,105 @@ const YOU_CSS = `
 .you-list { margin-top: var(--openbelt-space-lg); }
 .you-list:focus { outline: none; }
 .you-list .conn > div { display: grid; gap: 2px; }
-.you-narrow > .you-page { margin-top: var(--openbelt-space-lg); }
+.you-list .theme-cards-row { display: block; padding-top: 14px; padding-bottom: 16px; }
+.theme-cards-head { margin-bottom: 12px; }
+.theme-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.theme-card { display: grid; gap: 8px; padding: 8px; border: 1.5px solid var(--openbelt-color-border); border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); font: var(--openbelt-type-body-sm); font-weight: 500; text-align: left; cursor: pointer; transition: border-color var(--openbelt-duration) var(--openbelt-ease), background-color var(--openbelt-duration) var(--openbelt-ease); }
+.theme-card:hover { border-color: var(--openbelt-color-muted); }
+.theme-card[aria-pressed="true"] { border-color: var(--openbelt-color-action); background: var(--openbelt-color-neutral); }
+.theme-card-preview { position: relative; height: 62px; border-radius: 6px; overflow: hidden; border: 1px solid rgb(128 128 128 / 0.22); display: grid; grid-template-columns: 28% 72%; }
+.tc-light { background: #f4f2ee; }
+.tc-light .tc-sb { padding: 6px 5px; display: grid; gap: 4px; align-content: start; }
+.tc-light .tc-cv { margin: 3px 3px 3px 0; border-radius: 4px; background: #fffefb; padding: 6px; display: grid; gap: 4px; align-content: start; }
+.tc-light .tc-bar { height: 5px; border-radius: 3px; background: #dedad2; }
+.tc-light .tc-bar.acc { width: 55%; background: #e8590c; }
+.tc-light .tc-card { height: 22px; border-radius: 4px; background: #f5f3ef; border: 1px solid #e6e2da; }
+.tc-dark { background: #171614; }
+.tc-dark .tc-sb { padding: 6px 5px; display: grid; gap: 4px; align-content: start; }
+.tc-dark .tc-cv { margin: 3px 3px 3px 0; border-radius: 4px; background: #0c0b0a; padding: 6px; display: grid; gap: 4px; align-content: start; }
+.tc-dark .tc-bar { height: 5px; border-radius: 3px; background: #302e2a; }
+.tc-dark .tc-bar.acc { width: 55%; background: #ff6b2b; }
+.tc-dark .tc-card { height: 22px; border-radius: 4px; background: #181715; border: 1px solid #2b2926; }
+.tc-sys { grid-template-columns: 50% 50%; }
+.tc-sys-half { display: grid; grid-template-columns: 36% 64%; height: 100%; }
+.tc-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.tc-foot .tc-dot { width: 14px; height: 14px; border-radius: 50%; corner-shape: round; border: 1.5px solid var(--openbelt-color-border); display: inline-grid; place-items: center; flex: none; }
+.theme-card[aria-pressed="true"] .tc-dot { border-color: var(--openbelt-color-action); background: var(--openbelt-color-action); }
+.theme-card[aria-pressed="true"] .tc-dot::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--openbelt-color-on-action); }
+.theme-cards-row [data-theme-status] { display: block; margin-top: 8px; color: var(--openbelt-color-error); }
+.theme-cards-row [data-theme-status]:empty { display: none; }
 .you-out { margin: var(--openbelt-space-lg) 0 0; }
-.you-narrow { display: none; }
-@media (max-width: 820px) {
-  .you-wide, .wsl:has(.you-narrow) > .wsnav { display: none; }
-  .you-narrow { display: block; }
+@media (max-width: 600px) {
+  .theme-cards { gap: 8px; }
+  .theme-card { padding: 6px; gap: 6px; }
+  .theme-card-preview { height: 40px; }
 }
 `
+
+const APPEARANCE_CARDS = `<div class="setting theme-cards-row"><div class="theme-cards-head"><b>Appearance</b></div><div class="theme-cards" role="group" aria-label="Appearance"><button type="button" class="theme-card" data-theme-choice="system" aria-pressed="false"><span class="theme-card-preview tc-sys" aria-hidden="true"><span class="tc-sys-half tc-light"><span class="tc-sb"><span class="tc-bar acc"></span><span class="tc-bar"></span></span><span class="tc-cv"><span class="tc-bar"></span><span class="tc-card"></span></span></span><span class="tc-sys-half tc-dark"><span class="tc-sb"><span class="tc-bar acc"></span><span class="tc-bar"></span></span><span class="tc-cv"><span class="tc-bar"></span><span class="tc-card"></span></span></span></span><span class="tc-foot"><span>System</span><span class="tc-dot"></span></span></button><button type="button" class="theme-card" data-theme-choice="light" aria-pressed="false"><span class="theme-card-preview tc-light" aria-hidden="true"><span class="tc-sb"><span class="tc-bar acc"></span><span class="tc-bar"></span><span class="tc-bar"></span></span><span class="tc-cv"><span class="tc-bar"></span><span class="tc-card"></span></span></span><span class="tc-foot"><span>Light</span><span class="tc-dot"></span></span></button><button type="button" class="theme-card" data-theme-choice="dark" aria-pressed="false"><span class="theme-card-preview tc-dark" aria-hidden="true"><span class="tc-sb"><span class="tc-bar acc"></span><span class="tc-bar"></span><span class="tc-bar"></span></span><span class="tc-cv"><span class="tc-bar"></span><span class="tc-card"></span></span></span><span class="tc-foot"><span>Dark</span><span class="tc-dot"></span></span></button></div><span class="small" data-theme-status></span></div>`
 
 /** One row of You: a label (and a line under it), and its value on the right. */
 const youLine = (label: string, value: string, said = "") =>
   `<div class="setting"><div class="conn"><div><b>${label}</b>${said === "" ? "" : `<span class="small">${said}</span>`}</div></div>${value}</div>`
 
+export type AiSummary = {
+  readonly connected: boolean
+  readonly chatgptEmail: string | null
+  readonly apiKeyConfigured: boolean
+}
+
+export type AiConnectView = {
+  readonly ok: boolean
+  readonly person: string | null
+  readonly connected: boolean
+  readonly chatgptEmail: string | null
+  readonly apiKeyConfigured: boolean
+  readonly manageUrl: string
+  readonly app: string
+  readonly returnTo: string
+  readonly notice: string
+  readonly error: string
+}
+
+const AI_CONNECT_CSS = `
+.ai-card { display: grid; gap: var(--openbelt-space-md); padding: var(--openbelt-space-lg); }
+.ai-head { display: flex; align-items: center; justify-content: space-between; gap: var(--openbelt-space-sm); flex-wrap: wrap; }
+.ai-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--openbelt-space-sm); }
+.ai-card .recipes { margin-top: var(--openbelt-space-xs); }
+.ai-card .input { width: 100%; }
+`
+
 /**
- * You on a wide screen: your picture (to change), name, email, role and groups in one list, Sign out under it. An admin's groups
+ * You: your picture (to change), name, email, role, groups, AI provider and appearance in one list, Sign out under it. An admin's groups
  * change on their page in People.
  */
-const youList = (person: NonNullable<Top["viewer"]>, you: You, signOut: boolean) => {
+const youList = (
+  person: NonNullable<Top["viewer"]>,
+  you: You,
+  signOut: boolean,
+  ai: AiSummary | null,
+) => {
   const named = realName(person)
 
   const groups =
     you.groups.length === 0
       ? `<span class="v">None</span>`
       : you.groups.map((g) => `<span class="gchip">${escape(g)}</span>`).join("")
+
+  const aiRow =
+    ai === null
+      ? ""
+      : youLine(
+          "AI",
+          `<span class="gline"><span class="v">${
+            ai.connected
+              ? `ChatGPT (${escape(ai.chatgptEmail ?? "connected")})`
+              : ai.apiKeyConfigured
+                ? "Server API key"
+                : "Not connected"
+          }</span><a href="/_ai/connect">${ai.connected ? "Manage" : "Connect"}</a></span>`,
+          "Personal ChatGPT account for AI apps",
+        )
 
   const rows = [
     youLine(
@@ -2051,6 +2301,8 @@ const youList = (person: NonNullable<Top["viewer"]>, you: You, signOut: boolean)
       "Groups",
       `<span class="gline">${groups}${you.role === "admin" ? `<a href="${escape(personHref(person.email))}">Change</a>` : ""}</span>`,
     ),
+    aiRow,
+    APPEARANCE_CARDS,
   ].join("")
 
   return `<section id="you-list" class="you-list" tabindex="-1" aria-label="You"><div class="list">${rows}</div></section>${
@@ -2061,14 +2313,17 @@ const youList = (person: NonNullable<Top["viewer"]>, you: You, signOut: boolean)
 }
 
 /**
- * Settings (/settings), which the avatar menu's head and Settings item and a phone's Settings tab open. On a wide screen it is You,
- * first in the settings list; on a phone it is the person menu as a page, with your picture to change and your role. Nobody signed
- * in gets the menu as a page alone.
+ * Settings (/settings), which Settings in the person menu opens. Signed in, it is You (with visual Appearance cards);
+ * signed out, it shows the guest menu card.
  */
-export const settingsHomePage = (workspace: string, top: Top, admin: boolean, you: You | null) => {
-  const menu = personMenu(top.viewer, top.signOut, admin, "you", true, you)
-
-  return frame({
+export const settingsHomePage = (
+  workspace: string,
+  top: SettingsTop,
+  admin: boolean,
+  you: You | null,
+  ai: AiSummary | null = null,
+) =>
+  frame({
     title: `Settings · ${workspace} · OpenBelt`,
     css: YOU_CSS,
     top,
@@ -2077,17 +2332,115 @@ export const settingsHomePage = (workspace: string, top: Top, admin: boolean, yo
     here: "you",
     body:
       top.viewer === null || you === null
-        ? `${headingHtml("h1", "Settings")}${menu}`
-        : `<div class="you-wide"><div class="top"><div class="head">${headingHtml("h1", "You")}</div></div>${youList(top.viewer, you, top.signOut)}</div><div class="you-narrow">${headingHtml("h1", "Settings")}${menu}</div>`,
+        ? `<div class="top"><div class="head">${headingHtml("h1", "Settings")}</div></div>${personMenu(null, top.signOut, "you", true)}`
+        : `<div class="top"><div class="head">${headingHtml("h1", "You")}</div></div>${youList(top.viewer, you, top.signOut, ai)}`,
     address: "",
     script: "",
+  })
+
+/** Personal AI provider settings (/_ai/connect): Sign in with ChatGPT, callback paste fallback, and disconnect. */
+export const aiConnectPage = (
+  workspace: string,
+  top: SettingsTop,
+  admin: boolean,
+  view: AiConnectView,
+) => {
+  const banners = [
+    view.notice === "" ? "" : noticeHtml(true, `<p>${escape(view.notice)}</p>`),
+    view.error === "" ? "" : noticeHtml(false, `<p>${escape(view.error)}</p>`),
+  ].join("")
+
+  const cardBody = !view.ok
+    ? `<p>Sign in to <b>${escape(workspace)}</b> to connect your ChatGPT account.</p>`
+    : view.connected
+      ? `<div class="ai-head"><b>ChatGPT</b><span class="state is-success">Connected</span></div>
+         <p>Signed in as <b>${escape(view.chatgptEmail ?? "ChatGPT user")}</b>.</p>
+         <p><a href="${escape(view.manageUrl)}" target="_blank" rel="noopener">Manage usage in ChatGPT</a></p>
+         <div class="ai-actions">
+           ${view.returnTo !== "/_ai/connect" ? `<a class="btn btn-primary" href="${escape(view.returnTo)}">Return to app</a>` : ""}
+           <button class="btn btn-secondary" type="button" id="disconnect">Disconnect ChatGPT</button>
+           <a class="btn btn-ghost" href="/settings">Back to Settings</a>
+         </div>`
+      : `<div class="ai-head"><b>ChatGPT</b><span class="state">Not connected</span></div>
+         <p>Use your own ChatGPT subscription in ${view.app !== "" ? `<b>${escape(view.app)}</b>` : `<b>${escape(workspace)}</b>`}.</p>
+         ${view.apiKeyConfigured ? `<p class="small">Server API key fallback is active.</p>` : ""}
+         <div class="ai-actions">
+           <button class="btn btn-primary" type="button" id="start">Sign in with ChatGPT</button>
+           <a class="btn btn-ghost" href="/settings">Back to Settings</a>
+         </div>
+         <div class="recipes">
+           <details class="recipe" id="manual">
+             <summary><span>Paste callback URL</span>${icon("chevronDown")}</summary>
+             <div>
+               <label class="field" for="cbUrl">Redirect URL
+                 <input class="input" id="cbUrl" type="url" placeholder="http://127.0.0.1:.../auth/callback?code=...&state=...">
+               </label>
+               <div class="ai-actions">
+                 <button class="btn btn-secondary" type="button" id="finish">Complete sign-in</button>
+               </div>
+             </div>
+           </details>
+         </div>`
+
+  const script = `
+{
+  const host = document.getElementById("ai-status")
+  const show = (text, err) => {
+    if (!host) return
+    const box = document.createElement("div")
+    box.className = "notice " + (err ? "notice-error" : "notice-success")
+    box.setAttribute("role", "status")
+    const wrap = document.createElement("div")
+    const p = document.createElement("p")
+    p.textContent = text
+    wrap.appendChild(p)
+    box.appendChild(wrap)
+    host.replaceChildren(box)
+  }
+  document.getElementById("start")?.addEventListener("click", async () => {
+    const res = await fetch("/_ai/connect/start?return=" + encodeURIComponent(${JSON.stringify(view.returnTo)}), { method: "POST" })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return show(data.error || "Could not start sign-in", true)
+    if (data.loopback && data.loopback.startsWith(location.origin)) {
+      location.href = data.authorizeUrl
+    } else {
+      window.open(data.authorizeUrl, "_blank", "noopener")
+      const det = document.getElementById("manual")
+      if (det) det.open = true
+      show("Opened ChatGPT sign-in in a new tab. After approving, paste the callback URL below.", false)
+    }
+  })
+  document.getElementById("finish")?.addEventListener("click", async () => {
+    const input = document.getElementById("cbUrl")
+    const val = input && "value" in input ? String(input.value) : ""
+    const res = await fetch("/_ai/connect/finish", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ callbackUrl: val }) })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) return show(data.error || "Sign-in failed", true)
+    location.href = data.returnTo || "/_ai/connect?notice=ChatGPT+connected"
+  })
+  document.getElementById("disconnect")?.addEventListener("click", async () => {
+    await fetch("/_ai/connect/disconnect", { method: "POST" })
+    location.reload()
+  })
+}`
+
+  return frame({
+    title: `AI · ${workspace} · OpenBelt`,
+    css: AI_CONNECT_CSS,
+    top,
+    workspace,
+    nav: top.viewer === null || !view.ok ? "none" : admin ? "admin" : "member",
+    here: "you",
+    body: `<div class="top"><div class="head">${headingHtml("h1", "AI", sub("Personal ChatGPT account for AI apps"))}</div>${banners}<div id="ai-status" aria-live="polite"></div></div><section class="card ai-card">${cardBody}<p class="small">Credentials stay private to your account.</p></section>`,
+    address: "",
+    script,
   })
 }
 
 const mainShell = (
   title: string,
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   nav: Nav,
   body: string,
   path: string,
@@ -2592,9 +2945,6 @@ const tokenStep = (ask: Asked, formToken: string, back: string | null) =>
     `${PASTE(connectionLabel(ask.connection))}<a class="btn btn-secondary" href="${escape(`/connections?${askQuery(ask, back)}`)}">Cancel</a>`,
   )}</section>`
 
-const copyField = (text: string, what: string, id = "") =>
-  `<div class="copy-field"><code${id === "" ? "" : ` id="${id}"`}>${escape(text)}</code><button class="btn btn-ghost btn-square" type="button" data-copy="${escape(text)}" aria-label="Copy ${what}" title="Copy ${what}">${icon("copy")}</button></div>`
-
 const madePanel = (made: NonNullable<Notice["made"]>, mcp: string) => {
   if (made.kind === "scim") {
     const base = mcp.replace(/\/mcp$/, "/scim/v2")
@@ -2702,8 +3052,24 @@ const connectionLink = (
   return `<a class="crow" href="${escape(connectionHref(view.connection, keep))}" data-connection="${escape(view.connection)}" data-find="${escape(`${label} ${view.connection}`.toLowerCase())}">${markOf(view, label, icons[view.connection])}<span class="name"><b>${escape(label)}</b>${rowLine(view) === "" ? "" : `<small>${escape(rowLine(view))}</small>`}</span>${tone === "success" || word === "Not connected" ? "" : `<span class="state is-${tone}">${escape(word)}</span>`}${icon("chevronRight")}</a>`
 }
 
-/** An app that asked for accounts while you used it: who asks (its tile and name), what for, then Review and Not now. */
-const needCard = (
+/**
+ * What Connections' Needs you lists for its viewer: each sign-in of theirs that stopped, on a connection they can use, and each app
+ * waiting for their accounts. The Connections count beside Settings' list is how many.
+ */
+export const needsOf = (data: Pick<AccountData, "connections" | "asks">) => ({
+  stopped: data.connections.filter((v) => v.level !== "none" && stoppedOf(v)?.whose === "me"),
+  apps: Map.groupBy(data.asks, (a) => a.app),
+})
+
+/** Which tab of Connections is open; Workspace (admins) carries the workspace's connections. */
+export type ConnectionsTab =
+  | { readonly kind: "yours" }
+  | { readonly kind: "browse" }
+  | { readonly kind: "needs" }
+  | { readonly kind: "workspace"; readonly data: WorkspaceData }
+
+/** An app that asked for accounts while you used it: its tile and name, what it wants, then Review and Not now (×). */
+const needRow = (
   app: string,
   asked: ReadonlyArray<AccountData["asks"][number]>,
   formToken: string,
@@ -2714,15 +3080,12 @@ const needCard = (
   const notNow = form(
     "asks/dismiss",
     formToken,
-    { connection: named.join(","), app },
-    `<button class="btn btn-ghost" type="submit">Not now</button>`,
+    { connection: named.join(","), app, tab: "needs" },
+    `<button class="btn btn-ghost btn-square" type="submit" aria-label="Not now" title="Not now">${icon("x")}</button>`,
     "",
   )
 
-  return `<div class="card need" data-ask="${escape(app)}">
-<div class="named">${nameTile(app)}<div><b class="for">${escape(app)}</b><span class="small">Wants to use your ${escape(and(named.map((n) => connectionLabel(n))))}</span></div></div>
-<div class="actions"><a class="btn btn-primary" href="${escape(review)}">Review</a>${notNow}</div>
-</div>`
+  return `<div class="nrow" data-ask="${escape(app)}">${nameTile(app)}<span class="t"><b>${escape(app)}</b><span>Wants to use your ${escape(and(named.map((n) => connectionLabel(n))))}</span></span><span class="acts"><a class="btn btn-secondary" href="${escape(review)}">Review</a>${notNow}</span></div>`
 }
 
 const BROWSE_PAGE = 24
@@ -2871,14 +3234,14 @@ const BROWSE_SCRIPT = `{
 export const connectionsPage = (
   workspace: string,
   origin: string,
-  top: Top,
+  top: SettingsTop,
   data: AccountData,
   formToken: string,
   back: string | null,
   notice: Notice | null,
   connected: string | null = null,
   step: "token" | null = null,
-  tab: "yours" | "browse" = "yours",
+  tab: ConnectionsTab = { kind: "yours" },
   browse: { readonly q: string; readonly shown: number } = { q: "", shown: BROWSE_PAGE },
 ) => {
   if (connected !== null && data.ask === null)
@@ -2896,50 +3259,22 @@ export const connectionsPage = (
   const said = saidHtml(notice, `${origin}/mcp`)
   const viewOf = (name: string) => data.connections.find((v) => v.connection === name)
 
-  // One card per app that asked, unless its review page is the one open.
-  const asked = Map.groupBy(
-    data.asks.filter((a) => viewOf(a.connection) !== undefined && a.app !== ask?.app),
-    (a) => a.app,
-  )
-
-  const needs = [...asked].map(([app, its]) => needCard(app, its, formToken))
-
   const admin = data.person.role === "admin"
 
-  const reconnects = data.connections.flatMap((v) => {
-    const stopped = stoppedOf(v)
-
-    if (stopped === undefined || v.level === "none") return []
-
-    const label = connectionLabel(v.connection)
-
-    const action =
-      stopped.whose === "me"
-        ? `<div class="actions">${connectButton(v.connection, "Connect again")}</div>`
-        : admin
-          ? signInForm(
-              "connect",
-              label,
-              formToken,
-              { connection: v.connection, c: v.connection },
-              "/connections",
-              "workspace",
-              true,
-            )
-          : `<p class="small">Ask ${escape(askAdmins(data.admins))} to connect it again.</p>`
-
-    const then =
-      stopped.whose === "me"
-        ? `Agents and apps can't use ${label} as you until you connect it again.`
-        : `Agents and apps can't use the workspace's ${label} until it's connected again.`
-
-    return [
-      `<div class="card need" data-reconnect="${escape(v.connection)}">
-<div class="named">${markOf(v, label, data.icons[v.connection])}<div><a href="${escape(connectionHref(v.connection, {}))}">${escape(label)}</a><span class="small">${escape(stoppedSaid(stopped, label))} ${escape(then)}</span></div></div>
-${action}
-</div>`,
-    ]
+  // Your own sign-ins that stopped, then each app waiting for your accounts, unless its review page is the one open.
+  const needs = needsOf({
+    connections: data.connections,
+    asks: data.asks.filter((a) => a.app !== ask?.app),
   })
+
+  const needRows = [
+    ...needs.stopped.map((v) => {
+      const label = connectionLabel(v.connection)
+
+      return `<div class="nrow" data-reconnect="${escape(v.connection)}">${markOf(v, label, data.icons[v.connection])}<span class="t"><b>${escape(label)}</b><span class="warn">Your sign-in stopped</span></span><span class="acts"><a class="btn btn-secondary" href="${escape(connectLink("", v.connection))}" data-connect="me">Connect again</a></span></div>`
+    }),
+    ...[...needs.apps].map(([app, its]) => needRow(app, its, formToken)),
+  ]
 
   const sorted = data.connections.toSorted(
     (a, b) =>
@@ -2950,31 +3285,48 @@ ${action}
   const given = sorted.filter((v) => v.level !== "none")
   const withheld = sorted.filter((v) => v.level === "none")
 
-  const needsSection =
-    needs.length === 0 && reconnects.length === 0
-      ? ""
-      : `<section id="needs"><header><h2>Needs you</h2></header><div class="needs">${[...reconnects, ...needs].join("")}</div></section>`
-
   const rows = (views: ReadonlyArray<ConnectionView>) =>
     views.map((v) => connectionLink(v, data.admins, admin, asking, data.icons)).join("")
 
-  // Yours: what the workspace gives you. Browse: the rest, as cards to add (ask for); a tab only once there is a rest.
-  const browsing = tab === "browse" && withheld.length > 0
+  // Yours: what the workspace gives you. Workspace (admins): every connection the workspace has. Browse (members): the rest,
+  // as cards to add (ask for). Needs you: what waits on you. A tab shows only once it has something.
+  const shown: ConnectionsTab["kind"] =
+    (tab.kind === "browse" && (admin || withheld.length === 0)) ||
+    (tab.kind === "needs" && needRows.length === 0)
+      ? "yours"
+      : tab.kind
 
-  const tabHref = (to: "yours" | "browse") => {
+  const browsing = shown === "browse"
+
+  const tabHref = (to: ConnectionsTab["kind"]) => {
     const params = new URLSearchParams(asking)
 
-    if (to === "browse") params.set("tab", "browse")
+    if (to !== "yours") params.set("tab", to)
 
     const query = params.toString()
 
     return `/connections${query === "" ? "" : `?${query}`}`
   }
 
+  const tabList: ReadonlyArray<readonly [ConnectionsTab["kind"], string, number]> = [
+    ["yours", "Yours", given.length],
+    ...(admin
+      ? [["workspace", "Workspace", data.connections.length] as const]
+      : withheld.length === 0
+        ? []
+        : [["browse", "Browse", withheld.length] as const]),
+    ...(needRows.length === 0 ? [] : [["needs", "Needs you", needRows.length] as const]),
+  ]
+
   const tabs =
-    withheld.length === 0
+    tabList.length === 1
       ? ""
-      : `<nav class="ctabs" aria-label="Connections"><a href="${escape(tabHref("yours"))}"${browsing ? "" : ' aria-current="page"'}>Yours <span class="n">${given.length}</span></a><a href="${escape(tabHref("browse"))}"${browsing ? ' aria-current="page"' : ""}>Browse <span class="n">${withheld.length}</span></a></nav>`
+      : `<nav class="tabs" aria-label="Connections">${tabList
+          .map(
+            ([to, text, n]) =>
+              `<a href="${escape(tabHref(to))}"${to === shown ? ' aria-current="page"' : ""}>${text} <span class="count">${n}</span></a>`,
+          )
+          .join("")}</nav>`
 
   // Browse shows a page at a time; its search runs on the server, so it finds what isn't shown yet.
   const q = browse.q.trim().toLowerCase()
@@ -2988,7 +3340,7 @@ ${action}
             .includes(q),
         )
 
-  const shown = Math.min(Math.max(browse.shown, BROWSE_PAGE), matching.length)
+  const many = Math.min(Math.max(browse.shown, BROWSE_PAGE), matching.length)
 
   const browseHref = (more: number) => {
     const params = new URLSearchParams(asking)
@@ -3012,26 +3364,36 @@ ${action}
             "",
           )}<input type="hidden" name="tab" value="browse">${icon("search")}<input class="input" id="bfind" name="q" type="search" value="${escape(browse.q)}" placeholder="Search ${withheld.length} connections" autocomplete="off" aria-label="Search connections"></form>`
       : ""
-    : given.length > 8
+    : shown === "yours" && given.length > 8
       ? `<label class="find">${icon("search")}<input class="input" id="find" type="search" placeholder="Search your ${given.length} connections" autocomplete="off" aria-label="Search connections"></label>`
       : ""
 
   const browseFoot = `<div id="browse-foot">${
     matching.length === 0
-      ? `<p class="small">No connection matches.</p>`
-      : shown < matching.length
-        ? `<a class="btn btn-secondary showmore" id="more" href="${escape(browseHref(shown + BROWSE_PAGE))}">Show more</a>`
+      ? `<div class="empty boxed compact"><b>No connections match</b><p>Try another search.</p><a class="btn btn-secondary" href="${escape(`/connections?${new URLSearchParams({ ...asking, tab: "browse" }).toString()}`)}">Clear search</a></div>`
+      : many < matching.length
+        ? `<a class="btn btn-secondary showmore" id="more" href="${escape(browseHref(many + BROWSE_PAGE))}">Show more</a>`
         : ""
   }</div>`
 
   const lists =
     data.connections.length === 0
-      ? `<section id="connections" class="empty page">${tiles(icon("plug"))}<b>No connections yet</b><p>${admin ? "Add GitHub, Linear or another tool, and your apps and agents can use it." : `Ask ${escape(askAdmins(data.admins))} to add one, like GitHub or Linear.`}</p>${admin ? `<a class="btn btn-secondary" href="/admin/connections/add">Add a connection</a>` : ""}</section>`
+      ? `<section id="connections" class="empty boxed">${tiles(icon("plug"))}<b>No connections yet</b><p>${admin ? "Add GitHub, Linear or another tool, and your apps and agents can use it." : `Ask ${escape(askAdmins(data.admins))} to add one, like GitHub or Linear.`}</p>${admin ? `<a class="btn btn-primary" href="/admin/connections/add">${icon("plus")}Add a connection</a>` : ""}</section>`
       : `<section id="connections">
 ${tabs}${find}
-${browsing ? `${browseGrid(matching.slice(0, shown), data, admin, asking)}${browseFoot}` : given.length === 0 ? "" : `<div class="list-of" id="usable"><div class="list">${rows(given)}</div></div>`}
-<p class="small" id="none" hidden>No connection matches.</p>
-</section>${browsing && !admin ? addDialog(formToken, { tab: "browse" }) : ""}`
+${
+  tab.kind === "workspace"
+    ? workspaceList(tab.data)
+    : shown === "needs"
+      ? `<div class="list" id="needs">${needRows.join("")}</div>`
+      : browsing
+        ? `${browseGrid(matching.slice(0, many), data, admin, asking)}${browseFoot}`
+        : given.length === 0
+          ? ""
+          : `<div class="list-of" id="usable"><div class="list">${rows(given)}</div></div>`
+}
+${noMatch("connections")}
+</section>${browsing ? addDialog(formToken, { tab: "browse" }) : ""}`
 
   // A request sent from Browse says so in a toast, not a notice at the top.
   const sent = browsing && notice !== null && notice.ok && notice.made === null
@@ -3085,20 +3447,19 @@ ${browsing ? `${browseGrid(matching.slice(0, shown), data, admin, asking)}${brow
 ${tokening ? tokenStep(ask, formToken, back) : reviewBody(data, ask, accounts, formToken, back)}</div>`
       : `<div class="top">${
           admin && ask === null && data.connections.length > 0
-            ? `<div class="head head-act"><div>${head}</div><div class="actions"><a class="btn btn-secondary" href="/admin/connections">Manage</a><a class="btn btn-primary" href="/admin/connections/add">${icon("plus")}Add a connection</a></div></div>`
+            ? `<div class="head head-act"><div>${head}</div><div class="actions"><a class="btn btn-primary" href="/admin/connections/add">${icon("plus")}Add a connection</a></div></div>`
             : `<div class="head">${head}</div>`
         }${sent ? "" : said}
 ${ask === null ? "" : askCard(data, ask, back)}
 </div>
-${browsing ? "" : needsSection}
 ${lists}
-${browsing || data.consents.length === 0 ? "" : `<section id="consents"><header><h2>Allowed apps</h2></header>${consents}</section>`}${sent ? `<aside class="toast toast-status" role="status" data-sent>${icon("circleCheck").replace('class="icon"', 'class="toast-icon"')}<span class="toast-title">Request sent</span></aside>` : ""}`
+${shown !== "yours" || data.consents.length === 0 ? "" : `<section id="consents"><header><h2>Allowed apps</h2></header>${consents}</section>`}${sent ? `<aside class="toast toast-status" role="status" data-sent>${icon("circleCheck").replace('class="icon"', 'class="toast-icon"')}<span class="toast-title">Request sent</span></aside>` : ""}`
 
   const address =
     ask === null
-      ? browsing
-        ? "/connections?tab=browse"
-        : "/connections"
+      ? shown === "yours"
+        ? "/connections"
+        : `/connections?tab=${shown}`
       : `/connections?${askQuery(ask, back)}${tokening ? "&step=token" : ""}`
 
   // Up to three accounts' marks by the app's tile, then how many more.
@@ -3252,7 +3613,7 @@ const recentHtml = (view: ConnectionView, recent: ReadonlyArray<RecentUse>) =>
 export const connectionPage = (
   workspace: string,
   origin: string,
-  top: Top,
+  top: SettingsTop,
   data: AccountData,
   view: ConnectionView,
   formToken: string,
@@ -3389,7 +3750,7 @@ ${asking}</section>`
 
   const tools =
     view.tools.length === 0
-      ? `<section id="tools"><header><h2>Tools</h2></header><p class="muted">${view.problem !== undefined ? `Its tools show here once ${escape(label)} answers again.` : view.signIn === "oauth" ? "Its tools show here once someone connects it." : "No tools listed yet."}</p></section>`
+      ? `<section id="tools"><header><h2>Tools</h2></header><div class="empty-row">${view.problem !== undefined ? `Its tools show here once ${escape(label)} answers again.` : view.signIn === "oauth" ? "Its tools show here once someone connects it." : "No tools yet"}</div></section>`
       : view.level === "none"
         ? ""
         : toolsHtml(view.tools, view.tools.filter(onFor).length, view.tools.map(toolRow).join(""))
@@ -3572,11 +3933,46 @@ ${asking}</section>`
   // Connected with its sign-ins listed under the name: they already say so.
   const quiet = word === "Connected" && signIns !== ""
 
+  // An admin removes the connection from its header; the dialog says what goes with it.
+  const removable = admin && !browsing
+  const uses = data.whoHas[view.connection]?.uses
+
+  const removeButton = removable
+    ? `<button class="btn btn-secondary btn-danger" type="button" data-open="remove">${icon("trash")}Remove</button>`
+    : ""
+
+  const acts = `${action}${removeButton}`
+
+  const losses = [
+    ...(uses === undefined
+      ? []
+      : [
+          uses.people === 0
+            ? "Nobody is signed in"
+            : `${uses.people} ${uses.people === 1 ? "person is" : "people are"} signed in`,
+          ...(uses.workspace ? ["The workspace's account is signed in"] : []),
+          uses.apps === 0
+            ? "No apps use it"
+            : `${uses.apps} ${uses.apps === 1 ? "app uses" : "apps use"} it`,
+        ]),
+    "Agents lose its tools right away",
+  ]
+
+  const removeDialog = removable
+    ? `<dialog class="confirm overlay" id="remove" aria-labelledby="remove-title"><h2 id="remove-title">Remove ${escape(label)}?</h2><ul>${losses.map((l) => `<li>${escape(l)}</li>`).join("")}</ul>${form(
+        "connections/remove",
+        formToken,
+        { connection: view.connection },
+        `<button type="button" class="btn btn-secondary" data-close>Cancel</button><button type="submit" class="btn btn-delete"><span class="spin"></span>${icon("trash")}Remove</button>`,
+        "btns",
+      )}</dialog>`
+    : ""
+
   const body = `<div class="top">${crumbs([
     ["Connections", "/connections"],
     [label, null],
   ])}
-<div class="head head-act" id="detail" data-connection="${escape(view.connection)}"><div>${headingHtml("h1", `${heading}${escape(label)}${quiet || view.level === "none" ? "" : `<span class="state is-${tone}">${escape(word)}</span>`}`, quiet ? null : browsing && aboutOf(view) !== "" ? sub(escape(aboutOf(view))) : about === "" ? null : sub(about), { cls: "said" })}</div>${action === "" ? "" : `<div class="act">${action}</div>`}</div>${signIns}${sent ? "" : saidHtml(notice, `${origin}/mcp`)}
+<div class="head head-act" id="detail" data-connection="${escape(view.connection)}"><div>${headingHtml("h1", `${heading}${escape(label)}${quiet || view.level === "none" ? "" : `<span class="state is-${tone}">${escape(word)}</span>`}`, quiet ? null : browsing && aboutOf(view) !== "" ? sub(escape(aboutOf(view))) : about === "" ? null : sub(about), { cls: "said" })}</div>${acts === "" ? "" : `<div class="act">${acts}</div>`}</div>${signIns}${sent ? "" : saidHtml(notice, `${origin}/mcp`)}
 ${problemCard}${lackingCard}
 ${asked ? askCard(data, ask, back) : ""}</div>
 ${
@@ -3600,7 +3996,7 @@ ${recentHtml(view, recent)}
 ${account}
 ${apps}
 ${app}`
-}`
+}${removeDialog}`
 
   return mainShell(label, workspace, top, navOf(data), body, connectionHref(view.connection, keep))
 }
@@ -3611,16 +4007,16 @@ const appSteps = (
   fields: string,
 ) => {
   const maker = p.maker ?? p.name
-  const preview = p.api === undefined ? PREVIEW_PROGRAM.get(p.issuer) : undefined
+  const agentDocs = p.api === undefined ? AGENT_CLIENT_DOCS.get(p.issuer) : undefined
 
   return `<ol class="steps">
 <li><span>Make an OAuth app at ${escape(maker)}.</span><a class="btn btn-secondary" href="${escape(p.registration.kind === "admin" ? p.registration.registerAt : p.docs)}" target="_blank" rel="noopener noreferrer">Open ${escape(maker)}'s app settings${icon("externalLink")}</a></li>
 <li><div class="field">Callback URL${copyField(callbackOf(origin, registrationOf(p.issuer)), "the callback URL")}</div></li>
 <li><span>Paste its client ID and secret.</span><div class="keys">${fields}</div></li>
 </ol>${
-    preview === undefined
+    agentDocs === undefined
       ? ""
-      : `<p class="small">${escape(maker)}'s MCP servers are a preview: the Cloud project that owns the app must be in the <a href="${escape(preview)}" target="_blank" rel="noopener noreferrer">${escape(maker)} Workspace Developer Preview Program</a>, and its client must have Use this client for an AI-powered agent ticked.</p>`
+      : `<p class="small">Personal Mode for one account; <a href="${escape(agentDocs)}" target="_blank" rel="noopener noreferrer">team setup</a>.</p>`
   }`
 }
 
@@ -3637,8 +4033,11 @@ const clientForm = (formToken: string, connection: string, steps: string, classN
     className,
   )
 
-const PREVIEW_PROGRAM = new Map([
-  ["https://accounts.google.com", "https://developers.google.com/workspace/preview"],
+const AGENT_CLIENT_DOCS = new Map([
+  [
+    "https://accounts.google.com",
+    "https://developers.google.com/workspace/guides/configure-mcp-servers",
+  ],
 ])
 
 /** One agent's Change button: opens the sheet with its two choices (dials.ts). */
@@ -3708,24 +4107,7 @@ if (connect) {
   })
 }`
 
-const AGENTS_CSS = `section.agent-connect, dialog.agent-connect [data-step]:not([hidden]) { display: grid; gap: var(--openbelt-space-md); }
-.agent-connect .line { display: flex; align-items: center; gap: var(--openbelt-space-md); padding: var(--openbelt-space-md) var(--openbelt-space-md) var(--openbelt-space-md) var(--openbelt-space-lg); border-radius: var(--openbelt-radius-lg); background: var(--openbelt-color-surface); }
-.mark-stack { display: inline-flex; margin-right: auto; }
-.mark-stack { gap: var(--openbelt-space-2xs); }
-.mark-stack .agent-mark { --size: 28px; background: none; }
-.agent-connect .way { display: grid; gap: var(--openbelt-space-sm); }
-.agent-connect .way > h3, .agent-connect .lbl, .made-tabs .lbl { margin: 0; color: var(--openbelt-color-muted); font: var(--openbelt-type-label); }
-.agent-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--openbelt-space-xs); }
-.agent-tiles button { display: grid; justify-items: center; align-content: start; gap: 6px; padding: var(--openbelt-space-sm) 4px; border: 0; border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); color: var(--openbelt-color-primary); font: var(--openbelt-type-body-sm); cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease), transform var(--openbelt-duration) var(--openbelt-ease); }
-.agent-tiles button:hover { background: var(--openbelt-color-subtle); }
-.agent-tiles button:active { transform: scale(0.97); }
-.agent-tiles .agent-mark { --size: 32px; background: none; }
-.agent-connect .copy-field code, .made-panel .copy-field code { white-space: pre-wrap; }
-.agent-connect .why { margin: calc(-1 * var(--openbelt-space-xs)) 0 0; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
-.agent-mark.key .icon { width: 50%; height: 50%; }
-.agent-connect [data-step] > header { display: flex; align-items: center; gap: var(--openbelt-space-xs); }
-.agent-connect [data-step] > header h2 { flex: 1; }
-.agent-connect .end { display: flex; justify-content: flex-end; gap: var(--openbelt-space-xs); }
+const AGENTS_CSS = `${AGENT_CONNECT_CSS}
 .agent-connect .make { display: grid; gap: var(--openbelt-space-lg); }
 .agent-connect .make .two { display: grid; grid-template-columns: minmax(0, 1fr) 160px; gap: var(--openbelt-space-md); align-items: start; }
 .agent-connect .make .field .input, .agent-connect .make .select { width: 100%; }
@@ -3741,15 +4123,8 @@ const AGENTS_CSS = `section.agent-connect, dialog.agent-connect [data-step]:not(
 #agents .crow .acts form { display: contents; }
 #agents div.crow:hover { background: none; }
 #agents div.crow:hover .name { text-decoration: none; }
-.agent-connect h2 { margin: 0; font: var(--openbelt-type-h5); letter-spacing: var(--openbelt-tracking-h5); }
-dialog.agent-connect .line { background: var(--openbelt-color-surface); }
 @media (max-width: 560px) {
-  .agent-connect .line { flex-wrap: wrap; padding: var(--openbelt-space-md); }
-  .agent-connect .line .btn { width: 100%; }
-  .mark-stack .agent-mark { --size: 36px; }
-  .agent-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .agent-connect .make .two { grid-template-columns: minmax(0, 1fr); }
-  .agent-connect .end .btn { flex: 1; }
   .head-act > .actions .long { display: none; }
 }
 @media (min-width: 561px) { .head-act > .actions .short { display: none; } }
@@ -3766,12 +4141,9 @@ ${DIALS_CSS}`
 const tokenName = (label: string) =>
   label === "" ? "No label" : label.charAt(0).toUpperCase() + label.slice(1)
 
-/** What Copy prompt on the Agents page copies: any agent reads the workspace's /auth.md and connects itself. */
-const connectPrompt = (origin: string) => `Read ${origin}/auth.md, then connect to my OpenBelt`
-
 export const agentsPage = (
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   origin: string,
   address: string,
   data: AccountData,
@@ -3779,9 +4151,6 @@ export const agentsPage = (
   notice: Notice | null,
 ) => {
   const mcp = `${origin}/mcp`
-  const commands = AGENT_COMMANDS(address)
-  // Claude Code and pi send a token over plain http only to the host localhost.
-  const needsToken = address.startsWith("http://") && new URL(address).hostname !== "localhost"
 
   const rows = [
     ...data.signedIn.map(
@@ -3802,19 +4171,6 @@ export const agentsPage = (
     "make",
   )
 
-  const close = `<button class="btn btn-ghost btn-square" type="button" data-close aria-label="Close">${icon("x")}</button>`
-  const back = `<button class="btn btn-ghost btn-square" type="button" data-step-to="pick" aria-label="Back">${icon("chevronLeft")}</button>`
-
-  // The first step: the prompt, for any agent, then a tile per agent and one for code. On the page while nothing is listed.
-  const pick = `<div class="line"><span class="mark-stack" aria-hidden="true">${commands.map(([, name]) => agentMark(name, icon("bot"))).join("")}</span><button type="button" class="btn btn-primary btn-lg" data-copy="${escape(connectPrompt(origin))}" aria-label="Copy prompt">${icon("copy")}Copy prompt</button></div>
-<div class="way"><h3>Or run a command</h3><div class="agent-tiles">${commands.map(([id, name]) => `<button type="button" data-step-to="${id}">${agentMark(name, icon("bot"))}<span>${escape(name)}</span></button>`).join("")}<button type="button" data-step-to="script"><span class="agent-mark key" aria-hidden="true">${icon("key")}</span><span>Token</span></button></div></div>`
-
-  // Claude Code and pi send a token over plain http only to the host localhost.
-  const viaHttp = (id: string) =>
-    needsToken && (id === "claude" || id === "pi")
-      ? `<span class="small muted">${id === "claude" ? "Claude Code" : "Pi"} signs in only over https or to localhost: here use a token.</span>`
-      : ""
-
   const empty = rows.length === 0
 
   const body = `<div class="top"><div class="head head-act"><div><h1>Agents</h1></div>${
@@ -3822,12 +4178,8 @@ export const agentsPage = (
       ? ""
       : `<div class="actions"><button type="button" class="btn btn-primary" data-open="connect">${icon("plus")}<span class="long">Connect an agent</span><span class="short">Connect</span></button></div>`
   }</div>${saidHtml(notice, mcp)}</div>
-${empty ? `<section id="start" class="agent-connect"><h2>Connect an agent</h2>${pick}</section>` : `<section id="agents"><div class="list">${rows.join("")}</div></section>`}
-<dialog class="sheet overlay agent-connect" id="connect" aria-labelledby="connect-title">
-<div data-step="pick"><header><h2 id="connect-title">Connect an agent</h2>${close}</header>${pick}</div>
-${commands.map(([id, name, command]) => `<div data-step="${id}" hidden><header>${back}<h2>${escape(name)}</h2>${close}</header><span class="lbl">Run this, then sign in</span>${copyField(command, "command")}${viaHttp(id)}<div class="end"><button class="btn btn-primary" type="button" data-close>Done</button></div></div>`).join("")}
-<div data-step="script" class="newtoken-form" hidden><header>${back}<h2>New token</h2>${close}</header><p class="why">For code that calls OpenBelt with no one there to sign in, like a CI job or a server.</p>${make}</div>
-</dialog>
+${empty ? `<section id="agents" class="empty boxed">${tiles(icon("bot"))}<b>No agents yet</b><p>Connect Claude Code, Codex, pi or opencode, and it can build and use your apps.</p><button type="button" class="btn btn-primary" data-open="connect">${icon("plus")}Connect an agent</button></section>` : `<section id="agents"><div class="list">${rows.join("")}</div></section>`}
+${agentConnectDialog(origin, address, make)}
 ${changeSheet(data.counts, formToken)}`
 
   return shell(
@@ -3860,7 +4212,7 @@ const signedInFrom = (g: SignedIn) =>
 /** One agent signed in as you: what it may do (Change), what it did lately, how and when it signed in, and Sign out. */
 export const agentPage = (
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   data: AccountData,
   id: string,
   uses: ReadonlyArray<AgentUse>,
@@ -4056,7 +4408,7 @@ export type PersonDetail = {
 /** A few calls, newest first: the tool, its app, how it went, when. */
 const usesHtml = (uses: ReadonlyArray<AgentUse>) =>
   uses.length === 0
-    ? `<p class="muted">Nothing yet.</p>`
+    ? `<div class="empty-row">No tool calls yet</div>`
     : `<div class="list">${uses
         .map(
           (u) =>
@@ -4066,7 +4418,7 @@ const usesHtml = (uses: ReadonlyArray<AgentUse>) =>
 
 export const personPage = (
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   data: WorkspaceData,
   email: string,
   detail: PersonDetail,
@@ -4193,7 +4545,7 @@ export const personPage = (
 
   const levels =
     data.connections.length === 0
-      ? `<p class="muted">${escape(workspace)} has no connections yet, so there's nothing to set.</p>`
+      ? `<div class="empty-row">No connections yet</div>`
       : `${excepted.length + usable.length === 0 ? "" : `<div class="list">${[...excepted, ...usable].map(levelRow).join("")}</div>`}${
           off.length === 0
             ? ""
@@ -4207,7 +4559,7 @@ export const personPage = (
 
   const tokens =
     detail.tokens.length === 0
-      ? `<p class="muted">None.${mine ? ' Make one in <a href="/agents">Agents</a>.' : ""}</p>`
+      ? `<div class="empty-row">No API tokens yet${mine ? '<a class="btn btn-secondary" href="/agents">Make one</a>' : ""}</div>`
       : `<div class="list">${detail.tokens
           .map(
             (t) =>
@@ -4289,7 +4641,7 @@ const scimSaid = (note: string) => {
 
 const peoplePage = (
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   origin: string,
   data: WorkspaceData,
   formToken: string,
@@ -4346,7 +4698,7 @@ ${
         )
         .join("")}</div></section>`
 }
-<section id="people">${strip}${data.people.length > 8 ? `<label class="find">${icon("search")}<input class="input" id="find" type="search" placeholder="Search people and groups" autocomplete="off" aria-label="Search people"></label>` : ""}<div class="list ppl"><div class="ppl-cols" aria-hidden="true"><span>Person</span><span>Role</span><span>Groups</span><span>Exceptions</span><span>Last seen</span><span></span></div>${data.people.map((p) => personRow(p, data)).join("")}</div><p class="small" id="none" hidden>Nobody matches.</p></section>
+<section id="people">${strip}${data.people.length > 8 ? `<label class="find">${icon("search")}<input class="input" id="find" type="search" placeholder="Search people and groups" autocomplete="off" aria-label="Search people"></label>` : ""}<div class="list ppl"><div class="ppl-cols" aria-hidden="true"><span>Person</span><span>Role</span><span>Groups</span><span>Exceptions</span><span>Last seen</span><span></span></div>${data.people.map((p) => personRow(p, data)).join("")}</div>${noMatch("people")}</section>
 <dialog class="card made overlay" id="invite" aria-labelledby="invite-title"><header>${headingHtml("h2", "Invite someone", null, { id: "invite-title" })}</header>${invite}</dialog>
 `
 
@@ -4366,7 +4718,7 @@ ${
  */
 const syncPage = (
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   origin: string,
   data: WorkspaceData,
   formToken: string,
@@ -4569,18 +4921,12 @@ const newGroupIcon = (id: string) =>
 
 const groupsPage = (
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   data: WorkspaceData,
   formToken: string,
   notice: Notice | null,
 ) => {
-  const create = form(
-    "groups/create",
-    formToken,
-    {},
-    `${newGroupIcon("new-group-icons")}<label class="field grow">Name<input class="input" name="name" required maxlength="40" pattern="[a-z0-9]([a-z0-9\\-]*[a-z0-9])?" title="Lowercase letters, digits and dashes, like support" autocomplete="off" placeholder="support"></label><button class="btn btn-primary" type="submit">${icon("plus")}New group</button>`,
-    "make",
-  )
+  const create = `<button class="btn btn-primary" type="button" data-open="new-group">${icon("plus")}New group</button>`
 
   const rows = data.groups
     .map((g) => {
@@ -4613,19 +4959,19 @@ const groupsPage = (
     })
     .join("")
 
-  const body = `<div class="top"><div class="head head-act"><div><h1>People</h1></div>${data.groups.length === 0 ? "" : `<button class="btn btn-primary" type="button" data-open="new-group">${icon("plus")}New group</button>`}</div>${peopleTabs("groups", data.scim)}${saidHtml(notice, "")}</div>
+  const body = `<div class="top"><div class="head head-act"><div><h1>People</h1></div>${data.groups.length === 0 ? "" : create}</div>${peopleTabs("groups", data.scim)}${saidHtml(notice, "")}</div>
 ${
   data.groups.length === 0
-    ? `<section id="groups" class="empty page">${tiles(icon("users"))}<b>No groups yet</b><p>Put people in a group, like eng or contractors, and set what they can use together.</p>${create}</section>`
-    : `<section id="groups"><div class="list">${rows}</div></section>
+    ? `<section id="groups" class="empty boxed">${tiles(icon("users"))}<b>No groups yet</b><p>Put people in a group, like eng or contractors, and set what they can use together.</p>${create}</section>`
+    : `<section id="groups"><div class="list">${rows}</div></section>`
+}
 <dialog class="card made overlay" id="new-group" aria-labelledby="new-group-title"><header><h2 id="new-group-title">New group</h2></header>${form(
-        "groups/create",
-        formToken,
-        {},
-        `<div class="name-row">${newGroupIcon("new-group-icons")}<label class="field">Name<input class="input" name="name" required maxlength="40" pattern="[a-z0-9]([a-z0-9\\-]*[a-z0-9])?" title="Lowercase letters, digits and dashes, like design" autocomplete="off" placeholder="Like design"></label></div><div class="actions"><button class="btn btn-ghost" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Make group</button></div>`,
-        "make-group",
-      )}</dialog>`
-}`
+    "groups/create",
+    formToken,
+    {},
+    `<div class="name-row">${newGroupIcon("new-group-icons")}<label class="field">Name<input class="input" name="name" required maxlength="40" pattern="[a-z0-9]([a-z0-9\\-]*[a-z0-9])?" title="Lowercase letters, digits and dashes, like design" autocomplete="off" placeholder="Like design"></label></div><div class="actions"><button class="btn btn-ghost" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Make group</button></div>`,
+    "make-group",
+  )}</dialog>`
 
   return shell(workspace, top, "admin", "groups", body, undefined, GROUP_ICON_SCRIPT)
 }
@@ -4676,12 +5022,8 @@ const levelChoices = (chosen: string) =>
     chosen,
   )
 
-const workspaceConnectionsPage = (
-  workspace: string,
-  top: Top,
-  data: WorkspaceData,
-  notice: Notice | null,
-) => {
+/** Connections' Workspace tab: every connection the workspace has, whose account and what people can do, its state, and which fail. */
+const workspaceList = (data: WorkspaceData) => {
   const people = data.people.length
 
   const stateOf = (c: WorkspaceData["connections"][number]) => {
@@ -4724,7 +5066,7 @@ const workspaceConnectionsPage = (
 
   const failing = data.connections.filter((c) => c.status.problem !== null)
 
-  const body = `<div class="top"><div class="head head-act"><div><h1>Connections</h1></div><div class="actions"><a class="btn btn-secondary" href="/admin/events/requests">Access requests</a><a class="btn btn-primary" href="/admin/connections/add">${icon("plus")}Add a connection</a></div></div>${saidHtml(notice, "")}${
+  return `${
     failing.length === 0
       ? ""
       : noticeHtml(
@@ -4732,62 +5074,36 @@ const workspaceConnectionsPage = (
           `<p>${and(failing.map((c) => `<a href="/connections/${encodeURIComponent(c.connection)}">${escape(connectionLabel(c.connection))}</a>`))} ${failing.length === 1 ? "isn't" : "aren't"} working.</p>`,
           "broken",
         )
-  }</div>
-${data.connections.length === 0 ? `<section id="connections" class="empty page">${tiles(icon("plug"))}<b>No connections yet</b><p>Add GitHub, Linear or another tool, and your apps and agents can use it.</p><a class="btn btn-secondary" href="/admin/connections/add">Browse the catalog</a></section>` : `<section id="connections"><div class="list">${rows}</div></section>`}`
-
-  return shell(workspace, top, "admin", "connections", body)
+  }<div class="list" id="workspace">${rows}</div>`
 }
 
-const catalogPage = (workspace: string, top: Top, data: WorkspaceData) => {
+const catalogPage = (workspace: string, top: SettingsTop, data: WorkspaceData) => {
   const added = new Set(data.connections.map((c) => c.connection))
 
-  const row = (p: Provider, group = "") => {
-    const there = added.has(p.id)
-    const href = there ? `/connections/${p.id}` : `/admin/connections/add/${p.id}`
+  const rows = CATALOG.toSorted((a, b) => a.name.localeCompare(b.name))
+    .map((p) => {
+      const there = added.has(p.id)
+      const href = there ? `/connections/${p.id}` : `/admin/connections/add/${p.id}`
 
-    return `<a class="crow" href="${escape(href)}" data-provider="${escape(p.id)}" data-find="${escape(`${p.name} ${p.maker ?? ""} ${group} ${p.about} ${p.id}`.toLowerCase())}">${markOf({ connection: p.id, provider: p.id }, p.name, undefined)}<span class="name"><b>${escape(p.name)}</b><small>${escape(p.about)}</small></span>${there ? `<span class="state is-success">Added</span>` : ""}${icon("chevronRight")}</a>`
-  }
-
-  const byMaker = Map.groupBy(CATALOG, (p) => p.maker ?? p.name)
-
-  const entries = [...byMaker.entries()].map(([maker, providers]) => {
-    const [only] = providers
-
-    return providers.length === 1 && only !== undefined
-      ? { name: only.name, html: row(only) }
-      : {
-          name: SUITES.get(maker) ?? maker,
-          html: `<div class="cgroup"><h3>${escape(SUITES.get(maker) ?? maker)}</h3>${providers
-            .toSorted((a, b) =>
-              a.name.replace(`${maker} `, "").localeCompare(b.name.replace(`${maker} `, "")),
-            )
-            .map((p) => row(p, SUITES.get(maker) ?? maker))
-            .join("")}</div>`,
-        }
-  })
-
-  const rows = entries
-    .toSorted((a, b) => a.name.localeCompare(b.name))
-    .map((e) => e.html)
+      return `<a class="crow" href="${escape(href)}" data-provider="${escape(p.id)}" data-find="${escape(`${p.name} ${p.maker ?? ""} ${p.about} ${p.id}`.toLowerCase())}">${markOf({ connection: p.id, provider: p.id }, p.name, undefined)}<span class="name"><b>${escape(p.name)}</b><small>${escape(p.about)}</small></span>${there ? `<span class="state is-success">Added</span>` : ""}${icon("chevronRight")}</a>`
+    })
     .join("")
 
   const body = `<div class="top">${crumbs([
-    ["Connections", "/admin/connections"],
+    ["Connections", "/connections?tab=workspace"],
     ["Add a connection", null],
   ])}<div class="head"><h1>Add a connection</h1></div></div>
 <section id="catalog"><label class="find">${icon("search")}<input class="input" id="find" type="search" placeholder="Search ${CATALOG.length} services" autocomplete="off" aria-label="Search services"></label>
 <div class="list">${rows}</div>
-<p class="small" id="none" hidden>Nothing in the catalog matches.</p>
+${noMatch("services")}
 <p class="small">Not here? <a href="/admin/connections/address">Add one by its address</a>.</p></section>`
 
   return shell(workspace, top, "admin", "connections", body, "/admin/connections/add", FIND_SCRIPT)
 }
 
-const SUITES = new Map([["Google", "Google Workspace"]])
-
 const providerPage = (
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   origin: string,
   data: WorkspaceData,
   p: Provider,
@@ -4823,7 +5139,9 @@ const providerPage = (
   const registered = p.signIn === "oauth" && data.registered.includes(p.issuer.replace(/\/+$/, ""))
 
   const register =
-    p.signIn !== "oauth" || p.registration.kind !== "admin"
+    p.signIn !== "oauth" ||
+    p.registration.kind !== "admin" ||
+    data.platform.includes(p.issuer.replace(/\/+$/, ""))
       ? ""
       : registered
         ? `<p class="small">It uses the ${escape(maker)} OAuth app your workspace already set up.</p>`
@@ -4839,10 +5157,10 @@ ${appSteps(origin, p, clientFields(fields["clientId"] ?? ""))}</section>`
   const inner = `${nameField}${whose}${levelChoices(fields["everyone"] ?? p.level)}${register}<div class="actions"><button class="btn btn-primary" type="submit">Add ${escape(p.name)}</button><a class="btn btn-secondary" href="/admin/connections/add">Cancel</a></div>`
 
   const body = `<div class="top">${crumbs([
-    ["Connections", "/admin/connections"],
+    ["Connections", "/connections?tab=workspace"],
     ["Add a connection", "/admin/connections/add"],
     [p.name, null],
-  ])}<div class="head">${headingHtml("h1", `Add ${escape(p.name)}`, p.note === undefined || (p.signIn === "oauth" && PREVIEW_PROGRAM.has(p.issuer)) ? null : sub(escape(p.note)))}</div>${saidHtml(notice, "")}</div>
+  ])}<div class="head">${headingHtml("h1", `Add ${escape(p.name)}`, p.note === undefined ? null : sub(escape(p.note)))}</div>${saidHtml(notice, "")}</div>
 ${form("connections/add", formToken, named ? { provider: p.id } : { provider: p.id, name, c: name }, inner, "addform")}`
 
   return shell(workspace, top, "admin", "connections", body, `/admin/connections/add/${p.id}`)
@@ -4850,7 +5168,7 @@ ${form("connections/add", formToken, named ? { provider: p.id } : { provider: p.
 
 const addressPage = (
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   formToken: string,
   notice: Notice | null,
   fields: Readonly<Record<string, string>>,
@@ -4873,7 +5191,7 @@ ${choices(
 )}${levelChoices(fields["everyone"] ?? "read")}<div class="actions"><button class="btn btn-primary" type="submit">Add</button><a class="btn btn-secondary" href="/admin/connections/add">Cancel</a></div>`
 
   const body = `<div class="top">${crumbs([
-    ["Connections", "/admin/connections"],
+    ["Connections", "/connections?tab=workspace"],
     ["Add a connection", "/admin/connections/add"],
     ["By address", null],
   ])}<div class="head"><h1>Add by address</h1></div>${saidHtml(notice, "")}</div>
@@ -4884,10 +5202,13 @@ ${form("connections/add", formToken, {}, inner, "addform")}`
 
 export const workspaceSettingsPage = (
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   origin: string,
   data: WorkspaceData,
-  page: Exclude<WorkspacePage, { readonly kind: "events" | "requests" | "person" | "group" }>,
+  page: Exclude<
+    WorkspacePage,
+    { readonly kind: "events" | "requests" | "request" | "person" | "group" | "billing" }
+  >,
   formToken: string,
   notice: Notice | null,
   fields: Readonly<Record<string, string>>,
@@ -4905,10 +5226,6 @@ export const workspaceSettingsPage = (
       groups: () => ({ html: groupsPage(workspace, top, data, formToken, notice), status: 200 }),
       sync: () => ({
         html: syncPage(workspace, top, origin, data, formToken, notice),
-        status: 200,
-      }),
-      connections: () => ({
-        html: workspaceConnectionsPage(workspace, top, data, notice),
         status: 200,
       }),
       catalog: () => ({ html: catalogPage(workspace, top, data), status: 200 }),
@@ -4929,6 +5246,212 @@ export const workspaceSettingsPage = (
     }),
   )
 
+const BILLING_CSS = `
+.bill-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--openbelt-space-md); padding: var(--openbelt-space-md); border: 1px solid var(--openbelt-color-border); border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); }
+.bill-plan { display: grid; gap: 4px; }
+.bill-plan-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--openbelt-space-xs); font: var(--openbelt-type-h4); }
+.bill-pill { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border-radius: var(--openbelt-radius-full); corner-shape: round; background: color-mix(in srgb, var(--tone, var(--openbelt-color-muted)) 16%, transparent); color: var(--tone, var(--openbelt-color-muted)); font: var(--openbelt-type-label); font-size: 12px; }
+.bill-pill.ok { --tone: var(--openbelt-color-success); }
+.bill-pill.warn { --tone: var(--openbelt-color-warning); }
+.bill-pill.bad { --tone: var(--openbelt-color-error); }
+.bill-bars { display: grid; gap: var(--openbelt-space-md); padding: var(--openbelt-space-md); border: 1px solid var(--openbelt-color-border); border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); }
+.bill-bar-row { display: grid; gap: 6px; }
+.bill-bar-head { display: flex; justify-content: space-between; gap: var(--openbelt-space-sm); font: var(--openbelt-type-label); }
+.bill-bar-val { color: var(--openbelt-color-muted); font-variant-numeric: tabular-nums; }
+.bill-track { height: 8px; border-radius: var(--openbelt-radius-full); background: var(--openbelt-color-subtle); overflow: hidden; }
+.bill-fill { height: 100%; border-radius: var(--openbelt-radius-full); background: var(--openbelt-color-action); }
+.bill-fill.near { background: var(--openbelt-color-warning); }
+.bill-fill.over { background: var(--openbelt-color-error); }
+.bill-tiers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--openbelt-space-sm); }
+@media (max-width: 680px) { .bill-tiers { grid-template-columns: minmax(0, 1fr); } }
+.bill-tier { display: flex; flex-direction: column; gap: var(--openbelt-space-sm); padding: var(--openbelt-space-md); border: 1px solid var(--openbelt-color-border); border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); }
+.bill-tier.current { border-color: var(--openbelt-color-action); }
+.bill-tier-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--openbelt-space-xs); }
+.bill-tier-head h3 { font: var(--openbelt-type-h5); }
+.bill-tier-price { font: var(--openbelt-type-h4); font-variant-numeric: tabular-nums; }
+.bill-tier ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); }
+.bill-tier li { display: flex; align-items: center; gap: 6px; }
+.bill-tier li .icon { width: 14px; height: 14px; flex: none; color: var(--openbelt-color-success); }
+.bill-tier-foot { margin-top: auto; padding-top: var(--openbelt-space-xs); }
+`
+
+const billingStatusLabel = (enabled: boolean, status: BillingSnapshot["record"]["status"]) => {
+  if (!enabled) return { label: "Self-hosted", tone: "ok" }
+
+  return Match.value(status).pipe(
+    Match.when("active", () => ({ label: "Active", tone: "ok" })),
+    Match.when("trialing", () => ({ label: "Trialing", tone: "ok" })),
+    Match.when("past_due", () => ({ label: "Past due", tone: "warn" })),
+    Match.when("canceled", () => ({ label: "Canceled", tone: "bad" })),
+    Match.when("unpaid", () => ({ label: "Unpaid", tone: "bad" })),
+    Match.when("incomplete", () => ({ label: "Incomplete", tone: "warn" })),
+    Match.when("free", () => ({ label: "Free", tone: "" })),
+    Match.exhaustive,
+  )
+}
+
+const billingFeature = (text: string) => `<li>${icon("check")}<span>${escape(text)}</span></li>`
+
+const usageMeter = (
+  label: string,
+  used: number,
+  max: number | null,
+  format: (n: number) => string,
+) => {
+  const pct = max === null || max <= 0 ? 0 : Math.min(100, Math.round((used / max) * 100))
+  // Red only past the limit (after a downgrade); at it, as a solo Personal workspace always is, it's a warning, not an error.
+  const tone = max !== null && used > max ? "over" : max !== null && pct >= 80 ? "near" : ""
+
+  const cap =
+    max === null ? `${format(used)} used (unlimited)` : `${format(used)} of ${format(max)}`
+
+  return `<div class="bill-bar-row" data-meter="${escape(label.toLowerCase())}"><div class="bill-bar-head"><span>${escape(label)}</span><span class="bill-bar-val">${escape(cap)}</span></div><div class="bill-track"><div class="bill-fill${tone === "" ? "" : ` ${tone}`}" style="width:${max === null ? 0 : pct}%"></div></div></div>`
+}
+
+export const billingPage = (
+  workspace: string,
+  top: SettingsTop,
+  data: BillingSnapshot,
+  formToken: string,
+  notice: Notice | null,
+  checkoutState: string | null,
+) => {
+  const effective = data.enabled ? PLANS[data.record.effectivePlan] : PLANS.enterprise
+  const badge = billingStatusLabel(data.enabled, data.record.status)
+
+  const banner =
+    notice !== null
+      ? saidHtml(notice, "")
+      : checkoutState === "success"
+        ? saidHtml(
+            doneNotice("Checkout finished. Your workspace plan updates when Stripe confirms."),
+            "",
+          )
+        : checkoutState === "cancel"
+          ? saidHtml(refusedNotice("Checkout was canceled. No changes were made."), "")
+          : data.enabled && data.record.status === "past_due"
+            ? saidHtml(
+                refusedNotice(
+                  "A recent payment failed. Open Manage Billing to update your payment method.",
+                ),
+                "",
+              )
+            : ""
+
+  const portalButton =
+    data.enabled && data.record.stripeCustomerId !== null
+      ? form(
+          "billing/portal",
+          formToken,
+          {},
+          `<button class="btn btn-secondary" type="submit">Manage Billing</button>`,
+          "",
+        )
+      : ""
+
+  const currentLine = !data.enabled
+    ? `<span class="small">Self-hosted mode: all features unlocked.</span>`
+    : data.record.currentPeriodEnd !== null
+      ? `<span class="small">Current period ends ${escape(day(data.record.currentPeriodEnd))}</span>`
+      : ""
+
+  const summary = `<section id="billing-summary"><div class="bill-summary"><div class="bill-plan"><div class="bill-plan-title"><span>${escape(data.enabled ? effective.label : "Self-hosted")}</span><span class="bill-pill${badge.tone === "" ? "" : ` ${badge.tone}`}">${escape(badge.label)}</span></div>${currentLine}</div><div class="actions">${portalButton}</div></div></section>`
+
+  const meters = `<section id="billing-usage"><header>${headingHtml("h2", "Usage")}</header><div class="bill-bars">${usageMeter(
+    "People",
+    data.usage.people,
+    data.enabled ? data.limits.maxPeople : null,
+    (n) => String(n),
+  )}${usageMeter("Apps", data.usage.apps, data.enabled ? data.limits.maxApps : null, (n) =>
+    String(n),
+  )}${usageMeter(
+    "Storage",
+    data.usage.storageBytes,
+    data.enabled ? data.limits.maxStorageBytes : null,
+    sizeOf,
+  )}</div></section>`
+
+  const tierCard = (spec: {
+    readonly id: Plan
+    readonly name: string
+    readonly price: string
+    readonly items: ReadonlyArray<string>
+    readonly action: string
+  }) => {
+    const isCurrent = data.enabled && data.record.effectivePlan === spec.id
+
+    return `<div class="bill-tier${isCurrent ? " current" : ""}" data-plan="${spec.id}"><div class="bill-tier-head"><h3>${escape(spec.name)}</h3><span class="bill-tier-price">${escape(spec.price)}</span></div><ul>${spec.items.map(billingFeature).join("")}</ul><div class="bill-tier-foot">${spec.action}</div></div>`
+  }
+
+  const upgradeButton = () => {
+    if (!data.enabled) return `<span class="small">Unlocked on self-hosted servers</span>`
+
+    if (data.record.effectivePlan === "pro" && data.record.status !== "canceled")
+      return `<span class="bill-pill ok">Current plan</span>`
+
+    if (data.record.effectivePlan === "enterprise") return ""
+
+    return form(
+      "billing/checkout",
+      formToken,
+      { plan: "pro" },
+      `<button class="btn btn-primary" type="submit"${data.priceConfigured ? "" : " disabled"}>Upgrade to Pro</button>`,
+      "",
+    )
+  }
+
+  const tiers = `<section id="billing-plans"><header>${headingHtml("h2", "Plans")}</header><div class="bill-tiers">${tierCard(
+    {
+      id: "personal",
+      name: "Personal",
+      price: "Free",
+      items: ["1 workspace, 1 person", "Up to 100 apps", "250 MB storage", "Private apps"],
+      action:
+        data.enabled && data.record.effectivePlan === "personal"
+          ? `<span class="bill-pill ok">Current plan</span>`
+          : portalButton !== ""
+            ? `<span class="small">Change plan in Manage Billing</span>`
+            : `<span class="small">Included by default</span>`,
+    },
+  )}${tierCard({
+    id: "pro",
+    name: "Pro",
+    price: "$29 / mo",
+    items: [
+      "Up to 25 people, no per-seat fees",
+      "Unlimited apps and 10 GB storage",
+      "Public apps on openbelt.page",
+      "Group access rules and Okta or Entra ID sync",
+    ],
+    action: upgradeButton(),
+  })}${tierCard({
+    id: "enterprise",
+    name: "Enterprise",
+    price: "Custom",
+    items: [
+      "Unlimited people, apps and storage",
+      "Dedicated hosting or self-hosted support",
+      "Security review and direct support",
+    ],
+    action: `<a class="btn btn-secondary" href="mailto:hello@openbelt.com?subject=OpenBelt%20Enterprise">Contact sales</a>`,
+  })}</div></section>`
+
+  const body = `<div class="top"><div class="head">${headingHtml("h1", "Billing")}</div>${banner}</div>${summary}${meters}${tiers}`
+
+  return frame({
+    title: `Billing · ${workspace} · OpenBelt`,
+    css: BILLING_CSS,
+    top,
+    workspace,
+    nav: "admin",
+    here: "billing",
+    body,
+    address:
+      'if (location.pathname !== "/admin/billing") history.replaceState(null, "", "/admin/billing" + location.hash)',
+    script: "",
+  })
+}
+
 /** How many of a group's people its page lists at first, so what it can use stays in sight; Show more adds MEMBERS_MORE. */
 export const MEMBERS_PAGE = 10
 
@@ -4943,7 +5466,7 @@ export type MemberList = {
 
 export const groupPage = (
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   data: WorkspaceData,
   name: string,
   formToken: string,
@@ -4989,7 +5512,7 @@ export const groupPage = (
 
   const levels =
     data.connections.length === 0
-      ? `<p class="muted">${escape(workspace)} has no connections yet, so there's nothing to set.</p>`
+      ? `<div class="empty-row">No connections yet</div>`
       : `<div class="list">${data.connections.map(levelRow).join("")}</div>`
 
   // Thousands of people fit: the page lists the first page of those matching the search, and Show more asks for the next.
@@ -5104,7 +5627,7 @@ const support = (trace: string, detail = "") =>
 
 export const deniedPage = (
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   title: string,
   message: string,
   trace: string,
@@ -5372,19 +5895,6 @@ const peopleTabs = (on: "people" | "groups" | "sync", scim: WorkspaceData["scim"
     .join("")}</nav>`
 }
 
-const eventTabs = (on: "events" | "requests") =>
-  `<nav class="tabs" aria-label="Events">${(
-    [
-      ["events", "/admin/events", "Activity"],
-      ["requests", "/admin/events/requests", "Access requests"],
-    ] as const
-  )
-    .map(
-      ([key, href, text]) =>
-        `<a href="${href}"${key === on ? ' aria-current="page"' : ""}>${text}</a>`,
-    )
-    .join("")}</nav>`
-
 /** Whose token a connection call ran with, or undefined when it was refused before it ran ("-"). */
 const runsAsLabel = (runsAs: string) =>
   Match.value(runsAs).pipe(
@@ -5423,7 +5933,7 @@ const callerOf = (event: WorkspaceEvent) => {
 
 export const eventsPage = (
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   data: EventsData,
   notice: Notice | null,
 ) => {
@@ -5544,74 +6054,43 @@ export const eventsPage = (
     })
     .join("")
 
-  const chart = data.retained === 0 ? "" : eventsChart(data, filterHref)
+  const chart = eventsChart(data, filterHref)
 
-  const body = `<div class="top"><div class="head head-act"><h1>Activity</h1><div class="actions"><a class="btn btn-secondary" href="${escape(href(shown.page))}">Refresh</a></div></div>${eventTabs("events")}${saidHtml(notice, "")}</div>
+  const body = `<div class="top"><div class="head head-act"><h1>Activity</h1><div class="actions"><a class="btn btn-secondary" href="${escape(href(shown.page))}">Refresh</a></div></div>${saidHtml(notice, "")}</div>
 <div class="event-controls"><div class="event-bar"><form class="find event-search" method="get" action="/admin/events">${icon("search")}<label class="visually-hidden" for="event-query">Search events</label><input class="input" id="event-query" type="search" name="q" value="${escape(shown.q)}" placeholder="Search tools, people, apps…" aria-label="Search events">${[...fields.map(({ name }) => [name, shown[name]] as const), ["split", shown.split] as const, ["range", shown.range] as const].map(([name, value]) => `<input type="hidden" name="${name}" value="${escape(value)}">`).join("")}</form><div class="event-shortcuts">${pickers}</div><span class="event-count">${data.total.toLocaleString("en-US")} matching ${data.total === 1 ? "event" : "events"}</span></div><div class="event-chips">${chips}${chips === "" && shown.q === "" ? "" : '<a class="btn btn-ghost" href="/_settings/events">Clear</a>'}</div></div>
-${chart}<section class="event-feed" aria-label="Events">${rows === "" ? `<div class="event-empty">${headingHtml("h2", data.retained === 0 ? "No events yet" : "No matching events", data.retained === 0 ? sub("Ask your agent to call an OpenBelt tool, then refresh.") : sub("Try another search or clear the filters."))}</div>` : `<div class="event-cols" aria-hidden="true"><span>Event</span><span>App</span><span>Person</span><span>Client</span><span>Result</span><span class="num">Duration</span><span class="num">When</span><span></span></div><ol class="event-list">${rows}</ol>`}<div class="event-footer"><span class="small">${data.total === 0 ? "0" : `${(shown.page * 50 + 1).toLocaleString("en-US")}–${Math.min((shown.page + 1) * 50, data.total).toLocaleString("en-US")}`} of ${data.total.toLocaleString("en-US")}</span><div class="actions">${shown.page === 0 ? "" : `<a class="btn btn-secondary" href="${escape(href(shown.page - 1))}">Previous</a>`}${(shown.page + 1) * 50 >= data.total ? "" : `<a class="btn btn-secondary" href="${escape(href(shown.page + 1))}">Next</a>`}</div></div></section>
+${chart}<section class="event-feed" aria-label="Events">${rows === "" ? `<div class="event-empty">${headingHtml("h2", "No matching events", sub("Try another search or clear the filters."))}</div>` : `<div class="event-cols" aria-hidden="true"><span>Event</span><span>App</span><span>Person</span><span>Client</span><span>Result</span><span class="num">Duration</span><span class="num">When</span><span></span></div><ol class="event-list">${rows}</ol>`}<div class="event-footer"><span class="small">${data.total === 0 ? "0" : `${(shown.page * 50 + 1).toLocaleString("en-US")}–${Math.min((shown.page + 1) * 50, data.total).toLocaleString("en-US")}`} of ${data.total.toLocaleString("en-US")}</span><div class="actions">${shown.page === 0 ? "" : `<a class="btn btn-secondary" href="${escape(href(shown.page - 1))}">Previous</a>`}${(shown.page + 1) * 50 >= data.total ? "" : `<a class="btn btn-secondary" href="${escape(href(shown.page + 1))}">Next</a>`}</div></div></section>
 `
 
-  return shell(workspace, top, "admin", "events", body, href(shown.page), EVENTS_SCRIPT)
+  // Nothing ever happened: no search, filters, count or pages to work, just the page's empty state.
+  const none = `<div class="top"><div class="head"><h1>Activity</h1></div>${saidHtml(notice, "")}</div>
+<section class="empty boxed">${tiles(icon("activity"))}<b>No events yet</b><p>Every tool call your agents make shows here.</p></section>`
+
+  return shell(
+    workspace,
+    top,
+    "admin",
+    "events",
+    data.retained === 0 ? none : body,
+    href(shown.page),
+    EVENTS_SCRIPT,
+  )
 }
 
-export const asksPage = (
+const people = (n: number) => `${n} ${n === 1 ? "person" : "people"}`
+
+const requestHref = (connection: string, want: Want) =>
+  `/admin/requests/${encodeURIComponent(connection)}/${want}`
+
+const NO_REQUESTS = `<section id="requests" class="empty boxed">${tiles(icon("inbox"))}<b>No requests</b><p>When someone asks for a connection they can't use, it shows here.</p></section>`
+
+/** Requests: a row per connection and level asked for, with who asked and when; each opens its review. */
+export const requestsPage = (
   workspace: string,
-  top: Top,
+  top: SettingsTop,
   data: AsksData,
-  formToken: string,
   notice: Notice | null,
 ) => {
-  const card = (g: AsksData["groups"][number]) => {
-    const back = { back: "requests" }
-    const s = g.suggestion
-
-    const whom =
-      s === null
-        ? ""
-        : s.who === "everyone"
-          ? "everyone"
-          : `the ${s.who.slice("group:".length)} group`
-
-    const key = `${g.connection}-${g.want}`
-
-    const opens = (what: "who" | "others", text: string) =>
-      `<a href="#${what}-${escape(key)}" data-opens="${what}-${escape(key)}" aria-controls="${what}-${escape(key)}" aria-expanded="false">${text}</a>`
-
-    const others =
-      s === null || s.others.length === 0
-        ? ""
-        : `<details class="names" id="others-${escape(key)}"><summary>Who else it changes</summary><div class="faces">${s.others
-            .slice(0, 12)
-            .map((e) => `<span class="face">${escape(e)}</span>`)
-            .join(
-              "",
-            )}${s.others.length > 12 ? `<span class="small">and ${s.others.length - 12} more</span>` : ""}</div></details>`
-
-    const who = `<details class="names" id="who-${escape(key)}"><summary>See who</summary><div class="list">${g.asks
-      .map(
-        (a) =>
-          `<div class="row" data-asker="${escape(a.email)}"><div class="about"><b>${escape(a.name || a.email)}</b><span class="small">${escape(a.email)} · ${a.groups.length === 0 ? "no groups" : escape(a.groups.join(", "))} · ${escape(day(a.asked))}${a.note === "" ? "" : ` · "${escape(a.note)}"`}</span></div><div class="actions">${form("access", formToken, { ...back, connection: g.connection, who: `person:${a.email}`, level: g.want }, `<button class="btn btn-secondary" type="submit">Give</button>`, "")}${form("access/asks/close", formToken, { ...back, connection: g.connection, want: g.want, person: a.email }, `<button class="btn btn-ghost" type="submit">Not now</button>`, "")}</div></div>`,
-      )
-      .join("")}</div></details>`
-
-    const shown = g.asks.map((a) => a.email).join(",")
-
-    const setGroup = (kind: string) =>
-      s === null
-        ? ""
-        : form(
-            "access",
-            formToken,
-            { ...back, connection: g.connection, who: s.who, level: g.want },
-            `<button class="btn ${kind}" type="submit">${s.who === "everyone" ? "Allow everyone" : `Allow ${escape(s.who.slice("group:".length))}`}</button>`,
-            "",
-          )
-
-    const groupOption = (kind: string) =>
-      s === null
-        ? ""
-        : `<div class="opt"><div class="about"><span><b>${escape(whom.charAt(0).toUpperCase() + whom.slice(1))}</b> <span class="small">${s.answered === g.asks.length ? `all ${g.asks.length} who asked` : `${s.answered} of the ${g.asks.length} who asked`}${s.others.length === 0 ? "" : ` + ${opens("others", `${s.others.length} who didn't`)}`}</span></span></div>${setGroup(kind)}</div>`
-
+  const row = (g: AsksData["groups"][number]) => {
     const label = connectionLabel(g.connection)
 
     const latest =
@@ -5620,41 +6099,317 @@ export const asksPage = (
         .toSorted()
         .at(-1) ?? ""
 
-    const named = g.asks.slice(0, 2).map((a) => escape(a.name || a.email))
+    const [first] = g.asks
+    const named = first === undefined ? "" : first.name || first.email
 
-    const askedBy =
-      g.asks.length > 2 ? `${named.join(", ")} and ${g.asks.length - 2} more` : named.join(" and ")
-
-    const faces = g.asks
+    return `<a class="req req-row" href="${escape(requestHref(g.connection, g.want))}" data-asks="${escape(g.connection)}/${g.want}" data-find="${escape(`${label} ${g.connection} ${g.asks.map((a) => `${a.name} ${a.email}`).join(" ")}`.toLowerCase())}"><span class="req-conn">${markOf({ connection: g.connection }, label, undefined)}<b>${escape(label)}</b></span><span class="req-level is-${g.want}">${LEVEL_SAID[g.want]}</span><span class="req-who"><span class="req-faces avatar-stack">${g.asks
       .slice(0, 3)
       .map((a) => avatar(a, true))
-      .join("")
-
-    return `<div class="req" data-asks="${escape(g.connection)}/${g.want}" data-find="${escape(`${label} ${g.connection} ${g.asks.map((a) => `${a.name} ${a.email}`).join(" ")}`.toLowerCase())}"><div class="req-row"><span class="req-conn">${markOf({ connection: g.connection }, label, undefined)}<b>${escape(label)}</b></span><span class="req-level is-${g.want}">${LEVEL_SAID[g.want]}</span><span class="req-who"><span class="req-faces avatar-stack">${faces}</span>${opens("who", askedBy)}</span><time class="req-when" datetime="${escape(latest)}">${escape(day(latest))}</time><div class="acts">${form("access/asks/grant", formToken, { ...back, connection: g.connection, want: g.want, people: shown }, `<button class="btn btn-secondary" type="submit" title="Give ${g.asks.length === 1 ? "them" : `all ${g.asks.length}`} ${LEVEL_SAID[g.want].toLowerCase()}">Allow</button>`, "")}${form("access/asks/close", formToken, { ...back, connection: g.connection, want: g.want, people: shown }, `<button class="btn btn-ghost btn-square" type="submit" aria-label="Not now" title="Not now">${icon("x")}</button>`, "")}</div></div>
-${who.replace("</div></details>", `</div>${groupOption("btn-secondary")}${others}</details>`)}</div>`
+      .join(
+        "",
+      )}</span><span class="req-name">${escape(named)}${g.asks.length > 1 ? ` +${g.asks.length - 1}` : ""}</span></span><time class="req-when" datetime="${escape(latest)}">${escape(day(latest))}</time>${icon("chevronRight")}</a>`
   }
 
-  const people = new Set(data.groups.flatMap((g) => g.asks.map((a) => a.email))).size
-
-  const body = `<div class="top"><div class="head"><h1>Access requests</h1></div>${eventTabs("requests")}${saidHtml(notice, "")}</div>
+  const body = `<div class="top"><div class="head"><h1>Requests</h1></div>${saidHtml(notice, "")}</div>
 ${
   data.groups.length === 0
-    ? `<section id="requests" class="empty page">${tiles(icon("inbox"))}<b>No requests</b><p>When someone asks for more access on a connection's page, it shows up here.</p></section>`
+    ? NO_REQUESTS
     : `<section id="requests">${data.groups.length > 12 ? `<label class="find">${icon("search")}<input class="input" id="find" type="search" placeholder="Search connections and people" autocomplete="off" aria-label="Search connections and people"></label>` : ""}
-<div class="reqs"><div class="req-cols" aria-hidden="true"><span>Connection</span><span>Asks for</span><span>Asked by</span><span>Latest</span><span></span></div><div id="rows">${data.groups.map(card).join("")}</div><div class="req-foot small">${data.groups.length} ${data.groups.length === 1 ? "request" : "requests"} from ${people} ${people === 1 ? "person" : "people"}</div></div>
-<p class="small" id="none" hidden>No request matches.</p></section>`
+<div class="reqs"><div class="req-cols" aria-hidden="true"><span>Connection</span><span>Asks for</span><span>People</span><span>Latest</span><span></span></div>${data.groups.map(row).join("")}</div>
+${noMatch("requests")}</section>`
+}`
+
+  return shell(workspace, top, "admin", "requests", body, "/admin/requests", FIND_SCRIPT)
+}
+
+const ACCESS_TITLE: Readonly<Record<Level, string>> = {
+  all: "Read and change",
+  read: "Read only",
+  none: "No access",
+}
+
+/** Who can use the connection now, a level at a time: its four biggest groups, then the rest behind a button; everyone else last. */
+const accessLevels = (data: RequestData) =>
+  (["all", "read", "none"] as const)
+    .map((level) => {
+      const groups = data.groups
+        .filter((g) => g.level === level)
+        .toSorted((a, b) => b.members - a.members || a.name.localeCompare(b.name))
+
+      const rest = data.everyone === level && data.ungrouped > 0
+
+      if (groups.length === 0 && !rest) return ""
+
+      return `<div class="rv-lvl"><h4>${ACCESS_TITLE[level]}</h4>${groups
+        .map(
+          (g, i) =>
+            `<div class="rv-g"${i < 4 ? "" : " hidden"}>${groupTile(groupIcon(g))}<span class="nm"><b>${escape(g.name)}</b><i>${people(g.members)}</i></span></div>`,
+        )
+        .join(
+          "",
+        )}${groups.length > 4 ? `<button class="morelink" type="button" data-more>${groups.length - 4} more groups</button>` : ""}${rest ? `<div class="rv-g"><span class="gtile" aria-hidden="true">${icon("users")}</span><span class="nm"><b>${data.groups.length === 0 ? "Everyone" : "Everyone else"}</b><i>${people(data.ungrouped)}</i></span></div>` : ""}</div>`
+    })
+    .join("")
+
+/** A group in the review's group menu ("*": all of them, "": people in none), with how many of the askers are in it. */
+const groupItem = (group: string, name: string, glyph: string, count: number) =>
+  `<button class="menu-item" type="button" role="menuitemradio" aria-checked="${group === "*"}" data-group="${escape(group)}">${glyph}<span class="nm">${escape(name)}</span><span class="count">${count}</span></button>`
+
+/**
+ * One request's review: everyone who asked for this level on this connection, with their groups and why; Allow or Not now each, or
+ * tick some and use the bar at the foot. Beside it (above it on a phone, folded), who can use the connection now.
+ */
+export const requestPage = (
+  workspace: string,
+  top: SettingsTop,
+  data: RequestData,
+  formToken: string,
+  notice: Notice | null,
+) => {
+  const label = connectionLabel(data.connection)
+  const n = data.asks.length
+  const icons = new Map(data.groups.map((g) => [g.name, groupIcon(g)]))
+
+  const latest = data.asks
+    .map((a) => a.asked)
+    .toSorted()
+    .at(-1)
+
+  const chip = (name: string) =>
+    `<a class="gl" href="/admin/groups/${encodeURIComponent(name)}">${groupGlyph(icons.get(name) ?? iconOfName(name), "icon gi")}${escape(name)}</a>`
+
+  const hidden = { back: "request", connection: data.connection, want: data.want }
+
+  const row = (a: RequestData["asks"][number]) => {
+    const name = a.name || a.email
+
+    return `<div class="rv-row" data-email="${escape(a.email)}" data-name="${escape(name)}" data-groups="${escape(a.groups.join(","))}" data-find="${escape(`${a.name} ${a.email} ${a.groups.join(" ")} ${a.note}`.toLowerCase())}"><input class="ck" type="checkbox" aria-label="Select ${escape(name)}">${avatar(a)}<span class="t"><span class="l1"><b>${escape(name)}</b><span class="p-groups">${a.groups.length === 0 ? `<span class="gl none">No group</span>` : a.groups.map(chip).join("")}</span></span>${a.note === "" ? `<span class="why none">No reason given</span>` : `<span class="why">"${escape(a.note)}"</span>`}</span><span class="acts">${form("access/asks/grant", formToken, { ...hidden, person: a.email }, `<button class="btn btn-secondary" type="submit">Allow</button>`, "")}${form("access/asks/close", formToken, { ...hidden, person: a.email }, `<button class="btn btn-secondary" type="submit">Not now</button>`, "")}</span></div>`
+  }
+
+  const asked = [
+    ...Map.groupBy(
+      data.asks.flatMap((a) => (a.groups.length === 0 ? [""] : a.groups)),
+      (g) => g,
+    ),
+  ]
+    .map(([g, all]) => [g, all.length] as const)
+    .toSorted(
+      (a, b) =>
+        Number(a[0] === "") - Number(b[0] === "") || b[1] - a[1] || a[0].localeCompare(b[0]),
+    )
+
+  const everyoneGlyph = icon("users").replace('class="icon"', 'class="icon gi"')
+
+  const pick = `<details class="rv-pick"><summary class="btn btn-secondary">${everyoneGlyph}<span class="lbl">All groups</span>${icon("chevronDown")}</summary><div class="menu" role="menu">${groupItem("*", "All groups", everyoneGlyph, n)}<div class="menu-sep" role="separator"></div>${asked
+    .map(([g, count]) =>
+      g === ""
+        ? groupItem("", "No group", everyoneGlyph, count)
+        : groupItem(g, g, groupGlyph(icons.get(g) ?? iconOfName(g), "icon gi"), count),
+    )
+    .join("")}</div></details>`
+
+  const levels = accessLevels(data)
+  const before = `Who can use ${escape(label)} before these requests`
+
+  const stack = data.groups
+    .toSorted((a, b) => RANK[b.level] - RANK[a.level] || b.members - a.members)
+    .slice(0, 3)
+    .map((g) => groupTile(groupIcon(g)))
+    .join("")
+
+  const body = `<div class="top"><a class="back" href="/admin/requests">${icon("chevronLeft")}Requests</a><div class="rv-head">${markOf({ connection: data.connection }, label, undefined)}<div>${headingHtml("h1", escape(label), sub(`Asks for ${LEVEL_SAID[data.want].toLowerCase()} · <span id="rv-left">${people(n)}</span>${latest === undefined ? "" : ` · latest ${escape(ago(latest))}`}`))}</div></div>${saidHtml(notice, "")}</div>
+${
+  n === 0
+    ? NO_REQUESTS
+    : `<div class="rv"><div class="rv-main"><details class="rv-access-m"><summary><span class="tt"><b>Current access</b><span>${before}</span></span><span class="stack">${stack}</span>${icon("chevronRight")}</summary><div class="body">${levels}</div></details>
+<div class="rv-tools"><label class="find">${icon("search")}<input class="input" id="rv-find" type="search" placeholder="Search ${people(n)}" autocomplete="off" aria-label="Search ${people(n)}"></label>${pick}</div>
+<div class="list" id="rq" data-form="${escape(formToken)}" data-connection="${escape(data.connection)}" data-want="${data.want}" data-grant="${actionPath("access/asks/grant")}" data-close="${actionPath("access/asks/close")}"><label class="rv-all"><input class="ck" type="checkbox" id="rv-all">Select all</label>${data.asks.map(row).join("")}</div>
+<p class="small" id="rv-none" hidden>No one matches.</p></div>
+<aside class="rv-access">${headingHtml("h3", "Current access", sub(`${before}.`))}${levels}</aside></div>
+<div class="rv-bar" id="rv-bar" role="status" inert></div>`
 }`
 
   return shell(
     workspace,
     top,
     "admin",
-    "events",
+    "requests",
     body,
-    "/admin/events/requests",
-    `${FIND_SCRIPT}\n${ASKS_SCRIPT}`,
+    requestHref(data.connection, data.want),
+    REQUEST_SCRIPT,
   )
 }
+
+/**
+ * The review's decisions. Allow and Not now (a row's, or the bar's for the ticked rows) take effect on the page at once, with Undo, and
+ * are sent once Undo has gone: UNDO_MS later, or as the page is left (keepalive), so an undone one never reaches the workspace.
+ */
+const REQUEST_SCRIPT = `{
+  const list = document.getElementById("rq")
+  if (list) {
+    const UNDO_MS = 5000
+    const OK = ${JSON.stringify(icon("check").replace('class="icon"', 'class="icon ok"'))}
+    const MINUS = ${JSON.stringify(icon("minus"))}
+    const X = ${JSON.stringify(icon("x"))}
+    const bar = document.getElementById("rv-bar")
+    const left = document.getElementById("rv-left")
+    const all = document.getElementById("rv-all")
+    const find = document.getElementById("rv-find")
+    const none = document.getElementById("rv-none")
+    const pick = document.querySelector(".rv-pick")
+    const rows = [...list.querySelectorAll(".rv-row")]
+    const lines = new Map()
+    const pending = new Set()
+    const plural = (n) => n + (n === 1 ? " person" : " people")
+    let group = "*"
+    let result = null
+    const open = () => rows.filter((r) => r.dataset.done === undefined)
+    const shown = () => open().filter((r) => !r.hidden)
+    const ticked = () => shown().filter((r) => r.querySelector(".ck").checked)
+    const matches = (r) => {
+      const q = find.value.trim().toLowerCase()
+      return (group === "*" || r.dataset.groups.split(",").includes(group)) && (q === "" || r.dataset.find.includes(q))
+    }
+    const draw = () => {
+      const s = ticked().length
+      bar.classList.toggle("on", s > 0 || result !== null)
+      bar.inert = s === 0 && result === null
+      if (s > 0)
+        bar.innerHTML = '<button type="button" class="btn btn-ghost btn-square" data-do="clear" aria-label="Clear" title="Clear">' + X + '</button><button type="button" class="btn btn-ghost" data-do="no">Not now</button><button type="button" class="btn btn-primary" data-do="allow">Allow ' + s + "</button>"
+      else if (result !== null)
+        bar.innerHTML = '<span class="rv-res">' + (result.how === "allow" ? OK : MINUS) + "<span>" + result.text + '</span><button type="button" class="lnk" data-do="undo">Undo</button></span>'
+    }
+    const sync = () => {
+      for (const r of rows) r.hidden = r.dataset.done !== undefined || !matches(r)
+      for (const [r, line] of lines) line.hidden = !matches(r)
+      const n = open().length
+      const v = shown().length
+      const s = ticked().length
+      left.textContent = n === 0 ? "all decided" : plural(n) + (n < rows.length ? " left" : "")
+      all.checked = v > 0 && s === v
+      all.indeterminate = s > 0 && s < v
+      all.closest(".rv-all").hidden = v === 0
+      none.hidden = v > 0 || n === 0
+      for (const r of rows) r.classList.toggle("sel", r.querySelector(".ck").checked)
+      if (s > 0) result = null
+      draw()
+    }
+    const failed = (batch, said) => {
+      for (const item of batch.items) {
+        item.line.classList.add("bad")
+        item.line.querySelector(".said").textContent = "Not saved: " + (said || "reload the page and try again.")
+      }
+    }
+    const send = (batch) => {
+      pending.delete(batch)
+      clearTimeout(batch.timer)
+      if (result !== null && result.batch === batch) result = null
+      draw()
+      const people = [...batch.items].map((item) => item.row.dataset.email)
+      for (const item of batch.items) item.line.querySelector("[data-undo]")?.remove()
+      if (people.length === 0) return Promise.resolve()
+      const body = new URLSearchParams({ form: list.dataset.form, back: "request", connection: list.dataset.connection, want: list.dataset.want, people: people.join(",") })
+      return fetch(batch.how === "allow" ? list.dataset.grant : list.dataset.close, { method: "POST", body, keepalive: true })
+        .then((r) => r.text())
+        .then((html) => {
+          const bad = new DOMParser().parseFromString(html, "text/html").querySelector(".notice-error p")
+          if (bad !== null) failed(batch, bad.textContent)
+        })
+        .catch(() => failed(batch, ""))
+    }
+    const undo = (batch, item) => {
+      batch.items.delete(item)
+      item.line.remove()
+      lines.delete(item.row)
+      delete item.row.dataset.done
+      if (batch.items.size === 0) {
+        pending.delete(batch)
+        clearTimeout(batch.timer)
+        if (result !== null && result.batch === batch) result = null
+      }
+    }
+    const decide = (rs, how) => {
+      const batch = { how, items: new Set(), timer: 0 }
+      for (const r of rs) {
+        const line = document.createElement("div")
+        line.className = "rv-done"
+        line.innerHTML = (how === "allow" ? OK + '<span class="said"><b></b> allowed</span>' : MINUS + '<span class="said"><b></b>: not now</span>') + '<button type="button" class="lnk" data-undo>Undo</button>'
+        line.querySelector("b").textContent = r.dataset.name
+        const item = { row: r, line }
+        line.querySelector("[data-undo]").addEventListener("click", () => { undo(batch, item); sync() })
+        r.dataset.done = how
+        r.querySelector(".ck").checked = false
+        r.after(line)
+        lines.set(r, line)
+        batch.items.add(item)
+      }
+      pending.add(batch)
+      batch.timer = setTimeout(() => send(batch), UNDO_MS)
+      return batch
+    }
+    list.addEventListener("submit", (e) => {
+      const r = e.target.closest(".rv-row")
+      if (r === null || r.dataset.done !== undefined) return
+      e.preventDefault()
+      decide([r], e.target.action.endsWith("/grant") ? "allow" : "no")
+      sync()
+    })
+    list.addEventListener("click", (e) => {
+      const r = e.target.closest(".rv-row")
+      if (r === null || e.target.closest("a, button, form")) return
+      const c = r.querySelector(".ck")
+      if (e.target !== c) c.checked = !c.checked
+      sync()
+    })
+    all.addEventListener("change", () => {
+      for (const r of shown()) r.querySelector(".ck").checked = all.checked
+      sync()
+    })
+    find.addEventListener("input", sync)
+    bar.addEventListener("click", (e) => {
+      const to = e.target.closest("[data-do]")?.dataset.do
+      if (to === "clear") for (const r of rows) r.querySelector(".ck").checked = false
+      if (to === "undo" && result !== null) {
+        const { batch } = result
+        for (const item of [...batch.items]) undo(batch, item)
+      }
+      if (to === "allow" || to === "no") {
+        const rs = ticked()
+        if (rs.length > 0) result = { batch: decide(rs, to), how: to, text: (to === "allow" ? "Allowed " : "Not now for ") + plural(rs.length) }
+        sync()
+        return
+      }
+      sync()
+    })
+    pick?.addEventListener("click", (e) => {
+      const item = e.target.closest("[data-group]")
+      if (item === null) return
+      group = item.dataset.group
+      for (const i of pick.querySelectorAll("[data-group]")) i.setAttribute("aria-checked", String(i === item))
+      pick.querySelector("summary .lbl").textContent = item.querySelector(".nm").textContent
+      pick.querySelector("summary .gi").replaceWith(item.querySelector(".gi").cloneNode(true))
+      pick.open = false
+      sync()
+    })
+    document.addEventListener("click", (e) => { if (pick !== null && pick.open && !pick.contains(e.target)) pick.open = false })
+    for (const more of document.querySelectorAll("[data-more]"))
+      more.addEventListener("click", () => {
+        for (const g of more.parentElement.querySelectorAll(".rv-g[hidden]")) g.hidden = false
+        more.remove()
+      })
+    // Leaving sends what's decided first: a link waits for it, so the next page already shows it.
+    document.addEventListener("click", (e) => {
+      const a = e.target.closest("a[href]")
+      if (a === null || pending.size === 0 || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || a.target !== "") return
+      e.preventDefault()
+      Promise.allSettled([...pending].map(send)).then(() => { location.href = a.href })
+    })
+    const flush = () => { for (const batch of [...pending]) send(batch) }
+    addEventListener("pagehide", flush)
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flush() })
+    sync()
+  }
+}`
 
 const ALONE = `
 body { background: var(--openbelt-color-neutral); color: var(--openbelt-color-primary); }
@@ -5698,6 +6453,26 @@ const FOOT_LOGO = WORDMARK.replace('class="brand-logo"', 'class="brand-logo foot
 /** An app's or agent's tile: its first letter on the colour its name gives it (colors.ts), as in the gallery. */
 const nameTile = (name: string) =>
   `<span class="ntile" style="background:${colorOfName(name)};color:#fff" aria-hidden="true">${escape((/[a-z0-9]/i.exec(name)?.[0] ?? "?").toUpperCase())}</span>`
+
+const OB_TILE = `<span class="agent-mark ob-mark" aria-hidden="true">${slotSvg.trim().replace("<svg ", '<svg aria-hidden="true" ')}</span>`
+
+const deviceTile = (client: string) =>
+  client.toLowerCase() === "openbelt cli" || client.toLowerCase() === "openbelt-cli"
+    ? `<span class="agent-mark" aria-hidden="true">${icon("terminal")}</span>`
+    : agentMark(client, icon("terminal"))
+
+const clientHead = (action: string, client: string, extra?: string | null) =>
+  `<div class="head-block">${headingHtml("h1", action, sub(escape(client)), { cls: "client-sub" })}${extra === undefined || extra === null ? "" : `<p class="lead">${extra}</p>`}</div>`
+
+const CLIENT_HEAD_CSS = `${AGENT_MARK_CSS}
+.agent-mark.ob-mark svg { width: 46%; height: 46%; }
+.alone .pair { margin-bottom: var(--openbelt-space-md); }
+.alone .pair > .agent-mark { --size: 48px; border-radius: var(--openbelt-tile-radius); }
+.alone .head-block { display: grid; justify-items: center; gap: 6px; margin-bottom: var(--openbelt-space-xs); }
+.alone .client-sub { margin: 0; font: var(--openbelt-type-body-md); color: var(--openbelt-color-muted); overflow-wrap: anywhere; text-wrap: balance; max-width: 100%; }
+.alone .choose.quiet { gap: var(--openbelt-space-sm); margin-top: var(--openbelt-space-lg); }
+.alone .choose.quiet .btn-ghost { color: var(--openbelt-color-muted); }
+`
 
 /** What asks and what it gets, side by side: the head of a consent page. An agent's link points one way, at the workspace. */
 const pairHtml = (
@@ -5770,6 +6545,282 @@ export const outcomePage = (o: {
 <main class="alone outcome">${WORDMARK}<div class="mark${o.ok ? "" : " failed"}">${o.ok ? icon("check").replace('class="icon" ', "") : CROSS}</div>${headingHtml("h1", escape(o.title), sub(escape(o.message)), { cls: "lead" })}${o.action === undefined ? "" : `<div class="actions"><a class="btn btn-primary" href="${escape(o.action.href)}">${escape(o.action.label)}</a></div>`}</main>
 </body>
 </html>`
+
+const REMIX = `
+main.remix { gap: var(--openbelt-space-sm); }
+main.remix .inside { border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); border: 1px solid var(--openbelt-color-border); text-align: left; overflow: hidden; }
+main.remix .of { display: flex; align-items: center; gap: var(--openbelt-space-sm); padding: 10px var(--openbelt-space-sm); min-width: 0; }
+main.remix .of .l { flex: 1; min-width: 0; }
+main.remix .of .t { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+main.remix .of .s { display: block; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+main.remix .of > .icon, main.remix .r .icon { flex: none; color: var(--openbelt-color-muted); }
+main.remix .r { display: flex; align-items: center; gap: var(--openbelt-space-sm); min-height: 40px; padding: 6px var(--openbelt-space-sm); border-top: 1px solid var(--openbelt-color-border); font: var(--openbelt-type-body-sm); }
+main.remix .r .icon { width: 14px; height: 14px; }
+main.remix .r .l { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+main.remix .r .v { color: var(--openbelt-color-muted); white-space: nowrap; }
+main.remix .r.no .l { color: var(--openbelt-color-muted); }
+main.remix .mono { font: var(--openbelt-type-mono-sm); }
+main.remix form { display: grid; gap: var(--openbelt-space-sm); margin: var(--openbelt-space-sm) 0 0; text-align: left; }
+main.remix form > label { font: var(--openbelt-type-label); }
+main.remix .input { width: 100%; box-sizing: border-box; height: 40px; }
+main.remix .addr { margin-top: -4px; color: var(--openbelt-color-muted); font: var(--openbelt-type-mono-sm); overflow-wrap: anywhere; }
+main.remix .problem { margin: 0; color: var(--openbelt-color-error); font: var(--openbelt-type-body-sm); text-align: left; }
+main.remix .problem:empty { display: none; }
+main.remix .acts { display: flex; gap: var(--openbelt-space-xs); margin-top: var(--openbelt-space-lg); }
+main.remix .acts .btn { flex: 1 1 0; min-width: 0; height: 40px; }
+main.remix .acts .btn-primary .icon { width: 18px; height: 18px; flex: none; }
+main.remix .btn[aria-busy="true"] { opacity: 0.6; pointer-events: none; }
+`
+
+/** One thing a remix gets, or doesn't: its icon, what it is, and how much of it. */
+const remixRow = (iconHtml: string, label: string, value: string, cls = "") =>
+  `<div class="r${cls === "" ? "" : ` ${cls}`}">${iconHtml}<span class="l">${label}</span><span class="v">${value}</span></div>`
+
+/** The app a remix is made from, as a card: its tile, its name and who made it, with the remix icon at its end. */
+const remixCard = (app: string, by: string | null, color: string | null) =>
+  `<div class="of"><span class="app-tile" style="--tile:${color !== null && /^#[0-9a-f]{6}$/.test(color) ? color : "var(--openbelt-color-muted)"}">${escape(app.slice(0, 1))}</span><span class="l"><span class="t">${escape(app)}</span>${by === null ? "" : `<span class="s">${escape(by)}</span>`}</span>${icon("gitFork")}</div>`
+
+/**
+ * Before a remix (GET /remix), laid out as the sign-in page is: the app's card with a row for each thing its remix gets, the
+ * name the remix takes here, then Cancel and Remix. Its files and the documents its remixer may read come across; a secret
+ * never does, so each one its functions name is a row that says so.
+ */
+export const remixPage = (r: {
+  readonly app: string
+  /** What /remix was asked for: an app here, or <app>--<workspace> on the public host. */
+  readonly from: string
+  /** The app's page, where Cancel goes. */
+  readonly back: string
+  /** The workspace's host, shown under the name as the remix's address. */
+  readonly host: string
+  readonly form: string
+  readonly by: string | null
+  readonly color: string | null
+  /** The first name free here for the remix. */
+  readonly free: string
+  readonly files: number
+  readonly collections: ReadonlyArray<{ readonly name: string; readonly docs: number }>
+  readonly functions: ReadonlyArray<string>
+  readonly secrets: ReadonlyArray<string>
+}) => {
+  const gets = [
+    remixRow(icon("fileText"), "Pages and files", String(r.files)),
+    ...r.collections.map((c) =>
+      remixRow(
+        icon("database"),
+        `<span class="mono">${escape(c.name)}</span>`,
+        `${c.docs} ${c.docs === 1 ? "document" : "documents"}`,
+      ),
+    ),
+    ...r.functions.map((f) =>
+      remixRow(icon("activity"), `<span class="mono">${escape(f)}</span>`, "Function"),
+    ),
+    ...r.secrets.map((name) =>
+      remixRow(icon("key"), `<span class="mono">${escape(name)}</span>`, "Not copied", "no"),
+    ),
+  ].join("")
+
+  return `<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+<script>${THEME_SCRIPT}</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>Remix ${escape(r.app)} · OpenBelt</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>${tokensCss}${baseCss}${componentsCss}${AVATAR_CSS}${logoCss}${ALONE}${REMIX}</style>
+</head>
+<body>
+<main class="alone remix">${WORDMARK}<h1>Remix</h1>
+<div class="inside">${remixCard(r.app, r.by === null ? null : `By ${r.by}`, r.color)}${gets}</div>
+<form id="remix" data-form="${escape(r.form)}" data-from="${escape(r.from)}" data-host="${escape(r.host)}">
+<label for="name">Name</label><input class="input" id="name" name="app" value="${escape(r.free)}" autocomplete="off" autocapitalize="none" spellcheck="false" required pattern="[a-z0-9][a-z0-9-]*" maxlength="40"><span class="addr" id="address">${escape(r.host)}/a/${escape(r.free)}</span>
+</form>
+<p class="problem" id="problem" role="alert"></p>
+<div class="acts"><a class="btn btn-secondary" href="${escape(r.back)}">Cancel</a><button class="btn btn-primary" id="go" form="remix" type="submit">${icon("gitFork")}<span>Remix</span></button></div>
+</main>
+<script>
+(() => {
+  const form = document.getElementById("remix")
+  const name = document.getElementById("name")
+  const go = document.getElementById("go")
+  const said = go.querySelector("span")
+  const problem = document.getElementById("problem")
+  name.addEventListener("input", () => { document.getElementById("address").textContent = form.dataset.host + "/a/" + name.value })
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault()
+    if (go.getAttribute("aria-busy") === "true") return
+    go.setAttribute("aria-busy", "true")
+    said.textContent = "Remixing…"
+    problem.textContent = ""
+    try {
+      const answer = await fetch("/remix", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ form: form.dataset.form, from: form.dataset.from, app: name.value.trim() }) })
+      const body = await answer.json().catch(() => ({}))
+      if (answer.ok && body.url) { location.assign(body.url); return }
+      problem.textContent = body.error || "It wasn't remixed. Try again."
+    } catch { problem.textContent = "It wasn't remixed: the request didn't get through. Try again." }
+    go.removeAttribute("aria-busy")
+    said.textContent = "Remix"
+  })
+})()
+</script>
+</body>
+</html>`
+}
+
+const SECRET = `
+main.secret { gap: var(--openbelt-space-sm); }
+main.secret .inside { border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); border: 1px solid var(--openbelt-color-border); text-align: left; overflow: hidden; }
+main.secret .of { display: flex; align-items: center; gap: var(--openbelt-space-sm); padding: 10px var(--openbelt-space-sm); min-width: 0; }
+main.secret .of .l { flex: 1; min-width: 0; }
+main.secret .of .t { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+main.secret .of .s { display: block; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+main.secret .of > .icon { flex: none; color: var(--openbelt-color-muted); }
+main.secret .r { display: flex; align-items: baseline; gap: var(--openbelt-space-sm); min-height: 40px; box-sizing: border-box; padding: 10px var(--openbelt-space-sm); border-top: 1px solid var(--openbelt-color-border); font: var(--openbelt-type-body-sm); }
+main.secret .r .l { flex: none; color: var(--openbelt-color-muted); }
+main.secret .r .v { flex: 1; min-width: 0; text-align: right; overflow-wrap: anywhere; }
+main.secret .r .n { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+main.secret .mono { font: var(--openbelt-type-mono-sm); }
+main.secret form { display: grid; gap: var(--openbelt-space-sm); margin: var(--openbelt-space-sm) 0 0; text-align: left; }
+main.secret form > label { font: var(--openbelt-type-label); }
+main.secret .input { width: 100%; box-sizing: border-box; height: 40px; }
+/* A key may have lines (a PEM key), which a password field would join: a text area, its text hidden as a password's is. */
+main.secret textarea.input { display: block; padding-top: 9px; padding-bottom: 9px; resize: none; overflow: hidden; white-space: pre; font: var(--openbelt-type-mono-md); -webkit-text-security: disc; }
+main.secret .safe { display: flex; align-items: flex-start; gap: var(--openbelt-space-xs); margin-top: -4px; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+main.secret .safe .icon { width: 14px; height: 14px; margin-top: 1px; flex: none; color: var(--openbelt-color-success); }
+main.secret .problem { margin: 0; color: var(--openbelt-color-error); font: var(--openbelt-type-body-sm); text-align: left; overflow-wrap: anywhere; }
+main.secret .problem:empty { display: none; }
+main.secret .acts { display: flex; gap: var(--openbelt-space-xs); margin-top: var(--openbelt-space-lg); }
+main.secret .acts .btn { flex: 1 1 0; min-width: 0; height: 40px; }
+main.secret .btn[aria-busy="true"] { opacity: 0.6; pointer-events: none; }
+`
+
+/** One thing the secret page says of a secret: what it is for, where it goes, when it was set. */
+const secretFact = (label: string, value: string) =>
+  `<div class="r"><span class="l">${label}</span><span class="v">${value}</span></div>`
+
+/**
+ * Where a person gives an app a secret (GET /secrets/<app>/<NAME>, the link set_secret hands an agent): the app's card, what
+ * the secret is for and the only hosts it goes to, and one field. The value goes from this page to OpenBelt and is sealed;
+ * no agent sees it and no page shows it again, so a secret that is set can only be replaced or removed here.
+ */
+export const secretPage = (p: {
+  readonly app: string
+  readonly name: string
+  readonly by: string | null
+  readonly color: string | null
+  /** What the app's openbelt.json says it is for. */
+  readonly about: string | null
+  /**
+   * The only hosts a value set now goes to; none means it only signs (secrets.hmac). Null for a secret the app no longer
+   * names: it has a value that can't be replaced, only removed.
+   */
+  readonly hosts: ReadonlyArray<string> | null
+  /** The hosts the link named, sent back with the value; null when the app's own config decides. */
+  readonly asked: ReadonlyArray<string> | null
+  /** When it was set and who set it, or null for one with no value yet. */
+  readonly set: { readonly on: string; readonly by: string } | null
+  readonly form: string
+  /** The app's page, where Cancel goes. */
+  readonly back: string
+}) => {
+  const rows = [
+    `<div class="r"><span class="n mono">${escape(p.name)}</span></div>`,
+    p.about === null ? "" : secretFact("For", escape(p.about)),
+    p.hosts === null
+      ? secretFact("In use", "No longer named by the app")
+      : secretFact(
+          "Goes only to",
+          p.hosts.length === 0
+            ? "No host"
+            : `<span class="mono">${p.hosts.map((h) => escape(h)).join(", ")}</span>`,
+        ),
+    p.set === null ? "" : secretFact("Set", `${escape(p.set.on)} by ${escape(p.set.by)}`),
+  ].join("")
+
+  // A secret the app no longer names keeps its value until someone removes it: no field then, only Remove.
+  const field =
+    p.hosts === null
+      ? ""
+      : `<label for="value">${p.set === null ? "Value" : "New value"}</label><textarea class="input" id="value" rows="1" placeholder="Paste the key" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required autofocus></textarea>
+<span class="safe">${icon("lock")}<span>Your agent never sees this. OpenBelt encrypts it.</span></span>`
+
+  const buttons =
+    p.hosts === null
+      ? `<div class="acts"><a class="btn btn-secondary" href="${escape(p.back)}">Cancel</a><button class="btn btn-primary" id="remove" type="button">Remove</button></div>`
+      : `<div class="acts">${p.set === null ? `<a class="btn btn-secondary" href="${escape(p.back)}">Cancel</a>` : `<button class="btn btn-secondary" id="remove" type="button">Remove</button>`}<button class="btn btn-primary" id="go" form="secret" type="submit">${p.set === null ? "Save" : "Replace"}</button></div>`
+
+  return `<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+<script>${THEME_SCRIPT}</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>${p.set === null ? "Add" : "Replace"} a secret · ${escape(p.app)} · OpenBelt</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>${tokensCss}${baseCss}${componentsCss}${AVATAR_CSS}${logoCss}${ALONE}${SECRET}</style>
+</head>
+<body>
+<main class="alone secret">${WORDMARK}<h1>${p.hosts === null ? "Remove a secret" : p.set === null ? "Add a secret" : "Replace a secret"}</h1>
+<div class="inside"><div class="of"><span class="app-tile" style="--tile:${p.color !== null && /^#[0-9a-f]{6}$/.test(p.color) ? p.color : "var(--openbelt-color-muted)"}">${escape(p.app.slice(0, 1))}</span><span class="l"><span class="t">${escape(p.app)}</span>${p.by === null ? "" : `<span class="s">By ${escape(p.by)}</span>`}</span>${icon("key")}</div>${rows}</div>
+<form id="secret" data-form="${escape(p.form)}" data-hosts="${escape(p.asked === null ? "" : JSON.stringify(p.asked))}" data-set="${p.set === null ? "" : "1"}">
+${field}
+</form>
+<p class="problem" id="problem" role="alert"></p>
+${buttons}
+</main>
+<script>
+(() => {
+  const form = document.getElementById("secret")
+  const value = document.getElementById("value")
+  const go = document.getElementById("go")
+  const remove = document.getElementById("remove")
+  const problem = document.getElementById("problem")
+  const hosts = form.dataset.hosts ? JSON.parse(form.dataset.hosts) : undefined
+  const send = async (button, body, busy) => {
+    if (button.getAttribute("aria-busy") === "true") return
+    const said = button.textContent
+    button.setAttribute("aria-busy", "true")
+    button.textContent = busy
+    problem.textContent = ""
+    try {
+      const answer = await fetch(location.pathname, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.assign({ form: form.dataset.form }, body)) })
+      const got = await answer.json().catch(() => ({}))
+      if (answer.ok && got.url) { location.assign(got.url); return }
+      problem.textContent = got.error || "It wasn't saved. Try again."
+    } catch { problem.textContent = "It wasn't saved: the request didn't get through. Try again." }
+    button.removeAttribute("aria-busy")
+    button.textContent = said
+  }
+  form.addEventListener("submit", (event) => {
+    event.preventDefault()
+    if (!go || !value) return
+    send(go, hosts === undefined ? { value: value.value.trim() } : { value: value.value.trim(), hosts }, "Saving…")
+  })
+  if (remove) remove.addEventListener("click", () => send(remove, { value: null }, "Removing…"))
+})()
+</script>
+</body>
+</html>`
+}
+
+/**
+ * The app a sign-in is for when it leads to a remix (next is /remix?from=<app> or <app>--<workspace>): its card under "Sign in
+ * to remix", with the workspace it is in when that is another one. Null for any other sign-in.
+ */
+const remixSignIn = (next: string) => {
+  if (!next.startsWith("/remix?")) return null
+
+  const from = new URLSearchParams(next.slice("/remix?".length)).get("from") ?? ""
+  const split = from.lastIndexOf("--")
+  const app = split <= 0 ? from : from.slice(0, split)
+
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(app)) return null
+
+  return `<div class="inside">${remixCard(app, split <= 0 ? null : `In ${from.slice(split + 2)}`, null)}</div>`
+}
 
 /** One decision on a page of its own (an app asking for a connection): no sidebar, the question and its buttons. */
 const decisionPage = (title: string, body: string, path: string, lead: string) => `<!doctype html>
@@ -5971,6 +7022,8 @@ export type WorkspacePick = {
   readonly name: { readonly kind: "suggested" | "retry"; readonly value: string }
   readonly problem: string | null
   readonly formToken: string
+  /** Set when billing is on and the person already has a free Personal workspace, blocking another until they upgrade. */
+  readonly createBlocked?: { readonly workspace: string; readonly billingUrl: string } | null
 }
 
 const WORKSPACE_PICK = `
@@ -5999,8 +7052,25 @@ const WORKSPACE_PICK = `
 .alone .workspaces details .input { flex: 1; min-width: 0; }
 .alone .workspaces details .btn { flex: none; height: 44px; }
 .alone .workspaces details[open] .pick:hover { background: none; }
+.alone .workspaces .create-link-wrap { display: flex; justify-content: flex-start; padding: 2px var(--openbelt-space-2xs) 0; }
+.alone .workspaces .create-link-wrap:has(input:checked) { display: block; padding: 0; border: 0.5px solid var(--openbelt-color-border-strong); border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); overflow: hidden; }
+.alone .workspaces label.create-link { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 4px 2px; border: 0; background: none; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); cursor: pointer; transition: color 120ms ease; }
+.alone .workspaces label.create-link:hover { color: var(--openbelt-color-primary); }
+.alone .workspaces label.create-link input[type="radio"] { position: absolute; opacity: 0; pointer-events: none; }
+.alone .workspaces label.create-link:has(input:focus-visible) { outline: 2px solid var(--openbelt-color-primary); outline-offset: 2px; border-radius: var(--openbelt-radius-sm); }
+.alone .workspaces label.create-link > .plus-ic { display: inline-flex; width: 14px; height: 14px; flex: none; }
+.alone .workspaces label.create-link > .plus-ic .icon { width: 14px; height: 14px; }
+.alone .workspaces label.create-link > .check-ic, .alone .workspaces label.create-link > .input { display: none; }
+.alone .workspaces label.create-link:has(input:checked) { display: flex; flex-wrap: wrap; width: 100%; padding: var(--openbelt-space-sm) var(--openbelt-space-md); gap: var(--openbelt-space-sm); color: var(--openbelt-color-primary); font: var(--openbelt-type-body-md); }
+.alone .workspaces label.create-link:has(input:checked) > .plus-ic { display: none; }
+.alone .workspaces label.create-link:has(input:checked) > .link-text { flex: 1; font-weight: 600; }
+.alone .workspaces label.create-link:has(input:checked) > .check-ic { display: inline-flex; width: 18px; height: 18px; flex: none; }
+.alone .workspaces label.create-link:has(input:checked) > .check-ic .icon { width: 18px; height: 18px; }
+.alone .workspaces label.create-link:has(input:checked) > .input { display: block; flex-basis: 100%; }
 .alone .name-workspace { display: grid; gap: var(--openbelt-space-xs); margin-top: var(--openbelt-space-sm); }
 .alone .name-workspace .btn { justify-content: center; height: 44px; }
+.alone .workspaces .limit-note { margin: var(--openbelt-space-xs) 0 0; font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); }
+.alone .workspaces .limit-note a { color: var(--openbelt-color-primary); text-decoration: underline; text-underline-offset: 2px; }
 `
 
 // A row marks only what changes a tap: an invite (Join) or a colleague's workspace (Ask). Being an admin doesn't.
@@ -6047,10 +7117,10 @@ export const workspacePickPage = (c: WorkspacePick) => {
 <meta name="referrer" content="same-origin">
 <title>${c.asking.kind === "agent" ? "Connect an agent" : "Your workspace"} · OpenBelt</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<style>${tokensCss}${baseCss}${componentsCss}${AVATAR_CSS}${logoCss}${ALONE}${CONSENT}${WORKSPACE_PICK}</style>
+<style>${tokensCss}${baseCss}${componentsCss}${AVATAR_CSS}${logoCss}${ALONE}${CONSENT}${CLIENT_HEAD_CSS}${WORKSPACE_PICK}</style>
 </head>
 <body>
-<main class="alone" id="consent">${WORDMARK}`
+<main class="alone" id="consent">${c.asking.kind === "agent" ? pairHtml(agentMark(c.asking.client.name, icon("bot")), OB_TILE, "arrowLeftRight") : WORDMARK}`
 
   const tail = `</main>
 ${
@@ -6083,7 +7153,7 @@ addEventListener("pageshow", () => {
 document.querySelector("details.create-workspace")?.addEventListener("toggle", (event) => { if (event.target.open) document.getElementById("workspace-name").focus() })
 </script>`
     : `<script>
-document.querySelector("input[name=choice][value=create]").addEventListener("change", () => document.getElementById("workspace-name").focus())
+document.querySelector("input[name=choice][value=create]")?.addEventListener("change", () => document.getElementById("workspace-name")?.focus())
 </script>`
 }
 </body>
@@ -6091,7 +7161,7 @@ document.querySelector("input[name=choice][value=create]").addEventListener("cha
 
   // Nothing to pick from, in the browser: only the new workspace's name.
   if (c.asking.kind === "browser" && c.workspaces.length === 0 && c.colleagues.length === 0)
-    return `${head}${headingHtml("h1", "Name your workspace", sub(`Signed in as ${escape(c.person.email)}. Your apps, data and connections live in it; you're its first admin, and others join when you invite them.`), { cls: "lead" })}
+    return `${head}${headingHtml("h1", "Name your workspace", null)}
 ${problem}
 <form method="post" action="${action}" class="name-workspace">${hidden}<input type="hidden" name="choice" value="create"><label class="visually-hidden" for="workspace-name">Workspace name</label>${nameInput("workspace-name")}<button class="btn btn-primary" type="submit">Continue</button></form>
 ${tail}`
@@ -6151,6 +7221,13 @@ ${tail}`
 
   const createMark = `<span class="mono new" aria-hidden="true">${icon("plus")}</span>`
 
+  const blocked = c.createBlocked ?? null
+
+  const limitNote =
+    blocked === null
+      ? ""
+      : `<p class="limit-note">Personal plan includes 1 free workspace. <a href="${escape(blocked.billingUrl)}">Upgrade ${escape(blocked.workspace)} to Pro</a> to create another.</p>`
+
   // In the browser a row is the choice: one tap opens it. Create has a name to type, so it's a form of its own.
   if (c.asking.kind === "browser") {
     const button = (r: ReturnType<typeof pickRow>) => {
@@ -6159,10 +7236,15 @@ ${tail}`
       return `<button class="pick" type="submit" name="choice" value="${escape(r.value)}"${r.origin === null ? "" : ` data-workspace-origin="${escape(r.origin)}"`}${here ? ` aria-current="true"` : ""}>${r.body}${here ? icon("check") : ""}</button>`
     }
 
+    const createBlock =
+      blocked !== null
+        ? `<div class="workspaces">${limitNote}</div>`
+        : `<div class="workspaces"><details class="group create-workspace"${c.name.kind === "retry" ? " open" : ""}><summary class="pick">${createMark}<span class="what"><strong>${createTitle}</strong></span></summary><form method="post" action="${action}">${hidden}<input type="hidden" name="choice" value="create"><div class="row">${nameInput("workspace-name")}<button class="btn btn-primary" type="submit">Create</button></div></form></details></div>`
+
     return `${head}${headingHtml("h1", "Choose workspace", null, { cls: "lead" })}
 ${problem}
 <form method="post" action="${action}">${hidden}<div class="workspaces">${lists(button)}</div></form>
-<div class="workspaces"><details class="group create-workspace"${c.name.kind === "retry" ? " open" : ""}><summary class="pick">${createMark}<span class="what"><strong>${createTitle}</strong></span></summary><form method="post" action="${action}">${hidden}<input type="hidden" name="choice" value="create"><div class="row">${nameInput("workspace-name")}<button class="btn btn-primary" type="submit">Create</button></div></form></details></div>
+${createBlock}
 ${tail}`
   }
 
@@ -6170,7 +7252,13 @@ ${tail}`
   const option = (r: ReturnType<typeof pickRow>) =>
     `<label class="pick"><input type="radio" name="choice" value="${escape(r.value)}"${r.value === selected ? " checked" : ""}>${r.body}${icon("check")}</label>`
 
-  const create = `<div class="group"><label class="pick"><input type="radio" name="choice" value="create"${selected === "create" ? " checked" : ""}>${createMark}<span class="what"><strong>${createTitle}</strong></span>${icon("check")}${nameInput("workspace-name")}</label></div>`
+  const agentCreateTitle =
+    c.workspaces.length + c.colleagues.length === 0 ? "Create your workspace" : "New workspace"
+
+  const create =
+    blocked !== null
+      ? limitNote
+      : `<div class="create-link-wrap"><label class="create-link"><input type="radio" name="choice" value="create"${selected === "create" ? " checked" : ""}><span class="plus-ic" aria-hidden="true">${icon("plus")}</span><span class="link-text">${agentCreateTitle}</span><span class="check-ic" aria-hidden="true">${icon("check")}</span>${nameInput("workspace-name")}</label></div>`
 
   const options = `${lists(option)}${c.asking.named === null ? create : ""}`
 
@@ -6187,10 +7275,10 @@ ${tail}`
         : `Sends you back to <code>${escape(redirectHost)}</code>`,
   ].filter((line) => line !== null)
 
-  return `${head}${headingHtml("h1", `Connect ${escape(client.name)} to OpenBelt`, where.length === 0 ? null : sub(where.join(". ")), { cls: "lead" })}
+  return `${head}${clientHead("Connect", client.name, where.length === 0 ? null : where.join(". "))}
 ${problem}
 <form method="post" action="${action}">${hidden}<div class="workspaces">${options}</div>
-<div class="choose"><button class="btn btn-primary" type="submit" name="decision" value="allow">Continue</button><button class="btn btn-secondary" type="submit" name="decision" value="deny" formnovalidate>Cancel</button></div></form>
+<div class="choose quiet"><button class="btn btn-primary" type="submit" name="decision" value="allow">Continue</button><button class="btn btn-ghost" type="submit" name="decision" value="deny" formnovalidate>Cancel</button></div></form>
 ${tail}`
 }
 
@@ -6267,9 +7355,17 @@ export type SignInView =
     }
   | { readonly step: "gone"; readonly workspace: string; readonly message: string }
   | { readonly step: "signed_out"; readonly workspace: string; readonly door: string | null }
+  // A new server's claim link (claims.ts): the email typed becomes the workspace's admin, signed in.
+  | { readonly step: "claim"; readonly workspace: string; readonly problem: string | null }
 
 const SIGN_IN = `
 #signin { gap: var(--openbelt-space-sm); }
+#signin .inside { border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); border: 1px solid var(--openbelt-color-border); text-align: left; overflow: hidden; }
+#signin .of { display: flex; align-items: center; gap: var(--openbelt-space-sm); padding: 10px var(--openbelt-space-sm); min-width: 0; }
+#signin .of .l { flex: 1; min-width: 0; }
+#signin .of .t { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#signin .of .s { display: block; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#signin .of > .icon { flex: none; color: var(--openbelt-color-muted); }
 #signin .lead strong { color: var(--openbelt-color-primary); font-weight: 600; }
 #signin form { display: grid; gap: var(--openbelt-space-sm); margin: var(--openbelt-space-sm) 0 0; text-align: left; }
 #signin form > label:not(.visually-hidden) { font: var(--openbelt-type-label); }
@@ -6301,13 +7397,12 @@ const GOOGLE_G = `<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA433
 const signInHeading = (v: SignInExtras, otherwise: string) =>
   v.agent === undefined || v.agent === null
     ? headingHtml("h1", otherwise, null, { cls: "lead" })
-    : headingHtml(
-        "h1",
-        `Connect ${escape(v.agent.name)} to OpenBelt`,
+    : clientHead(
+        "Connect",
+        v.agent.name,
         isLoopback(v.agent.redirectHost)
           ? null
-          : sub(`Sends you back to <code>${escape(v.agent.redirectHost)}</code>`),
-        { cls: "lead" },
+          : `Sends you back to <code>${escape(v.agent.redirectHost)}</code>`,
       )
 
 /** What every form on an agent's sign-in page carries: Continue is Allow. */
@@ -6365,8 +7460,10 @@ const signInBody = (v: SignInView) => {
   if (v.step === "email") {
     const anyProvider = (v.providers ?? []).length > 0
 
-    return `${signInHeading(v, claimHeading(v.next, v.workspace) ?? (v.welcome === true ? "Welcome back" : "Sign in"))}${problemOf(v.problem)}${anyProvider ? `${providerForms(v, v.email)}<p class="or">or</p>` : ""}
-<form method="post" action="/signin">${hiddenOf({ next: v.next, attempt: v.attempt, ...allowOf(v) })}<label for="email">Email</label><input class="input" id="email" name="email" type="email" autocomplete="email" enterkeyhint="send" placeholder="you@example.com" required${anyProvider || v.email !== "" ? "" : " autofocus"} value="${escape(v.email)}"><button class="btn ${anyProvider ? "btn-secondary" : "btn-primary"} mail" type="submit">${icon("mail")}${SPIN}Email me a code</button></form>`
+    const remix = remixSignIn(v.next)
+
+    return `${signInHeading(v, remix === null ? (claimHeading(v.next, v.workspace) ?? (v.welcome === true ? "Welcome back" : "Sign in")) : "Sign in to remix")}${remix ?? ""}${problemOf(v.problem)}${anyProvider ? `${providerForms(v, v.email)}<p class="or">or</p>` : ""}
+<form method="post" action="/signin">${hiddenOf({ next: v.next, attempt: v.attempt, ...allowOf(v) })}<label class="visually-hidden" for="email">Email</label><input class="input" id="email" name="email" type="email" autocomplete="email" enterkeyhint="send" placeholder="you@example.com" required${anyProvider || v.email !== "" ? "" : " autofocus"} value="${escape(v.email)}"><button class="btn ${anyProvider ? "btn-secondary" : "btn-primary"} mail" type="submit">${icon("mail")}${SPIN}Email me a code</button></form>`
   }
 
   if (v.step === "provider_other")
@@ -6382,6 +7479,10 @@ const signInBody = (v: SignInView) => {
   if (v.step === "link")
     return `${headingHtml("h1", "Sign in", sub(`Continue as ${escape(v.email)}.`), { cls: "lead" })}
 <form method="post" action="/signin/link">${hiddenOf({ t: v.ticket })}<button class="btn btn-primary" type="submit">Sign in</button></form>`
+
+  if (v.step === "claim")
+    return `${headingHtml("h1", `Claim ${escape(v.workspace)}`, sub("You'll be its admin."), { cls: "lead" })}${problemOf(v.problem)}
+<form method="post"><label for="email">Email</label><input class="input" id="email" name="email" type="email" autocomplete="email" enterkeyhint="go" placeholder="you@example.com" required autofocus><button class="btn btn-primary" type="submit">${SPIN}Claim it</button></form>`
 
   if (v.step === "gone")
     return `${headingHtml("h1", "This link doesn't work", sub(escape(v.message)), { cls: "lead" })}<a class="btn btn-primary" href="/signin">Sign in with your email</a>`
@@ -6413,21 +7514,27 @@ export const devicePage = (v: DeviceView) => `<!doctype html>
 <meta name="referrer" content="same-origin">
 <title>Sign in · OpenBelt</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<style>${tokensCss}${baseCss}${componentsCss}${AVATAR_CSS}${logoCss}${ALONE}${SIGN_IN}${DEVICE}</style>
+<style>${tokensCss}${baseCss}${componentsCss}${AVATAR_CSS}${logoCss}${ALONE}${CLIENT_HEAD_CSS}${SIGN_IN}${DEVICE}</style>
 </head>
 <body>
-<main class="alone" id="signin">${WORDMARK}${
+<main class="alone" id="signin">${
   v.kind === "confirm"
-    ? `${headingHtml("h1", `Sign in ${escape(v.client)}`, sub("Check your terminal or agent shows this code."), { cls: "lead" })}
+    ? `${pairHtml(deviceTile(v.client), OB_TILE, "arrowLeftRight")}${clientHead("Confirm code", v.client)}
 <p class="code-shown">${escape(v.userCode)}</p>
 <a class="btn btn-primary" href="${escape(v.authorize)}">Continue</a>`
-    : `${headingHtml("h1", "Enter the code from your terminal", null, { cls: "lead" })}${problemOf(v.problem)}
+    : `${WORDMARK}${headingHtml("h1", "Enter the code from your terminal", null, { cls: "lead" })}${problemOf(v.problem)}
 <form method="get" action="${DEVICE_PATH}"><label class="visually-hidden" for="code">Code</label><input class="input code-input" id="code" name="user_code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="BCDF-GHJK" maxlength="9" required autofocus><button class="btn btn-primary" type="submit">Continue</button></form>`
 }</main>
 </body>
 </html>`
 
-export const signInPage = (v: SignInView) => `<!doctype html>
+export const signInPage = (v: SignInView) => {
+  const headMark =
+    v.step === "email" && v.agent !== undefined && v.agent !== null
+      ? pairHtml(agentMark(v.agent.name, icon("bot")), OB_TILE, "arrowLeftRight")
+      : WORDMARK
+
+  return `<!doctype html>
 <html lang="en" data-theme="system">
 <head>
 <script>${THEME_SCRIPT}</script>
@@ -6437,10 +7544,11 @@ export const signInPage = (v: SignInView) => `<!doctype html>
 <title>Sign in · ${escape(v.workspace)} · OpenBelt</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="alternate" type="text/markdown" href="/auth.md" title="For AI agents">
-<style>${tokensCss}${baseCss}${componentsCss}${AVATAR_CSS}${logoCss}${ALONE}${SIGN_IN}</style>
+<style>${tokensCss}${baseCss}${componentsCss}${AVATAR_CSS}${logoCss}${ALONE}${CLIENT_HEAD_CSS}${SIGN_IN}</style>
 </head>
 <body>
-<main class="alone" id="signin">${WORDMARK}${signInBody(v)}</main>
+<main class="alone" id="signin">${headMark}${signInBody(v)}</main>
 ${SIGN_IN_SCRIPT}
 </body>
 </html>`
+}

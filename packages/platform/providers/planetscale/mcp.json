@@ -1,0 +1,16 @@
+{
+  "id": "planetscale",
+  "name": "PlanetScale",
+  "about": "MySQL and Postgres databases, branches and insights",
+  "url": "https://mcp.pscale.dev/mcp/planetscale",
+  "docs": "https://planetscale.com/docs/mcp-server",
+  "signIn": "oauth",
+  "issuer": "https://api.planetscale.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["read_databases", "read_user"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

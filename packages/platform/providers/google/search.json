@@ -1,0 +1,14 @@
+{
+  "id": "google-search",
+  "name": "Google Workspace Search",
+  "about": "Search across Gmail, Drive, Calendar and Chat",
+  "url": "https://workspacemcp.googleapis.com/mcp/v1self",
+  "docs": "https://developers.google.com/workspace/guides/universal-search-mcp",
+  "scopes": [
+    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/calendar.readonly",
+    "https://www.googleapis.com/auth/chat.messages.readonly"
+  ],
+  "note": "In Google's Developer Preview Program: enroll the Cloud project that owns your OAuth app."
+}

@@ -17,6 +17,9 @@ else
 
 await Runtime.startExport()
 
+// OPENBELT_JOURNAL: record what objects' turns read, for scripts/replay.ts. Nothing otherwise.
+Runtime.startJournal()
+
 // A stray rejection (a sandbox that ended under a run, an actor that slept) is logged, not the end of the platform.
 process.on("unhandledRejection", (reason) => {
   Runtime.say("error", "unhandled rejection", {

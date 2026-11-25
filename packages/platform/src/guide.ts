@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect"
+import aiMd from "../../../docs/ai.md" with { type: "text" }
 import connectionsMd from "../../../docs/connections.md" with { type: "text" }
 import debuggingMd from "../../../docs/debugging.md" with { type: "text" }
 import functionsMd from "../../../docs/functions.md" with { type: "text" }
@@ -19,6 +20,7 @@ const PAGE_NAMES = [
   "start",
   "apps",
   "sdk",
+  "ai",
   "functions",
   "code",
   "rules",
@@ -35,6 +37,11 @@ const PAGE_OF = {
   start: "start",
   apps: "apps",
   sdk: "sdk",
+  ai: "ai",
+  llm: "ai",
+  chatgpt: "ai",
+  openai: "ai",
+  models: "ai",
   functions: "functions",
   code: "code",
   rules: "rules",
@@ -147,6 +154,7 @@ const PAGES: Record<PageName, ReturnType<typeof page>> = {
     section(sdkMd, "## Theme"),
     section(sdkMd, "## Errors"),
   ]),
+  ai: page(aiMd, allSections(aiMd)),
   functions: page(functionsMd, [
     section(functionsMd, "# Functions"),
     section(functionsMd, "## Writing one: a file and a line in openbelt.json"),
@@ -180,7 +188,7 @@ const PAGES: Record<PageName, ReturnType<typeof page>> = {
     section(connectionsMd, "## Whose token"),
     section(connectionsMd, "## Who may use what"),
     section(connectionsMd, "## In apps"),
-    section(connectionsMd, "## Google's APIs"),
+    section(connectionsMd, "## Sending mail with Gmail API"),
   ]),
   workspace: page(workspaceMd, [
     section(workspaceMd, "# Manage a workspace"),

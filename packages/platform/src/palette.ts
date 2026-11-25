@@ -21,10 +21,10 @@ export const PALETTE_CSS = `
 .pal-q { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: none; color: inherit; font: 400 17px/1.2 var(--openbelt-font-body); }
 .pal-q::placeholder { color: var(--openbelt-color-muted); }
 .pal-q::-webkit-search-cancel-button { display: none; }
-.pal-cancel { display: none; height: 40px; padding: 0 4px; border: 0; background: none; color: inherit; font: var(--openbelt-type-label); cursor: pointer; }
+.pal-cancel { display: none; height: 40px; padding: 0 4px; border: 0; background: none; color: inherit; font: var(--openbelt-type-label); font-weight: 500; cursor: pointer; }
 .pal-body { display: flex; flex: 1; min-height: 0; }
 .pal-list { flex: 1; min-width: 0; padding: 6px; overflow: auto; overscroll-behavior: contain; }
-.pal-h { display: flex; align-items: center; gap: 6px; padding: 10px 10px 4px; color: var(--openbelt-color-muted); font: 550 12px/1.2 var(--openbelt-font-body); }
+.pal-h { display: flex; align-items: center; gap: 6px; padding: 10px 10px 4px; color: var(--openbelt-color-muted); font: 500 12px/1.2 var(--openbelt-font-body); }
 .pal-h:first-child { padding-top: 6px; }
 .pal-h .app-tile { --size: 14px; border-radius: 4px; font-size: 8px; }
 .pal-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 6px 10px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
@@ -33,7 +33,7 @@ export const PALETTE_CSS = `
 .pal-row > .icon { width: 18px; height: 18px; margin: 0 5px; color: var(--openbelt-color-muted); }
 .pal-row .app-tile { --size: 28px; }
 .pal-row .t { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
-.pal-row .t b { font: 550 14px/1.3 var(--openbelt-font-body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; max-width: 100%; }
+.pal-row .t b { font: 500 14px/1.3 var(--openbelt-font-body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; max-width: 100%; }
 .pal-row .t span { min-width: 0; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pal-row .t > * { max-width: 100%; }
 .pal-row .end { display: flex; align-items: center; gap: 6px; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); flex: none; }
@@ -48,7 +48,7 @@ export const PALETTE_CSS = `
 :root[data-theme="dark"] .pal-shot img.dark { display: block; }
 @media (prefers-color-scheme: dark) { :root[data-theme="system"] .pal-shot img.dark { display: block; } }
 .pal-shot .wait { position: absolute; inset: 0; display: grid; place-items: center; background: linear-gradient(150deg, color-mix(in oklab, var(--app) 70%, white), var(--app)); color: #fff; font: 650 44px/1 var(--openbelt-font-display); }
-.pal-prev h3 { display: flex; align-items: center; gap: 10px; font: var(--openbelt-type-h5); letter-spacing: var(--openbelt-tracking-h5); }
+.pal-prev h3 { display: flex; align-items: center; gap: 10px; font: var(--openbelt-type-h5); font-weight: 600; letter-spacing: var(--openbelt-tracking-h5); }
 .pal-prev h3 .app-tile { --size: 28px; }
 .pal-prev h3 > .icon { width: 20px; height: 20px; color: var(--openbelt-color-muted); }
 .pal-prev p { margin: 0; color: var(--openbelt-color-muted); }
@@ -64,7 +64,7 @@ export const PALETTE_CSS = `
 .pal-log .warn { color: var(--openbelt-color-warning); }
 .pal-foot { display: flex; align-items: center; gap: 16px; height: 38px; padding: 0 16px; border-top: 1px solid var(--openbelt-color-border); color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); flex: none; }
 .pal-foot .kbd { margin-right: 4px; }
-.pal-blank { flex: 1; display: grid; place-content: center; justify-items: center; gap: 10px; color: var(--openbelt-color-muted); font: var(--openbelt-type-label); }
+.pal-blank { flex: 1; display: grid; place-content: center; justify-items: center; gap: 10px; color: var(--openbelt-color-muted); font: var(--openbelt-type-label); font-weight: 500; }
 .pal-blank .icon { width: 28px; height: 28px; stroke-width: 1.25; }
 /* One size, whatever is picked or typed: the list and a preview beside it on a wide screen, the list alone on a narrow one. */
 @media (min-width: 701px) { .pal { height: min(560px, 76vh); } }
@@ -77,6 +77,7 @@ export const PALETTE_CSS = `
 .pal-open { display: inline-flex; align-items: center; gap: 8px; width: 260px; height: var(--openbelt-control-height); padding: 0 6px 0 10px; border: 0; border-radius: var(--openbelt-radius-full); background: var(--openbelt-color-subtle); color: var(--openbelt-color-muted); font: var(--openbelt-type-body-md); text-decoration: none; cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
 .pal-open:hover { background: var(--openbelt-color-sidebar-selected); }
 .pal-open:active { transform: translateY(1px); }
+@supports not (corner-shape: squircle) { .pal-open:not(:focus-visible) { border-radius: 0; mask: var(--openbelt-squircle-capsule); } }
 .pal-open > span:not(.kbd) { flex: 1; text-align: left; }
 .pal-open .kbd { padding: 0 4px; background: none; white-space: nowrap; }
 @media (max-width: 820px) {
@@ -173,6 +174,9 @@ function draw() {
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key]
     if (step && S.rows.length) { e.preventDefault(); S.at = (S.at + step + S.rows.length) % S.rows.length; mark(); return }
     if (e.key === "Enter" && S.rows[S.at]) { e.preventDefault(); run(S.rows[S.at], e.metaKey || e.ctrlKey) }
+  })
+  dialog.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); e.stopPropagation(); close() }
   })
   dialog.querySelector(".pal-cancel").addEventListener("click", close)
   dialog.addEventListener("click", (e) => {
@@ -430,7 +434,7 @@ function run(r, newTab) {
 addEventListener("pageshow", () => { S.busy = null; close() })
 addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); dialog && dialog.open ? close() : open(); return }
-  if (e.key === "/" && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.target instanceof Element && e.target.closest("input, select, textarea, [contenteditable]")) && document.querySelector("[data-palette]")) { e.preventDefault(); open() }
+  if (e.key === "/" && !APP_FRAME() && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.target instanceof Element && e.target.closest("input, select, textarea, [contenteditable]")) && document.querySelector("[data-palette]")) { e.preventDefault(); open() }
 })
 document.addEventListener("click", (e) => { const b = e.target instanceof Element && e.target.closest("[data-palette]"); if (b) { e.preventDefault(); open() } })
 window.openbeltPalette = { open, close, app: APP }

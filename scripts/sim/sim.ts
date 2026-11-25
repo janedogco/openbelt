@@ -25,6 +25,11 @@ process.on("exit", () =>
 
 process.env["OPENBELT_ACTOR_SLEEP_SECONDS"] = "3"
 
+// The runtime restarts an object stuck this long (events.ts watchTurns); SIM_STUCK_SECONDS=0 turns it off.
+process.env["OPENBELT_STUCK_SECONDS"] = process.env["SIM_STUCK_SECONDS"] ?? "10"
+// Every stuck object is restarted however often in the simulator (each seed starts at the same virtual instant).
+process.env["OPENBELT_MAX_RESTARTS"] = "1000000"
+
 delete process.env["OPENBELT_PROCESSES"]
 
 Bun.plugin({
@@ -35,18 +40,20 @@ Bun.plugin({
       loader: "ts",
     }))
     // Labels only: each event's `what` gets a number (`Hub.touch #12`), so a trace tells two events of one method apart. No logic
-    // changes: the text replaced is the turn's first line.
+    // changes: the text replaced is the turn's first line. /_ops/turns lists the whole line, not its first 5. `simEvent`: the event
+    // the running code belongs to, in its turn or in an away block of it (current() answers only in the turn).
     build.onLoad({ filter: /runtime\/events\.ts$/ }, (args) => {
       const source = readFileSync(args.path, "utf8")
+      const first =
+        '  const rt = new Rt(new Ent(++ids, "event"), gen, cls, name, what, waitedFor, message)\n'
+      const line = ["const LINE_SHOWN = 5\n", "const LINE_SHOWN = 1000\n"]
 
-      const first = "  const held = new Held(lockOf(actorId), cls, name, what, calling)\n"
-
-      if (source.split(first).length !== 2)
-        throw new Error("sim: events.ts's turn() changed; update the label hook in sim.ts")
+      if (source.split(first).length !== 2 || source.split(line[0] ?? "").length !== 2)
+        throw new Error(`sim: ${args.path}'s turn() changed; update the label hook in sim.ts`)
 
       return {
-        // And /_ops/turns lists the whole line, not its first 5 (the diagnosis needs every take-back in it).
-        contents: `${source.replace(first, `  what = \`\${what} #\${++simEventIds}\`\n${first}`).replace("line: lock.line(5)", "line: lock.line(1000)")}\nlet simEventIds = 0\nexport const simResetIds = () => {\n  simEventIds = 0\n}\n`,
+        // `turns:` lines are rate-limited by object and kind: a run starts with none logged, as a fresh process does.
+        contents: `${source.replace(first, `  what = \`\${what} #\${++simEventIds}\`\n${first}`).replace(line[0] ?? "", line[1] ?? "")}\nlet simEventIds = 0\nexport const simResetIds = () => {\n  simEventIds = 0\n  logged.clear()\n}\nexport const simEvent = () => als.getStore()?.rt\n`,
         loader: "ts",
       }
     })
@@ -116,6 +123,19 @@ const stderrWrite = process.stderr.write.bind(process.stderr)
 
 let capture = false
 
+/** The false-restart oracle is on (the chaos profile, unless SIM_ALLOW_RESTARTS=1). */
+let checkRestarts = false
+
+/** Counted over every seed this process ran: what the watchdog and the fence did (run.ts prints them). */
+export const stats = {
+  restarts: 0,
+  lateRefused: 0,
+  lateRan: 0,
+  hangs: 0,
+  seedsWithRestarts: 0,
+  alarmsFailed: 0,
+}
+
 process.stderr.write = (chunk: string | Uint8Array, ...rest: Array<unknown>) => {
   if (!capture) return stderrWrite(chunk, ...(rest as []))
 
@@ -126,6 +146,26 @@ process.stderr.write = (chunk: string | Uint8Array, ...rest: Array<unknown>) => 
       const r = JSON.parse(line) as { level: string; msg: string }
       // Not its cause: the engine gives the same failure's stack sometimes as "Error: <message>", sometimes as just "Error".
       say(`log ${r.level}: ${logical(r.msg)}`)
+
+      if (r.msg.includes(" alarm failed")) stats.alarmsFailed++
+
+      if (r.msg.includes(": restarted: ")) {
+        world.probe.restarts++
+        stats.restarts++
+
+        if (checkRestarts) {
+          const holder = /restarted: (.*?) held its turn/.exec(r.msg)?.[1] ?? "?"
+          const id = /#(\d+)/.exec(holder)?.[1]
+          const since = id === undefined ? undefined : world.probe.hanging.get(Number(id))
+          const limit = Number(process.env["OPENBELT_STUCK_SECONDS"]) * 1000
+
+          if (since === undefined || loop.now - since < limit)
+            world.probe.violation({
+              kind: "false-restart",
+              detail: `${logical(r.msg).slice(0, 200)}: ${since === undefined ? "its holder never stopped moving" : `its holder stopped moving only ${Math.round(loop.now - since)} ms before`}`,
+            })
+        }
+      }
     } catch {
       say(`stderr: ${logical(line)}`)
     }
@@ -163,7 +203,7 @@ const latency = () =>
     : loop.rng.between(knobs.latency.lo, knobs.latency.hi)
 
 const who = () => {
-  const held = events.current()
+  const held = events.simEvent()
 
   return held === undefined ? "client" : `${held.what}@${logical(held.actorId)}`
 }
@@ -181,7 +221,7 @@ const network: Transport = {
 
     if (!loop.rng.chance(knobs.remote)) return await direct.call(cls, name, method, args, parent)
 
-    // Across processes: the caller's wait is a fetch (yieldOnFetch: outside), the callee's process runs callOwned outside any event.
+    // Across processes: the caller's wait is a fetch (yieldOnFetch: an away), the callee's process runs callOwned outside any event.
     const id = ++callIds
 
     // Only Hub.disconnect's fan-out puts a timeout on its calls: only there may a lost call go unanswered.
@@ -189,9 +229,9 @@ const network: Transport = {
       silentLoss &&
       method === "disconnect" &&
       cls === "Leaf" &&
-      held?.what.startsWith("Hub.disconnect") === true
+      events.simEvent()?.what.startsWith("Hub.disconnect") === true
 
-    return await events.outside(
+    return await events.away(
       () =>
         new Promise((resolve, reject) => {
           outstanding.set(id, `#${id} ${from} -> ${to}`)
@@ -271,6 +311,8 @@ export type Scenario = {
   readonly ops: ReadonlyArray<Op>
   readonly knobs: Knobs
   readonly summary: string
+  readonly sandboxMs: number
+  readonly slowCloseMs: number
 }
 
 const stub = (cls: string, name: string) =>
@@ -294,8 +336,106 @@ const sleepAll = (leaves: ReadonlyArray<string>) =>
     ),
   )
 
-/** prod: the shapes WorkspaceDO/AppDO have. branch-writes, write-after-timeout: shapes the runtime doesn't protect (see the report). */
-export type Profile = "prod" | "branch-writes" | "write-after-timeout"
+/** prod: the shapes WorkspaceDO/AppDO have. branch-writes, write-after-timeout: shapes the runtime doesn't protect. stuck, chaos: hangs & restart oracles. */
+export type Profile = "prod" | "branch-writes" | "write-after-timeout" | "stuck" | "chaos"
+
+const LIMIT_MS = Number(process.env["OPENBELT_STUCK_SECONDS"]) * 1000 || 10_000
+
+const STALLS = [0.2, 0.8, 0.9, 0.999, 1, 1.001, 1.09, 1.1, 1.2, 1.5, 4].map((x) =>
+  Math.round(x * LIMIT_MS),
+)
+
+const GAPS = [0.02, 0.2, 0.5, 0.8, 0.99].map((x) => Math.round(x * LIMIT_MS))
+
+type ChaosOp = {
+  readonly label: string
+  readonly cls: string
+  readonly name: string
+  readonly method: string
+  readonly args: ReadonlyArray<unknown>
+  readonly behind?: { readonly method: string; readonly args: ReadonlyArray<unknown> }
+}
+
+const chaosOf = (r: Rng, i: number, leaves: ReadonlyArray<string>, hub: string): ChaosOp => {
+  const label = `s${i}`
+  const onHub = r.chance(0.55)
+  const leaf = r.pick(leaves)
+  const gaps = () => Array.from({ length: 2 + r.int(6) }, () => r.pick(GAPS))
+
+  const shapes: ReadonlyArray<readonly [number, string, () => ReadonlyArray<unknown>]> = [
+    [4, "bumpOnce", () => [label]],
+    [2, "hangAfter", () => [label]],
+    [2, "hangInTx", () => [label]],
+    [2, "stallInTx", () => [label, r.pick(STALLS)]],
+    [3, "stallThenWrite", () => [label, r.pick(STALLS)]],
+    [2, "stallThenCall", () => [label, r.pick(STALLS), r.pick(leaves), hub]],
+    [2, "slowTx", () => [label, gaps()]],
+  ]
+
+  const pick = (): readonly [string, ReadonlyArray<unknown>] => {
+    let at = r.int(shapes.reduce((sum, s) => sum + s[0], 0))
+
+    for (const [weight, method, args] of shapes) {
+      if (at < weight) return [method, args()]
+      at -= weight
+    }
+
+    return ["bumpOnce", [label]]
+  }
+
+  const kind = r.next()
+
+  if (kind < 0.08) {
+    const size = 2 + r.int(Math.min(leaves.length, 12))
+    const start = r.int(leaves.length)
+    const plan = Array.from({ length: size }, (_, j) => leaves[(start + j) % leaves.length])
+
+    return {
+      label: `Hub/w.hangInBranch ${label} over ${size} Leafs`,
+      cls: "Hub",
+      name: hub,
+      method: "hangInBranch",
+      args: [label, plan, hub],
+    }
+  }
+
+  if (kind >= 0.92) {
+    const [cls, name] = onHub ? ["Hub", hub] : ["Leaf", leaf]
+
+    return {
+      label: `${cls}/${name}.bumpOnce ${label}, then hangInTx behind it`,
+      cls,
+      name,
+      method: "bumpOnce",
+      args: [label],
+      behind: { method: "hangInTx", args: [`${label}b`] },
+    }
+  }
+
+  if (kind < 0.14)
+    return {
+      label: `Hub/w.hangInCallback ${label}`,
+      cls: "Hub",
+      name: hub,
+      method: "hangInCallback",
+      args: [label],
+    }
+
+  const [method, args] = pick()
+
+  if (kind < 0.3)
+    return {
+      label: `Hub/w.relay ${label} -> Leaf/${leaf}.${method}`,
+      cls: "Hub",
+      name: hub,
+      method: "relay",
+      args: [label, leaf, method, args],
+    }
+
+  return onHub
+    ? { label: `Hub/w.${method} ${label}`, cls: "Hub", name: hub, method, args }
+    : { label: `Leaf/${leaf}.${method} ${label}`, cls: "Leaf", name: leaf, method, args }
+}
 
 /** The seed's world: how many Leafs, how the network behaves, which requests arrive when, which faults strike. */
 export const scenarioOf = (seed: number, profile: Profile = "prod"): Scenario => {
@@ -323,7 +463,46 @@ export const scenarioOf = (seed: number, profile: Profile = "prod"): Scenario =>
     const kind = r.next()
     let op: Omit<Op, "id">
 
-    if (kind < 0.35) {
+    const stuckKind =
+      profile === "stuck" && r.chance(0.3)
+        ? r.pick(["hang", "hangThenWrite", "bump", "bump"])
+        : undefined
+
+    const chaosOp = profile === "chaos" && r.chance(0.4) ? chaosOf(r, i, leaves, hub) : undefined
+
+    if (chaosOp !== undefined) {
+      op = {
+        label: chaosOp.label,
+        at,
+        run: async () => {
+          const first = Effect.runPromiseExit(
+            stub(chaosOp.cls, chaosOp.name)[chaosOp.method]!(...chaosOp.args),
+          )
+
+          const behind =
+            chaosOp.behind === undefined
+              ? undefined
+              : Effect.runPromiseExit(
+                  stub(chaosOp.cls, chaosOp.name)[chaosOp.behind.method]!(...chaosOp.behind.args),
+                )
+
+          const exit = await first
+
+          if (chaosOp.method === "bumpOnce" && Exit.isSuccess(exit))
+            world.acked(objectFileId(chaosOp.cls, chaosOp.name), Number(exit.value))
+
+          await behind
+
+          return exit
+        },
+      }
+    } else if (stuckKind !== undefined) {
+      op = {
+        label: `Hub/w.${stuckKind} s${i}`,
+        at,
+        run: () => Effect.runPromiseExit(stub("Hub", hub)[stuckKind]!(`s${i}`)),
+      }
+    } else if (kind < 0.35) {
       const size = 1 + r.int(n)
       const start = r.int(n)
 
@@ -398,9 +577,76 @@ export const scenarioOf = (seed: number, profile: Profile = "prod"): Scenario =>
     parts.push(op.label)
   }
 
+  if (profile === "stuck")
+    ops.push({
+      id: count,
+      label: "Hub/w.touch (the last request)",
+      at: horizon + 1000,
+      run: async () => {
+        let exit = await Effect.runPromiseExit(stub("Hub", hub)["touch"]!("client"))
+
+        for (let i = 0; i < 50 && (Exit.isFailure(exit) || world.probe.pending() > 1); i++) {
+          // oxlint-disable-next-line no-await-in-loop -- one try after another, a second apart
+          await Bun.sleep(1000)
+          // oxlint-disable-next-line no-await-in-loop -- as above
+          exit = await Effect.runPromiseExit(stub("Hub", hub)["touch"]!("client"))
+        }
+
+        return exit
+      },
+    })
+
+  if (profile === "chaos") {
+    const everyone = () =>
+      Promise.all([
+        Effect.runPromiseExit(stub("Hub", hub)["touch"]!("client")),
+        ...leaves.map((l) =>
+          Effect.runPromiseExit(stub("Leaf", l)["disconnect"]!(hub, 0, false, 0)),
+        ),
+      ])
+
+    ops.push({
+      id: count,
+      label: "a request to every object (the last requests)",
+      at: horizon + 1000,
+      run: async () => {
+        let exits = await everyone()
+
+        for (
+          let i = 0;
+          i < 300 &&
+          (exits.some((e) => Exit.isFailure(e)) ||
+            world.probe.pending() > 1 ||
+            (events.turnsNow() as ReadonlyArray<TurnRow>).some((t) => t.owner !== null));
+          i++
+        ) {
+          // oxlint-disable-next-line no-await-in-loop -- one round after another, a second apart
+          await Bun.sleep(1000)
+          // oxlint-disable-next-line no-await-in-loop -- as above
+          exits = await everyone()
+        }
+
+        const dead = exits.findIndex((e) => Exit.isFailure(e))
+
+        if (dead >= 0)
+          world.probe.violation({
+            kind: "liveness",
+            detail: `${dead === 0 ? "Hub/w" : `Leaf/${leaves[dead - 1]}`} failed every request for 300 s after the run's last hang: ${String(Cause.squash((exits[dead] as import("effect/Exit").Failure<unknown, unknown>).cause)).slice(0, 120)}`,
+          })
+
+        return exits.find((e) => Exit.isFailure(e)) ?? exits[0]
+      },
+    })
+  }
+
+  const sandboxMs = profile === "chaos" ? r.pick([30, 30, 3000, 12_000]) : 30
+  const slowCloseMs = profile === "chaos" && r.chance(0.3) ? r.pick([200, 1500, 3000]) : 0
+
   return {
     seed,
     leaves,
+    sandboxMs,
+    slowCloseMs,
     ops: ops.sort((a, b) => a.at - b.at || a.id - b.id),
     knobs: k,
     summary: `${n} Leafs, ${count} requests over ${horizon} ms, remote ${k.remote}, loss ${k.loss.toFixed(3)}, timeouts ${timeouts}`,
@@ -446,7 +692,7 @@ const describe = (t: TurnRow) =>
     .join(", ")}]${t.queued > 5 ? ` +${t.queued - 5}` : ""}, events: ${t.events
     .map(
       (e) =>
-        `${e.what}${e.holding ? " (holds the turn)" : ""}${e.waiting > 0 ? ` (${e.waiting} waits out)` : ""}${e.pinned > 0 ? ` (pinned ${e.pinned})` : ""}`,
+        `${e.what}${e.holding ? " (holds the turn)" : ""}${e.waiting > 0 ? " (away)" : ""}${e.pinned > 0 ? ` (pinned ${e.pinned})` : ""}`,
     )
     .join("; ")}`
 
@@ -465,7 +711,7 @@ const turnsReport = () =>
  */
 const diagnose = (): Array<string> => {
   const rows = events.turnsNow() as ReadonlyArray<TurnRow>
-  const base = (who: string) => who.replace(/ \((?:taking its turn back|a callback)\)$/, "")
+  const base = (who: string) => who.replace(/ \((?:coming back|a callback)\)$/, "")
   const out: Array<string> = []
 
   for (const t of rows) {
@@ -482,10 +728,10 @@ const diagnose = (): Array<string> => {
     }
     const twice = t.line
       .map((l) => l.who)
-      .filter((who, i, all) => who.endsWith("(taking its turn back)") && all.indexOf(who) !== i)
+      .filter((who, i, all) => who.endsWith("(coming back)") && all.indexOf(who) !== i)
     for (const who of new Set(twice))
       out.push(
-        `DIAGNOSIS ${names.get(t.actorId) ?? t.actorId}: "${who}" stands in line twice: two waits of one event each queued to take its turn back; the first to get it holds it while the second waits behind it (the double take-back of prod's 2026-11-22 hang)`,
+        `DIAGNOSIS ${names.get(t.actorId) ?? t.actorId}: "${who}" stands in line twice: one event resumed twice`,
       )
   }
 
@@ -527,6 +773,10 @@ export const runSeed = async (
   silentLoss = s.summary.includes("timeouts true")
   world.probe.branchWrites = options.profile === "branch-writes"
   world.probe.writeAfterTimeout = options.profile === "write-after-timeout"
+  world.probe.sandbox.maxMs = s.sandboxMs
+  world.probe.slowCloseMs = s.slowCloseMs
+  checkRestarts = options.profile === "chaos" && process.env["SIM_ALLOW_RESTARTS"] !== "1"
+  const restartsBefore = stats.restarts
   world.resetWorld()
   ;(events as unknown as { simResetIds: () => void }).simResetIds()
   names.clear()
@@ -540,6 +790,8 @@ export const runSeed = async (
   say(`seed ${seed}: ${s.summary}`)
 
   const pending = new Map<number, string>()
+
+  world.probe.pending = () => pending.size
   let active = 0
   const failedRequests: Record<string, number> = {}
 
@@ -695,6 +947,117 @@ export const runSeed = async (
       report = stuckReport()
     }
   }
+
+  if (failure === undefined && options.profile === "stuck") {
+    const hub = objectFileId("Hub", "w")
+    const cell = simdb.peek(hub, "SELECT v FROM __kv WHERE k = 'n'")[0]?.["v"]
+    const n = cell === undefined ? 0 : Number(JSON.parse(String(cell)))
+    const most = Math.max(0, ...world.probe.acked)
+    const lateRows =
+      simdb.peek(hub, "SELECT count(*) AS c FROM steps WHERE label LIKE '%: late'")[0]?.["c"] ?? 0
+
+    say(
+      `stuck oracle: n=${n}, most acknowledged ${most} (${world.probe.acked.length} bumps), restarts ${world.probe.restarts}, late writes refused ${world.probe.late.refused}, landed after a restart ${world.probe.late.landed}, ran with none ${world.probe.late.ran}, late rows ${String(lateRows)}`,
+    )
+
+    if (Number(lateRows) > world.probe.late.ran || world.probe.late.landed > 0)
+      failure = {
+        kind: "fence",
+        detail: `a write made after its object restarted landed (late rows ${String(lateRows)}, late writes that ran with no restart ${world.probe.late.ran}, after one ${world.probe.late.landed})`,
+      }
+    else if (n < most)
+      failure = {
+        kind: "lost-write",
+        detail: `an acknowledged write was lost: the file holds n=${n}, a bump was answered with ${most}`,
+      }
+
+    if (failure !== undefined) report = stuckReport()
+  }
+
+  if (failure === undefined && options.profile === "chaos") {
+    const ids = [objectFileId("Hub", "w"), ...s.leaves.map((l) => objectFileId("Leaf", l))]
+    const count = (id: string, where: string) =>
+      Number(simdb.peek(id, `SELECT count(*) AS c FROM steps WHERE ${where}`)[0]?.["c"] ?? 0)
+    const found: Array<{ kind: string; detail: string }> = []
+    let lateRows = 0
+    let ackedChecked = 0
+
+    for (const id of ids) {
+      const name = names.get(id) ?? id
+
+      for (const row of simdb.peek(
+        id,
+        "SELECT label, count(*) AS c FROM steps WHERE label LIKE 'once:%' AND label NOT LIKE '%: pair' AND label NOT LIKE '%(retired)' GROUP BY label HAVING c > 1",
+      ))
+        found.push({
+          kind: "ran-twice",
+          detail: `${name}: "${String(row["label"])}" is in its file ${String(row["c"])} times: an event ran twice`,
+        })
+
+      for (const row of simdb.peek(
+        id,
+        "SELECT label, count(*) AS c FROM steps WHERE label LIKE '%: pair' GROUP BY label HAVING c != 2",
+      ))
+        found.push({
+          kind: "torn-transaction",
+          detail: `${name}: "${String(row["label"])}" is in its file ${String(row["c"])} times: a transaction landed in part`,
+        })
+
+      if (count(id, "label LIKE '%: uncommitted'") > 0)
+        found.push({
+          kind: "rollback",
+          detail: `${name}: a write of a transaction that never committed is in its file`,
+        })
+
+      lateRows += count(id, "label LIKE '%: late'")
+
+      const acked = world.probe.ackedBy.get(id)
+
+      if (acked !== undefined) {
+        ackedChecked++
+        const cell = simdb.peek(id, "SELECT v FROM __kv WHERE k = 'n'")[0]?.["v"]
+        const n = cell === undefined ? 0 : Number(JSON.parse(String(cell)))
+
+        if (n < acked)
+          found.push({
+            kind: "lost-write",
+            detail: `${name}: an acknowledged write was lost: the file holds n=${n}, a bump was answered with ${acked}`,
+          })
+      }
+    }
+
+    if (ackedChecked !== world.probe.ackedBy.size)
+      found.push({
+        kind: "oracle",
+        detail: `bumps of ${world.probe.ackedBy.size} objects, ${ackedChecked} found by id: the lost-write oracle is blind`,
+      })
+
+    if (lateRows > world.probe.late.ran || world.probe.late.landed > 0)
+      found.push({
+        kind: "fence",
+        detail: `a write made after its object restarted landed (late rows ${lateRows}, late writes of events not retired ${world.probe.late.ran}, of retired ones ${world.probe.late.landed})`,
+      })
+
+    if (world.probe.zombieCalls > 0)
+      found.push({
+        kind: "zombie-call",
+        detail: `${world.probe.zombieCalls} calls of events whose object had restarted under them were answered`,
+      })
+
+    say(
+      `chaos oracle: restarts ${world.probe.restarts}, events that stopped moving ${world.probe.hanging.size}, late writes refused ${world.probe.late.refused}, ran (not retired) ${world.probe.late.ran}, late rows ${lateRows}, bumps checked on ${ackedChecked} objects`,
+    )
+    stats.lateRefused += world.probe.late.refused
+    stats.lateRan += world.probe.late.ran
+    stats.hangs += world.probe.hanging.size
+
+    if (found[0] !== undefined) {
+      failure = found[0]
+      report = stuckReport()
+    }
+  }
+
+  if (stats.restarts > restartsBefore) stats.seedsWithRestarts++
 
   capture = false
 

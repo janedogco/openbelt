@@ -18,10 +18,19 @@ pub enum Failure {
 
 pub struct Session {
     pub credentials: Credentials,
+    agent: ureq::Agent,
     session: Option<String>,
     /// The protocol version initialize settled on, sent on every request after it.
     protocol: Option<String>,
     next: u64,
+}
+
+fn http_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .into()
 }
 
 impl Session {
@@ -29,6 +38,7 @@ impl Session {
     pub fn open(credentials: Credentials) -> Result<Session, Failure> {
         let mut s = Session {
             credentials,
+            agent: http_agent(),
             session: None,
             protocol: None,
             next: 0,
@@ -45,6 +55,7 @@ impl Session {
     pub fn bridge(credentials: Credentials) -> Session {
         Session {
             credentials,
+            agent: http_agent(),
             session: None,
             protocol: None,
             next: 0,
@@ -54,6 +65,7 @@ impl Session {
     pub fn clone_for_request(&self) -> Session {
         Session {
             credentials: self.credentials.clone(),
+            agent: self.agent.clone(),
             session: self.session.clone(),
             protocol: self.protocol.clone(),
             next: 0,
@@ -81,8 +93,15 @@ impl Session {
         let body = json!({ "jsonrpc": "2.0", "id": self.next, "method": method, "params": params });
         let answer = match self.post(&body)? {
             Posted::Unauthorized if self.credentials.can_refresh() => {
-                auth::refresh(&mut self.credentials).map_err(Failure::SignedOut)?;
+                let first = auth::refresh(&mut self.credentials).map_err(Failure::SignedOut)?;
                 match self.post(&body)? {
+                    Posted::Unauthorized if first == auth::Refreshed::Reloaded => {
+                        auth::refresh(&mut self.credentials).map_err(Failure::SignedOut)?;
+                        match self.post(&body)? {
+                            Posted::Unauthorized => return Err(signed_out(&self.credentials)),
+                            Posted::Answer(v) => v,
+                        }
+                    }
                     Posted::Unauthorized => return Err(signed_out(&self.credentials)),
                     Posted::Answer(v) => v,
                 }
@@ -102,7 +121,10 @@ impl Session {
     }
 
     pub fn notify(&self, method: &str) {
-        let _ = self.send(&json!({ "jsonrpc": "2.0", "method": method }));
+        // Drain the body so ureq returns the keep-alive connection to its pool.
+        if let Ok(mut res) = self.send(&json!({ "jsonrpc": "2.0", "method": method })) {
+            let _ = res.body_mut().read_to_vec();
+        }
     }
 
     /// Sends one JSON-RPC message as it is (the stdio bridge): the server's answers, in order.
@@ -150,10 +172,11 @@ impl Session {
     }
 
     fn send(&self, body: &Value) -> Result<ureq::http::Response<ureq::Body>, String> {
-        let mut req = ureq::post(&self.endpoint())
-            .config()
-            .http_status_as_error(false)
-            .build()
+        let endpoint = self.endpoint();
+        auth::validate_auth_url(&endpoint)?;
+        let mut req = self
+            .agent
+            .post(&endpoint)
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")
             .header(
@@ -169,8 +192,11 @@ impl Session {
         if let Some(a) = crate::agent_name() {
             req = req.header("openbelt-agent", a);
         }
-        req.send_json(body)
-            .map_err(|e| format!("can't reach {}: {e}", self.credentials.url))
+        let res = req
+            .send_json(body)
+            .map_err(|e| format!("can't reach {}: {e}", self.credentials.url))?;
+        auth::check_no_redirect(&endpoint, &res)?;
+        Ok(res)
     }
 
     /// An initialize answer says which protocol version the session speaks.

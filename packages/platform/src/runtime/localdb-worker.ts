@@ -2,8 +2,10 @@
 // write waiting on the filesystem's journal, or a wait for another process's lock blocked the whole event loop (a lab at 500 req/s:
 // 35% of the main thread's time in fsync and write, /_health taking seconds). Here they block only this thread. Messages in order:
 // open, exec, close, checkpoint; each answered by id.
-import { Database } from "bun:sqlite"
+import { Database, SQLiteError } from "bun:sqlite"
 import { dlopen, FFIType } from "bun:ffi"
+import { closeSqlite } from "./sqlite-close.ts"
+import { DamagedFile } from "./damaged.ts"
 import {
   closeSync,
   existsSync,
@@ -13,8 +15,11 @@ import {
   openSync,
   readFileSync,
   readSync,
+  statSync,
 } from "node:fs"
 import { dirname } from "node:path"
+import { sealerFor } from "./seal.ts"
+import { beforeCheckpoint, checkFile, closeUndo, noteFile, openUndo, type UndoLog } from "./undo.ts"
 
 declare const self: Worker
 
@@ -28,6 +33,8 @@ type Open = {
   readonly waitMs: number
   /** Backed up (runtime/replicate.ts): its file's path under the data directory, and the object it holds, else undefined. */
   readonly backup?: { readonly rel: string; readonly cls: string; readonly name: string }
+  /** Kept for the journal's window (journal-window.ts): the file's undo log, sealed to `key` when set. */
+  readonly undo?: { readonly dir: string; readonly key: string | undefined }
   readonly lock: string
 }
 
@@ -82,6 +89,29 @@ type Backed = {
 }
 
 const backed = new Map<string, Backed>()
+
+/** Each journaled file's undo log, and its path. */
+const undoLogs = new Map<string, { readonly log: UndoLog; readonly path: string }>()
+
+/**
+ * A checkpoint of `key`'s file. Journaled: the file checked to be the one its undo log left (else a cut), the old content of the
+ * pages it will write kept first, and the file as it leaves it noted after (undo.ts).
+ */
+const checkpoint = (key: string, db: Database, mode: "PASSIVE" | "TRUNCATE") => {
+  const found = undoLogs.get(key)
+
+  if (found === undefined) {
+    db.exec(`PRAGMA wal_checkpoint(${mode})`)
+
+    return
+  }
+
+  checkFile(found.log.dir, found.path, true)
+  beforeCheckpoint(found.log, found.path)
+  noteFile(found.log, found.path, true)
+  db.exec(`PRAGMA wal_checkpoint(${mode})`)
+  noteFile(found.log, found.path, false)
+}
 
 /** One piece of a backup for runtime/replicate.ts: a file's new WAL frames, or a snapshot of the file. */
 const send = (
@@ -180,7 +210,7 @@ const snapshot = (key: string) => {
   if (b === undefined || db === undefined) return
 
   capture(key)
-  db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+  checkpoint(key, db, "TRUNCATE")
   send(b, "snapshot", new Uint8Array(readFileSync(b.path)), undefined)
   b.salt = undefined
   b.offset = WAL_HEADER
@@ -220,18 +250,116 @@ const setUp = (db: Database, message: Open) => {
   db.exec("PRAGMA wal_autocheckpoint = 0")
 }
 
+const statPart = (p: string) => {
+  try {
+    const s = statSync(p)
+
+    return `${s.size}:${s.mtimeMs}`
+  } catch {
+    return "none"
+  }
+}
+
+/** File size + mtime stamp (main + WAL) used to skip re-running integrity_check on unchanged closed files and cache refusals. */
+const stampOf = (path: string) => `${statPart(path)}|${statPart(`${path}-wal`)}`
+
+/** Files that passed integrity_check and were closed cleanly at this stamp. */
+const verified = new Map<string, string>()
+
+/** Files refused as damaged at this stamp: refused immediately until changed on disk. */
+const damaged = new Map<string, { readonly stamp: string; readonly reason: string }>()
+
+/** Path of every currently open object file (for poisoning and stamp updates on close). */
+const openPaths = new Map<string, string>()
+
+const isCorruptionError = (error: unknown): boolean => {
+  if (error instanceof SQLiteError) {
+    const code = error.code ?? ""
+
+    if (code === "SQLITE_CORRUPT" || code === "SQLITE_NOTADB") return true
+  }
+
+  const text = error instanceof Error ? error.message : String(error)
+
+  return (
+    text.includes("database disk image is malformed") || text.includes("file is not a database")
+  )
+}
+
 const openFile = (message: Open) => {
   mkdirSync(dirname(message.path), { recursive: true })
 
-  const db = new Database(message.path, { create: true, strict: false })
+  if (!existsSync(message.path) && existsSync(`${message.path}-wal`))
+    throw new DamagedFile(
+      `${message.path} is missing while its WAL (${message.path}-wal) still exists`,
+    )
 
-  setUp(db, message)
+  const stamp = stampOf(message.path)
+  const refused = damaged.get(message.path)
 
-  // The lock now (a write takes it; EXCLUSIVE keeps it until close): fail here, not mid-event, if another process holds the file.
-  db.exec("BEGIN IMMEDIATE")
-  db.exec("COMMIT")
+  if (refused !== undefined && refused.stamp === stamp) throw new DamagedFile(refused.reason)
+
+  let db: Database
+
+  try {
+    db = new Database(message.path, { create: true, strict: false })
+  } catch (error) {
+    if (isCorruptionError(error)) {
+      const reason = `${message.path}: ${error instanceof Error ? error.message : String(error)}`
+
+      damaged.set(message.path, { stamp, reason })
+      throw new DamagedFile(reason)
+    }
+
+    throw error
+  }
+
+  try {
+    setUp(db, message)
+
+    // The lock now (a write takes it; EXCLUSIVE keeps it until close): fail here, not mid-event, if another process holds the file.
+    db.exec("BEGIN IMMEDIATE")
+    db.exec("COMMIT")
+
+    if (verified.get(message.path) !== stamp) {
+      const check = db.query("PRAGMA integrity_check").values()[0]?.[0]
+
+      if (check !== "ok") {
+        const reason = `${message.path} failed integrity_check: ${String(check).slice(0, 300)}`
+
+        damaged.set(message.path, { stamp, reason })
+        throw new DamagedFile(reason)
+      }
+    }
+  } catch (error) {
+    closeSqlite(db)
+
+    if (error instanceof DamagedFile) throw error
+
+    if (isCorruptionError(error)) {
+      const reason = `${message.path}: ${error instanceof Error ? error.message : String(error)}`
+
+      damaged.set(message.path, { stamp, reason })
+      throw new DamagedFile(reason)
+    }
+
+    throw error
+  }
+
+  damaged.delete(message.path)
+  verified.set(message.path, stamp)
   open.set(message.key, db)
+  openPaths.set(message.key, message.path)
   written.set(message.key, 0)
+
+  if (message.undo !== undefined)
+    undoLogs.set(message.key, {
+      log: openUndo(
+        message.undo.dir,
+        message.undo.key === undefined ? undefined : sealerFor(message.undo.key),
+      ),
+      path: message.path,
+    })
 
   if (message.sync === "SECOND") paths.set(message.key, message.path)
 
@@ -254,35 +382,55 @@ const exec = (message: Exec) => {
   // wording: SQLite's own, for a database closed under a call
   if (db === undefined) throw new Error("Database is closed")
 
-  const statement = db.query(message.query)
+  try {
+    const statement = db.query(message.query)
 
-  const args = bindings(message.bindings)
+    const args = bindings(message.bindings)
 
-  if (statement.columnNames.length > 0) {
-    // SAFETY: values() returns one array of column values per row, in columnNames' order.
-    const rows = statement.values(...args) as Array<Array<unknown>>
+    if (statement.columnNames.length > 0) {
+      // SAFETY: values() returns one array of column values per row, in columnNames' order.
+      const rows = statement.values(...args) as Array<Array<unknown>>
 
-    // A write outside a transaction (INSERT ... RETURNING) committed on its own: its frames go now, not with a later COMMIT.
+      // A write outside a transaction (INSERT ... RETURNING) committed on its own: its frames go now, not with a later COMMIT.
+      if (!db.inTransaction) capture(message.key)
+
+      return { columns: statement.columnNames, rows }
+    }
+
+    const ran = statement.run(...args)
+
+    // wording: the statement sql.ts sends to end a transaction, not an error
+    if (/^\s*COMMIT\b/i.test(message.query)) {
+      const count = (written.get(message.key) ?? 0) + 1
+
+      written.set(message.key, count)
+
+      if (paths.has(message.key)) unsynced.add(message.key)
+    }
+
+    // Every commit's frames, a COMMIT's or a statement's on its own (outside a transaction) alike.
     if (!db.inTransaction) capture(message.key)
 
-    return { columns: statement.columnNames, rows }
+    return { columns: [], rows: [], changes: ran.changes }
+  } catch (error) {
+    if (isCorruptionError(error)) {
+      const path = openPaths.get(message.key) ?? message.key
+      const reason = `${path}: ${error instanceof Error ? error.message : String(error)}`
+
+      closeSqlite(db)
+      open.delete(message.key)
+      openPaths.delete(message.key)
+      written.delete(message.key)
+      paths.delete(message.key)
+      unsynced.delete(message.key)
+      backed.delete(message.key)
+      verified.delete(path)
+      damaged.set(path, { stamp: stampOf(path), reason })
+      throw new DamagedFile(reason)
+    }
+
+    throw error
   }
-
-  const ran = statement.run(...args)
-
-  // wording: the statement sql.ts sends to end a transaction, not an error
-  if (/^\s*COMMIT\b/i.test(message.query)) {
-    const count = (written.get(message.key) ?? 0) + 1
-
-    written.set(message.key, count)
-
-    if (paths.has(message.key)) unsynced.add(message.key)
-  }
-
-  // Every commit's frames, a COMMIT's or a statement's on its own (outside a transaction) alike.
-  if (!db.inTransaction) capture(message.key)
-
-  return { columns: [], rows: [], changes: ran.changes }
 }
 
 /** Run `f` holding the snapshot lock shared (`wait`: until a snapshot lets go; otherwise skip and say so with undefined). */
@@ -311,17 +459,42 @@ const closeFile = (key: string, lock: string) => {
 
   // Closing checkpoints the WAL into the database (the last connection's close does): not while a snapshot copies the files. A
   // backed-up file that changed since its last snapshot gets one first, so the process that opens it next starts from it.
-  underLock(lock, true, () => {
-    if (backed.get(key)?.changed === true) snapshot(key)
+  // `closeSqlite` rolls back any open transaction first and always closes the handle in `finally` so an error never leaves the
+  // EXCLUSIVE lock held for the next instance.
+  try {
+    closeSqlite(db, {
+      beforeClose: () => {
+        underLock(lock, true, () => {
+          if (backed.get(key)?.changed === true) snapshot(key)
 
-    db.close(false)
-  })
+          // A close checkpoints: a journaled file's undo first, and the checkpoint done here so the close has none of its own to do.
+          const journaled = undoLogs.get(key)
 
-  open.delete(key)
-  written.delete(key)
-  paths.delete(key)
-  unsynced.delete(key)
-  backed.delete(key)
+          if (journaled !== undefined) checkpoint(key, db, "TRUNCATE")
+
+          db.close(false)
+
+          if (journaled !== undefined) {
+            noteFile(journaled.log, journaled.path, false)
+            closeUndo(journaled.log)
+            undoLogs.delete(key)
+          }
+        })
+      },
+    })
+  } finally {
+    const path = openPaths.get(key)
+
+    open.delete(key)
+    openPaths.delete(key)
+    written.delete(key)
+    paths.delete(key)
+    unsynced.delete(key)
+    backed.delete(key)
+    undoLogs.delete(key)
+
+    if (path !== undefined && !damaged.has(path)) verified.set(path, stampOf(path))
+  }
 }
 
 /** Checkpoint the files with enough writes, unless a snapshot holds the lock (then next time). */
@@ -332,7 +505,7 @@ const checkpointAll = (lock: string) =>
     for (const [key, db] of open) {
       if ((written.get(key) ?? 0) < CHECKPOINT_EVERY) continue
 
-      db.exec("PRAGMA wal_checkpoint(PASSIVE)")
+      checkpoint(key, db, "PASSIVE")
       written.set(key, 0)
       done++
     }
@@ -412,6 +585,7 @@ self.addEventListener("message", (event: MessageEvent<Message>) => {
       id: message.id,
       ok: false,
       ...timing(),
+      damaged: error instanceof DamagedFile,
       error: error instanceof Error ? error.message : String(error),
     })
   }

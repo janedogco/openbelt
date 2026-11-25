@@ -2,7 +2,7 @@
 import * as Context from "effect/Context"
 import type * as Effect from "effect/Effect"
 import type { Socket } from "./socket.ts"
-import type { DurableObjectStorage } from "./storage.ts"
+import type { DurableObjectStorage, HoldingTurn } from "./storage.ts"
 
 export type ObjectState = {
   /** The class this object is an instance of. */
@@ -16,6 +16,17 @@ export type ObjectState = {
   readonly acceptWebSocket: (socket: Socket) => Effect.Effect<void>
   /** A page's `request` is answered `response` by the runtime, without waking the object's code. */
   readonly setWebSocketAutoResponse: (request: string, response: string) => Effect.Effect<void>
+  /**
+   * Run `effect` as an event of this object of its own, `delayMs` from now: in line behind the events before it, in its own turn,
+   * its writes durable at its end. Fire and forget: it doesn't run if the object is put to sleep first. For work an event starts
+   * and doesn't wait for that touches the object (a live query's refresh): a fiber left running after its event ended holds no
+   * turn, and its storage lands in whatever event runs then.
+   */
+  readonly ownEvent: (
+    what: string,
+    effect: Effect.Effect<void, never, HoldingTurn>,
+    delayMs?: number,
+  ) => Effect.Effect<void>
 }
 
 export class DurableObjectState extends Context.Service<DurableObjectState, ObjectState>()(

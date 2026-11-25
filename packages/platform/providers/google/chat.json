@@ -1,0 +1,11 @@
+{
+  "id": "google-chat",
+  "name": "Google Chat",
+  "about": "Spaces, conversations and messages",
+  "url": "https://chatmcp.googleapis.com/mcp/v1self",
+  "docs": "https://developers.google.com/workspace/chat/api/guides/configure-mcp-server",
+  "scopes": [
+    "https://www.googleapis.com/auth/chat.messages.readonly",
+    "https://www.googleapis.com/auth/chat.spaces.readonly"
+  ]
+}

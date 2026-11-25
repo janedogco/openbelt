@@ -12,6 +12,6 @@
   "scopes": ["full_api_access"],
   "credential": "person",
   "level": "all",
-  "probed": "2026-11-20",
+  "probed": "2026-11-24",
   "note": "Apify asks for full access to the account that signs in, and each Actor run is billed to it."
 }

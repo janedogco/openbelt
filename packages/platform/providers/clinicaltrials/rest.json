@@ -1,0 +1,21 @@
+{
+  "id": "clinicaltrials",
+  "name": "ClinicalTrials.gov",
+  "about": "Clinical studies, interventions and study stats",
+  "url": "https://clinicaltrials.gov/api/v2",
+  "docs": "https://clinicaltrials.gov/data-api/api",
+  "signIn": "none",
+  "level": "read",
+  "api": {
+    "kind": "openapi",
+    "spec": "https://clinicaltrials.gov/api/oas/v2",
+    "test": {
+      "tool": "fetchStudy",
+      "input": {
+        "nctId": "NCT04280705"
+      },
+      "expect": "NCT04280705"
+    }
+  },
+  "probed": "2026-11-24"
+}

@@ -17,7 +17,16 @@ import * as Stream from "effect/Stream"
 import { recordOutbound } from "./runtime/metrics.ts"
 
 /** What a request was for: its span's openbelt.outbound, and the outbound metrics' `kind`. */
-export type Kind = "mcp" | "oauth" | "api" | "client-document" | "mail" | "cdn" | "push" | "picture"
+export type Kind =
+  | "mcp"
+  | "oauth"
+  | "api"
+  | "client-document"
+  | "mail"
+  | "cdn"
+  | "push"
+  | "picture"
+  | "billing"
 
 /** It didn't answer within its time, or couldn't be reached at all (no connection, a reset, a TLS failure). */
 class OutboundFailed extends Data.TaggedError("OutboundFailed")<{
@@ -142,7 +151,11 @@ export const exchange = <A, E>(request: Request, read: (answer: Answer) => Effec
 
       answered = statusClass(response.status)
 
-      yield* Effect.annotateCurrentSpan({ "openbelt.status": String(response.status) })
+      // When the headers came: the rest of the span is the body (a streamed SSE answer can take minutes).
+      yield* Effect.annotateCurrentSpan({
+        "openbelt.status": String(response.status),
+        "openbelt.headers_ms": Date.now() - started,
+      })
 
       return yield* read({
         status: response.status,

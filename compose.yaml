@@ -1,7 +1,8 @@
 # OpenBelt on one machine: the platform, every Durable Object's data a SQLite file on its volume. docs/running.md says what each
 # setting is.
 #
-#   OPENBELT_ADMIN_TOKEN=$(openssl rand -hex 24) OPENBELT_SECRETS_KEY=$(openssl rand -hex 32) docker compose up -d
+#   docker compose up -d
+#   (OPENBELT_ADMIN_TOKEN and OPENBELT_SECRETS_KEY are generated into /data/<namespace>/ on first boot unless set in the environment)
 
 # Each service's output, kept by Docker in rotated files (docker compose logs reads them): at most 5 x 50 MB.
 x-logging: &logs
@@ -19,8 +20,8 @@ services:
       OPENBELT_HOST: ${OPENBELT_HOST:-localhost}
       OPENBELT_BASE_HOST: ${OPENBELT_BASE_HOST:-}
       OPENBELT_DEFAULT_WORKSPACE: ${OPENBELT_DEFAULT_WORKSPACE:-acme}
-      OPENBELT_ADMIN_TOKEN: ${OPENBELT_ADMIN_TOKEN:?set OPENBELT_ADMIN_TOKEN}
-      OPENBELT_SECRETS_KEY: ${OPENBELT_SECRETS_KEY:?set OPENBELT_SECRETS_KEY}
+      OPENBELT_ADMIN_TOKEN: ${OPENBELT_ADMIN_TOKEN:-}
+      OPENBELT_SECRETS_KEY: ${OPENBELT_SECRETS_KEY:-}
       OPENBELT_SIGNIN: ${OPENBELT_SIGNIN:-tailscale}
       # Continue with Google or a company's own OpenID Connect provider on the sign-in page (OPENBELT_SIGNIN=email): docs/viewers.md.
       OPENBELT_GOOGLE_CLIENT_ID: ${OPENBELT_GOOGLE_CLIENT_ID:-}
@@ -29,6 +30,13 @@ services:
       OPENBELT_SSO_CLIENT_ID: ${OPENBELT_SSO_CLIENT_ID:-}
       OPENBELT_SSO_CLIENT_SECRET: ${OPENBELT_SSO_CLIENT_SECRET:-}
       OPENBELT_SSO_NAME: ${OPENBELT_SSO_NAME:-}
+      # OpenBelt's own OAuth apps for connections, one per family with no self-registration: docs/connections.md.
+      OPENBELT_CONNECT_GITHUB_CLIENT_ID: ${OPENBELT_CONNECT_GITHUB_CLIENT_ID:-}
+      OPENBELT_CONNECT_GITHUB_CLIENT_SECRET: ${OPENBELT_CONNECT_GITHUB_CLIENT_SECRET:-}
+      OPENBELT_CONNECT_GOOGLE_CLIENT_ID: ${OPENBELT_CONNECT_GOOGLE_CLIENT_ID:-}
+      OPENBELT_CONNECT_GOOGLE_CLIENT_SECRET: ${OPENBELT_CONNECT_GOOGLE_CLIENT_SECRET:-}
+      OPENBELT_CONNECT_ASANA_CLIENT_ID: ${OPENBELT_CONNECT_ASANA_CLIENT_ID:-}
+      OPENBELT_CONNECT_ASANA_CLIENT_SECRET: ${OPENBELT_CONNECT_ASANA_CLIENT_SECRET:-}
       # Platform processes under the container's supervisor, on one port: "auto" is one per 2 CPUs, at most 4 (docs/running.md).
       OPENBELT_PROCESSES: ${OPENBELT_PROCESSES:-auto}
       OPENBELT_SANDBOX_IDLE_MB: ${OPENBELT_SANDBOX_IDLE_MB:-128}

@@ -1,0 +1,16 @@
+{
+  "id": "miro",
+  "name": "Miro",
+  "about": "Whiteboards, diagrams, frames and sticky notes",
+  "url": "https://mcp.miro.com/",
+  "docs": "https://developers.miro.com/docs/miro-mcp",
+  "signIn": "oauth",
+  "issuer": "https://mcp.miro.com/",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["boards:read"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

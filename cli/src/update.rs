@@ -4,7 +4,7 @@
 
 use crate::auth;
 use sha2::{Digest, Sha256};
-use std::{fs, path::PathBuf, time::Duration};
+use std::{fs, io::IsTerminal, path::PathBuf, time::Duration};
 
 /// This machine's build, as the platform names it (runtime/cli.ts CLI_TARGETS).
 pub fn target() -> Option<&'static str> {
@@ -139,8 +139,22 @@ fn stamp() -> PathBuf {
         .join("update-checked")
 }
 
-/// Once a day: a line on stderr when the workspace has a newer openbelt. Quiet on any failure.
+/// First 12 hex characters of this binary's sha256 — matches what `openbelt update` and `/_cli/*.sha256` show.
+pub fn build_id() -> Option<String> {
+    me().ok().map(|(_, h)| h[..12].to_string())
+}
+
+fn hint_suppressed() -> bool {
+    !std::io::stderr().is_terminal()
+        || std::env::var_os("CI").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("OPENBELT_NO_UPDATE_CHECK").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Once a day on an interactive terminal: a line on stderr when the workspace has a newer openbelt. Quiet on any failure.
 pub fn hint() {
+    if hint_suppressed() {
+        return;
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

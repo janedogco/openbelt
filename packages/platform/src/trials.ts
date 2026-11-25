@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import { WorkspaceName, PersonId, Refused, type Viewer } from "./model.ts"
-import type { DurableObjectStorage } from "./runtime/index.ts"
+import type { DurableObjectStorage, HoldingTurn } from "./runtime/index.ts"
 
 /** Whether agents may start trial workspaces (OPENBELT_TRIALS=on|off). */
 export const TRIALS = Config.Literals(["on", "off"], "OPENBELT_TRIALS").pipe(
@@ -64,9 +64,13 @@ export const openTrial = (
       days: number,
     ) => Effect.Effect<
       { readonly person: { readonly id: PersonId }; readonly token: string },
-      Refused
+      Refused,
+      HoldingTurn
     >
-    readonly takeOver: (placeholder: PersonId, viewer: Viewer) => Effect.Effect<void>
+    readonly takeOver: (
+      placeholder: PersonId,
+      viewer: Viewer,
+    ) => Effect.Effect<void, never, HoldingTurn>
   },
 ) => {
   const { kv } = storage

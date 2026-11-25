@@ -41,6 +41,7 @@ import {
   type InputReads,
   member,
   misfit,
+  normalizeInput,
   Observed,
   observe,
   readPart,
@@ -74,9 +75,19 @@ import {
   stampOf,
 } from "./data.ts"
 import {
+  AI_CONFIG,
+  AiFunctionBodySchema,
+  type ResolvedAttachment,
+  aiStatusOf,
+  resolveInlineAttachment,
+  runAiBuffered,
+} from "./ai.ts"
+import {
   type Actor,
   ANONYMOUS,
   type AppConfig,
+  aiEnabledOf,
+  aiWebSearchOf,
   authorityOf,
   bookedAuthority,
   type BatchWrite,
@@ -113,9 +124,11 @@ import {
   Refused,
   RunAuthority,
   type Writer,
+  type AppFile,
   TRIGGERS,
   Theme,
   THEME_HEADER,
+  AUTO_UPDATE_HEADER,
   writeAuthority,
 } from "./model.ts"
 import {
@@ -180,6 +193,17 @@ import { Checker } from "./check.ts"
 import { openSchedules, type Wanted } from "./schedules.ts"
 import { openShots } from "./shots.ts"
 import { STARTERS } from "./starters.ts"
+import {
+  REMIX_CHUNK,
+  REMIX_CHUNK_DOCS,
+  REMIXES_KEPT,
+  REMIXES_SHOWN,
+  type RemixDocs,
+  type RemixRecord,
+  type RemixRef,
+  type RemixSource,
+  secretsIn,
+} from "./remix.ts"
 import type { DirectoryEntry } from "./directory.ts"
 import { aboutOf, cardTags, nameOfSlug, type CardAsk } from "./cards.ts"
 import { APP_SEPARATOR, appOrigin, appUrl, frameUrl } from "./hosts.ts"
@@ -544,6 +568,12 @@ const sampleOf = (data: Json): Json => {
 
 const SEED_CAP = 5000
 
+/** How many of a collection's documents a remix's count reads at a time, where its rules judge each one. */
+const REMIX_PAGE = 200
+
+/** The largest file making an app public looks through for a key written into it. */
+const SCAN_FILE = 1_000_000
+
 export const joinHint = (app: string, env: string) =>
   `deploy it into "${env}" as it is: deploy_app({ app: "${app}", preview: "${env}", keep_others: true }). Then both apps use "${env}"'s data, and promote_app({ apps: [...], env: "${env}" }) takes them live together.`
 
@@ -618,6 +648,10 @@ const publicHides = (file: string) =>
 /** The person's theme the gateway says (THEME_HEADER) for a page it serves; "system" when it says none. */
 const themeOf = (request: HttpServerRequest): Theme =>
   Option.getOrElse(decodeTheme(request.headers[THEME_HEADER]), () => "system" as const)
+
+/** Whether the person wants this app's pages to reload automatically on deploy (AUTO_UPDATE_HEADER); on when it says nothing. */
+const autoUpdateOf = (request: HttpServerRequest): boolean =>
+  request.headers[AUTO_UPDATE_HEADER] !== "0"
 
 /** Who opens a page, as usage.ts counts them: a person signed in, or anyone on the public host; nobody for a check_app test person. */
 const openerOf = (asker: Asker, request: HttpServerRequest): Opener | undefined => {
@@ -697,7 +731,7 @@ type Target =
 
 type Dataset = Effect.Success<ReturnType<typeof openDataset>>
 
-type Announced = Effect.Effect<void>
+type Announced = Effect.Effect<void, never, Runtime.HoldingTurn>
 
 const SocketTag = Schema.Struct({
   dataset: DatasetName,
@@ -812,6 +846,8 @@ const QUERY_MAY_NOT: Partial<Record<Op["op"], string>> = {
   tool: "call a connection (ctx.connections)",
   notify: "send a notification (ctx.notify)",
   fileUrl: "make a file url (ctx.files.url): its expiry changes with the clock",
+  ai: "call AI (ctx.ai.run)",
+  aiStatus: "check AI status (ctx.ai.status)",
 }
 
 /**
@@ -1027,6 +1063,8 @@ type Outcome =
       readonly ok: false
       readonly kind: string
       readonly error: string
+      readonly code?: string | undefined
+      readonly url?: string | undefined
       readonly logs: ReadonlyArray<LogEntry>
       readonly calls: number
       readonly ms: number
@@ -1257,6 +1295,51 @@ const notCallable = (config: AppConfig, app: string, fn: string) => {
   return undefined
 }
 
+/**
+ * The functions a page may call, as WebMCP tools (GET /_webmcp, registered by /sdk.js): not internal, webhook or trigger functions;
+ * on the public host only those its "public" block lists (`published`; null off it); outside the page's preview, only queries.
+ */
+const aiCallableTools = (config: AppConfig, app: string) =>
+  Object.keys(config.functions ?? {}).flatMap((fn) => {
+    const contract = contractOf(config, fn)
+
+    if (contract === undefined || notCallable(config, app, fn) !== undefined) return []
+
+    return [
+      {
+        name: fn,
+        description: contract.about,
+        inputSchema: contract.input ?? { type: "object" as const },
+        readOnly: contract.kind === "query",
+      },
+    ]
+  })
+
+const webmcpTools = (
+  config: AppConfig,
+  app: string,
+  published: PublicBlock | null,
+  outside: boolean,
+) =>
+  Object.keys(config.functions ?? {}).flatMap((fn) => {
+    const contract = contractOf(config, fn)
+
+    if (contract === undefined || notCallable(config, app, fn) !== undefined) return []
+
+    if (published !== null && publicFunction(published, fn) === undefined) return []
+
+    if (outside && contract.kind !== "query") return []
+
+    return [
+      {
+        name: fn,
+        description: contract.about,
+        inputSchema: schemaJson(contract.input ?? null) ?? { type: "object" },
+        readOnly: contract.kind === "query",
+      },
+    ]
+  })
+
 const lists = (config: AppConfig, fn: string) => Object.hasOwn(config.functions ?? {}, fn)
 
 const isFunctionName = Schema.is(FunctionName)
@@ -1299,6 +1382,8 @@ export default class AppDO extends Runtime.DurableObject(
         Config.withDefault(300),
         Effect.orDie,
       )) * 1000
+
+    const aiConfig = yield* AI_CONFIG.pipe(Effect.orDie)
 
     return Effect.gen(function* () {
       const { sql, kv } = state.storage
@@ -1413,8 +1498,8 @@ export default class AppDO extends Runtime.DurableObject(
       const LISTED_COLLECTIONS = "directory:collections"
 
       // Typed here: WorkspaceDO asks for it and AppDO calls WorkspaceDO, so inferring either type would go round in a circle.
-      const directoryEntry: () => Effect.Effect<DirectoryEntry> = Effect.fn("AppDO.entry")(
-        function* () {
+      const directoryEntry: () => Effect.Effect<DirectoryEntry, never, Runtime.HoldingTurn> =
+        Effect.fn("AppDO.entry")(function* () {
           const current = yield* versions.live()
 
           const collections = (yield* summaries(live)).map((c) => ({
@@ -1445,23 +1530,23 @@ export default class AppDO extends Runtime.DurableObject(
           }
 
           return shown
-        },
-      )
+        })
 
       /** Send the workspace this app's directory entry (what the home page and search show of it), when what it shows changed. */
-      const listInWorkspace: () => Effect.Effect<void> = Effect.fnUntraced(function* () {
-        const workspace = workspaceId()
+      const listInWorkspace: () => Effect.Effect<void, never, Runtime.HoldingTurn> =
+        Effect.fnUntraced(function* () {
+          const workspace = workspaceId()
 
-        if (workspace === undefined) return
+          if (workspace === undefined) return
 
-        yield* workspaceStub(workspace)
-          .list(state.id.toString(), yield* directoryEntry())
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("directory: the workspace didn't take this app's entry", cause),
-            ),
-          )
-      })
+          yield* workspaceStub(workspace)
+            .list(state.id.toString(), yield* directoryEntry())
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("directory: the workspace didn't take this app's entry", cause),
+              ),
+            )
+        })
 
       // An app made before the workspace kept a directory, or whose entry didn't reach it, sends it once it wakes for anything: the apps in
       // use are in the directory first (WorkspaceDO asks the idle ones, slowly).
@@ -1478,7 +1563,9 @@ export default class AppDO extends Runtime.DurableObject(
        * for the file ids in them (one pass, however many files), and every unnamed file older than the grace period is deleted
        * with its bytes, and its room given back to the workspace. Then it books itself again while the app has files.
        */
-      const sweepFiles: () => Effect.Effect<void> = Effect.fn("AppDO.sweepFiles")(function* () {
+      const sweepFiles: () => Effect.Effect<void, never, Runtime.HoldingTurn> = Effect.fn(
+        "AppDO.sweepFiles",
+      )(function* () {
         const workspace = workspaceId()
 
         if (workspace === undefined) return
@@ -1592,6 +1679,7 @@ export default class AppDO extends Runtime.DurableObject(
 
       // Who waits in collection_changes or GET /_changes for a collection to change, by dataset: woken by the next change there.
       const changeWaiters = new Set<{
+        readonly id: string | undefined
         readonly dataset: string
         readonly collection: string
         readonly wake: () => void
@@ -1600,6 +1688,15 @@ export default class AppDO extends Runtime.DurableObject(
       const wakeWaiters = (dataset: string, collection: string) => {
         for (const waiter of changeWaiters) {
           if (waiter.dataset !== dataset || waiter.collection !== collection) continue
+
+          changeWaiters.delete(waiter)
+          waiter.wake()
+        }
+      }
+
+      const cancelWaiter = (id: string) => {
+        for (const waiter of changeWaiters) {
+          if (waiter.id !== id) continue
 
           changeWaiters.delete(waiter)
           waiter.wake()
@@ -1659,22 +1756,23 @@ export default class AppDO extends Runtime.DurableObject(
        * The workspace's name as its host has it, and the app's line: what its link preview cards say. Typed here: it asks WorkspaceDO, and
        * inferring that would go round in a circle (as with directoryEntry).
        */
-      const cardText: () => Effect.Effect<CardText | undefined> = Effect.fnUntraced(function* () {
-        const workspace = workspaceId()
-        const origin = kv.get<string>("origin") ?? ""
+      const cardText: () => Effect.Effect<CardText | undefined, never, Runtime.HoldingTurn> =
+        Effect.fnUntraced(function* () {
+          const workspace = workspaceId()
+          const origin = kv.get<string>("origin") ?? ""
 
-        if (workspace === undefined || !URL.canParse(origin)) return undefined
+          if (workspace === undefined || !URL.canParse(origin)) return undefined
 
-        const config = settingsOf(yield* versions.config())
-        const record = yield* workspaceStub(workspace).app(name())
+          const config = settingsOf(yield* versions.config())
+          const record = yield* workspaceStub(workspace).app(name())
 
-        return {
-          workspace: new URL(origin).hostname.split(".")[0] ?? "",
-          origin,
-          config,
-          description: config.description ?? record?.description ?? "",
-        }
-      })
+          return {
+            workspace: new URL(origin).hostname.split(".")[0] ?? "",
+            origin,
+            config,
+            description: config.description ?? record?.description ?? "",
+          }
+        })
 
       const cardAsk = Effect.fnUntraced(function* () {
         const text = yield* cardText()
@@ -1735,31 +1833,30 @@ export default class AppDO extends Runtime.DurableObject(
 
       /** Someone opened one of the app's pages: counted here (usage.ts), and a person's open also told to the workspace, without waiting. */
       // Typed here: AppDO calls WorkspaceDO, whose type is inferred from AppDO's, so inferring this would go round in a circle.
-      const pageOpened: (opener: Opener) => Effect.Effect<void> = Effect.fnUntraced(function* (
-        opener: Opener,
-      ) {
-        yield* appUsage.opened(opener)
+      const pageOpened: (opener: Opener) => Effect.Effect<void, never, Runtime.HoldingTurn> =
+        Effect.fnUntraced(function* (opener: Opener) {
+          yield* appUsage.opened(opener)
 
-        const workspace = workspaceId()
+          const workspace = workspaceId()
 
-        if (opener.kind !== "person" || workspace === undefined) return
+          if (opener.kind !== "person" || workspace === undefined) return
 
-        const now = Date.now()
+          const now = Date.now()
 
-        if (now - (openSent.get(opener.email) ?? 0) < OPEN_SENT_MS) return
+          if (now - (openSent.get(opener.email) ?? 0) < OPEN_SENT_MS) return
 
-        openSent.set(opener.email, now)
+          openSent.set(opener.email, now)
 
-        yield* Effect.forkDetach(
-          workspaceStub(workspace)
-            .appOpened(state.id.toString(), opener.email, new Date(now).toISOString())
-            .pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("jump back in: the workspace didn't take this open", cause),
+          yield* Runtime.tell(
+            workspaceStub(workspace)
+              .appOpened(state.id.toString(), opener.email, new Date(now).toISOString())
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("jump back in: the workspace didn't take this open", cause),
+                ),
               ),
-            ),
-        )
-      })
+          )
+        })
 
       const trees = yield* openTrees(state.storage)
 
@@ -1907,7 +2004,7 @@ export default class AppDO extends Runtime.DurableObject(
         checkStorage: () => storageCommit(),
         name,
         log,
-        wentLive: (version, from): Effect.Effect<void> =>
+        wentLive: (version, from): Effect.Effect<void, never, Runtime.HoldingTurn> =>
           Effect.andThen(
             Effect.andThen(
               Effect.andThen(
@@ -2061,6 +2158,43 @@ export default class AppDO extends Runtime.DurableObject(
       })
 
       /**
+       * How a remix for `reader` reads each collection of the live data (decide's verdict, ahead of the documents): whole, when its
+       * read rule doesn't look at the document, so SQLite copies all of it; judged, when the rule reads each document; left out,
+       * when `reader` never may.
+       */
+      const remixReading = Effect.fnUntraced(function* (reader: Reader) {
+        const stored = yield* configOf(undefined)
+        const whole: Array<string> = []
+        const judged: Array<string> = []
+
+        if (stored.kind === "unreadable") return { whole, judged }
+
+        const { rules, public: published } = stored.config
+
+        for (const { name: collection } of yield* summaries(live)) {
+          if (
+            reader.audience === "public" &&
+            (published === undefined || !exposes(published, collection, "read"))
+          )
+            continue
+
+          const rule =
+            rules === undefined ? undefined : matchKey(rules, collection)?.value.read.trim()
+
+          if (
+            rule === undefined ||
+            rule === "anyone" ||
+            rule === "true" ||
+            (rule === "signedIn" && reader.audience === "workspace")
+          )
+            whole.push(collection)
+          else if (rule !== "nobody" && rule !== "false") judged.push(collection)
+        }
+
+        return { whole, judged }
+      })
+
+      /**
        * What changed in a collection after `since` (leave it out: from now), waiting up to waitMs for a change when there's none
        * yet. The wait gives the object's turn up, so writes go on meanwhile. A reader sees only what the rules let it read; null
        * (an agent over MCP, like collection_list) sees everything.
@@ -2072,6 +2206,7 @@ export default class AppDO extends Runtime.DurableObject(
           readonly since: number | undefined
           readonly waitMs: number
           readonly limit: number
+          readonly waiterId?: string | undefined
         },
         reader: Reader | null,
       ) {
@@ -2109,9 +2244,17 @@ export default class AppDO extends Runtime.DurableObject(
 
           // Registered before the turn is given up, so a change committed while this waits for its turn back still wakes it.
           const woken = Promise.withResolvers<void>()
-          const waiter = { dataset, collection: ask.collection, wake: () => woken.resolve() }
+
+          const waiter = {
+            id: ask.waiterId,
+            dataset,
+            collection: ask.collection,
+            wake: () => woken.resolve(),
+          }
 
           changeWaiters.add(waiter)
+
+          let cancelled = false
 
           yield* Runtime.idle(
             Effect.promise(async () => {
@@ -2125,7 +2268,19 @@ export default class AppDO extends Runtime.DurableObject(
               ])
               clearTimeout(timer)
             }),
-          ).pipe(Effect.ensuring(Effect.sync(() => changeWaiters.delete(waiter))))
+          ).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (!changeWaiters.delete(waiter) && ask.waiterId !== undefined) cancelled = true
+              }),
+            ),
+          )
+
+          if (cancelled && data.seq() === since) {
+            const result: ChangePage = { changes: [], cursor: since }
+
+            return reset ? { ...result, reset: true as const } : result
+          }
         }
       })
 
@@ -2244,7 +2399,9 @@ export default class AppDO extends Runtime.DurableObject(
 
       const fullLogged = new Map<string, number>()
 
-      const storageFull: (trace: string) => Effect.Effect<string | undefined> = Effect.fnUntraced(
+      const storageFull: (
+        trace: string,
+      ) => Effect.Effect<string | undefined, never, Runtime.HoldingTurn> = Effect.fnUntraced(
         function* (trace: string) {
           const limits = Runtime.dataLimits
           const free = yield* Effect.promise(Runtime.dataDiskFree)
@@ -2324,56 +2481,59 @@ export default class AppDO extends Runtime.DurableObject(
         },
       )
 
-      const storageCommit: () => Effect.Effect<void, Refused> = Effect.fnUntraced(function* () {
-        const limits = Runtime.dataLimits
+      const storageCommit: () => Effect.Effect<void, Refused, Runtime.HoldingTurn> =
+        Effect.fnUntraced(function* () {
+          const limits = Runtime.dataLimits
 
-        const used = sql
-          .exec<{ n: number }>(
-            "SELECT (page_count - freelist_count) * page_size AS n FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size()",
-          )
-          .pipe(
-            Effect.flatMap((rows) => rows.toArray()),
-            Effect.map(([row]) => row?.n ?? 0),
-          )
+          const used = sql
+            .exec<{ n: number }>(
+              "SELECT (page_count - freelist_count) * page_size AS n FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size()",
+            )
+            .pipe(
+              Effect.flatMap((rows) => rows.toArray()),
+              Effect.map(([row]) => row?.n ?? 0),
+            )
 
-        let bytes = yield* used
+          let bytes = yield* used
 
-        if (
-          (limits.app > 0 && bytes > limits.app) ||
-          (limits.workspace > 0 && reported.workspace + bytes - reported.bytes > limits.workspace)
-        ) {
-          yield* Effect.forEach([live, ...opened.values()], (data) => data.compact())
-          bytes = yield* used
-        }
+          if (
+            (limits.app > 0 && bytes > limits.app) ||
+            (limits.workspace > 0 && reported.workspace + bytes - reported.bytes > limits.workspace)
+          ) {
+            yield* Effect.forEach([live, ...opened.values()], (data) => data.compact())
+            bytes = yield* used
+          }
 
-        const workspace = workspaceId()
-        const free = yield* Effect.promise(Runtime.dataDiskFree)
-        let message: string | undefined
+          const workspace = workspaceId()
+          const free = yield* Effect.promise(Runtime.dataDiskFree)
+          let message: string | undefined
 
-        if (free === undefined || free < limits.floor)
-          message =
-            "the server cannot reserve disk space (OPENBELT_DATA_DISK_FLOOR_MB). Ask the operator to check disk space."
-        else if (limits.app > 0 && bytes > limits.app)
-          message = `"${name()}" would hold ${sizeOf(bytes)}, over its data cap (OPENBELT_DATA_APP_MB). Nothing was written; use a smaller batch or delete documents.`
-        else if (workspace !== undefined) {
-          const reserved = yield* workspaceStub(workspace).dataReserve(
-            state.id.toString(),
-            bytes,
-            limits.workspace,
-          )
+          if (free === undefined || free < limits.floor)
+            message =
+              "the server cannot reserve disk space (OPENBELT_DATA_DISK_FLOOR_MB). Ask the operator to check disk space."
+          else if (limits.app > 0 && bytes > limits.app)
+            message = `"${name()}" would hold ${sizeOf(bytes)}, over its data cap (OPENBELT_DATA_APP_MB). Nothing was written; use a smaller batch or delete documents.`
+          else if (workspace !== undefined) {
+            const reserved = yield* workspaceStub(workspace).dataReserve(
+              state.id.toString(),
+              bytes,
+              limits.workspace,
+            )
 
-          if (!reserved.ok)
-            message = `the workspace's apps hold or would hold ${sizeOf(reserved.total)}, over the workspace cap (OPENBELT_DATA_WORKSPACE_MB). Nothing was written; use a smaller batch or delete documents.`
-        }
+            if (!reserved.ok)
+              message =
+                reserved.message ??
+                `the workspace's apps hold or would hold ${sizeOf(reserved.total)}, over the workspace cap (OPENBELT_DATA_WORKSPACE_MB). Nothing was written; use a smaller batch or delete documents.`
+          }
 
-        if (message !== undefined) {
-          Runtime.recordRefused("storage", "commit")
+          if (message !== undefined) {
+            Runtime.recordRefused("storage", "commit")
 
-          return yield* new Refused({ message, code: "storage_full" })
-        }
+            return yield* new Refused({ message, code: "storage_full" })
+          }
 
-        return undefined
-      })
+          return undefined
+        })
 
       const writeOne = Effect.fn("AppDO.write")(function* (
         env: string | undefined,
@@ -2499,64 +2659,67 @@ export default class AppDO extends Runtime.DurableObject(
         return yield* data.clear(collection, actor.writer, trace, writeAuthority(actor))
       })
 
-      const unbookEnv: (env: string) => Effect.Effect<void> = Effect.fnUntraced(function* (
-        env: string,
-      ) {
-        yield* runs.forgetEnv(env)
+      const unbookEnv: (env: string) => Effect.Effect<void, never, Runtime.HoldingTurn> =
+        Effect.fnUntraced(function* (env: string) {
+          yield* runs.forgetEnv(env)
 
-        const booked = yield* (yield* sql.exec<{ booking: string }>(
-          "SELECT booking FROM laters WHERE env = ?",
-          env,
-        )).toArray()
+          const booked = yield* (yield* sql.exec<{ booking: string }>(
+            "SELECT booking FROM laters WHERE env = ?",
+            env,
+          )).toArray()
 
-        for (const one of booked) yield* job.cancel(`later:${one.booking}`).pipe(Effect.orDie)
+          for (const one of booked) yield* job.cancel(`later:${one.booking}`).pipe(Effect.orDie)
 
-        yield* sql.exec("DELETE FROM laters WHERE env = ?", env)
+          yield* sql.exec("DELETE FROM laters WHERE env = ?", env)
 
-        const triggered = yield* job.pending(`data:${env}:`)
+          const triggered = yield* job.pending(`data:${env}:`)
 
-        for (const one of triggered) {
-          yield* job.cancel(one.id).pipe(Effect.orDie)
+          for (const one of triggered) {
+            yield* job.cancel(one.id).pipe(Effect.orDie)
 
-          const tree = Option.flatMap(decodeJobText(one.payload), (j) =>
-            Option.fromNullishOr(j.tree),
-          )
+            const tree = Option.flatMap(decodeJobText(one.payload), (j) =>
+              Option.fromNullishOr(j.tree),
+            )
 
-          if (Option.isSome(tree)) yield* trees.settled(tree.value, one.id)
-        }
+            if (Option.isSome(tree)) yield* trees.settled(tree.value, one.id)
+          }
 
-        const workspace = workspaceId()
+          const workspace = workspaceId()
 
-        const gone = yield* (yield* sql.exec<{ id: string; size: number }>(
-          "DELETE FROM files WHERE env = ? RETURNING id, size",
-          env,
-        )).toArray()
+          const gone = yield* (yield* sql.exec<{ id: string; size: number }>(
+            "DELETE FROM files WHERE env = ? RETURNING id, size",
+            env,
+          )).toArray()
 
-        if (workspace !== undefined && gone.length > 0) {
-          const self = state.id.toString()
+          if (workspace !== undefined && gone.length > 0) {
+            const self = state.id.toString()
 
-          yield* Effect.forEach(
-            gone,
-            (file) =>
-              Effect.tryPromise(() =>
-                Runtime.fileStore.remove(`${workspace}/${self}/${file.id}`),
-              ).pipe(
-                Effect.tapError(() => Effect.sync(() => Runtime.recordFileStoreError("remove"))),
-                Effect.ignore,
+            yield* Runtime.away(
+              Effect.forEach(
+                gone,
+                (file) =>
+                  Effect.tryPromise(() =>
+                    Runtime.fileStore.remove(`${workspace}/${self}/${file.id}`),
+                  ).pipe(
+                    Effect.tapError(() =>
+                      Effect.sync(() => Runtime.recordFileStoreError("remove")),
+                    ),
+                    Effect.ignore,
+                  ),
+                { concurrency: 8 },
               ),
-            { concurrency: 8 },
-          )
-          yield* workspaceStub(workspace).filesRelease(
-            self,
-            gone.reduce((n, f) => n + f.size, 0),
-          )
-          yield* log(
-            "info",
-            "-",
-            `files of ${env} deleted with it: ${gone.length} (${sizeOf(gone.reduce((n, f) => n + f.size, 0))})`,
-          )
-        }
-      })
+            )
+            yield* workspaceStub(workspace).filesRelease(
+              self,
+              gone.reduce((n, f) => n + f.size, 0),
+            )
+            yield* log(
+              "info",
+              "-",
+              `files of ${env} deleted with it: ${gone.length} (${sizeOf(gone.reduce((n, f) => n + f.size, 0))})`,
+            )
+          }
+        })
 
       const resetEnv = Effect.fn("AppDO.resetEnv")(function* (env: string, trace: string) {
         if ((yield* envVersion(env)) === undefined) return { deleted: 0 }
@@ -2687,6 +2850,7 @@ export default class AppDO extends Runtime.DurableObject(
               at: stored.get(n)?.at ?? null,
             })),
           network: [...(config.network ?? [])],
+          ai: aiEnabledOf(config) ? { webSearch: aiWebSearchOf(config) } : (false as const),
           skills: (yield* skills()).map((s) => ({
             uri: s.uri,
             name: s.frontmatter.name,
@@ -3385,12 +3549,17 @@ export default class AppDO extends Runtime.DurableObject(
               return `ctx.call("${op.fn}"): ${within}, made ${limits.runs} runs, ${most}. Call once with a list instead of once per item, or spread the work over runs of their own with ctx.later`
 
             tree.runs += 1
-          } else if (op.op === "fetch" || op.op === "tool" || op.op === "notify") {
+          } else if (
+            op.op === "fetch" ||
+            op.op === "tool" ||
+            op.op === "notify" ||
+            op.op === "ai"
+          ) {
             if (tree.requests >= limits.requests)
               return `${within}, made ${limits.requests} fetches and connection calls, ${most}: make fewer, or spread them over runs of their own with ctx.later`
 
             tree.requests += 1
-          } else if (op.op !== "hmac") {
+          } else if (op.op !== "hmac" && op.op !== "aiStatus") {
             if (tree.calls >= limits.calls)
               return `${within}, made ${limits.calls} db calls, ${most}: make fewer (list takes a limit up to 1000), or spread them over runs of their own with ctx.later`
 
@@ -3457,8 +3626,10 @@ export default class AppDO extends Runtime.DurableObject(
               message: `${what}: ${file.id} is ${sizeOf(file.size)}, and a function reads at most ${sizeOf(FILE_READ_BYTES)}: hand the service a link instead (ctx.files.url(id))`,
             })
 
-          const bytes = yield* Effect.tryPromise(() =>
-            new Response(Runtime.fileStore.read(key)).bytes(),
+          // The store is outside the object (its blobs aren't in the object's file): read as an away block, so the journal keeps
+          // what it answered and a replay is answered the same bytes (at most FILE_READ_BYTES).
+          const bytes = yield* Runtime.away(
+            Effect.tryPromise(() => new Response(Runtime.fileStore.read(key)).bytes()),
           ).pipe(
             Effect.tapError(() => Effect.sync(() => Runtime.recordFileStoreError("read"))),
             Effect.mapError(
@@ -3483,6 +3654,274 @@ export default class AppDO extends Runtime.DurableObject(
             type: file.type,
             size: bytes.byteLength,
             bytes: bytes.toBase64(),
+          }
+        })
+
+        const aiOp = Effect.fnUntraced(function* (op: Extract<Op, { op: "ai" | "aiStatus" }>) {
+          const { workspace, origin } = workspaceOf()
+          const enabled = aiEnabledOf(run.config)
+          const webSearchAllowed = aiWebSearchOf(run.config)
+
+          if (op.op === "aiStatus") {
+            if (!enabled) {
+              return aiStatusOf(aiConfig, null, false, undefined, {
+                code: "not_allowed",
+                message: `"${name()}" does not have AI enabled`,
+                fix: 'Add "ai": true (or "ai": { "webSearch": true }) to openbelt.json and deploy',
+              })
+            }
+
+            if (workspace === undefined) {
+              return aiStatusOf(aiConfig, null, false, undefined, {
+                code: "not_allowed",
+                message: `${name()} has no workspace configured yet; deploy it again`,
+                fix: "Deploy this app again",
+              })
+            }
+
+            const viewerEmail = run.caller?.email ?? null
+
+            const resolved = yield* workspaceStub(workspace).aiResolveFunction(
+              name(),
+              viewerEmail,
+              origin,
+            )
+
+            return aiStatusOf(aiConfig, resolved.auth, webSearchAllowed, resolved.connectUrl)
+          }
+
+          if (!enabled) {
+            return yield* new Refused({
+              message: `ctx.ai.run: "${name()}" does not have AI enabled. Add "ai": true (or "ai": { "webSearch": true }) to openbelt.json and deploy`,
+            })
+          }
+
+          if (run.readonly && aiConfig.stub !== "on") {
+            blocked = true
+
+            return yield* new Refused({
+              message: `check_app is read-only (readonly: true), so "${run.fn}" may not call ctx.ai.run. Test it in a preview environment, or with OPENBELT_AI_STUB=on`,
+            })
+          }
+
+          if (workspace === undefined) {
+            return yield* new Refused({
+              message: `${name()} was deployed before AI was available: deploy it again`,
+            })
+          }
+
+          const aiDecoded = Schema.decodeUnknownOption(AiFunctionBodySchema)(op.request)
+
+          if (Option.isNone(aiDecoded)) {
+            return yield* new Refused({
+              message:
+                "ctx.ai.run expects { prompt?, messages?, files?, system?, schema?, functions?, toolChoice?, maxSteps?, webSearch?, tier?, model? }",
+            })
+          }
+
+          const req = aiDecoded.value
+
+          if (req.webSearch === true && !webSearchAllowed) {
+            return yield* new Refused({
+              message: `ctx.ai.run: webSearch is disabled for "${name()}". Set "ai": { "webSearch": true } in openbelt.json and deploy`,
+            })
+          }
+
+          const callable = aiCallableTools(run.config, name())
+          const byName = new Map(callable.map((t) => [t.name, t]))
+
+          const selectedTools = (req.functions ?? []).map((fnName) => {
+            const found = byName.get(fnName)
+
+            return { fnName, found }
+          })
+
+          const badFn = selectedTools.find((t) => t.found === undefined)
+
+          if (badFn !== undefined) {
+            return yield* new Refused({
+              message: `ctx.ai.run: function "${badFn.fnName}" is not a callable function of "${name()}" (available: ${callable.map((t) => t.name).join(", ") || "none"})`,
+            })
+          }
+
+          const tools = selectedTools.flatMap((t) => (t.found === undefined ? [] : [t.found]))
+
+          const viewerEmail = run.caller?.email ?? null
+
+          const resolved = yield* workspaceStub(workspace).aiResolveFunction(
+            name(),
+            viewerEmail,
+            origin,
+          )
+
+          if (resolved.auth === null) {
+            return yield* new Refused({
+              code: "needs_token",
+              message:
+                "Connect your ChatGPT account (or configure OPENBELT_AI_API_KEY) to use AI in this app",
+              connect: { url: resolved.connectUrl, why: "not_connected" },
+            })
+          }
+
+          const firstUserMessage =
+            req.files === undefined
+              ? { role: "user" as const, content: req.prompt ?? "" }
+              : { role: "user" as const, content: req.prompt ?? "", files: req.files }
+
+          const messages = req.messages !== undefined ? req.messages : [firstUserMessage]
+
+          const attachmentsByMessage = new Map<number, ReadonlyArray<ResolvedAttachment>>()
+
+          for (let i = 0; i < messages.length; i += 1) {
+            const msg = messages[i]
+
+            if (
+              msg === undefined ||
+              msg.role !== "user" ||
+              msg.files === undefined ||
+              msg.files.length === 0
+            )
+              continue
+            const list: Array<ResolvedAttachment> = []
+
+            for (const f of msg.files) {
+              const kind = resolveInlineAttachment(f)
+
+              if (kind.kind === "too_large") {
+                return yield* new Refused({
+                  message: "ctx.ai.run: inline file exceeds the 10 MB limit",
+                })
+              }
+
+              if (kind.kind === "inline") {
+                list.push(kind.attachment)
+                continue
+              }
+
+              const [storedFile] = yield* (yield* sql.exec<{
+                id: string
+                name: string | null
+                type: string
+                size: number
+              }>("SELECT id, name, type, size FROM files WHERE id = ?", kind.id)).toArray()
+
+              if (storedFile === undefined) {
+                return yield* new Missing({
+                  message: `ctx.ai.run: there's no file with id "${kind.id.slice(0, 80)}" in ${name()}`,
+                })
+              }
+
+              if (storedFile.size > FILE_READ_BYTES) {
+                return yield* new Refused({
+                  message: `ctx.ai.run: file ${storedFile.id} is ${sizeOf(storedFile.size)}, over the ${sizeOf(FILE_READ_BYTES)} limit`,
+                })
+              }
+
+              const key = `${workspace}/${state.id.toString()}/${storedFile.id}`
+
+              const bytes = yield* Runtime.away(
+                Effect.tryPromise(() => new Response(Runtime.fileStore.read(key)).bytes()),
+              ).pipe(
+                Effect.mapError(
+                  (error) =>
+                    new Refused({
+                      message: `ctx.ai.run: failed reading file ${storedFile.id}: ${error.message}`,
+                    }),
+                ),
+              )
+
+              list.push({
+                mime: storedFile.type,
+                dataBase64: bytes.toBase64(),
+                name: storedFile.name ?? storedFile.id,
+              })
+            }
+
+            attachmentsByMessage.set(i, list)
+          }
+
+          effects.push("ctx.ai.run")
+
+          const runAiTool = Effect.fnUntraced(function* (toolName: string, toolInput: Json) {
+            const nested = yield* execute({
+              env,
+              fn: toolName,
+              input: toolInput,
+              caller: run.caller,
+              via: `ai:${run.fn}`,
+              trace: run.trace,
+              origin: run.authority,
+              depth: run.depth + 1,
+              tree: run.tree,
+              chain: run.chain,
+              turn: run.turn,
+              readonly: run.readonly,
+            }).pipe(
+              Effect.catchTag("Missing", (e) =>
+                Effect.succeed<Outcome>({
+                  ok: false,
+                  kind: "missing",
+                  error: e.message,
+                  logs: [],
+                  calls: 0,
+                  ms: 0,
+                  version,
+                  run: "",
+                  attempts: 0,
+                  reads: 0,
+                  replayed: false,
+                  checked: NO_READS,
+                  moves: [],
+                }),
+              ),
+            )
+
+            return nested.ok
+              ? { ok: true, value: nested.result }
+              : { ok: false, value: { error: nested.error } }
+          })
+
+          const aiResult = yield* runAiBuffered({
+            cfg: aiConfig,
+            auth: resolved.auth,
+            body: req,
+            tools,
+            attachmentsByMessage,
+            away: (eff) => Runtime.away(eff),
+            runTool: runAiTool,
+          })
+
+          if (!aiResult.ok) {
+            if (aiResult.code === "needs_token") {
+              return yield* new Refused({
+                code: "needs_token",
+                connect: { url: resolved.connectUrl, why: "reconnect" },
+                message: `ctx.ai.run (${aiResult.code}): ${aiResult.message}`,
+              })
+            }
+
+            return yield* new Refused({
+              message: `ctx.ai.run (${aiResult.code}): ${aiResult.message}`,
+            })
+          }
+
+          if (aiResult.data !== undefined) {
+            return {
+              text: aiResult.text,
+              data: aiResult.data,
+              sources: aiResult.sources,
+              calls: aiResult.calls,
+              messages: aiResult.messages,
+              usage: aiResult.usage,
+            }
+          }
+
+          return {
+            text: aiResult.text,
+            sources: aiResult.sources,
+            calls: aiResult.calls,
+            messages: aiResult.messages,
+            usage: aiResult.usage,
           }
         })
 
@@ -3566,6 +4005,8 @@ export default class AppDO extends Runtime.DurableObject(
           if (op.op === "later") return yield* bookLater(env, version, op, laters)
 
           if (op.op === "fileRead" || op.op === "fileUrl") return yield* fileOp(op)
+
+          if (op.op === "ai" || op.op === "aiStatus") return yield* aiOp(op)
 
           const problem =
             collectionProblem(op.collection) ?? ("id" in op ? docIdProblem(op.id) : undefined)
@@ -3856,7 +4297,9 @@ export default class AppDO extends Runtime.DurableObject(
 
       const reruns = rerunGate()
 
-      const execute: (spec: RunSpec) => Effect.Effect<Outcome, Missing> = (spec) =>
+      const execute: (spec: RunSpec) => Effect.Effect<Outcome, Missing, Runtime.HoldingTurn> = (
+        spec,
+      ) =>
         Effect.acquireUseRelease(
           Effect.sync(() => nonces.issue()),
           (nonce) =>
@@ -3870,9 +4313,13 @@ export default class AppDO extends Runtime.DurableObject(
           (nonce) => Effect.sync(() => nonces.end(nonce)),
         )
 
-      const runIn: (spec: RunSpec, tree: Tree, nonce: string) => Effect.Effect<Outcome, Missing> =
-        Effect.fn("AppDO.execute")(function* (spec: RunSpec, tree: Tree, nonce: string) {
-          const { env, fn, input, caller, via, trace } = spec
+      const runIn: (
+        spec: RunSpec,
+        tree: Tree,
+        nonce: string,
+      ) => Effect.Effect<Outcome, Missing, Runtime.HoldingTurn> = Effect.fn("AppDO.execute")(
+        function* (spec: RunSpec, tree: Tree, nonce: string) {
+          const { env, fn, input: givenInput, caller, via, trace } = spec
 
           yield* Effect.annotateCurrentSpan({ "openbelt.function": fn, "openbelt.via": via })
 
@@ -3911,6 +4358,12 @@ export default class AppDO extends Runtime.DurableObject(
                 : ANONYMOUS
 
           const { contract, config } = found
+
+          const input =
+            contract.input !== undefined && CHECKED_VIA(via)
+              ? normalizeInput(contract.input, givenInput)
+              : givenInput
+
           const kind = contract.kind
           const depth = spec.depth ?? 0
           const known = spec.chain ?? []
@@ -4148,7 +4601,7 @@ export default class AppDO extends Runtime.DurableObject(
           if (contract.input !== undefined && unfitInput !== undefined)
             return yield* refuse(
               "bad_input",
-              `its input doesn't fit its openbelt.json input schema: ${unfitInput}. It takes ${typeOf(contract.input)}. It didn't run: fix the input (app_info shows its signature)`,
+              `its input doesn't fit its openbelt.json input schema: ${unfitInput}. Fix the input (app_info shows its signature)`,
             )
 
           if (key !== null && scope === undefined)
@@ -4547,6 +5000,8 @@ export default class AppDO extends Runtime.DurableObject(
                         ok: false,
                         kind: last.failedKind ?? ran.kind,
                         error: ran.error,
+                        code: ran.code,
+                        url: ran.url,
                         logs: ran.logs,
                         calls: ran.calls,
                         ms,
@@ -4601,9 +5056,13 @@ export default class AppDO extends Runtime.DurableObject(
           )
 
           return yield* run
-        })
+        },
+      )
 
-      const runQuery = (spec: LiveSpec, origin: RunAuthority | undefined): Effect.Effect<LiveRan> =>
+      const runQuery = (
+        spec: LiveSpec,
+        origin: RunAuthority | undefined,
+      ): Effect.Effect<LiveRan, never, Runtime.HoldingTurn> =>
         execute({
           env: spec.env,
           fn: spec.name,
@@ -4699,6 +5158,7 @@ export default class AppDO extends Runtime.DurableObject(
       })
 
       const watched = openLive({
+        soon: (what, delayMs, effect) => state.ownEvent(what, effect, delayMs),
         run: (spec, charge) =>
           spec.kind === "aggregate"
             ? readAggregate(
@@ -4889,6 +5349,18 @@ export default class AppDO extends Runtime.DurableObject(
               String(RETRY_AFTER_S),
             )
 
+          if (ran.code === "needs_token" || ran.code === "needs_consent") {
+            const payload =
+              ran.url === undefined
+                ? { error: ran.error, code: ran.code, trace }
+                : { error: ran.error, code: ran.code, url: ran.url, trace }
+
+            return HttpServerResponse.jsonUnsafe(payload, {
+              status: 401,
+              headers: { "cache-control": "no-store", "x-openbelt-trace": trace },
+            })
+          }
+
           return failure(500, "function_failed", `function ${fn} failed: ${ran.error}`, trace)
         }
 
@@ -5002,7 +5474,7 @@ export default class AppDO extends Runtime.DurableObject(
             tree,
           })
 
-        yield* (
+        const ran = yield* (
           booker === undefined
             ? run(undefined)
             : Effect.acquireUseRelease(trees.claim(booker, fn), run, (tree, exit) =>
@@ -5013,12 +5485,24 @@ export default class AppDO extends Runtime.DurableObject(
               )
         ).pipe(
           Effect.catchTag("Missing", (e) =>
-            log("warn", trace, `${kind} run of ${fn} skipped: ${e.message}`),
-          ),
-          Effect.catchDefect((defect) =>
-            Effect.logError(`a ${kind} run of ${fn} failed inside the platform`, defect),
+            Effect.as(log("warn", trace, `${kind} run of ${fn} skipped: ${e.message}`), undefined),
           ),
         )
+
+        // Didn't start (the workspace's runs busy past their line, or this process stopping): nothing ran, so it is booked again,
+        // as a sender told 503 sends again. Done, the job was deleted with nobody to send it (scripts/shutdown-wakes.ts: 73 of 200).
+        // A failure inside the platform isn't caught here either: the job stays leased and runs again after its retry delay.
+        if (ran !== undefined && !ran.ok && ran.kind === "busy") {
+          yield* job
+            .schedule(id, { at: Date.now() + RETRY_AFTER_S * 1000, payload: due.value })
+            .pipe(Effect.orDie)
+
+          yield* log(
+            "info",
+            trace,
+            `${kind} run of ${fn} didn't start (${ran.error}); booked again in ${RETRY_AFTER_S} s`,
+          )
+        }
       })
 
       const job: Runtime.Callback<Json> = yield* Runtime.makeCallback("run", fireJob, {
@@ -5053,7 +5537,7 @@ export default class AppDO extends Runtime.DurableObject(
         chain: ReadonlyArray<string>,
         origin: RunAuthority,
         tree: Tree | undefined,
-      ) => Effect.Effect<void> = Effect.fnUntraced(function* (
+      ) => Effect.Effect<void, never, Runtime.HoldingTurn> = Effect.fnUntraced(function* (
         env: string | undefined,
         changes: ReadonlyArray<Committed>,
         trace: string,
@@ -5593,7 +6077,12 @@ export default class AppDO extends Runtime.DurableObject(
         }
 
         const type = contentType(served?.file ?? filename)
-        const shown = { theme: themeOf(request), base: served?.base ?? null }
+
+        const shown = {
+          theme: themeOf(request),
+          autoUpdate: autoUpdateOf(request),
+          base: served?.base ?? null,
+        }
 
         if (opener !== undefined && opensPage(type, request)) yield* pageOpened(opener)
 
@@ -5619,7 +6108,7 @@ export default class AppDO extends Runtime.DurableObject(
             ...headers,
             [INSERTED_HEADER]: `${line}:${column}:${length}`,
             // What OpenBelt adds stays last: a page's ETag from before a change to it (sdk-preload) is then the same with another end.
-            etag: `"${entry.hash}-${manifest.version}-${shown.theme}${(shown.base ?? "").length / 3}-${PAGE_TAGS_VERSION}"`,
+            etag: `"${entry.hash}-${manifest.version}-${shown.theme}-${shown.autoUpdate ? 1 : 0}-${(shown.base ?? "").length / 3}-${PAGE_TAGS_VERSION}"`,
           },
         })
       })
@@ -5740,6 +6229,18 @@ export default class AppDO extends Runtime.DurableObject(
         return failure(507, "storage_full", message, trace)
       })
 
+      /** GET /_webmcp: the functions a page may call, as WebMCP tools (webmcpTools). */
+      const webmcpRoute = (
+        config: AppConfig,
+        published: PublicBlock | null,
+        outside: boolean,
+        trace: string,
+        method: string,
+      ) =>
+        method === "GET" || method === "HEAD"
+          ? HttpServerResponse.jsonUnsafe(webmcpTools(config, name(), published, outside))
+          : failure(405, "method", "GET /_webmcp lists the functions this page may call", trace)
+
       /**
        * The public host's requests (gateway.ts publicRoute), from anyone, who is nobody: the live version's files and what its openbelt.json
        * "public" names, only while it has one. Never a preview, the browser's log, uploads or OpenBelt's own routes.
@@ -5764,6 +6265,9 @@ export default class AppDO extends Runtime.DurableObject(
 
         if (full === "_og" || full === "_og.png")
           return yield* linkPreview(full === "_og.png", query, "public")
+
+        if (full === "_webmcp")
+          return webmcpRoute(stored.config, stored.config.public, false, trace, request.method)
 
         const target: Target = { kind: "live" }
         const writes = request.method !== "GET" && request.method !== "HEAD"
@@ -6502,16 +7006,20 @@ export default class AppDO extends Runtime.DurableObject(
               : yield* (yield* sql.exec<{ id: string }>("SELECT id FROM files")).toArray()
 
           if (workspace !== undefined)
-            yield* Effect.forEach(
-              stored,
-              (one) =>
-                Effect.tryPromise(() =>
-                  Runtime.fileStore.remove(`${workspace}/${self}/${one.id}`),
-                ).pipe(
-                  Effect.tapError(() => Effect.sync(() => Runtime.recordFileStoreError("remove"))),
-                  Effect.ignore,
-                ),
-              { concurrency: 8 },
+            yield* Runtime.away(
+              Effect.forEach(
+                stored,
+                (one) =>
+                  Effect.tryPromise(() =>
+                    Runtime.fileStore.remove(`${workspace}/${self}/${one.id}`),
+                  ).pipe(
+                    Effect.tapError(() =>
+                      Effect.sync(() => Runtime.recordFileStoreError("remove")),
+                    ),
+                    Effect.ignore,
+                  ),
+                { concurrency: 8 },
+              ),
             )
 
           for (const open of yield* state.getWebSockets()) {
@@ -6702,6 +7210,28 @@ export default class AppDO extends Runtime.DurableObject(
             about: declared?.for ?? null,
             declared: [...listed.keys()],
             hosts: pinned,
+          }
+        }),
+        /**
+         * What the page that sets a secret shows of it (settings.ts secretPage), never its value: what the live openbelt.json says
+         * it is for, the hosts a value set now would go to (`hosts` when the link names them, else the live config's; null when
+         * neither says, so it can't be set yet), when and by whom it was set, and the secrets the app names that have no value.
+         */
+        secretFacts: Effect.fn("AppDO.secretFacts")(function* (
+          secret: string,
+          hosts?: ReadonlyArray<string>,
+        ) {
+          const config = settingsOf(yield* versions.config())
+          const listed = declaredSecrets(config)
+          const declared = listed.get(secret)
+          const status = yield* sealed.status()
+
+          return {
+            about: declared?.for ?? null,
+            hosts:
+              hosts ?? (declared === undefined ? null : (declared.hosts ?? config.network ?? [])),
+            set: status.get(secret) ?? null,
+            unset: [...listed.keys()].filter((declaredName) => !status.has(declaredName)),
           }
         }),
         widenedSecrets: Effect.fn("AppDO.widenedSecrets")(function* (version: string) {
@@ -6959,8 +7489,244 @@ export default class AppDO extends Runtime.DurableObject(
             settingsOf(yield* versions.config()).public !== undefined
           )
         }),
+        /**
+         * What a remix of this app copies (remix.ts), for `reader`: the live version's files by hash (openbelt.json whole, without its
+         * "public": a remix starts as its remixer's own, not public), and how many documents of each collection `reader` may read,
+         * all of which come across in chunks (remixDocs). Another workspace's person reads as the public does, so an app that isn't
+         * public gives them nothing (null).
+         */
+        remixSource: Effect.fn("AppDO.remixSource")(function* (reader: Reader) {
+          const current = yield* versions.live()
+          const settings = settingsOf(yield* versions.config())
+
+          // To the public an app that isn't public is no app: null, which its asker words as it does one that isn't there.
+          if (
+            reader.audience === "public" &&
+            (current === undefined || settings.public === undefined)
+          )
+            return null
+
+          if (current === undefined)
+            return yield* new Refused({
+              message: "it has no live version yet, so there's nothing to remix",
+              said: "It has no live version yet, so there's nothing to remix.",
+            })
+
+          const files: Array<AppFile> = []
+          const refs: Array<RemixRef> = []
+
+          for (const [path, entry] of [...current.files].toSorted(([a], [b]) =>
+            a.localeCompare(b),
+          )) {
+            if (path !== "openbelt.json") {
+              refs.push({ path, hash: entry.hash, size: entry.size })
+              continue
+            }
+
+            const [kept] = (yield* versions.contents(current.version, [path], undefined)).files
+
+            const parsed =
+              kept?.content === undefined ? Option.none() : decodeOpenbeltJson(kept.content)
+
+            if (Option.isNone(parsed)) {
+              if (kept !== undefined)
+                files.push(
+                  kept.content === undefined
+                    ? { path, base64: kept.base64 ?? "" }
+                    : { path, content: kept.content },
+                )
+              continue
+            }
+
+            const { public: _public, ...rest } = parsed.value
+
+            files.push({ path, content: `${JSON.stringify(rest, null, 2)}\n` })
+          }
+
+          const reading = yield* remixReading(reader)
+          const collections: Array<{ collection: string; docs: number }> = []
+
+          for (const collection of reading.whole) {
+            const [row] = yield* (yield* sql.exec<{ n: number }>(
+              "SELECT COUNT(*) AS n FROM docs_live WHERE collection = ? AND gone = 0",
+              collection,
+            )).toArray()
+
+            if ((row?.n ?? 0) > 0) collections.push({ collection, docs: row?.n ?? 0 })
+          }
+
+          for (const collection of reading.judged) {
+            let docs = 0
+            let cursor: string | undefined | null = undefined
+
+            while (cursor !== null) {
+              const page: { readonly docs: ReadonlyArray<Doc>; readonly cursor: string | null } =
+                yield* live.list(collection, { limit: REMIX_PAGE, cursor })
+
+              docs += (yield* readable(undefined, reader, page.docs)).length
+              cursor = page.cursor
+            }
+
+            if (docs > 0) collections.push({ collection, docs })
+          }
+
+          return {
+            files,
+            refs,
+            collections: collections.toSorted((a, b) => a.collection.localeCompare(b.collection)),
+            description: settings.description,
+            functions: Object.keys(settings.functions ?? {}),
+            secrets: [...declaredSecrets(settings).keys()],
+          } satisfies RemixSource
+        }),
+        /** A remix's chunk of the live version's files' bytes (remix.ts REMIX_CHUNK), by hash. */
+        remixBlobs: (hashes: ReadonlyArray<string>) => versions.blobsOut(hashes),
+        /** A remix's chunk of bytes, written here before the remix's first deploy names them. */
+        blobsIn: (chunk: ReadonlyArray<{ readonly hash: string; readonly base64: string }>) =>
+          versions.blobsIn(chunk),
+        /**
+         * A remix's next chunk of the documents `reader` may read, after seq `after`, oldest first (remix.ts RemixDocs). A collection
+         * whose read rule doesn't look at the document is copied by SQLite alone; one whose rule does has each document judged
+         * here first. Another workspace's person gets each document with no author.
+         */
+        remixDocs: Effect.fn("AppDO.remixDocs")(function* (reader: Reader, after: number) {
+          const reading = yield* remixReading(reader)
+          const anonymous = reader.audience === "public"
+          const limits = { maxBytes: REMIX_CHUNK, maxDocs: REMIX_CHUNK_DOCS }
+
+          if (reading.judged.length === 0)
+            return yield* live.remixRows(reading.whole, after, limits, anonymous)
+
+          const judged = new Set(reading.judged)
+          const chunk = yield* live.remixDocs([...reading.whole, ...reading.judged], after, limits)
+
+          const kept = yield* Effect.filter(chunk.docs, (doc) =>
+            judged.has(doc.collection) ? mayRead(undefined, reader, doc) : Effect.succeed(true),
+          )
+
+          const rows = kept.map((doc) =>
+            anonymous
+              ? [
+                  doc.collection,
+                  doc.id,
+                  JSON.stringify(doc.data),
+                  ANONYMOUS.author,
+                  ANONYMOUS.name,
+                  ANONYMOUS.author,
+                  doc.created,
+                  doc.updated,
+                ]
+              : [
+                  doc.collection,
+                  doc.id,
+                  JSON.stringify(doc.data),
+                  doc.author,
+                  doc.authorName,
+                  doc.updatedBy,
+                  doc.created,
+                  doc.updated,
+                ],
+          )
+
+          return {
+            rows: JSON.stringify(rows),
+            n: rows.length,
+            last: chunk.last,
+          } satisfies RemixDocs
+        }),
+        /** A remix's chunk of documents (remixDocs), written here as they were there. */
+        remixDocsIn: Effect.fn("AppDO.remixDocsIn")(function* (chunk: RemixDocs, trace: string) {
+          const full = yield* storageFull(trace)
+
+          if (full !== undefined) return yield* new Refused({ message: full })
+
+          return yield* live.remixIn(chunk.rows, chunk.n, trace)
+        }),
+        /** Someone remixed this app: it counts the remix and keeps it among its newest (its panel's Remixes). Told twice, kept once. */
+        remixed: (remix: RemixRecord) =>
+          Effect.sync(() => {
+            const kept = kv.get<ReadonlyArray<RemixRecord>>("remixes") ?? []
+
+            if (kept.some((r) => r.id === remix.id)) return
+
+            kv.put("remixes", [remix, ...kept].slice(0, REMIXES_KEPT))
+            kv.put("remixCount", (kv.get<number>("remixCount") ?? 0) + 1)
+          }),
+        /** Remixes of this app that are gone (deleted where they were): no longer kept or counted. */
+        remixesGone: (ids: ReadonlyArray<string>) =>
+          Effect.sync(() => {
+            const kept = kv.get<ReadonlyArray<RemixRecord>>("remixes") ?? []
+            const left = kept.filter((r) => !ids.includes(r.id))
+
+            if (left.length === kept.length) return
+
+            kv.put("remixes", left)
+            kv.put(
+              "remixCount",
+              Math.max(0, (kv.get<number>("remixCount") ?? 0) - (kept.length - left.length)),
+            )
+          }),
+        /** How many times this app was remixed, and its newest remixes. */
+        remixes: () =>
+          Effect.sync(() => ({
+            count: kv.get<number>("remixCount") ?? 0,
+            newest: (kv.get<ReadonlyArray<RemixRecord>>("remixes") ?? []).slice(0, REMIXES_SHOWN),
+          })),
+        /** Keys written into the live version's files (remix.ts secretsIn): what making it public, and so remixable, would hand out. */
+        secretsFound: Effect.fn("AppDO.secretsFound")(function* () {
+          const current = yield* versions.live()
+
+          if (current === undefined) return []
+
+          const files: Array<AppFile> = []
+
+          for (const [path, entry] of current.files) {
+            if (entry.size > SCAN_FILE) continue
+
+            const [text] = (yield* versions.contents(current.version, [path], undefined)).files
+
+            if (text?.content !== undefined) files.push({ path, content: text.content })
+          }
+
+          return secretsIn(files)
+        }),
         tools: Effect.fn("AppDO.tools")(function* (env: string | undefined) {
           return yield* toolsOf(env)
+        }),
+        aiMeta: Effect.fn("AppDO.aiMeta")(function* (env: string | undefined) {
+          const version = env === undefined ? versions.liveName() : yield* envVersion(env)
+
+          if (version === undefined) return null
+          const openbelt = yield* versions.config(version)
+          const config = settingsOf(openbelt)
+
+          return {
+            enabled: aiEnabledOf(config),
+            webSearch: aiWebSearchOf(config),
+            functions: aiCallableTools(config, name()),
+          }
+        }),
+        fileMeta: Effect.fn("AppDO.fileMeta")(function* (id: string) {
+          const { workspace } = workspaceOf()
+
+          if (workspace === undefined) return null
+
+          const [foundFile] = yield* (yield* sql.exec<{
+            id: string
+            name: string | null
+            type: string
+            size: number
+          }>("SELECT id, name, type, size FROM files WHERE id = ?", id)).toArray()
+
+          if (foundFile === undefined) return null
+
+          return {
+            id: foundFile.id,
+            name: foundFile.name,
+            type: foundFile.type,
+            size: foundFile.size,
+            key: `${workspace}/${state.id.toString()}/${foundFile.id}`,
+          }
         }),
         ownedByFunctions: Effect.fn("AppDO.ownedByFunctions")(function* (
           collection: string,
@@ -7020,8 +7786,10 @@ export default class AppDO extends Runtime.DurableObject(
             readonly since: number | undefined
             readonly waitMs: number
             readonly limit: number
+            readonly waiterId?: string | undefined
           },
         ) => changesFor(env, ask, reader),
+        cancelChanges: (waiterId: string) => Effect.sync(() => cancelWaiter(waiterId)),
         /** One document as `reader` may read it: null for one the read rule hides from them, as for one that isn't there. */
         get: Effect.fn("AppDO.get")(function* (
           env: string | undefined,
@@ -7350,6 +8118,15 @@ export default class AppDO extends Runtime.DurableObject(
               trace,
             )
           }
+
+          if (path === "_webmcp")
+            return webmcpRoute(
+              settingsOf(yield* versions.config(version)),
+              null,
+              target.kind === "outside",
+              trace,
+              request.method,
+            )
 
           const called = /^_fn\/([^/]*)$/.exec(path)
 

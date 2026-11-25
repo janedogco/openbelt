@@ -2,7 +2,7 @@
 // A device's subscription is its browser's push service address (FCM, Apple, Mozilla, Windows) and the keys only it can read with;
 // the workspace signs each push with its own VAPID key (RFC 8292) and encrypts it for the device (RFC 8291, aes128gcm).
 // Each push is a declarative one (WebKit's Declarative Web Push): Safari shows it by itself, other browsers through /_pwa/sw.js.
-import type { DurableObjectStorage } from "./runtime/index.ts"
+import * as Runtime from "./runtime/index.ts"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
@@ -50,6 +50,19 @@ const SEND_MS = 10_000
 const KEY = "push:vapid"
 
 const encoder = new TextEncoder()
+
+/** An EC private key as exportKey's JWK. */
+const decodeJwk = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      kty: Schema.String,
+      crv: Schema.String,
+      x: Schema.String,
+      y: Schema.String,
+      d: Schema.String,
+    }),
+  ),
+)
 
 const b64url = (bytes: Uint8Array) => bytes.toBase64({ alphabet: "base64url", omitPadding: true })
 
@@ -176,7 +189,7 @@ const appStateOf = Schema.decodeUnknownOption(AppState)
 const StoredKey = Schema.Struct({ publicKey: Schema.String, privateKey: Schema.String })
 
 export const openPush = Effect.fn("Push.open")(function* (
-  storage: DurableObjectStorage,
+  storage: Runtime.DurableObjectStorage,
   sealer: Sealer,
 ) {
   const { sql, kv } = storage
@@ -226,10 +239,25 @@ export const openPush = Effect.fn("Push.open")(function* (
         "sign",
       ])
 
+      // generateKey's randomness isn't getRandomValues': the key goes through the kernel as an input, so a replay makes the one
+      // that was made (the journal records it; without one this is the key just made).
+      const jwk = Runtime.input(
+        "vapid-key",
+        JSON.stringify(await crypto.subtle.exportKey("jwk", pair.privateKey)),
+      )
+
+      const parsed = decodeJwk(jwk)
+
       return {
-        publicKey: b64url(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey))),
-        jwk: JSON.stringify(await crypto.subtle.exportKey("jwk", pair.privateKey)),
-        privateKey: pair.privateKey,
+        publicKey: b64url(new Uint8Array([4, ...fromB64url(parsed.x), ...fromB64url(parsed.y)])),
+        jwk,
+        privateKey: await crypto.subtle.importKey(
+          "jwk",
+          parsed,
+          { name: "ECDSA", namedCurve: "P-256" },
+          false,
+          ["sign"],
+        ),
       }
     })
 
@@ -388,49 +416,54 @@ export const openPush = Effect.fn("Push.open")(function* (
         }),
       )
 
-      const outcomes = yield* Effect.forEach(
-        devices,
-        (device) =>
-          Effect.gen(function* () {
-            const body = yield* Effect.promise(() =>
-              encrypt(plain, {
-                endpoint: device.endpoint,
-                keys: { p256dh: device.p256dh, auth: device.auth },
-              }),
-            )
+      // Every send in one away block (they touch nothing of the object); what the push services said is written in the turn after.
+      const outcomes = yield* Runtime.away(
+        Effect.forEach(
+          devices,
+          (device) =>
+            Effect.gen(function* () {
+              const body = yield* Effect.promise(() =>
+                encrypt(plain, {
+                  endpoint: device.endpoint,
+                  keys: { p256dh: device.p256dh, auth: device.auth },
+                }),
+              )
 
-            const answer = yield* exchange(
-              {
-                kind: "push",
-                url: device.endpoint,
-                method: "POST",
-                headers: {
-                  authorization: yield* authorization(device.endpoint, subject, key),
-                  "content-encoding": "aes128gcm",
-                  "content-type": "application/octet-stream",
-                  ttl: String(TTL_SECONDS),
-                  urgency: "high",
+              const answer = yield* exchange(
+                {
+                  kind: "push",
+                  url: device.endpoint,
+                  method: "POST",
+                  headers: {
+                    authorization: yield* authorization(device.endpoint, subject, key),
+                    "content-encoding": "aes128gcm",
+                    "content-type": "application/octet-stream",
+                    ttl: String(TTL_SECONDS),
+                    urgency: "high",
+                  },
+                  bytes: body,
+                  timeoutMs: SEND_MS,
                 },
-                bytes: body,
-                timeoutMs: SEND_MS,
-              },
-              (got) =>
-                got.status >= 200 && got.status < 300
-                  ? Effect.succeed({ status: got.status, said: "" })
-                  : Effect.map(firstWords(got), (said) => ({ status: got.status, said })),
-            ).pipe(Effect.catch((e) => Effect.succeed({ status: 0, said: e.message })))
+                (got) =>
+                  got.status >= 200 && got.status < 300
+                    ? Effect.succeed({ status: got.status, said: "" })
+                    : Effect.map(firstWords(got), (said) => ({ status: got.status, said })),
+              ).pipe(Effect.catch((e) => Effect.succeed({ status: 0, said: e.message })))
 
-            if (answer.status === 404 || answer.status === 410)
-              yield* sql.exec("DELETE FROM push_devices WHERE endpoint = ?", device.endpoint)
-
-            return {
-              email: device.email,
-              ok: answer.status >= 200 && answer.status < 300,
-              why: `${new URL(device.endpoint).host} answered ${answer.status === 0 ? "nothing" : answer.status}${answer.said === "" ? "" : `: ${answer.said.slice(0, 200)}`}`,
-            }
-          }),
-        { concurrency: 8 },
+              return {
+                endpoint: device.endpoint,
+                gone: answer.status === 404 || answer.status === 410,
+                email: device.email,
+                ok: answer.status >= 200 && answer.status < 300,
+                why: `${new URL(device.endpoint).host} answered ${answer.status === 0 ? "nothing" : answer.status}${answer.said === "" ? "" : `: ${answer.said.slice(0, 200)}`}`,
+              }
+            }),
+          { concurrency: 8 },
+        ),
       )
+
+      for (const gone of outcomes.filter((o) => o.gone))
+        yield* sql.exec("DELETE FROM push_devices WHERE endpoint = ?", gone.endpoint)
 
       return {
         devices: outcomes.filter((o) => o.ok).length,

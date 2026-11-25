@@ -1,0 +1,16 @@
+{
+  "id": "close",
+  "name": "Close",
+  "about": "Sales CRM leads, contacts, calls and pipeline",
+  "url": "https://mcp.close.com/mcp",
+  "docs": "https://developer.close.com/mcp",
+  "signIn": "oauth",
+  "issuer": "https://api.close.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["mcp.read", "offline_access"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

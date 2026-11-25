@@ -1,0 +1,16 @@
+{
+  "id": "klaviyo",
+  "name": "Klaviyo",
+  "about": "Email, SMS campaigns and customer profiles",
+  "url": "https://mcp.klaviyo.com/mcp",
+  "docs": "https://developers.klaviyo.com/en/docs/klaviyo_mcp_server",
+  "signIn": "oauth",
+  "issuer": "https://mcp.klaviyo.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": [],
+  "credential": "workspace",
+  "level": "read",
+  "probed": "2026-11-24"
+}

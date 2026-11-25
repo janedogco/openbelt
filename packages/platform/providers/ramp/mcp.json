@@ -1,0 +1,30 @@
+{
+  "id": "ramp",
+  "name": "Ramp",
+  "about": "Corporate cards, transactions, bills and spend",
+  "url": "https://mcp.ramp.com/mcp",
+  "docs": "https://docs.ramp.com/developer-api/v1/guides/mcp",
+  "signIn": "oauth",
+  "issuer": "https://mcp.ramp.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": [
+    "transactions:read",
+    "bills:read",
+    "reimbursements:read",
+    "cards:read",
+    "vendors:read",
+    "users:read",
+    "departments:read",
+    "budgets:read",
+    "accounting:read",
+    "statements:read",
+    "receipts:read",
+    "business:read",
+    "reporting:read"
+  ],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

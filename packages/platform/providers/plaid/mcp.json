@@ -1,0 +1,16 @@
+{
+  "id": "plaid",
+  "name": "Plaid",
+  "about": "Banking API logs, sandbox tools and link diagnostics",
+  "url": "https://mcp.plaid.com/mcp",
+  "docs": "https://plaid.com/docs/resources/mcp/",
+  "signIn": "oauth",
+  "issuer": "https://api.dashboard.plaid.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["mcp:developer"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

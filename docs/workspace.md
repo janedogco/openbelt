@@ -70,7 +70,8 @@ you sign in.
 
 A name is lowercase letters, digits and single dashes ("Studio Lab" becomes `studio-lab`).
 A name another workspace has, or used to have, is refused: pick another. A trial must be claimed first.
-One person can make 5 workspaces an hour.
+When billing is enabled, the Personal plan includes 1 free workspace; upgrade it to Pro at
+`/admin/billing` before creating another. One person can make 5 workspaces an hour.
 
 ```sh
 openbelt workspace create studio-lab

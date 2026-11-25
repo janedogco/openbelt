@@ -1,0 +1,16 @@
+{
+  "id": "tally",
+  "name": "Tally",
+  "about": "Forms, questions and responses",
+  "url": "https://api.tally.so/mcp",
+  "docs": "https://tally.so/help/mcp",
+  "signIn": "oauth",
+  "issuer": "https://api.tally.so/mcp",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["mcp"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

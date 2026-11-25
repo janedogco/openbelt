@@ -1,0 +1,16 @@
+{
+  "id": "attio",
+  "name": "Attio",
+  "about": "CRM records, companies, deals and notes",
+  "url": "https://mcp.attio.com/mcp",
+  "docs": "https://docs.attio.com/rest-api/overview",
+  "signIn": "oauth",
+  "issuer": "https://app.attio.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["openid", "offline_access", "mcp"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

@@ -1,0 +1,16 @@
+{
+  "id": "cal-com",
+  "name": "Cal.com",
+  "about": "Scheduling, event types, bookings and availability",
+  "url": "https://mcp.cal.com/mcp",
+  "docs": "https://cal.com/docs/api-reference/v2/introduction",
+  "signIn": "oauth",
+  "issuer": "https://mcp.cal.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": [],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

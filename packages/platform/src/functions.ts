@@ -127,6 +127,8 @@ const Op = Schema.Union([
     id: Schema.String,
     expiresIn: Schema.optionalKey(Schema.Union([Schema.String, Schema.Number])),
   }),
+  Schema.Struct({ op: Schema.Literal("ai"), request: Schema.Json }),
+  Schema.Struct({ op: Schema.Literal("aiStatus") }),
 ])
 
 export type Op = typeof Op.Type
@@ -135,7 +137,9 @@ const decodeOp = Schema.decodeUnknownOption(Op)
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))
 
-export type Answer = (op: Op) => Effect.Effect<Json, Refused | Denied | Missing | Conflict>
+export type Answer = (
+  op: Op,
+) => Effect.Effect<Json, Refused | Denied | Missing | Conflict, Runtime.HoldingTurn>
 
 export type Thrown = {
   readonly ok: false
@@ -143,6 +147,7 @@ export type Thrown = {
   readonly status: number
   readonly code: ErrorCode
   readonly seq?: number
+  readonly url?: string
 }
 
 export const thrown = (error: string, status = 400, code: ErrorCode = "invalid"): Thrown => ({
@@ -154,7 +159,15 @@ export const thrown = (error: string, status = 400, code: ErrorCode = "invalid")
 
 const thrownOf = Match.type<Refused | Denied | Missing | Conflict>().pipe(
   Match.tagsExhaustive({
-    Refused: (e): Thrown => thrown(e.message),
+    Refused: (e): Thrown => {
+      const base = thrown(
+        e.message,
+        e.code === "needs_token" || e.code === "needs_consent" ? 401 : 400,
+        e.code ?? "invalid",
+      )
+
+      return e.connect === undefined ? base : { ...base, url: e.connect.url }
+    },
     Denied: (e): Thrown => thrown(e.message, 403, "denied"),
     Missing: (e): Thrown => thrown(e.message, 404, "missing"),
     Conflict: (e): Thrown => ({ ...thrown(e.message, 409, "conflict"), seq: e.seq }),
@@ -213,7 +226,7 @@ set("Date", ClockDate)
 
 const declare = (grants, what, name) =>
   what === "secret"
-    ? "ctx.secrets." + name + " isn't one of " + grants.app + "'s secrets: list it in openbelt.json 'secrets': {'" + name + "': 'what it's for'}, deploy, and set its value with set_secret"
+    ? "ctx.secrets." + name + " isn't one of " + grants.app + "'s secrets: list it in openbelt.json 'secrets': {'" + name + "': 'what it's for'}, deploy, and give the person the link set_secret returns, where they set its value"
     : "ctx.connections." + name + ": " + grants.app + "'s openbelt.json 'uses' doesn't list '" + name + "': add 'uses': {'" + name + "': 'why the app needs it'} and deploy (the connections tool lists the workspace's)"
 
 const secretsOf = (grants, call) => new Proxy({}, {
@@ -336,6 +349,11 @@ const reading = (input) => {
   return { input: watch(input, root), read: input !== null && typeof input === "object" ? root : undefined }
 }
 
+const _stringify = JSON.stringify
+const _parse = JSON.parse
+const _assign = Object.assign
+const _Error = Error
+
 export default class Runner {
   async check(name) {
     const main = await load(name)
@@ -353,8 +371,8 @@ export default class Runner {
       return promise
     }
     const call = (op) => track((async () => {
-      const reply = await host(JSON.parse(JSON.stringify(op)))
-      if (!reply.ok) throw Object.assign(new Error(reply.error), { status: reply.status, code: reply.code }, reply.seq === undefined ? {} : { seq: reply.seq })
+      const reply = await host(_parse(_stringify(op)))
+      if (!reply.ok) throw _assign(new _Error(reply.error), { status: reply.status, code: reply.code }, reply.seq === undefined ? {} : { seq: reply.seq }, reply.url === undefined ? {} : { url: reply.url })
       return reply.value
     })())
     const run = { logs: [], call, clock: false, track, started }
@@ -392,17 +410,29 @@ export default class Runner {
       url: (id, options = {}) => call({ op: "fileUrl", id: String(id?.id ?? id), expiresIn: options.expiresIn }),
     }
 
+    const ai = {
+      run: (req = {}) => call({ op: "ai", request: req }),
+      status: () => call({ op: "aiStatus" }),
+    }
+
     const drain = async () => {
       while (run.started.size > 0) await Promise.allSettled([...run.started])
     }
 
     try {
-      const result = await main(watched.input, { db, later, call: callFn, notify, files, secrets: secretsOf(grants, call), connections: connectionsOf(grants, call), ...context })
+      const result = await main(watched.input, { db, later, call: callFn, notify, files, ai, secrets: secretsOf(grants, call), connections: connectionsOf(grants, call), ...context })
       await drain()
-      return { ok: true, json: result === undefined ? "null" : JSON.stringify(result), logs, clock: run.clock, read: watched.read }
+      return { ok: true, json: result === undefined ? "null" : _stringify(result), logs, clock: run.clock, read: watched.read }
     } catch (error) {
       await drain()
-      return { ok: false, error: error instanceof Error ? error.message : show(error), logs, clock: run.clock }
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : show(error),
+        code: error && typeof error === "object" && typeof error.code === "string" ? error.code : undefined,
+        url: error && typeof error === "object" && typeof error.url === "string" ? error.url : undefined,
+        logs,
+        clock: run.clock,
+      }
     }
   }
 }
@@ -418,6 +448,18 @@ const fnv = (text: string) => {
 
 const HARNESS_ID = fnv(HARNESS)
 
+/** A deploy's load check: it runs no person's input. */
+const VETTING = "vetting"
+
+/**
+ * Whose runs may share a warm box (sandbox.ts WorkerStub): the same caller (every field) by the same way in.
+ * Anonymous page/webhook callers get "" (never pooled), so two untrusted visitors never share a box.
+ */
+const partyOf = (context: RunContext) =>
+  context.caller === null && (context.via === "page" || context.via === "webhook")
+    ? ""
+    : JSON.stringify([context.caller, context.via])
+
 const LogEntry = Schema.Struct({
   level: Schema.Literals(["info", "warn", "error"]),
   text: Schema.String,
@@ -429,6 +471,8 @@ const Returned = Schema.Struct({
   ok: Schema.Boolean,
   json: Schema.optionalKey(Schema.String),
   error: Schema.optionalKey(Schema.String),
+  code: Schema.optionalKey(Schema.String),
+  url: Schema.optionalKey(Schema.String),
   logs: Schema.optionalKey(Schema.Array(LogEntry)),
   clock: Schema.optionalKey(Schema.Boolean),
   read: Schema.optionalKey(InputReadsCodec),
@@ -471,6 +515,8 @@ export type Ran =
   | {
       readonly ok: false
       readonly error: string
+      readonly code?: string
+      readonly url?: string
       readonly kind: "threw" | "timeout" | "load" | "limit" | "busy"
       readonly logs: ReadonlyArray<LogEntry>
       readonly calls: number
@@ -502,7 +548,11 @@ const loadProblem = (text: string) => {
 
 type Bundle = {
   readonly hashes: ReadonlyArray<readonly [name: string, hash: string]>
-  readonly code: Effect.Effect<ReadonlyArray<readonly [name: string, code: string]>>
+  readonly code: Effect.Effect<
+    ReadonlyArray<readonly [name: string, code: string]>,
+    never,
+    Runtime.HoldingTurn
+  >
 }
 
 const bundleOf = (
@@ -554,7 +604,7 @@ export const openFunctions = (
       // The sandbox's engine doesn't say where in a file it stopped; the host's parser does.
       return unparsed === undefined
         ? Effect.flatMap(sandbox(bundle, null), (worker) =>
-            worker.getEntrypoint<Runner>().check(name),
+            worker.getEntrypoint<Runner>(VETTING).check(name),
           )
         : Effect.fail(new Error(unparsed))
     }).pipe(
@@ -621,7 +671,7 @@ export const openFunctions = (
     let calls = 0
     let requests = 0
     let finished = false
-    const promise = Effect.runPromiseWith(yield* Effect.context())
+    const promise = Effect.runPromiseWith(yield* Effect.context<Runtime.HoldingTurn>())
 
     const host = async (sent: Json): Promise<Reply> => {
       const op = decodeOp(sent)
@@ -638,7 +688,8 @@ export const openFunctions = (
         op.value.op === "fetch" ||
         op.value.op === "tool" ||
         op.value.op === "call" ||
-        op.value.op === "notify"
+        op.value.op === "notify" ||
+        op.value.op === "ai"
       ) {
         requests += 1
 
@@ -647,7 +698,7 @@ export const openFunctions = (
             `this run made ${FUNCTION_LIMITS.requests} fetches, connection calls and ctx.calls, the most one may: do fewer`,
           )
         }
-      } else if (op.value.op !== "hmac") calls += 1
+      } else if (op.value.op !== "hmac" && op.value.op !== "aiStatus") calls += 1
 
       if (calls > FUNCTION_LIMITS.calls) {
         return thrown(
@@ -667,7 +718,7 @@ export const openFunctions = (
       kind: "threw" | "timeout" | "load" | "limit" | "busy",
       error: string,
       logs: ReadonlyArray<LogEntry>,
-    ): Ran => ({
+    ): Extract<Ran, { ok: false }> => ({
       ok: false,
       error,
       kind,
@@ -681,7 +732,7 @@ export const openFunctions = (
     const worker = yield* sandbox(options.bundle, options.context.env)
 
     const outcome = yield* worker
-      .getEntrypoint<Runner>()
+      .getEntrypoint<Runner>(partyOf(options.context))
       .run(
         options.fn,
         host,
@@ -726,11 +777,21 @@ export const openFunctions = (
 
     const logs = returned.value.logs ?? []
 
-    if (!returned.value.ok)
-      return {
+    if (!returned.value.ok) {
+      const base: Extract<Ran, { ok: false }> = {
         ...failed("threw", returned.value.error ?? "it threw", logs),
         clock: returned.value.clock ?? false,
       }
+
+      if (returned.value.code !== undefined && returned.value.url !== undefined)
+        return { ...base, code: returned.value.code, url: returned.value.url }
+
+      if (returned.value.code !== undefined) return { ...base, code: returned.value.code }
+
+      if (returned.value.url !== undefined) return { ...base, url: returned.value.url }
+
+      return base
+    }
 
     const json = returned.value.json ?? "null"
 

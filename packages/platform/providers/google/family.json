@@ -5,7 +5,7 @@
   "issuer": "https://accounts.google.com",
   "registration": {
     "kind": "admin",
-    "registerAt": "https://console.cloud.google.com/apis/credentials"
+    "registerAt": "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true"
   },
   "credential": "person",
   "level": "read",
@@ -18,12 +18,12 @@
     "sendResource": false,
     "revokeEndsAllGrants": true
   },
-  "probed": "2026-10-28",
+  "probed": "2026-11-25",
   "measured": {
     "on": "2026-10-28",
     "accessTokenSeconds": 3600,
     "refreshRotates": false,
     "refreshTokenSeconds": 604800,
-    "note": "Measured on Google's authorization server, one app for Gmail, Calendar and Drive. The refresh token lasts 7 days while the app's consent screen is in Testing."
+    "note": "Measured on Google's authorization server, one app for Gmail, Calendar and Drive. External apps in Testing expire refresh tokens after 7 days; Personal Mode and published apps do not."
   }
 }

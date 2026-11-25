@@ -1,0 +1,19 @@
+{
+  "id": "spaceflight-news",
+  "name": "Spaceflight News",
+  "about": "Spaceflight news articles, blogs and launch reports",
+  "url": "https://api.spaceflightnewsapi.net",
+  "docs": "https://api.spaceflightnewsapi.net/v4/docs/",
+  "signIn": "none",
+  "level": "read",
+  "api": {
+    "kind": "openapi",
+    "spec": "https://api.spaceflightnewsapi.net/v4/schema/",
+    "test": {
+      "tool": "info_retrieve",
+      "input": {},
+      "expect": "\"version\""
+    }
+  },
+  "probed": "2026-11-24"
+}

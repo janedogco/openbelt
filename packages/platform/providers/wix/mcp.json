@@ -1,0 +1,16 @@
+{
+  "id": "wix",
+  "name": "Wix",
+  "about": "Storefronts, bookings, contacts and CMS content",
+  "url": "https://mcp.wix.com/mcp",
+  "docs": "https://dev.wix.com/docs",
+  "signIn": "oauth",
+  "issuer": "https://mcp.wix.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["offline_access"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

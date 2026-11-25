@@ -1,6 +1,35 @@
 // mints an API token; killTree stops it and every process below it (a check's
 // Chrome), not just its pid; orphans finds ones whose parent is gone.
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { Option, Schema } from "effect"
+
+/** The compiled server to run instead of this checkout's source (scripts/compile/build.ts), when verify proves an archive. */
+const SERVER_BIN = process.env["OPENBELT_SERVER_BIN"] || undefined
+
+/**
+ * How a check starts a platform: this checkout's server.ts, or the compiled server OPENBELT_SERVER_BIN names. The binary
+ * runs outside the checkout, so a file it reads from the working folder instead of its own fails here, not in production.
+ */
+export const serverStart = (root: string) =>
+  SERVER_BIN === undefined
+    ? { cmd: ["bun", join(root, "packages/platform/src/server.ts")], cwd: root }
+    : { cmd: [SERVER_BIN], cwd: tmpdir() }
+
+/** How a check runs `data <args>` (backup, restore, restore-backup): from the checkout, or the compiled server's own. */
+export const dataCommand = (root: string, args: ReadonlyArray<string>) =>
+  SERVER_BIN === undefined
+    ? ["bun", join(root, "packages/platform/src/runtime/backups.ts"), ...args]
+    : [SERVER_BIN, "data", ...args]
+
+/** Whether a process's command line is a platform's server: the one started, or a process its supervisor runs (not a sandbox). */
+export const isServer = (command: string, root: string) => {
+  if (SERVER_BIN === undefined) return command.includes(`${root}/packages/platform/src/server.ts`)
+
+  const script = /\S+\.ts\b/.exec(command)?.[0]
+
+  return command.includes(SERVER_BIN) && (script === undefined || script.endsWith("/server.ts"))
+}
 
 const Token = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ token: Schema.String })),
@@ -100,7 +129,7 @@ export const orphans = (root: string) =>
       const [pid = "", ppid = "", ...command] = row.trim().split(/\s+/)
       const line = command.join(" ")
 
-      const ours = line.includes(`${root}/packages/platform/src/server.ts`)
+      const ours = isServer(line, root)
 
       return ppid === "1" && ours && !line.includes("agent-browser")
         ? [`${pid} ${line.slice(0, 120)}`]

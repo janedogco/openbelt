@@ -11,7 +11,6 @@
 // The platform owns the data, so a snapshot or a copy is taken with it stopped, or tried by a second platform on a copy.
 import { createHash, randomBytes } from "node:crypto"
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -26,6 +25,7 @@ import { homedir, platform, tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { Option, Schema } from "effect"
 import type { Inventory } from "../packages/platform/src/model.ts"
+import { writePrivateAtomic } from "../packages/platform/src/runtime/private-file.ts"
 import {
   certificatesOf,
   describeDomain,
@@ -240,13 +240,11 @@ const ensureEnv = async (domain: Domain | undefined) => {
   }
 
   if (Object.keys(add).length > 0) {
-    mkdirSync(dirname(ENV_FILE), { recursive: true })
-    writeFileSync(
+    writePrivateAtomic(
       ENV_FILE,
       `${Object.entries({ ...known, ...add })
         .map(([k, v]) => `${k}=${v}`)
         .join("\n")}\n`,
-      { mode: 0o600 },
     )
   }
 
@@ -420,9 +418,7 @@ const load = (
 </dict></plist>
 `
 
-  mkdirSync(dirname(plistPath(label)), { recursive: true })
-  writeFileSync(plistPath(label), plist, { mode: 0o600 })
-  chmodSync(plistPath(label), 0o600)
+  writePrivateAtomic(plistPath(label), plist)
   unload(label)
   must(["launchctl", "bootstrap", DOMAIN, plistPath(label)])
 }

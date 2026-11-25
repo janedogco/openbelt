@@ -1,0 +1,16 @@
+{
+  "id": "launchdarkly",
+  "name": "LaunchDarkly",
+  "about": "Feature flags, targeting rules, rollouts and AI configs",
+  "url": "https://mcp.launchdarkly.com/mcp",
+  "docs": "https://launchdarkly.com/docs/home/getting-started/mcp",
+  "signIn": "oauth",
+  "issuer": "https://app.launchdarkly.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["reader", "offline_access"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

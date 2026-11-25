@@ -1,6 +1,6 @@
 // When it's taken is a durable callback on the AppDO (makeCallback), which shares the
 import * as Runtime from "./runtime/index.ts"
-import type { DurableObjectStorage } from "./runtime/index.ts"
+import type { DurableObjectStorage, HoldingTurn } from "./runtime/index.ts"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import { type CardAsk, ColorSource } from "./cards.ts"
@@ -9,14 +9,18 @@ import { APP_SEPARATOR } from "./hosts.ts"
 import { type LogLine, newTrace } from "./model.ts"
 
 type Hooks = {
-  readonly log: (level: LogLine["level"], trace: string, message: string) => Effect.Effect<void>
+  readonly log: (
+    level: LogLine["level"],
+    trace: string,
+    message: string,
+  ) => Effect.Effect<void, never, HoldingTurn>
   readonly note: (trace: string, message: string) => Effect.Effect<void>
   readonly live: () => string | undefined
   /** A picture was taken: the workspace's directory shows it from now on. */
-  readonly taken: () => Effect.Effect<void>
+  readonly taken: () => Effect.Effect<void, never, HoldingTurn>
   readonly check: Checker["Service"]["check"]
   /** What the app's link preview cards say, or null for none (it has no workspace yet). */
-  readonly card: () => Effect.Effect<CardAsk | null>
+  readonly card: () => Effect.Effect<CardAsk | null, never, HoldingTurn>
   readonly delayMs: number
   readonly refreshMs: number
 }

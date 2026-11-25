@@ -348,6 +348,12 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
   // Each open drops the opens older than OPENS_KEPT_DAYS: with this, it reads only those; without, all of them (61 ms at 250,000).
   yield* sql.exec("CREATE INDEX IF NOT EXISTS app_opens_age ON app_opens (last)")
 
+  // Per-person pinned apps shown at the top of the workspace sidebar, kept in the order pinned.
+  yield* sql.exec(`CREATE TABLE IF NOT EXISTS app_pins (
+    person TEXT NOT NULL, app_id TEXT NOT NULL, pinned TEXT NOT NULL, PRIMARY KEY (person, app_id)) WITHOUT ROWID`)
+  yield* sql.exec("CREATE INDEX IF NOT EXISTS app_pins_order ON app_pins (person, pinned)")
+  yield* sql.exec("CREATE INDEX IF NOT EXISTS app_pins_app ON app_pins (app_id)")
+
   const rows = Effect.fnUntraced(function* (where: string, ...bindings: ReadonlyArray<unknown>) {
     return yield* (yield* sql.exec<Row>(`${LISTED} ${where}`, ...bindings)).toArray()
   })
@@ -434,6 +440,7 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
       yield* sql.exec("DELETE FROM app_indexed WHERE app_id = ?", appId)
       yield* sql.exec("DELETE FROM app_users WHERE app_id = ?", appId)
       yield* sql.exec("DELETE FROM app_opens WHERE app_id = ?", appId)
+      yield* sql.exec("DELETE FROM app_pins WHERE app_id = ?", appId)
 
       return
     }
@@ -664,6 +671,70 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
       )).toArray()
 
       return found.map((row) => ({ app: listedOf(row), opened: row.opened }))
+    }),
+
+    /** Pin or unpin an app in `person`'s sidebar; pinning again keeps its existing position. */
+    pin: Effect.fn("Directory.pin")(function* (
+      person: string,
+      appId: string,
+      pinned: boolean,
+      at: string,
+    ) {
+      if (pinned) {
+        yield* sql.exec(
+          `INSERT INTO app_pins (person, app_id, pinned) SELECT ?, id, ? FROM apps WHERE id = ?
+           ON CONFLICT (person, app_id) DO NOTHING`,
+          person,
+          at,
+          appId,
+        )
+      } else {
+        yield* sql.exec("DELETE FROM app_pins WHERE person = ? AND app_id = ?", person, appId)
+      }
+    }),
+
+    /** The apps `person` pinned to their sidebar, in the order pinned, limited to those they may see. */
+    pinnedBy: Effect.fn("Directory.pinnedBy")(function* (person: string, seen: Seen) {
+      const found = yield* (yield* sql.exec<Row>(
+        `SELECT a.name, a.id, a.owner, a.created, a.description, d.updated, d.shot, d.color, d.icon, d.fields,
+           (SELECT COUNT(*) FROM app_opens o WHERE o.app_id = a.id) AS people
+         FROM app_pins p JOIN apps a ON a.id = p.app_id LEFT JOIN directory d ON d.app_id = a.id
+         WHERE p.person = ? AND ${seen.where} ORDER BY p.pinned ASC, a.name ASC`,
+        person,
+        ...seen.bindings,
+      )).toArray()
+
+      return found.map(listedOf)
+    }),
+
+    /** Whether `person` has `appId` pinned in their sidebar. */
+    isPinned: Effect.fnUntraced(function* (person: string, appId: string) {
+      const [row] = yield* (yield* sql.exec<{ n: number }>(
+        "SELECT 1 AS n FROM app_pins WHERE person = ? AND app_id = ? LIMIT 1",
+        person,
+        appId,
+      )).toArray()
+
+      return row !== undefined
+    }),
+
+    /** Counts for the sidebar's All apps and Yours rows, without fetching rows. */
+    countsFor: Effect.fnUntraced(function* (owner: string | null, seen: Seen) {
+      const [allRow] = yield* (yield* sql.exec<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM apps a WHERE ${seen.where}`,
+        ...seen.bindings,
+      )).toArray()
+
+      const yours =
+        owner === null
+          ? 0
+          : ((yield* (yield* sql.exec<{ n: number }>(
+              `SELECT COUNT(*) AS n FROM apps a WHERE a.owner = ? AND ${seen.where}`,
+              owner,
+              ...seen.bindings,
+            )).toArray())[0]?.n ?? 0)
+
+      return { all: allRow?.n ?? 0, yours }
     }),
 
     /** The `limit` apps `person` uses most (usage), most first: what ⌘K lists before anything is typed. */

@@ -12,7 +12,7 @@ import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
-import { outside, reenter } from "./events.ts"
+import { away, handingOut, reenter } from "./events.ts"
 import { recordBoxesMade, recordProcessEnded, recordSandbox, recordSandboxCpu } from "./metrics.ts"
 import { say } from "./observe.ts"
 import { turnFor } from "./turns.ts"
@@ -31,8 +31,12 @@ export type SandboxCode = {
 }
 
 export type WorkerStub = {
-  /** The entrypoint class's methods, each now an Effect; a function argument is the callback into the platform. */
-  readonly getEntrypoint: <Members>() => Members
+  /**
+   * The entrypoint class's methods, each now an Effect; a function argument is the callback into the platform. `party` is who the
+   * runs are for: a box's module scope and globals last from run to run, so a box is reused only by runs of the same party (or
+   * never reused when `party` is empty).
+   */
+  readonly getEntrypoint: <Members>(party: string) => Members
 }
 
 export type SandboxLoader = {
@@ -73,6 +77,9 @@ const IDLE_MS = 10 * 60_000
 
 /** How long a sandbox may take to stop a run it was told to stop before it is ended, and its other runs with it. */
 const STUCK_MS = 2_000
+
+/** A replay (scripts/replay.ts): a run is an away block the journal answers; one that would really run is refused. */
+const REPLAYING = process.env["OPENBELT_REPLAY"] === "1"
 
 const ABANDONED = "the run was abandoned: its caller stopped waiting for it"
 
@@ -508,6 +515,7 @@ const callHere = async (
   method: string,
   args: ReadonlyArray<unknown>,
   signal: AbortSignal,
+  party: string,
 ): Promise<unknown> => {
   // SAFETY: a function among the arguments is the callback into the platform (an Effect's promise, see functions.ts run).
   const host = args.find((a) => typeof a === "function") as
@@ -516,15 +524,19 @@ const callHere = async (
 
   const run = crypto.randomUUID()
 
+  handingOut(host)
+
   // The caller's event is waiting on the sandbox, from here to the answer: others may run meanwhile (events.ts).
-  return await outside(async () => {
+  return await away(async () => {
+    if (REPLAYING) throw new Error("replay: a sandbox run outside a turn was not run")
+
     const turn = await turnFor(code.tenant, args.some(isNested), signal, ABANDONED)
 
     const calling =
       host === undefined ? undefined : (op: unknown) => turn.callOut(isCtxCall(op), () => host(op))
 
     try {
-      return await runInSandbox(id, code, method, args, signal, calling, run)
+      return await runInSandbox(id, code, method, args, signal, calling, run, party)
     } finally {
       turn.end()
     }
@@ -552,6 +564,7 @@ const runInSandbox = async (
   signal: AbortSignal,
   host: ((op: unknown) => Promise<Reply>) | undefined,
   run: string,
+  party: string,
 ): Promise<unknown> => {
   const sandbox = processFor(code.tenant)
 
@@ -626,6 +639,7 @@ const runInSandbox = async (
         t: "run",
         run,
         id,
+        party,
         method,
         args: crossing,
         cpuMs: CPU_MS,
@@ -654,6 +668,7 @@ export type PoolMessage =
       readonly req: string
       readonly id: string
       readonly code: SandboxCode | undefined
+      readonly party: string
       readonly method: string
       readonly args: string
     }
@@ -683,7 +698,9 @@ export type PoolMessage =
       readonly peakBytes: number
     }
 
-const pooled = process.env["OPENBELT_SANDBOX_POOL"] === "parent" && process.send !== undefined
+// A replay takes the path the recorded process took (its runs are answered by the journal: nothing reaches a pool).
+const pooled =
+  process.env["OPENBELT_SANDBOX_POOL"] === "parent" && (process.send !== undefined || REPLAYING)
 
 type PoolRun = {
   readonly resolve: (value: unknown) => void
@@ -766,6 +783,7 @@ const callPooled = async (
   method: string,
   args: ReadonlyArray<unknown>,
   signal: AbortSignal,
+  party: string,
 ): Promise<unknown> => {
   // SAFETY: a function among the arguments is the callback into the platform (an Effect's promise, see functions.ts run).
   const host = args.find((a) => typeof a === "function") as
@@ -774,9 +792,13 @@ const callPooled = async (
 
   const crossing = JSON.stringify(args.map((a) => (typeof a === "function" ? { __host: true } : a)))
 
-  return await outside(
+  handingOut(host)
+
+  return await away(
     () =>
       new Promise((resolve, reject) => {
+        if (REPLAYING) throw new Error("replay: a sandbox run outside a turn was not run")
+
         const req = crypto.randomUUID()
 
         const send = (withCode: boolean) => {
@@ -785,6 +807,7 @@ const callPooled = async (
             req,
             id,
             code: withCode ? code : undefined,
+            party,
             method,
             args: crossing,
           })
@@ -898,7 +921,14 @@ export const servePool = (send: (message: PoolMessage) => void) => {
 
     const finish = async () => {
       try {
-        const value = await callHere(message.id, code, message.method, args, controller.signal)
+        const value = await callHere(
+          message.id,
+          code,
+          message.method,
+          args,
+          controller.signal,
+          message.party,
+        )
 
         // The numbers first: a metrics read right after a run sees the boxes it made.
         send({ t: "sbx-stats", ...tally() })
@@ -950,24 +980,25 @@ export const loader: SandboxLoader = {
     const made = getCode()
     const code = Effect.isEffect(made) ? yield* made : made
 
-    const entrypoint = new Proxy(
-      {},
-      {
-        get: (_target, method) => {
-          if (typeof method !== "string" || method === "then") return undefined
+    const entrypoint = (party: string) =>
+      new Proxy(
+        {},
+        {
+          get: (_target, method) => {
+            if (typeof method !== "string" || method === "then") return undefined
 
-          return (...args: Array<unknown>) =>
-            Effect.tryPromise({
-              // Effect's signal: aborted when the run's caller is interrupted (its 30 s, a client gone), which ends the run here too.
-              try: (signal) => call(id, code, method, args, signal),
-              catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-            })
+            return (...args: Array<unknown>) =>
+              Effect.tryPromise({
+                // Effect's signal: aborted when the run's caller is interrupted (its 30 s, a client gone), which ends the run here too.
+                try: (signal) => call(id, code, method, args, signal, party),
+                catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+              })
+          },
         },
-      },
-    )
+      )
 
     // SAFETY: the caller names the entrypoint's shape; its methods are made on demand from the names it calls.
-    return { getEntrypoint: <Members>() => entrypoint as Members }
+    return { getEntrypoint: <Members>(party: string) => entrypoint(party) as Members }
   }),
 }
 

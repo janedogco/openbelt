@@ -1,0 +1,16 @@
+{
+  "id": "posthog",
+  "name": "PostHog",
+  "about": "Product analytics, feature flags, errors and logs",
+  "url": "https://mcp.posthog.com/mcp",
+  "docs": "https://posthog.com/docs/model-context-protocol",
+  "signIn": "oauth",
+  "issuer": "https://oauth.posthog.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": [],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

@@ -36,9 +36,15 @@ pub fn run() -> i32 {
             let mut s = session.lock().unwrap().clone_for_request();
             let answers = match s.forward(&message) {
                 Ok(Some(list)) => Ok(list),
-                Ok(None) => renew(&session, &mut s).and_then(|()| {
-                    s.forward(&message)?
-                        .ok_or_else(|| mcp::signed_out(&s.credentials))
+                Ok(None) => renew(&session, &mut s).and_then(|how| match s.forward(&message)? {
+                    Some(list) => Ok(list),
+                    None if how == auth::Refreshed::Reloaded => {
+                        renew(&session, &mut s).and_then(|_| {
+                            s.forward(&message)?
+                                .ok_or_else(|| mcp::signed_out(&s.credentials))
+                        })
+                    }
+                    None => Err(mcp::signed_out(&s.credentials)),
                 }),
                 Err(e) => Err(e),
             };
@@ -73,16 +79,18 @@ pub fn run() -> i32 {
 
 /// After a 401: the sign-in another request already renewed, or a renewal now, one at a time
 /// (a refresh token is spent when it's used).
-fn renew(shared: &Mutex<Session>, s: &mut Session) -> Result<(), Failure> {
+fn renew(shared: &Mutex<Session>, s: &mut Session) -> Result<auth::Refreshed, Failure> {
     let mut current = shared.lock().unwrap();
-    if current.credentials.bearer() == s.credentials.bearer() {
+    let how = if current.credentials.bearer() == s.credentials.bearer() {
         if !current.credentials.can_refresh() {
             return Err(mcp::signed_out(&current.credentials));
         }
-        auth::refresh(&mut current.credentials).map_err(Failure::SignedOut)?;
-    }
+        auth::refresh(&mut current.credentials).map_err(Failure::SignedOut)?
+    } else {
+        auth::Refreshed::Reloaded
+    };
     s.credentials = current.credentials.clone();
-    Ok(())
+    Ok(how)
 }
 
 fn write(out: &Arc<Mutex<std::io::Stdout>>, m: &Value) {

@@ -1,8 +1,10 @@
 import * as Deferred from "effect/Deferred"
 import { positive } from "../runtime/settings.ts"
+import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
+import * as Option from "effect/Option"
 import * as Result from "effect/Result"
-import { Refused } from "../model.ts"
+import { newTrace, Refused } from "../model.ts"
 import * as Runtime from "../runtime/index.ts"
 import { type Context, connectLink, keyOf, reconnectRefusal, whose } from "./context.ts"
 import type { Registrations } from "./registrations.ts"
@@ -34,9 +36,9 @@ const TURNED_DOWN_AGAIN_MS = 30 * 60_000
 
 const BACKGROUND_MS = 5_000
 
-const SWEEP_AT_ONCE = 6
-
 const SWEEP_BUDGET_MS = 20_000
+
+const SWEEP_AT_ONCE = 6
 
 const PAUSE_MS = 60_000
 
@@ -114,6 +116,11 @@ export const openRefresh = (
   store: Store,
   registrations: Registrations,
   revocations: Revocations,
+  /** `effect` as an event of the object's own (ObjectState.ownEvent): in its own turn, behind the events before it. */
+  ownEvent: (
+    what: string,
+    effect: Effect.Effect<void, never, Runtime.HoldingTurn>,
+  ) => Effect.Effect<void>,
 ) => {
   const { rows } = ctx
 
@@ -484,47 +491,72 @@ export const openRefresh = (
       now,
     )
 
-    yield* Effect.forEach(
-      due,
-      (row) =>
-        Effect.gen(function* () {
-          if (Date.now() > deadline || (paused.get(row.issuer) ?? 0) > Date.now()) {
-            skipped = true
+    // Each refresh reads and writes the credential around its exchange with the server: as an event of the object's own, it holds
+    // the turn for its storage and gives it up while the server answers, so up to SWEEP_AT_ONCE servers answer side by side
+    // while the sweep waits for them (idle: it touches nothing meanwhile).
+    const refreshOne = Effect.fn("SignIns.refreshOne")(function* (row: {
+      connection: string
+      owner: string
+      issuer: string
+    }) {
+      if (Date.now() > deadline || (paused.get(row.issuer) ?? 0) > Date.now()) {
+        skipped = true
 
-            return
-          }
+        return
+      }
 
-          const credential = yield* Effect.orElseSucceed(
-            store.loadCredential(row.connection, row.owner),
-            () => undefined,
-          )
+      const credential = yield* Effect.orElseSucceed(
+        store.loadCredential(row.connection, row.owner),
+        () => undefined,
+      )
 
-          if (credential?.kind !== "signed_in") return
+      if (credential?.kind !== "signed_in") return
 
-          yield* Effect.result(
-            refreshed(
-              row.connection,
-              row.owner,
-              credential.access,
-              credential.origin ?? "",
-              "background",
+      yield* Effect.result(
+        refreshed(
+          row.connection,
+          row.owner,
+          credential.access,
+          credential.origin ?? "",
+          "background",
+        ),
+      )
+
+      const after = yield* Effect.orElseSucceed(
+        store.loadCredential(row.connection, row.owner),
+        () => undefined,
+      )
+
+      if (after?.kind === "signed_in" && after.retryAt !== undefined && after.retryAt > Date.now())
+        paused.set(row.issuer, Date.now() + PAUSE_MS)
+    })
+
+    for (let at = 0; at < due.length; at += SWEEP_AT_ONCE) {
+      const wave = due
+        .slice(at, at + SWEEP_AT_ONCE)
+        .map((row) => ({ row, end: Deferred.makeUnsafe<void>() }))
+
+      yield* Effect.forEach(
+        wave,
+        ({ row, end }) =>
+          ownEvent(
+            "sign-in refresh",
+            refreshOne(row).pipe(
+              // Its own event starts with no log annotations: each refresh gets a trace of its own (the server sees X-Correlation-Id).
+              Effect.annotateLogs({ trace: newTrace() }),
+              Effect.ensuring(Deferred.succeed(end, undefined)),
             ),
-          )
+          ),
+        { discard: true },
+      )
 
-          const after = yield* Effect.orElseSucceed(
-            store.loadCredential(row.connection, row.owner),
-            () => undefined,
-          )
+      // An own event isn't run if the object is put to sleep first: its refresh is left for the next sweep.
+      const ended = yield* Runtime.idle(
+        Effect.forEach(wave, ({ end }) => Deferred.await(end), { discard: true }),
+      ).pipe(Runtime.holdingTimeout(Duration.millis(SWEEP_BUDGET_MS + BACKGROUND_MS)))
 
-          if (
-            after?.kind === "signed_in" &&
-            after.retryAt !== undefined &&
-            after.retryAt > Date.now()
-          )
-            paused.set(row.issuer, Date.now() + PAUSE_MS)
-        }),
-      { concurrency: SWEEP_AT_ONCE, discard: true },
-    )
+      if (Option.isNone(ended)) skipped = true
+    }
 
     const [next] = yield* rows<{ at: number | null }>(
       `SELECT MIN(MAX(expires, COALESCE(retry_at, 0))) AS at FROM connection_credentials

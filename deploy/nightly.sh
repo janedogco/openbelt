@@ -13,18 +13,35 @@ set -eu
 stage="${1:-prod}"
 dir="$HOME/openbelt-$stage"
 work="$HOME/nightly-$stage"
+lock="$HOME/nightly-$stage.lock"
 image=$(sed -n 's/^OPENBELT_IMAGE=//p' "$dir/.env")
 when=$(date -u +%Y-%m-%dT%H%MZ)
 mkdir -p "$work"
-docker run --rm --env-file "$HOME/.config/openbelt-nightly.env" -e KEY="$stage/$when.tar.gz" \
-  -v "$dir/data:/data" -v "$work:/work" "$image" sh -ec '
-    rm -rf /work/data /work/data.tar.gz
+exec flock -n "$lock" docker run --rm --init --name "openbelt-nightly-$stage" \
+  --env-file "$HOME/.config/openbelt-nightly.env" -e KEY="$stage/$when.tar.gz" \
+  -v "$dir/data:/data" -v "$work:/work" "$image" timeout 1800 sh -ec '
+    cleanup() { rm -rf /work/data /work/data.tar.gz; }
+    trap cleanup EXIT
+    cleanup
     bun run data backup /work/data --data /data > /dev/null
     tar -C /work -czf /work/data.tar.gz data
     bun -e "
       const c = new Bun.S3Client({ accessKeyId: process.env.KEY_ID, secretAccessKey: process.env.SECRET, bucket: process.env.BUCKET, endpoint: process.env.ENDPOINT })
       const f = Bun.file(\"/work/data.tar.gz\")
-      await c.write(process.env.KEY, f)
+      const PART = 16 * 1024 * 1024
+      const sink = c.file(process.env.KEY).writer({ partSize: PART, queueSize: 4, retry: 3 })
+      let pending = 0
+      for await (const chunk of f.stream()) {
+        sink.write(chunk)
+        pending += chunk.byteLength
+        if (pending >= PART) {
+          await sink.flush()
+          pending = 0
+        }
+      }
+      await sink.end()
+      const st = await c.stat(process.env.KEY)
+      if (st.size !== f.size) throw new Error(\"nightly size mismatch: remote \" + st.size + \" != local \" + f.size)
       console.log(\"nightly: \" + process.env.BUCKET + \"/\" + process.env.KEY, f.size, \"bytes\")
     "
-    rm -rf /work/data /work/data.tar.gz'
+  '

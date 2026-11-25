@@ -1,0 +1,11 @@
+{
+  "id": "aws-knowledge",
+  "name": "AWS Knowledge",
+  "maker": "AWS",
+  "about": "Official AWS docs, best practices and regional APIs",
+  "url": "https://knowledge-mcp.global.api.aws",
+  "docs": "https://awslabs.github.io/mcp/servers/aws-knowledge-mcp-server",
+  "signIn": "none",
+  "level": "read",
+  "probed": "2026-11-24"
+}

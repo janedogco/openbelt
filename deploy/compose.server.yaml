@@ -57,12 +57,33 @@ services:
       # Sign in with Google on the base host (docs/viewers.md): unset, email codes only.
       OPENBELT_GOOGLE_CLIENT_ID: ${OPENBELT_GOOGLE_CLIENT_ID:-}
       OPENBELT_GOOGLE_CLIENT_SECRET: ${OPENBELT_GOOGLE_CLIENT_SECRET:-}
+      # Billing (packages/platform/src/billing.ts): a Stripe key turns it on; unset, every limit is off.
+      OPENBELT_STRIPE_SECRET_KEY: ${OPENBELT_STRIPE_SECRET_KEY:-}
+      OPENBELT_STRIPE_WEBHOOK_SECRET: ${OPENBELT_STRIPE_WEBHOOK_SECRET:-}
+      OPENBELT_STRIPE_PRICE_PRO: ${OPENBELT_STRIPE_PRICE_PRO:-}
+      # OpenBelt's own OAuth apps for connections (docs/connections.md, "OpenBelt's own apps"): unset, workspaces register their own.
+      OPENBELT_CONNECT_GITHUB_CLIENT_ID: ${OPENBELT_CONNECT_GITHUB_CLIENT_ID:-}
+      OPENBELT_CONNECT_GITHUB_CLIENT_SECRET: ${OPENBELT_CONNECT_GITHUB_CLIENT_SECRET:-}
+      OPENBELT_CONNECT_GOOGLE_CLIENT_ID: ${OPENBELT_CONNECT_GOOGLE_CLIENT_ID:-}
+      OPENBELT_CONNECT_GOOGLE_CLIENT_SECRET: ${OPENBELT_CONNECT_GOOGLE_CLIENT_SECRET:-}
+      OPENBELT_CONNECT_ASANA_CLIENT_ID: ${OPENBELT_CONNECT_ASANA_CLIENT_ID:-}
+      OPENBELT_CONNECT_ASANA_CLIENT_SECRET: ${OPENBELT_CONNECT_ASANA_CLIENT_SECRET:-}
       OPENBELT_COMMIT: ${OPENBELT_COMMIT:-}
       # Platform processes under the container's supervisor (runtime/supervisor.ts): "auto" is one per 2 CPUs, at most 4.
       OPENBELT_PROCESSES: ${OPENBELT_PROCESSES:-auto}
       OPENBELT_DB_THREADS: ${OPENBELT_DB_THREADS:-4}
       OPENBELT_DB_TRACE: ${OPENBELT_DB_TRACE:-sampled}
       OPENBELT_DATA: /data
+      # Rolling incident journal (runtime/journal-window.ts): set OPENBELT_JOURNAL=/journal and OPENBELT_JOURNAL_KEY=<pub> to record.
+      OPENBELT_JOURNAL: ${OPENBELT_JOURNAL:-}
+      OPENBELT_JOURNAL_KEY: ${OPENBELT_JOURNAL_KEY:-}
+      OPENBELT_JOURNAL_CAP_MB: ${OPENBELT_JOURNAL_CAP_MB:-}
+      OPENBELT_JOURNAL_UPLOAD_URL: ${OPENBELT_JOURNAL_UPLOAD_URL:-}
+      OPENBELT_JOURNAL_UPLOAD_KEY_ID: ${OPENBELT_JOURNAL_UPLOAD_KEY_ID:-}
+      OPENBELT_JOURNAL_UPLOAD_SECRET: ${OPENBELT_JOURNAL_UPLOAD_SECRET:-}
+      # Automatic stuck-object recovery (runtime/events.ts, actor.ts).
+      OPENBELT_STUCK_SECONDS: ${OPENBELT_STUCK_SECONDS:-}
+      OPENBELT_MAX_RESTARTS: ${OPENBELT_MAX_RESTARTS:-}
       # The front sends it on every request it forwards: what tells the platform a request came through the front door.
       OPENBELT_FRONT_DOOR_SECRET: ${OPENBELT_FRONT_DOOR_SECRET:?set OPENBELT_FRONT_DOOR_SECRET}
       # Where its spans, log lines and metrics go (docs/running.md, "Keeping traces and logs"): the front's Grafana
@@ -80,6 +101,8 @@ services:
     volumes:
       # Every object's SQLite: a directory beside this file, so a backup is bun run data backup (docs/running.md, "Backups").
       - ./data:/data
+      # Rolling incident journal, kept apart from ./data so DB backups never copy rolling segments.
+      - ./journal:/journal
       # The deploy runs its smoke test inside the platform it just started (scripts/deploy/smoke.ts --via): its files, read-only,
       # under the platform's package so they find its node_modules.
       - ./tools:/app/packages/platform/deploy-tools:ro

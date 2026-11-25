@@ -1,0 +1,23 @@
+{
+  "id": "open-meteo",
+  "name": "Open-Meteo",
+  "about": "Global weather forecasts and current conditions",
+  "url": "https://api.open-meteo.com",
+  "docs": "https://open-meteo.com/en/docs",
+  "signIn": "none",
+  "level": "read",
+  "api": {
+    "kind": "openapi",
+    "spec": "https://raw.githubusercontent.com/open-meteo/open-meteo/main/openapi/forecast.yml",
+    "test": {
+      "tool": "get_v1_forecast",
+      "input": {
+        "latitude": 52.52,
+        "longitude": 13.41,
+        "current": "temperature_2m"
+      },
+      "expect": "temperature_2m"
+    }
+  },
+  "probed": "2026-11-24"
+}

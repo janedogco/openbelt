@@ -1,0 +1,16 @@
+{
+  "id": "fireflies",
+  "name": "Fireflies",
+  "about": "Meeting transcripts, summaries and action items",
+  "url": "https://api.fireflies.ai/mcp",
+  "docs": "https://docs.fireflies.ai/mcp-tools/overview",
+  "signIn": "oauth",
+  "issuer": "https://api.fireflies.ai/",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["email", "profile"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

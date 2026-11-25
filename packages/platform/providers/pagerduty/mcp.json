@@ -1,0 +1,17 @@
+{
+  "id": "pagerduty",
+  "name": "PagerDuty",
+  "about": "Incidents, on-call schedules, services and alerts",
+  "url": "https://mcp.pagerduty.com/mcp",
+  "docs": "https://docs.pagerduty.com/ai-automation/advance/pagerduty-mcp-server",
+  "signIn": "oauth",
+  "issuer": "https://app.pagerduty.com/global/oauth/anonymous",
+  "registration": {
+    "kind": "cimd"
+  },
+  "scopes": ["read"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24",
+  "note": "Connect it from your workspace's https address: PagerDuty reads OpenBelt's client metadata document there."
+}

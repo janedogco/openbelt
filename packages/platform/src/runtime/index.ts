@@ -8,10 +8,16 @@ export {
   machineMetrics,
   machineTurns,
   machineTrace,
+  machineCapture,
+  type MachineCapture,
+  journalBundle,
+  journalStatus,
   releaseActorTurn,
   sleepActor,
   startHost,
 } from "./actor.ts"
+
+export { damagedIn } from "./damaged.ts"
 
 export { stopOnSignals, stopping } from "./shutdown.ts"
 
@@ -71,7 +77,11 @@ export { takeSlot } from "./slots.ts"
 
 export { port, text } from "./settings.ts"
 
-export { holdingTimeout, idle, yieldOnFetch } from "./wait.ts"
+export { away, holdingTimeout, idle, tell, yieldOnFetch } from "./wait.ts"
+
+export { input } from "./events.ts"
+
+export { startJournal } from "./journal.ts"
 
 export { type Socket, upgrade } from "./socket.ts"
 
@@ -79,6 +89,6 @@ export { type SqlValue } from "./sql.ts"
 
 export { DurableObjectState } from "./state.ts"
 
-export { type DurableObjectStorage } from "./storage.ts"
+export { type DurableObjectStorage, HoldingTurn } from "./storage.ts"
 
 export { Worker } from "./worker.ts"

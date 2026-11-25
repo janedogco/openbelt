@@ -1,0 +1,11 @@
+{
+  "id": "microsoft-learn",
+  "name": "Microsoft Learn",
+  "maker": "Microsoft",
+  "about": "Official Microsoft, Azure and .NET documentation",
+  "url": "https://learn.microsoft.com/api/mcp",
+  "docs": "https://learn.microsoft.com/en-us/training/support/mcp",
+  "signIn": "none",
+  "level": "read",
+  "probed": "2026-11-24"
+}

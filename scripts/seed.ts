@@ -1423,8 +1423,8 @@ const STATES = {
       [`${b.workspace}/admin/groups/support`, "a group with nobody in it yet"],
       [`${b.workspace}/admin/events`, "every agent's and app's call; open a refused one for why"],
       [
-        `${b.workspace}/admin/events/requests`,
-        "asks for more, grouped, each with the change that answers most",
+        `${b.workspace}/admin/requests`,
+        "asks for more, a row per connection and level; open one to review",
       ],
       [
         `${b.workspace}/admin/events?person=carol%40acme.test&tool=github.get_me`,

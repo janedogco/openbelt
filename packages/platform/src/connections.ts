@@ -1,6 +1,6 @@
 import type { SqlValue } from "./runtime/index.ts"
 import type { ActivityHours } from "./activity-hours.ts"
-import type { DurableObjectStorage } from "./runtime/index.ts"
+import type { DurableObjectStorage, HoldingTurn } from "./runtime/index.ts"
 import { KEEP_TOOL_CALLS, type ToolCalls } from "./tool-calls.ts"
 import * as Effect from "effect/Effect"
 import * as Match from "effect/Match"
@@ -42,6 +42,7 @@ import {
   Refused,
   type Role,
   type RunsAs,
+  Want,
 } from "./model.ts"
 import { findIcon } from "./connection-icon.ts"
 import { fromBase64, hasMark, ICON_RULES, iconProblem } from "./marks.ts"
@@ -78,12 +79,27 @@ import {
   type ToolResult,
   upstreamClient,
   type Upstream,
+  type UpstreamCallHooks,
   type UpstreamCredential,
+  type UpstreamSkillEntry,
   type UpstreamTool,
   urlProblem,
   type Reach,
 } from "./upstream.ts"
 import { queryWords, rank, wordsIn } from "./words.ts"
+import {
+  CONNECTION_NAMESPACE,
+  connectionSkillName,
+  digestOf,
+  parseSkillUri,
+  rewriteFrontmatterName,
+  sha256,
+  SKILL_FILE,
+  SkillEntry as SkillEntrySchema,
+  skillUri,
+  type SkillEntry,
+  type SkillFile,
+} from "./skills.ts"
 
 const KEEP_CALLS = 500
 
@@ -92,11 +108,11 @@ const ASK_DAYS = 30
 export const NOTE_MAX = 200
 
 export type Directory = {
-  readonly find: (who: string) => Effect.Effect<Person, Refused>
-  readonly group: (name: string) => Effect.Effect<Group, Refused>
-  readonly admins: () => Effect.Effect<ReadonlyArray<string>>
-  readonly app: (name: string, env?: string) => Effect.Effect<CallingApp, Refused>
-  readonly everyone: () => Effect.Effect<ReadonlyArray<Person>>
+  readonly find: (who: string) => Effect.Effect<Person, Refused, HoldingTurn>
+  readonly group: (name: string) => Effect.Effect<Group, Refused, HoldingTurn>
+  readonly admins: () => Effect.Effect<ReadonlyArray<string>, never, HoldingTurn>
+  readonly app: (name: string, env?: string) => Effect.Effect<CallingApp, Refused, HoldingTurn>
+  readonly everyone: () => Effect.Effect<ReadonlyArray<Person>, never, HoldingTurn>
 }
 
 type Who = {
@@ -285,8 +301,6 @@ type CallRow = {
 const decodeCredential = Schema.decodeUnknownSync(CredentialOwner)
 
 const decodeLevel = Schema.decodeUnknownSync(Level)
-
-const Want = Schema.Literals(["read", "all"])
 
 const decodeWant = Schema.decodeUnknownSync(Want)
 
@@ -537,6 +551,8 @@ export const openConnections = Effect.fn("Connections.open")(function* (
   outside: boolean,
   toolCalls: ToolCalls,
   hours: ActivityHours,
+  /** The plan's say on group and person levels (billing.ts): Personal sets everyone's level only. */
+  checkAccessControls: () => Effect.Effect<void, Refused, HoldingTurn>,
 ) {
   const { sql } = storage
   const sealer = yield* sealing(key)
@@ -632,10 +648,18 @@ export const openConnections = Effect.fn("Connections.open")(function* (
     person TEXT NOT NULL, connection TEXT NOT NULL, want TEXT NOT NULL CHECK (want IN ('read', 'all')),
     note TEXT NOT NULL, asked TEXT NOT NULL, PRIMARY KEY (person, connection))`)
 
+  yield* sql.exec(`CREATE TABLE IF NOT EXISTS connection_skills (
+    connection TEXT NOT NULL, uri TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL,
+    entry TEXT NOT NULL, PRIMARY KEY (connection, uri))`)
+
+  yield* sql.exec(`CREATE TABLE IF NOT EXISTS connection_skill_files (
+    connection TEXT NOT NULL, uri TEXT NOT NULL, mime_type TEXT NOT NULL, body BLOB NOT NULL,
+    is_text INTEGER NOT NULL, PRIMARY KEY (connection, uri))`)
+
   // Access's saved checks, gone with the page: Events lists the calls themselves (storage.json "dropped").
   yield* sql.exec("DROP TABLE IF EXISTS access_checks")
 
-  const commit = <A, E>(effect: Effect.Effect<A, E>) => storage.transaction(effect)
+  const commit = <A, E, R>(effect: Effect.Effect<A, E, R>) => storage.transaction(effect)
 
   /** A connection's icon, an admin's upload or the one OpenBelt found (set_by `openbelt:<url>`); its version is its hash. */
   const storeIcon = Effect.fnUntraced(function* (
@@ -776,6 +800,175 @@ export const openConnections = Effect.fn("Connections.open")(function* (
     return { facts, tools }
   })
 
+  const CONNECTION_SKILL_MAX_BYTES = 2 * 1024 * 1024
+  const CONNECTION_SKILL_MAX_FILES = 64
+
+  const decodeSkillEntry = Schema.decodeUnknownOption(Schema.fromJsonString(SkillEntrySchema))
+
+  type SnapshottedFile = {
+    readonly uri: string
+    readonly mimeType: string
+    readonly bytes: Uint8Array
+    readonly isText: boolean
+    readonly digest: string
+  }
+
+  type SnapshottedSkill = {
+    readonly uri: string
+    readonly name: string
+    readonly description: string
+    readonly entry: SkillEntry
+    readonly files: ReadonlyArray<SnapshottedFile>
+  }
+
+  /**
+   * Snapshot an upstream MCP server's advertised skills and their files into OpenBelt's `_connection` namespace,
+   * prefixing names with `<connection>-` so two connections can never collide and hashing the stored bytes so
+   * `skills/list` digests and `resources/read` content can never drift.
+   */
+  const snapshotSkills = Effect.fnUntraced(function* (
+    connection: string,
+    to: Upstream,
+    rawSkills: ReadonlyArray<UpstreamSkillEntry>,
+  ) {
+    const out: Array<SnapshottedSkill> = []
+    const usedNames = new Set<string>()
+    let totalBytes = 0
+
+    for (const raw of rawSkills) {
+      const targetName = connectionSkillName(connection, raw.frontmatter.name)
+
+      if (targetName === undefined || usedNames.has(targetName)) continue
+
+      const slash = raw.uri.lastIndexOf("/")
+
+      if (slash === -1) continue
+
+      const basePrefix = raw.uri.slice(0, slash + 1)
+      const relResources: Array<{ readonly rel: string; readonly upstreamUri: string }> = []
+
+      for (const r of raw.resources.slice(0, CONNECTION_SKILL_MAX_FILES)) {
+        if (!r.uri.startsWith(basePrefix)) continue
+
+        const rel = r.uri.slice(basePrefix.length)
+
+        if (rel === "" || rel.split("/").some((p) => p === "" || p === "." || p === "..")) continue
+
+        relResources.push({ rel, upstreamUri: r.uri })
+      }
+
+      if (!relResources.some((r) => r.rel === SKILL_FILE)) continue
+
+      const sorted = relResources.toSorted((a, b) =>
+        a.rel === SKILL_FILE ? -1 : b.rel === SKILL_FILE ? 1 : a.rel.localeCompare(b.rel),
+      )
+
+      const files: Array<SnapshottedFile> = []
+      let skillFrontmatter = raw.frontmatter
+      let skillBytes = 0
+      let ok = true
+
+      for (const item of sorted) {
+        const fetched = yield* upstream.readSkillResource(to, item.upstreamUri)
+
+        if (fetched === undefined) {
+          ok = false
+          break
+        }
+
+        const mappedUri = skillUri(CONNECTION_NAMESPACE, `${connection}/${targetName}/${item.rel}`)
+
+        if (item.rel === SKILL_FILE) {
+          if (!("text" in fetched)) {
+            ok = false
+            break
+          }
+
+          const rewritten = rewriteFrontmatterName(fetched.text, targetName)
+
+          if (rewritten === undefined) {
+            ok = false
+            break
+          }
+
+          skillFrontmatter = rewritten.frontmatter
+          const bytes = new TextEncoder().encode(rewritten.text)
+
+          if (totalBytes + skillBytes + bytes.length > CONNECTION_SKILL_MAX_BYTES) {
+            ok = false
+            break
+          }
+
+          skillBytes += bytes.length
+          files.push({
+            uri: mappedUri,
+            mimeType: "text/markdown",
+            bytes,
+            isText: true,
+            digest: digestOf(yield* sha256(bytes)),
+          })
+        } else if ("text" in fetched) {
+          const bytes = new TextEncoder().encode(fetched.text)
+
+          if (totalBytes + skillBytes + bytes.length > CONNECTION_SKILL_MAX_BYTES) {
+            ok = false
+            break
+          }
+
+          skillBytes += bytes.length
+          files.push({
+            uri: mappedUri,
+            mimeType: fetched.mimeType,
+            bytes,
+            isText: true,
+            digest: digestOf(yield* sha256(bytes)),
+          })
+        } else {
+          const bytes = fromBase64(fetched.blob)
+
+          if (
+            bytes === undefined ||
+            totalBytes + skillBytes + bytes.length > CONNECTION_SKILL_MAX_BYTES
+          ) {
+            ok = false
+            break
+          }
+
+          skillBytes += bytes.length
+          files.push({
+            uri: mappedUri,
+            mimeType: fetched.mimeType,
+            bytes,
+            isText: false,
+            digest: digestOf(yield* sha256(bytes)),
+          })
+        }
+      }
+
+      if (!ok || files.length === 0) continue
+
+      usedNames.add(targetName)
+      totalBytes += skillBytes
+      const mappedUri = skillUri(CONNECTION_NAMESPACE, `${connection}/${targetName}/${SKILL_FILE}`)
+
+      const entry: SkillEntry = {
+        uri: mappedUri,
+        frontmatter: skillFrontmatter,
+        resources: files.map((f) => ({ uri: f.uri, digest: f.digest, size: f.bytes.length })),
+      }
+
+      out.push({
+        uri: mappedUri,
+        name: targetName,
+        description: skillFrontmatter.description,
+        entry,
+        files,
+      })
+    }
+
+    return out
+  })
+
   const refresh = Effect.fn("Connections.refresh")(function* (
     row: ConnectionRow,
     owner: string | undefined,
@@ -791,7 +984,17 @@ export const openConnections = Effect.fn("Connections.open")(function* (
 
         const to = yield* upstreamFor(row, owner, owner ?? "lister", origin, undefined).upstream
 
-        if (api === undefined) return yield* upstream.listTools(to)
+        const noSkills: ReadonlyArray<SnapshottedSkill> = []
+
+        if (api === undefined) {
+          const tools: ReadonlyArray<UpstreamTool | ApiTool> = yield* upstream.listTools(to)
+          const rawSkills = yield* upstream.listSkills(to)
+
+          const skills =
+            rawSkills.length === 0 ? noSkills : yield* snapshotSkills(row.name, to, rawSkills)
+
+          return { tools, skills }
+        }
 
         const source =
           read ??
@@ -809,7 +1012,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
 
         const tools: ReadonlyArray<UpstreamTool | ApiTool> = source.tools
 
-        return tools
+        return { tools, skills: noSkills }
       }),
     )
 
@@ -826,7 +1029,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
       return { refreshed: false as const, problem: listed.failure.message }
     }
 
-    const tools = listed.success
+    const { tools, skills: snapshottedSkills } = listed.success
     const before = new Set((yield* toolsOf(row.name)).map((t) => t.name))
 
     const listedBefore = new Map(
@@ -876,6 +1079,33 @@ export const openConnections = Effect.fn("Connections.open")(function* (
             tool.readOnly ? 1 : 0,
             "binding" in tool ? JSON.stringify(tool.binding) : null,
           )
+        }
+
+        yield* sql.exec("DELETE FROM connection_skills WHERE connection = ?", row.name)
+        yield* sql.exec("DELETE FROM connection_skill_files WHERE connection = ?", row.name)
+
+        for (const skill of snapshottedSkills) {
+          yield* sql.exec(
+            `INSERT OR REPLACE INTO connection_skills (connection, uri, name, description, entry)
+             VALUES (?, ?, ?, ?, ?)`,
+            row.name,
+            skill.uri,
+            skill.name,
+            skill.description,
+            JSON.stringify(skill.entry),
+          )
+
+          for (const file of skill.files) {
+            yield* sql.exec(
+              `INSERT OR REPLACE INTO connection_skill_files (connection, uri, mime_type, body, is_text)
+               VALUES (?, ?, ?, ?, ?)`,
+              row.name,
+              file.uri,
+              file.mimeType,
+              file.bytes,
+              file.isText ? 1 : 0,
+            )
+          }
         }
 
         yield* sql.exec(
@@ -1186,7 +1416,29 @@ export const openConnections = Effect.fn("Connections.open")(function* (
 
     const provided = row.provider === null ? waiting : { ...waiting, provider: row.provider }
 
-    return row.problem === null ? provided : { ...provided, problem: row.problem }
+    const effective = lower(level.level, own.level ?? "all")
+
+    const skillRows =
+      effective === "none"
+        ? []
+        : yield* rows<{ uri: string; name: string; description: string }>(
+            "SELECT uri, name, description FROM connection_skills WHERE connection = ? ORDER BY uri",
+            row.name,
+          )
+
+    const skilled =
+      skillRows.length === 0
+        ? provided
+        : {
+            ...provided,
+            skills: skillRows.map((s) => ({
+              uri: s.uri,
+              name: s.name,
+              description: firstLine(s.description),
+            })),
+          }
+
+    return row.problem === null ? skilled : { ...skilled, problem: row.problem }
   })
 
   const recordCall = Effect.fnUntraced(function* (call: Omit<CallRow, "id">) {
@@ -1564,6 +1816,13 @@ export const openConnections = Effect.fn("Connections.open")(function* (
     }
 
     return open
+  })
+
+  /** How many asks for more are open, a connection and level each, as Requests lists them. */
+  const askCount = Effect.fnUntraced(function* (everyone: ReadonlyArray<Person>) {
+    const open = yield* openAsks(everyone)
+
+    return new Set(open.map((a) => `${a.connection}|${a.want}`)).size
   })
 
   const askGroups = Effect.fnUntraced(function* (everyone: ReadonlyArray<Person>) {
@@ -2115,6 +2374,8 @@ export const openConnections = Effect.fn("Connections.open")(function* (
             Effect.gen(function* () {
               for (const table of [
                 "connection_tools",
+                "connection_skills",
+                "connection_skill_files",
                 "connection_levels",
                 "connection_tool_marks",
                 "app_consents",
@@ -2298,6 +2559,8 @@ export const openConnections = Effect.fn("Connections.open")(function* (
             })
           }
 
+          if (asked.level !== "unset") yield* checkAccessControls()
+
           yield* asked.level === "unset"
             ? sql.exec(
                 "DELETE FROM connection_levels WHERE connection = ? AND subject = ?",
@@ -2388,6 +2651,8 @@ export const openConnections = Effect.fn("Connections.open")(function* (
               message: `there's no open ask for ${asked.want} on ${asked.connection}${named.length === 0 ? "" : ` from ${named.join(", ")}`}: GET /_workspace/asks lists the open ones`,
               said: "That request is already closed. Reload the page.",
             })
+
+          if (parts[3] === "grant") yield* checkAccessControls()
 
           for (const a of theirs) {
             if (parts[3] === "grant")
@@ -2631,6 +2896,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
     tool: string,
     input: Json,
     origin: string,
+    hooks?: UpstreamCallHooks,
   ) {
     const owners: Readonly<Record<RunsAs, string | undefined>> = {
       workspace: "workspace",
@@ -2674,7 +2940,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
     const sent = yield* Effect.result(
       Effect.flatMap(reached.upstream, (to) =>
         api === undefined || binding === undefined
-          ? upstream.callTool(to, tool, input)
+          ? upstream.callTool(to, tool, input, hooks)
           : Effect.gen(function* () {
               return yield* callApi(
                 row.name,
@@ -2794,6 +3060,22 @@ export const openConnections = Effect.fn("Connections.open")(function* (
   return {
     act,
 
+    /** What removing a connection takes away: the people signed in to it, the workspace's own sign-in, the apps allowed to use it. */
+    uses: Effect.fnUntraced(function* (connection: string) {
+      const owners = yield* signins.owners(connection)
+
+      const apps = yield* rows<{ app: string }>(
+        "SELECT DISTINCT app FROM app_consents WHERE connection = ?",
+        connection,
+      )
+
+      return {
+        people: owners.filter((o) => o !== "workspace").length,
+        workspace: owners.includes("workspace"),
+        apps: apps.length,
+      }
+    }),
+
     icons: Effect.fnUntraced(function* () {
       const all = yield* rows<{ connection: string; hash: string }>(
         "SELECT connection, hash FROM connection_icons",
@@ -2825,6 +3107,8 @@ export const openConnections = Effect.fn("Connections.open")(function* (
 
     appsAt: signins.appsAt,
 
+    platformAt: signins.platformAt,
+
     documents: signins.documents,
 
     setOwnToken,
@@ -2838,17 +3122,8 @@ export const openConnections = Effect.fn("Connections.open")(function* (
 
     unask,
 
+    askCount,
     askGroups,
-
-    askCount: Effect.fnUntraced(function* (everyone: ReadonlyArray<Person>) {
-      const open = yield* openAsks(everyone)
-
-      return {
-        asks: open.length,
-        people: new Set(open.map((a) => a.person.id)).size,
-        connections: new Set(open.map((a) => a.connection)).size,
-      }
-    }),
 
     activity,
     added: addedBy,
@@ -2868,6 +3143,10 @@ export const openConnections = Effect.fn("Connections.open")(function* (
 
       const tools = yield* rows<{ connection: string; name: string; description: string }>(
         "SELECT connection, name, description FROM connection_tools",
+      )
+
+      const connSkills = yield* rows<{ connection: string; name: string; description: string }>(
+        "SELECT connection, name, description FROM connection_skills",
       )
 
       const docs = new Map<
@@ -2896,6 +3175,16 @@ export const openConnections = Effect.fn("Connections.open")(function* (
         for (const w of wordsIn(firstLine(t.description))) doc.lines.add(w)
       }
 
+      for (const s of connSkills) {
+        const doc = docs.get(s.connection)
+
+        if (doc === undefined) continue
+
+        for (const w of wordsIn(s.name)) doc.names.add(w)
+
+        for (const w of wordsIn(firstLine(s.description))) doc.lines.add(w)
+      }
+
       const ranked = rank([...docs.values()], words, limit).map((m) => ({
         row: m.item,
         score: m.score,
@@ -2918,7 +3207,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
         all.flatMap((r) => (r.provider === null ? [r.name] : [r.name, r.provider])),
       )
 
-      return catalogFor(query, have, limit)
+      return catalogFor(query, have, limit, signins.platformAt)
     }),
 
     count: Effect.fnUntraced(function* () {
@@ -2944,6 +3233,103 @@ export const openConnections = Effect.fn("Connections.open")(function* (
       )
     }),
 
+    skillsFor: Effect.fnUntraced(function* (person: Person, directory: Directory, origin: string) {
+      const saved = yield* rows<{ connection: string; entry: string }>(
+        "SELECT connection, entry FROM connection_skills ORDER BY connection, uri",
+      )
+
+      const out: Array<{ readonly connection: string; readonly entry: SkillEntry }> = []
+
+      if (saved.length === 0) return out
+
+      const allowed = new Map<string, boolean>()
+
+      for (const s of saved) {
+        let ok = allowed.get(s.connection)
+
+        if (ok === undefined) {
+          const [row] = yield* rows<ConnectionRow>(
+            "SELECT * FROM connections WHERE name = ?",
+            s.connection,
+          )
+
+          if (row === undefined) {
+            ok = false
+          } else {
+            const { facts } = yield* factsOf(row, person, directory, origin)
+            const level = levelOf(facts.policy, facts.person)
+            const effective = lower(level.level, facts.person.own.level ?? "all")
+
+            ok = effective !== "none" && !facts.person.removed
+          }
+
+          allowed.set(s.connection, ok)
+        }
+
+        if (!ok) continue
+
+        const entry = Option.getOrUndefined(decodeSkillEntry(s.entry))
+
+        if (entry !== undefined) out.push({ connection: s.connection, entry })
+      }
+
+      return out
+    }),
+
+    skillRead: Effect.fnUntraced(function* (
+      person: Person,
+      directory: Directory,
+      origin: string,
+      uri: string,
+    ) {
+      const parsed = parseSkillUri(uri)
+
+      if (parsed?.app !== CONNECTION_NAMESPACE)
+        return yield* new Refused({ message: `"${uri}" isn't a connection skill URI` })
+
+      const [connection] = parsed.path.split("/")
+
+      if (connection === undefined || connection === "")
+        return yield* new Refused({ message: `"${uri}" names no connection` })
+
+      const [row] = yield* rows<ConnectionRow>(
+        "SELECT * FROM connections WHERE name = ?",
+        connection,
+      )
+
+      if (row === undefined)
+        return yield* new Refused({ message: `there's no connection "${connection}"` })
+
+      const { facts } = yield* factsOf(row, person, directory, origin)
+      const level = levelOf(facts.policy, facts.person)
+      const effective = lower(level.level, facts.person.own.level ?? "all")
+
+      if (effective === "none" || facts.person.removed)
+        return yield* new Refused({
+          message: `you don't have access to ${connection}'s skills (your level is none)`,
+        })
+
+      const [file] = yield* rows<{ mime_type: string; body: ArrayBuffer; is_text: number }>(
+        "SELECT mime_type, body, is_text FROM connection_skill_files WHERE connection = ? AND uri = ?",
+        connection,
+        uri,
+      )
+
+      if (file === undefined)
+        return yield* new Refused({
+          message: `${connection} has no skill file at ${uri}: skills lists the ones there are`,
+        })
+
+      const bytes = new Uint8Array(file.body)
+
+      const result: SkillFile =
+        file.is_text === 1
+          ? { uri, mimeType: file.mime_type, text: new TextDecoder().decode(bytes) }
+          : { uri, mimeType: file.mime_type, blob: bytes.toBase64() }
+
+      return result
+    }),
+
     call: Effect.fnUntraced(function* (
       person: Person,
       qualified: string,
@@ -2952,6 +3338,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
       trace: string,
       directory: Directory,
       origin: string,
+      hooks?: UpstreamCallHooks,
     ) {
       const at = new Date().toISOString()
       const started = Date.now()
@@ -3006,7 +3393,10 @@ export const openConnections = Effect.fn("Connections.open")(function* (
           "-",
         )
 
-      const sent = yield* Effect.result(send(row, decision.runsAs, person.id, tool, input, origin))
+      const sent = yield* Effect.result(
+        send(row, decision.runsAs, person.id, tool, input, origin, hooks),
+      )
+
       const ms = Date.now() - started
 
       if (Result.isFailure(sent))

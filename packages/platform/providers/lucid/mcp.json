@@ -1,0 +1,16 @@
+{
+  "id": "lucid",
+  "name": "Lucid",
+  "about": "Diagrams, flowcharts and visual boards",
+  "url": "https://mcp.lucid.app/mcp",
+  "docs": "https://developer.lucid.co/docs/mcp",
+  "signIn": "oauth",
+  "issuer": "https://mcp.lucid.app",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["offline_access"],
+  "credential": "person",
+  "level": "read",
+  "probed": "2026-11-24"
+}

@@ -18,6 +18,7 @@ import ApexDO, {
   workDomainOf,
 } from "./apex.ts"
 import { cappedBody } from "./app.ts"
+import { freeWorkspaceRefusalMessage } from "./billing.ts"
 import {
   basicOf,
   bearer,
@@ -88,6 +89,7 @@ type BaseDeps = {
   readonly workspaceNamed: (name: WorkspaceName) => Effect.Effect<Workspace>
   /** A workspace's own host, from a request to this one (same scheme and port). */
   readonly workspaceOrigin: (url: URL, workspace: Workspace) => string
+  readonly billingEnabled: boolean
 }
 
 /** The base host's sign-in pages: email and code, and signing out (no links an admin made: those are a workspace's). */
@@ -281,6 +283,13 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         ? all
         : { open: all.open.filter((o) => o.workspace.name === named), colleagues: [] }
 
+    const freeLimit = deps.billingEnabled
+      ? (all.open.find(
+          (o) =>
+            o.standing.status === "active" && o.standing.admin && o.standing.plan === "personal",
+        )?.workspace ?? null)
+      : null
+
     return htmlOf(
       workspacePickPage({
         asking,
@@ -296,6 +305,13 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
             : { kind: "retry", value: name },
         problem,
         formToken: yield* deps.session.formToken(viewer.email, url.host),
+        createBlocked:
+          freeLimit === null
+            ? null
+            : {
+                workspace: freeLimit.name,
+                billingUrl: `${deps.workspaceOrigin(url, freeLimit)}/admin/billing`,
+              },
       }),
       { status: problem === null ? 200 : 400, headers: WORKSPACE_PAGE },
     )
@@ -305,6 +321,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
   const decide = Effect.fnUntraced(function* (
     viewer: Viewer,
     fields: Readonly<Record<string, string>>,
+    url: URL,
     trace: string,
   ) {
     const choice = fields["choice"] ?? ""
@@ -324,9 +341,21 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
       const workspace = yield* deps.workspaceNamed(name)
 
       // A name another workspace has or had (workspace-names.ts) is that workspace's: exists, and the directory refuses the claim too (apex.ts).
+      const claimed = yield* apex.claim(name, viewer)
+
+      if (claimed.kind === "limit")
+        return {
+          kind: "again",
+          problem: freeWorkspaceRefusalMessage(
+            claimed.workspace.name,
+            `${deps.workspaceOrigin(url, claimed.workspace)}/admin/billing`,
+          ),
+          name: typed,
+        } satisfies Decided
+
       const made =
+        claimed.kind === "claimed" &&
         !(yield* deps.workspaceExists(workspace)) &&
-        (yield* apex.claim(name, viewer)) &&
         (yield* workspaces.getByName(idOfNewWorkspace(name)).found(viewer))
 
       if (!made)
@@ -443,7 +472,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
       const named = workspaceHintOf(asked.resource?.url) ?? null
 
       if (was !== null && sameRequest(was, asked)) {
-        const only = yield* onlyWorkspace(viewer, trace)
+        const only = yield* onlyWorkspace(viewer, url, trace)
 
         if (only !== null && (named === null || only.name === named))
           return yield* issue(viewer, asked, only, origin, trace)
@@ -519,7 +548,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         error_description: `this agent's address names ${hint}, and ${fields["choice"] ?? "nothing"} was picked: sign in again and pick ${hint}, or give the agent that workspace's address`,
       })
 
-    const decided = yield* decide(viewer, fields, trace)
+    const decided = yield* decide(viewer, fields, url, trace)
 
     if (decided.kind === "again") {
       const checked = yield* apex.oauthCheck(asked, origin)
@@ -558,7 +587,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
    * with no colleague's to ask to join, a new one named for them (its first admin, as Create on the picker makes it). Anything else
    * (an invite, a colleague's workspace, two of their own) is theirs to pick: null.
    */
-  const onlyWorkspace = Effect.fnUntraced(function* (viewer: Viewer, trace: string) {
+  const onlyWorkspace = Effect.fnUntraced(function* (viewer: Viewer, url: URL, trace: string) {
     const choices = yield* choicesOf(viewer.email)
     const [one, ...more] = choices.open
 
@@ -570,6 +599,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     const made = yield* decide(
       viewer,
       { choice: "create", name: yield* freeName(workspaceNameFor(viewer.email)) },
+      url,
       trace,
     )
 
@@ -669,7 +699,13 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
       })
 
     if (request.method !== "POST")
-      return oauthJson({ error: "invalid_request", error_description: `POST ${path}` }, 405)
+      return oauthJson(
+        {
+          error: "invalid_request",
+          error_description: `POST ${path}. How an agent signs in, with or without a browser: ${origin}/auth.md`,
+        },
+        405,
+      )
 
     const body = yield* cappedBody(request, 20_000)
 
@@ -700,6 +736,11 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
 
     if (path === "/_oauth/device_authorization") {
       const started = yield* apex.oauthDeviceStart(form, basic, origin)
+
+      if (started.status === 200)
+        yield* funnel("device", url, trace, {
+          agent: agentOfUserAgent(request.headers["user-agent"]),
+        })
 
       yield* Effect.logInfo(
         `base host oauth: a device sign-in ${started.status === 200 ? "started" : "was refused"}`,
@@ -910,7 +951,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         403,
       )
 
-    const decided = yield* decide(viewer, fields, trace)
+    const decided = yield* decide(viewer, fields, url, trace)
 
     if (decided.kind === "again")
       return yield* pickPage(
@@ -937,6 +978,40 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
       go(`${deps.workspaceOrigin(url, decided.workspace)}/_signin/carry`),
       viewer,
       decided.workspace,
+    )
+  })
+
+  /**
+   * GET /remix?from=<app>--<workspace>, from a public app's bar: sign in first, then the remix page (gateway.ts) on the host of
+   * the person's workspace: the one this browser last used, or their only one. With several and none used last, or none yet, they pick or
+   * make one at /start, and remix from the app's bar again.
+   */
+  const remix = Effect.fn("base.remix")(function* (url: URL) {
+    const request = yield* HttpServerRequest
+    const { viewer, session } = yield* deps.viewerOf(false, url.host)
+
+    if (viewer === null)
+      return go(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
+
+    const choices = yield* choicesOf(viewer.email)
+
+    const saved = Option.getOrUndefined(
+      rememberedWorkspace(request.cookies["__Host-openbelt_last_workspace"] ?? ""),
+    )
+
+    const last =
+      (session === null ? null : yield* apex.browserLast(session)) ??
+      (saved?.email === viewer.email ? saved.workspace : null)
+
+    const selected =
+      choices.open.find((o) => o.workspace.id === last) ??
+      (choices.open.length === 1 ? choices.open[0] : undefined)
+
+    if (selected === undefined || selected.standing.status !== "active") return go("/start")
+
+    // The workspace's own page: a browser not signed in on that host yet is sent through its sign-in, which this session answers.
+    return go(
+      `${deps.workspaceOrigin(url, selected.workspace)}/remix?${new URLSearchParams({ from: url.searchParams.get("from") ?? "" }).toString()}`,
     )
   })
 
@@ -1069,7 +1144,26 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
 
     if (viewer === null) return go(`/signin?next=${encodeURIComponent(url.pathname)}`)
 
-    if (request.method !== "POST")
+    if (request.method !== "POST") {
+      if (deps.billingEnabled) {
+        const blocking = yield* apex.freeWorkspaceOf(viewer.email, workspace.id)
+
+        if (blocking !== null) {
+          const billingUrl = `${deps.workspaceOrigin(url, blocking)}/admin/billing`
+
+          return htmlOf(
+            refusedPage(
+              "Workspace limit reached",
+              freeWorkspaceRefusalMessage(blocking.name, billingUrl),
+              trace,
+              undefined,
+              { href: billingUrl, text: `Upgrade ${blocking.name} to Pro` },
+            ),
+            { status: 403, headers: WORKSPACE_PAGE },
+          )
+        }
+      }
+
       return htmlOf(
         claimPage({
           workspace: workspace.name,
@@ -1078,6 +1172,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         }),
         { headers: WORKSPACE_PAGE },
       )
+    }
 
     if ((yield* formOf(url, viewer)) === undefined)
       return refusedHere(
@@ -1087,7 +1182,28 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         403,
       )
 
+    if (deps.billingEnabled) {
+      const allowed = yield* apex.claimTrial(workspace.id, viewer)
+
+      if (allowed.kind === "limit") {
+        const billingUrl = `${deps.workspaceOrigin(url, allowed.workspace)}/admin/billing`
+
+        return htmlOf(
+          refusedPage(
+            "Workspace limit reached",
+            freeWorkspaceRefusalMessage(allowed.workspace.name, billingUrl),
+            trace,
+            undefined,
+            { href: billingUrl, text: `Upgrade ${allowed.workspace.name} to Pro` },
+          ),
+          { status: 403, headers: WORKSPACE_PAGE },
+        )
+      }
+    }
+
     const done = yield* workspaces.getByName(workspace.id).trialClaim(code, viewer)
+
+    if (done.kind === "claimed") yield* apex.listed(workspace.id, [viewer.email])
 
     yield* Effect.logInfo(`trial: ${viewer.email} claiming ${workspace.name}: ${done.kind}`).pipe(
       Effect.annotateLogs({ trace, workspace: workspace.id }),
@@ -1144,6 +1260,8 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
       })
 
     if (path === "/start") return yield* start(url, trace)
+
+    if (path === "/remix" && request.method === "GET") return yield* remix(url)
 
     if (path === "/start/carry" && request.method === "GET") return yield* carry(url, trace)
 

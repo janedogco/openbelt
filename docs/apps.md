@@ -331,8 +331,8 @@ collection holds. How pages use another app's data: [SDK](./sdk.md#using-another
 An app is for its workspace. One whose live openbelt.json has `public` is also for anyone, with no
 sign-in, at `<app>--<workspace>.<public host>` (`https://game--acme.openbelt.page/`), a domain of its
 own beside the workspaces' (`OPENBELT_PUBLIC_HOST`; without it nothing is public). Its owner can also
-make it public in the app's panel (Share, who can view it, Public, then Make public: `"public": {}`, its
-pages only) and turn on each collection's ops and each function, and the OpenBelt bar, on What visitors
+make it public from the menu on the app's name (Share, Public, then Make public: `"public": {}`, its
+pages only) and turn on each collection's ops and each function on What visitors
 can use; each change deploys a new live version of openbelt.json with only `public` changed, and
 Workspace (Turn off public link) takes `public` out. A high-score game:
 
@@ -382,8 +382,8 @@ Workspace (Turn off public link) takes `public` out. A high-score game:
   app's data, so check its input. The documents it reads show members as opaque ids (below), so what
   it returns doesn't carry their emails.
 - **Under the OpenBelt bar.** A browser opening one of its pages there gets it under a bar with
-  OpenBelt's logo, the app's name and Sign in (to its workspace, then back to the app there); the page
-  itself loads in a frame at the same address, and the address bar follows it. The bar asks for the
+  OpenBelt's logo and the app's name, a menu with Remix ([Remix](#remix-an-app-made-from-another-as-your-own))
+  and Copy link; the page itself loads in a frame at the same address, and the address bar follows it. The bar asks for the
   page with `_framed=1` last in its query and the page takes that off its address before your scripts
   run, so `location` is the address the person opened. `"bar": false` in `public` takes the bar off. `fetch`, `curl` and link previews always get the page itself.
 - **Nobody, ever.** No sign-in and no cookie on the public host: `db.me()` is `null`, and anyone's
@@ -420,6 +420,42 @@ Workspace (Turn off public link) takes `public` out. A high-score game:
   name would be longer is refused, and so is renaming the workspace to a name that would make one
   longer. After a rename the old public name sends a page to the new one (308).
 - `deploy_app` and `app_info` return `public`: the URL, and each thing anyone reaches there, line by line.
+
+## Remix: an app made from another, as your own
+
+Anyone who can see an app can remix it: its files and data become a new app in their workspace, theirs,
+live at once, called a remix. A member remixes
+an app of the workspace they can open; anyone signed in remixes a public app, so **public means
+remixable, code included**. There is no setting that turns it off.
+
+- **How.** In the frame, the app's name is a menu with Remix; on the public host the OpenBelt bar has
+  the same. It asks for the remix's name and lists what the remix gets. An agent calls
+  `remix_app({ app })`, with `workspace` for a public app of another workspace
+  (`remix_app({ app: "game", workspace: "acme" })` for `https://game--acme.openbelt.page/`).
+- **Its name.** The app's name with `-remix` (`potluck-remix`), or the name given on the page or
+  as `as`. A name the workspace already has is refused, with a free one to use (`potluck-remix-2`).
+- **It starts private.** Only its owner and the workspace's admins open a new remix, whatever the
+  app it came from allows: it may hold documents its source keeps from others. Its owner shares it
+  from its panel.
+- **What is copied.** The live version's files: pages, `functions/`, `skills/` and `openbelt.json`
+  without its `public` (the remix is its owner's to make public). And every document its remixer may
+  read, with their ids and in the same order: a member's remix keeps each document's author; a remix made
+  from the public host gets only what `public` lets anyone read, with the author `"anonymous"`.
+- **How big.** Any app: the remix holds what any app may, its deploy files and its data each within
+  the server's budgets (`OPENBELT_VERSIONS_APP_MB`, 256 MB by default, and `OPENBELT_DATA_APP_MB`,
+  1 GB). A remix past one is refused and nothing is kept.
+- **What is never copied.** A secret's value, a connection, stored files, versions, logs and stats.
+  The remix's functions name the same secrets; `remix_app`'s `needs` and the page list each one the
+  remix has no value for; `set_secret` gives the link where its owner types each one
+  ([Functions](./functions.md)).
+- **Both keep the link.** The remix's panel says Remixed from, with the app it came from. That app's
+  panel counts its remixes and lists the ones the viewer can open: those in their workspace and those
+  that are public.
+- **Keys in the code.** Because a remix copies the code, Make public first looks through the app's
+  files for a key written into them (a provider's key, or a long value given to a name like `apiKey`
+  or `token`). It shows the file and line, and the owner moves the key to a secret or makes the app
+  public anyway. A deploy that already has `public` isn't looked through: keep keys in secrets
+  ([Functions](./functions.md)).
 
 ## Skills
 
@@ -501,6 +537,7 @@ Click the app's name in the header for its menu: Fullscreen opens the page you'r
 frame (a reload keeps it there), and Copy link copies the page's address.
 If your session ends inside the frame, click Sign in to continue to sign in in the full tab.
 The frame's top right has the app's panel. Its first page has Share, the app's link (its public link once it's public),
+the viewer's own **Auto-update** switch for this app (saved per account: on reloads automatically on deploy, off holds off and shows an **Update available** toast with **Later** and **Reload**),
 and its header opens About (description, owner, live version). Every member who may open the app sees those; its owner
 and the workspace's admins also see who can view it, Stats (below), History (its last 20 versions and its preview
 environments), Data (its collections and how many documents each holds) and Logs (its newest lines). Only they change
@@ -540,7 +577,7 @@ The sidebar's foot is whoever is viewing: click it for a menu with their setting
 connecting an agent and their API tokens, and for admins, People, Groups and Events;
 [Connections](./connections.md#your-settings)) and the theme (System,
 Light or Dark, kept in that browser). Signed out, the menu has only the theme. The button at the
-sidebar's top (or `[`, or Cmd+B / Ctrl+B) folds it to a rail of icons, here and on Connections, and
+sidebar's top (or Cmd+B / Ctrl+B) folds it to a rail of icons, here and on Connections, and
 that browser keeps the choice. Pages hold back vertical overscroll only, so a two-finger sideways
 swipe still goes back in the browser's history. On a phone the sidebar is a drawer behind the menu button; a tap outside it or Esc
 closes it, and signed out, a line under Apps says so. There the menu button, Apps and the count share one bar

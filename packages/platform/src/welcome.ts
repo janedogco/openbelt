@@ -5,6 +5,7 @@ import { readFileSync, statSync } from "node:fs"
 import { extname, join } from "node:path"
 import firstToolMd from "../../../docs/start.md" with { type: "text" }
 import { allSections } from "./docs.ts"
+import { DEVICE_GRANT } from "./oauth.ts"
 import * as Runtime from "./runtime/index.ts"
 
 /** "Build me ... on OpenBelt": what "on OpenBelt" means, so an agent deploys instead of serving on a port of its own machine. */
@@ -39,15 +40,40 @@ ${clients(`${workspaceOrigin}/mcp`)}
 
 A client that can't sign in sends \`Authorization: Bearer <token>\` instead, with a token the person you're helping
 makes at ${workspaceOrigin}/agents.
-
+${deviceSection(workspaceOrigin)}
 Start with the \`docs\` tool; \`deploy_app\` publishes an app and returns its URL. An app's pages are for
 people signed in, and a token doesn't open them in a browser: to see one as a person does (and test it with
 two people), use the \`check_app\` tool, a real browser with test people signed in.
 `
 
+/** A device sign-in (RFC 8628) in three requests: how an agent with no browser and no OAuth client gets in. */
+const deviceSteps = (origin: string) =>
+  `1. POST ${origin}/_oauth/register with {"client_name":"<your name>","grant_types":["${DEVICE_GRANT}"],"token_endpoint_auth_method":"none"}; keep client_id. 2. POST ${origin}/_oauth/device_authorization with client_id=<client_id> (a form); give the person verification_uri_complete and user_code. 3. Every interval seconds, POST ${origin}/_oauth/token with grant_type=${DEVICE_GRANT}&device_code=<device_code>&client_id=<client_id> until it answers access_token; then send Authorization: Bearer <access_token> to ${origin}/mcp`
+
+/** auth.md's section for an agent with no browser and no OAuth client: the device sign-in, as commands. */
+const deviceSection = (origin: string) => `
+## No browser or OAuth client (a script, a shell, curl)
+
+Sign in with a device code: the person you're helping opens a link on any device and you poll until they've said yes.
+
+\`\`\`sh
+# 1. Register once; keep client_id
+curl -s -X POST ${origin}/_oauth/register -H 'content-type: application/json' \\
+  -d '{"client_name":"<your name>","grant_types":["${DEVICE_GRANT}"],"token_endpoint_auth_method":"none"}'
+# 2. Start a sign-in; give the person verification_uri_complete and user_code
+curl -s -X POST ${origin}/_oauth/device_authorization -d client_id=<client_id>
+# 3. Every interval seconds until it answers access_token (authorization_pending until they say yes)
+curl -s -X POST ${origin}/_oauth/token -d grant_type=${DEVICE_GRANT} -d device_code=<device_code> -d client_id=<client_id>
+\`\`\`
+
+Tell the person: "Open <verification_uri_complete>, check it shows <user_code>, sign in, pick a workspace and click Continue."
+Then call ${origin}/mcp (Streamable HTTP, JSON-RPC over POST) with \`Authorization: Bearer <access_token>\`; when it
+expires, POST ${origin}/_oauth/token with grant_type=refresh_token, refresh_token and client_id.
+`
+
 /** What an agent with no credential is told to tell the person it works for (an MCP client with OAuth starts it by itself). */
 export const tellYourHuman = (origin: string, where: string) =>
-  `OpenBelt needs the person you work for to sign in before you can use ${where}. Tell them: "To connect me to OpenBelt, a browser page will open (in Claude Code: run /mcp, pick openbelt, then Authenticate). Sign in there and click Continue; then come back here." An MCP client with OAuth starts this by itself (${origin}/.well-known/oauth-protected-resource/mcp). How to get in, for an agent: ${origin}/auth.md`
+  `OpenBelt needs the person you work for to sign in before you can use ${where}. Tell them: "To connect me to OpenBelt, a browser page will open (in Claude Code: run /mcp, pick openbelt, then Authenticate). Sign in there and click Continue; then come back here." An MCP client with OAuth starts this by itself (${origin}/.well-known/oauth-protected-resource/mcp). No browser or OAuth client? Sign in with a device code: ${deviceSteps(origin)}. How to get in, for an agent: ${origin}/auth.md`
 
 /** The base host's /auth.md (under email sign-in): one MCP address for every workspace; with trials on, a trial workspace as well. */
 export const authMd = (origin: string, trials: boolean) => `# OpenBelt, for an AI agent
@@ -67,7 +93,7 @@ ${clients(`${origin}/mcp`)}
 
 If your client can't add an MCP server by itself, give the person you're helping the steps for it
 above and wait. They can also start in the browser: ${origin}/start.
-${trials ? trialSection(origin) : ""}
+${deviceSection(origin)}${trials ? trialSection(origin) : ""}
 Start with the \`docs\` tool; \`deploy_app\` publishes an app and returns its URL. An app's pages are for
 people signed in, and a token doesn't open them in a browser: to see one as a person does (and test it with
 two people), use the \`check_app\` tool, a real browser with test people signed in.
@@ -197,6 +223,7 @@ const TYPES = new Map([
   [".png", "image/png"],
   [".jpg", "image/jpeg"],
   [".webp", "image/webp"],
+  [".avif", "image/avif"],
   [".mp4", "video/mp4"],
   [".woff2", "font/woff2"],
   [".ico", "image/x-icon"],
@@ -230,9 +257,8 @@ const ANALYTICS = (() => {
     : `<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "${token}"}'></script>\n  `
 })()
 
-/** The header's Sign in and Start building, which someone signed in on this host sees as one Dashboard. */
-const SIGNED_OUT_NAV =
-  /<a href="\/signin">Sign in<\/a>\s*<a class="nav-cta" href="\/start">Start building<\/a>/
+/** The header's Sign in, which someone signed in on this host sees as Dashboard. */
+const SIGNED_OUT_NAV = /<a class="nav-signin" href="\/signin">Sign in<\/a>/
 
 /**
  * A file of the marketing pages by its URL path, or null; index.html names the host it's served on, not openbelt.com,
@@ -263,7 +289,7 @@ export const wwwFile = (path: string, origin: string, signedIn: boolean) => {
   const page = text
     .replaceAll("https://openbelt.com", origin)
     .replace(SIGNED_OUT_NAV, (links) =>
-      signedIn ? '<a class="nav-cta" href="/start">Dashboard</a>' : links,
+      signedIn ? '<a class="nav-signin" href="/start">Dashboard</a>' : links,
     )
 
   return { bytes: new TextEncoder().encode(page), type }

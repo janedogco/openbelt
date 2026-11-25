@@ -12,7 +12,7 @@
   "scopes": ["read"],
   "credential": "person",
   "level": "read",
-  "probed": "2026-10-28",
+  "probed": "2026-11-24",
   "measured": {
     "on": "2026-10-28",
     "accessTokenSeconds": 86400,

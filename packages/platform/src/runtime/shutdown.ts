@@ -13,9 +13,9 @@ const DEADLINE_MS = 22_000
 /** How long the requests in flight get to finish (a function's run, a page's write) before they are cut. */
 const DRAIN_MS = 5000
 
-/** How long /_health says the process is stopping, while it still serves, before it stops taking connections: a proxy in front
- * (Caddy checks every second) sends to the next process meanwhile, so no request is sent on a connection as it closes. */
-const UNHEALTHY_FIRST_MS = 2000
+/** How long /_health says the process is stopping, while it still serves, before it stops taking connections: Caddy checks every
+ * 250 ms (scripts/deploy/proxy.ts, health_fails 1), so 600 ms gives it two full checks to stop routing here before the socket closes. */
+const UNHEALTHY_FIRST_MS = 600
 
 let stoppingSince: number | undefined
 

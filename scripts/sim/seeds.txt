@@ -2,6 +2,8 @@
 # once failed on a bug, so it keeps that interleaving covered. A seed a nightly run (fleet.ts) finds goes here once its bug is fixed.
 # A seed is a world and a schedule only for the scenario generator it was found with (sim.ts scenarioOf): change the generator and
 # old seeds still run, but may no longer reach their bug.
+# M1..M7 were bugs of the lock the mailbox replaced (a turn given up at each wait and taken back after); their worlds still run, and
+# reach the same transitions of the mailbox (a fan-out's waits out together, an event ending in line, callbacks, a transaction).
 0..199  # a first range, every check
 125     # M1, prod 2026-11-22: a fan-out's second wait queued behind its own take-back (DIAGNOSIS: waits for itself)
 173     # M2: an event that ended while in line kept the turn it was handed
@@ -10,3 +12,6 @@
 2       # M5: a wait gave up a turn its event didn't hold: two events at once
 6       # M6: a sandbox callback ran without the turn
 1       # M7: a transaction that never unpinned its turn
+753407371 # a caller that found an object before it began to sleep started a second instance on it (actor.ts instanceOf), beside the old one's events
+353410951 # the same, Leaf.disconnect torn (its last turn at sleep was refused by the new instance's mailbox)
+53413621  # the same

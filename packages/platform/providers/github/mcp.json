@@ -13,5 +13,5 @@
   "scopes": ["read:user", "read:org"],
   "credential": "person",
   "level": "read",
-  "probed": "2026-10-28"
+  "probed": "2026-11-24"
 }

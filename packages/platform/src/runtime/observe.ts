@@ -7,6 +7,8 @@
 //
 // With OTEL_EXPORTER_OTLP_ENDPOINT set, the same spans and lines also go to an OpenTelemetry backend (Grafana, Honeycomb, any OTLP
 // collector), where they outlive the process: Effect's own OTLP exporters.
+import { wallIso, wallNow } from "./clock.ts"
+import { unyieldedFetch } from "./fetch.ts"
 import { hostname } from "node:os"
 import { format } from "node:util"
 import * as Context from "effect/Context"
@@ -128,7 +130,7 @@ const write = (record: LogRecord) => {
   if (LEVELS.indexOf(record.level) < LEVELS.indexOf(minimum)) return
 
   logs.add(record)
-  // stderr: a script that imports the runtime (scripts/data.ts, verify's launch) keeps stdout for its own answer.
+  // stderr: a script that imports the runtime (runtime/backups.ts, verify's launch) keeps stdout for its own answer.
   process.stderr.write(`${JSON.stringify(record)}\n`)
 }
 
@@ -162,7 +164,7 @@ export const say = (
   span: Tracer.AnySpan | undefined = Fiber.getCurrent()?.cache.span,
 ) => {
   write({
-    at: new Date().toISOString(),
+    at: wallIso(),
     level,
     msg,
     ...(span === undefined
@@ -268,6 +270,11 @@ const tracer = Tracer.make({
   span: (options) => {
     const span = exporting?.tracer.span(options) ?? new Tracer.NativeSpan(options)
     const end = span.end.bind(span)
+
+    // Its ids now, where it begins, not wherever they are first asked for (a log line, a call out, its end): the randomness they
+    // take is then read at one place in an object's turn, and a replay (runtime/journal.ts) answers it there.
+    void span.traceId
+    void span.spanId
 
     span.end = (endTime, exit) => {
       const totals = dbTotals.get(span)
@@ -406,7 +413,7 @@ const stillOpen = (span: Tracer.Span): SpanRecord => {
     parent: parentOf(span),
     name: span.name,
     at,
-    ms: Date.now() - at,
+    ms: wallNow() - at,
     ok: true,
     open: true,
     ...about(span.attributes),
@@ -474,7 +481,12 @@ export const startExport = async () => {
       ? Otlp.layerJson(options)
       : Otlp.layerProtobuf(options)
 
-  const runtime = ManagedRuntime.make(layer.pipe(Layer.provide(FetchHttpClient.layer)))
+  // Pin OTLP exports to unpatched fetch outside actor ALS so background batch flushes never steal an active object's turn.
+  const http = FetchHttpClient.layer.pipe(
+    Layer.provide(Layer.succeed(FetchHttpClient.Fetch, unyieldedFetch)),
+  )
+
+  const runtime = ManagedRuntime.make(layer.pipe(Layer.provide(http)))
 
   // the exporter's loggers: what its layer adds to the default set
   const defaults = Effect.runSync(References.CurrentLoggers)

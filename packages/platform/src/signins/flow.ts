@@ -306,6 +306,12 @@ export const openFlow = (
       )
       yield* Effect.logInfo(
         `connection ${connection}: ${person.email} started signing in for ${owner === "workspace" ? "the workspace" : "themselves"}`,
+      ).pipe(
+        Effect.annotateLogs({
+          person: person.email,
+          connection,
+          event: "connection_oauth_start",
+        }),
       )
 
       return {
@@ -502,6 +508,12 @@ export const openFlow = (
 
       yield* Effect.logInfo(
         `connection ${connection}: ${person.email} connected it for ${whose}${granted.tokens.refresh_token === undefined ? " (no refresh token: it needs connecting again when it expires)" : ""}`,
+      ).pipe(
+        Effect.annotateLogs({
+          person: person.email,
+          connection,
+          event: "connection_oauth_connected",
+        }),
       )
 
       return { connection, owner, back: pending.back, whose }

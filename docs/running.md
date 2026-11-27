@@ -277,11 +277,18 @@ OPENBELT_HOST=openbelt.example.com docker compose up -d
 - **Another proxy.** Forward the `Host` header and set `X-Forwarded-Proto: https`; OpenBelt makes its
   links from both. The address apps are reached at has to work from inside the container too:
   check_app's browser opens them there.
-- **Browser installation.** The image installs the full Chromium revision pinned by `playwright-core`.
+- **Browser installation and remote browsers (`OPENBELT_BROWSER`).** By default (`OPENBELT_BROWSER=local`),
+  the image runs the full Chromium revision pinned by `playwright-core`.
   For local development, run `bun packages/platform/node_modules/playwright-core/cli.js install --no-shell chromium`.
   `OPENBELT_CHROME_PATH` overrides it; otherwise an installed system Chrome is the fallback.
   Each check uses a fresh browser, with a separate context per test person. Service workers are blocked.
   A watchdog terminates the browser process group if the platform dies.
+  For hosted deployments that want to offload headless Chrome off the app server, set `OPENBELT_BROWSER=cloudflare`
+  with `OPENBELT_BROWSER_CF_ACCOUNT` and `OPENBELT_BROWSER_CF_TOKEN` (a Cloudflare API token with Browser Rendering
+  Edit; optionally `OPENBELT_BROWSER_CF_KEEP_ALIVE_MS` and comma-separated `OPENBELT_BROWSER_CF_ALLOWED_DOMAINS`).
+  Each check acquires a dedicated Cloudflare Browser Run session and deletes it on close (never pooled across checks).
+  You can also point at another remote CDP endpoint with `OPENBELT_BROWSER=cdp` (`OPENBELT_BROWSER_CDP_URL` and
+  optional `OPENBELT_BROWSER_CDP_TOKEN`), or disable browser checks with `OPENBELT_BROWSER=off`.
 - **check_app's browser** runs pages agents wrote, on this machine, so it reaches only OpenBelt's own
   names (on OpenBelt's port, or 80 and 443 under `OPENBELT_HOST`) and public addresses
   (`runtime/egress.ts`, the `check-egress` check): never the cloud's metadata service
@@ -416,12 +423,12 @@ one front (`deploy/compose.front.yaml`, in `~/openbelt-front`): Caddy on ports 8
 each stage's names to its platform's port, and a helper (`scripts/deploy/front.ts`) that answers
 Caddy's questions. `bun run deploy` drives it over ssh (`scripts/deploy.ts`):
 
-| Command                                          | What                                                                                                                                                                                                         |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `bun run deploy deploy prod [commit] [--fast]`   | From a terminal: main's newest commit (or one on main), checked, built on the server, made live ([Deploying from a terminal](#deploying-from-a-terminal)). CI runs the deploy itself once its checks passed. |
-| `bun run deploy recheck prod`                    | The full checks on the commit prod runs, in a worktree of their own; nothing deployed.                                                                                                                       |
-| `bun run deploy rollback prod`                   | Back to the image that ran before the last deploy. Shipping an older commit on main is the other way back.                                                                                                   |
-| `bun run deploy status\|smoke\|token\|logs prod` | The commit its front door serves; the smoke test against it; an API token and the commands that add it to an agent; the platform's last 50 lines (`--follow` streams).                                       |
+| Command                                                   | What                                                                                                                                                                                                               |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bun run deploy deploy prod [commit] [--fast]`            | From a terminal: main's newest commit (or one on main), checked, built on the server, made live ([Deploying from a terminal](#deploying-from-a-terminal)). CI runs the deploy itself once its checks passed.       |
+| `bun run deploy recheck prod`                             | The full checks on the commit prod runs, in a worktree of their own; nothing deployed.                                                                                                                             |
+| `bun run deploy rollback prod`                            | Back to the image that ran before the last deploy. Shipping an older commit on main is the other way back.                                                                                                         |
+| `bun run deploy status\|smoke\|token\|logs\|history prod` | The commit its front door serves; the smoke test against it; an API token and the commands that add it to an agent; the platform's last 50 lines (`--follow` streams); recent deploy timings and build cache hits. |
 
 A deploy:
 
@@ -683,7 +690,7 @@ A Cloudflare Worker, `openbelt-uptime` (`scripts/uptime/`), checks prod every 5 
 outside GitHub. It loads three pages: a workspace's `/_health` (`acme.openbelt.app`), the marketing page
 (`openbelt.com`), and a public app (`uptime--acme.openbelt.page`, a static page in `acme` with `"public": {}`). It
 checks paperbot too (`app.paperbot.ca/v1/ping`), which connects its owners to OpenBelt, as a service of its own.
-A page that fails is loaded again 20 seconds later. A page that fails twice makes its service "down".
+A page that fails is loaded again 20 seconds later. A page that fails twice makes its service "down" (except during OpenBelt prod's `10:00–10:05 UTC` unattended-upgrades reboot window, when a new failure waits for the `10:05 UTC` check before paging).
 When a service goes down, the Worker emails `hello@openbelt.com` (Email Sending, from `uptime@openbelt.com`;
 Email Routing forwards it). When it is back, it emails again. For OpenBelt prod it also posts both to the phone
 (ntfy.sh, the topic in its secret `NTFY_TOPIC`, the same one the ops machine's alerts use; only a title and a count, since
@@ -730,22 +737,23 @@ with it, and the uptime mails and the Worker's "prod is down" on the phone don't
 
 ### The sign-up funnel
 
-Each step towards using OpenBelt logs one `funnel: <step>` line (`funnel.ts`), for the ops machine's Glance page and digest:
+Each step towards using OpenBelt logs one `funnel: <step>` line (`funnel.ts`), for the ops machine's Glance page, digest and long-retention `otel.product_events` table:
 
-| Step                    | When                                                                                    |
-| ----------------------- | --------------------------------------------------------------------------------------- |
-| `landing`               | the marketing home page (`/` as HTML)                                                   |
-| `start`                 | `/start` (Start building)                                                               |
-| `signin`                | the base host's sign-in page                                                            |
-| `code`, `google`, `sso` | a code mailed, Continue with Google, or Continue with the company's provider            |
-| `signed_in`             | a person signed in on the base host, by code or a provider                              |
-| `workspace`             | a person made a workspace on the base host (the picker, or an agent's sign-in)          |
-| `mcp`                   | an agent reached the base host's `/mcp` with no token (the 401 that starts its sign-in) |
-| `device`                | an agent started a device sign-in on the base host (no browser of its own)              |
-| `authorize`             | the page that asks a person to let an agent in                                          |
-| `agent_signed_in`       | a person let an agent in                                                                |
+| Step                                                   | When                                                                                                                                                                                     |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `landing`                                              | the marketing home page (`/` as HTML)                                                                                                                                                    |
+| `copy_prompt`, `copy_cli`, `cta_click`, `pricing_seen` | first-party marketing actions sent by the marketing page to `POST /_event` (same-origin, cookieless; `detail` names where)                                                               |
+| `start`                                                | `/start` (Start building)                                                                                                                                                                |
+| `signin`                                               | the base host's sign-in page                                                                                                                                                             |
+| `code`, `code_failed`, `google`, `sso`                 | a code mailed, a code verification refusal (`detail`: `missing`, `expired`, `too_many_tries`, `mismatch`, `rate_limited`), Continue with Google, or Continue with the company's provider |
+| `signed_in`                                            | a person signed in on the base host, by code or a provider                                                                                                                               |
+| `workspace`                                            | a person made a workspace on the base host (the picker, or an agent's sign-in)                                                                                                           |
+| `mcp`                                                  | an agent reached the base host's `/mcp` with no token (the 401 that starts its sign-in)                                                                                                  |
+| `device`                                               | an agent started a device sign-in on the base host (no browser of its own)                                                                                                               |
+| `authorize`                                            | the page that asks a person to let an agent in                                                                                                                                           |
+| `agent_signed_in`                                      | a person let an agent in                                                                                                                                                                 |
 
-After that, an agent's `tool call:` lines (with `agent`) are its steps. Each line carries:
+After that, post-login milestones carry structured `event` annotations (`starter_added`, `connection_oauth_start`, `connection_oauth_connected`, `billing_checkout`, `billing_portal`, `billing_stripe`) alongside deploys and agents' `tool call:` lines (with `agent`). Each funnel line carries:
 
 - `visitor`: an HMAC, under the session secret, of the day, the address and the User-Agent. It counts a visitor once a day,
   and changes every day; the address is never logged.
@@ -754,6 +762,7 @@ After that, an agent's `tool call:` lines (with `agent`) are its steps. Each lin
   browser) or `test` (`*.test`). Count `person` alone for people.
 - `source`: `?utm_source=` or `?ref=` on the link, else the linking page's host, else `direct`. The cookie
   `__Host-openbelt_from` keeps it (the name alone) for 7 days, so the later steps carry it.
+- `detail`: optional context (e.g. the CTA/copy `place` on `/_event`, or the internal `code_failed` reason).
 - `browser`, and `agent` on an agent's steps: the OAuth client's name, else what its `initialize` named, else its
   User-Agent's product.
 
@@ -1287,8 +1296,10 @@ Every checkout of the repo runs on its own, side by side: the main one, a `git w
   front door (it holds requests while the platform reloads); the platform itself is on the first
   port + 1000. It fails instead of moving to another port, and stops its front door when it stops.
   Each checkout has its own data (its namespace) and its own tokens. `bun run dev --email` uses
-  email sign-in on the tailnet's HTTPS listener, so you can preview sign-in, workspace switching and
-  sign-out. The local owner door still names you without sign-in.
+  email sign-in on the tailnet's HTTPS listener and prints the base host URL, so you can preview
+  onboarding, sign-in, workspace switching and sign-out (enter `000000` on `/signin/code` to use
+  the latest logged code for that email without reading `.dev/logs/dev.log`). The local owner door
+  still names you without sign-in.
 - **`bun run verify`**, `bun run try:pi` and `bun run shots:diff` already use a free port
   and their own folders and namespaces per run.
 - **Cleanup**: a `bun run dev` that didn't stop cleanly (kill -9, a crash, its worktree removed
@@ -1370,5 +1381,5 @@ to check the homepage at desktop and phone sizes, then run `bun run check`.
 OpenBelt's own pages use the prebuilt tiles and wordmarks in `brand/logo/`, copied to
 `www/brand/logo/` by `bun run brand sync`. Choose the asset from
 [the brand asset table](../brand/DESIGN.md). Standard tiles contain a centered 54% mark; only
-16–32px browser favicons use the larger 62% mark. MCP server icons and animations use the
-standard tile. User apps may use their own branding.
+16–32px browser favicons use the larger 62% mark. MCP server icons use the 54% Ink tile
+(`tile-ink.svg`), and animations use the light tile. User apps may use their own branding.

@@ -54,6 +54,7 @@ const PAGE_OF = {
   testing: "debugging",
   files: "sdk",
   uploads: "sdk",
+  desktop: "sdk",
   public: "apps",
   people: "workspace",
 } as const satisfies Record<string, PageName>
@@ -152,6 +153,7 @@ const PAGES: Record<PageName, ReturnType<typeof page>> = {
     section(sdkMd, "## Files"),
     section(sdkMd, "## Connections: tools.call"),
     section(sdkMd, "## Theme"),
+    section(sdkMd, "## Desktop"),
     section(sdkMd, "## Errors"),
   ]),
   ai: page(aiMd, allSections(aiMd)),
@@ -188,7 +190,6 @@ const PAGES: Record<PageName, ReturnType<typeof page>> = {
     section(connectionsMd, "## Whose token"),
     section(connectionsMd, "## Who may use what"),
     section(connectionsMd, "## In apps"),
-    section(connectionsMd, "## Sending mail with Gmail API"),
   ]),
   workspace: page(workspaceMd, [
     section(workspaceMd, "# Manage a workspace"),

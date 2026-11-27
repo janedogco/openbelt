@@ -4,7 +4,12 @@
 
 use crate::auth;
 use sha2::{Digest, Sha256};
-use std::{fs, io::IsTerminal, path::PathBuf, time::Duration};
+use std::{
+    fs,
+    io::IsTerminal,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// This machine's build, as the platform names it (runtime/cli.ts CLI_TARGETS).
 pub fn target() -> Option<&'static str> {
@@ -63,6 +68,14 @@ pub enum Outcome {
     Updated { from: String, to: String },
 }
 
+/// Whether `exe` is a local Cargo checkout build (`.../target/...` beside a `Cargo.toml`).
+pub fn is_checkout(exe: &Path) -> bool {
+    exe.ancestors().any(|dir| {
+        dir.file_name().is_some_and(|n| n == "target")
+            && dir.parent().is_some_and(|p| p.join("Cargo.toml").is_file())
+    })
+}
+
 /// Checks (and with `apply`, installs) the workspace's build for this machine.
 pub fn run(apply: bool) -> Result<Outcome, String> {
     let c = auth::load().ok_or(
@@ -76,6 +89,12 @@ pub fn run(apply: bool) -> Result<Outcome, String> {
     }
     if !apply {
         return Ok(Outcome::Available);
+    }
+    if is_checkout(&exe) {
+        return Err(format!(
+            "{} is a checkout build; rebuild it instead of updating in place",
+            exe.display()
+        ));
     }
     let mut res = agent(120)
         .get(&format!("{}/_cli/openbelt-{target}", c.url))
@@ -139,6 +158,10 @@ fn stamp() -> PathBuf {
         .join("update-checked")
 }
 
+pub fn clear_stamp() {
+    let _ = fs::remove_file(stamp());
+}
+
 /// First 12 hex characters of this binary's sha256 — matches what `openbelt update` and `/_cli/*.sha256` show.
 pub fn build_id() -> Option<String> {
     me().ok().map(|(_, h)| h[..12].to_string())
@@ -148,6 +171,10 @@ fn hint_suppressed() -> bool {
     !std::io::stderr().is_terminal()
         || std::env::var_os("CI").is_some_and(|v| !v.is_empty())
         || std::env::var_os("OPENBELT_NO_UPDATE_CHECK").is_some_and(|v| !v.is_empty() && v != "0")
+        || std::env::current_exe()
+            .ok()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|p| is_checkout(&p))
 }
 
 /// Once a day on an interactive terminal: a line on stderr when the workspace has a newer openbelt. Quiet on any failure.

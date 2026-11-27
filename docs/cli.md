@@ -9,9 +9,14 @@ description: The openbelt command: sign in once, set OpenBelt up in your agents,
 
 - **Setup.** `openbelt install <workspace url>` signs you in (below; or `--token` with an API
   token from `/agents`), then adds OpenBelt to the agents it finds on this machine: Claude
-  Code, Codex, OpenCode, Cursor, Gemini CLI and pi. Each gets an MCP server entry that starts
+  Code, Codex, OpenCode, Cursor, VS Code, Claude Desktop, Windsurf, Gemini CLI, Zed, Amp,
+  Antigravity, Cline, GitHub Copilot CLI and pi. Each gets an MCP server entry that starts
   `openbelt mcp`, which passes MCP through with your sign-in, so no agent's config holds a token.
-  Run it again to add an agent (`-a codex`); `-y` skips the picker.
+  Edits keep comments, formatting, symlinks and user keys in existing entries, and leave a
+  different server named `openbelt` untouched. Run `install` again to add agents
+  (`-a codex cursor`, `-a '*'` for all, `-a none` to print the MCP entry only); `-y` skips the
+  picker. `openbelt uninstall` signs out, removes OpenBelt from every agent config, and cleans up
+  its local files and installed binary.
 - **Using the workspace.** Every other command is one of the workspace's MCP tools, such as
   `openbelt search`, `openbelt app deploy <folder>`, `openbelt fn run <app>.<function> '<input>'`,
   `openbelt data list <app>/<collection>` and `openbelt data update`. `openbelt` alone lists them;
@@ -35,7 +40,8 @@ openbelt app deploy ./standup
   admin and never falls back to changing your own settings. Commands only admins use, such as
   `people invite` and `connection add`, need no scope flag.
 - Words in a command line are the tool's arguments: `<app>/<collection>` and `<app>.<function>`
-  are two in one word. Everything else is a `--flag`, named as in the tool's input schema.
+  are two in one word. Everything else is a `--flag`, named as in the tool's input schema
+  (`--kebab-case`, `--snake_case` and `--camelCase` all match; `--no-<flag>` turns a boolean off).
 - A value is text, a number, or JSON (`'{"a": 1}'`, `@file.json`, or `-` for stdin). A JSON array
   to `data add` adds several documents; to `data update`, an array of `{ "id", "data" }` changes
   them all in one call (up to 500, all or none), as a word or on stdin.
@@ -51,7 +57,8 @@ openbelt app deploy ./standup
   the agent acting for you: what it writes carries `agent: "<name>"`, so several agents on one
   sign-in stay apart. 1-40 lowercase letters, digits, `.`, `_` and `-`.
 - A result with an image (a check's screenshot, an app's picture) saves it to a file in the
-  temp folder and names its path: `screenshot` for `app check --screenshot`, `image` for others.
+  temp folder (or the path given to `--output <path>`) and names its path: `screenshot` for
+  `app check --screenshot`, `image` for others.
 - Exit codes: 0 done, 1 OpenBelt refused (the message says why and what to run next), 2 a usage
   mistake (it names the flags there are).
 - `app deploy <folder>` sends every file in the folder but dotfiles and `node_modules`, as the
@@ -65,7 +72,7 @@ The platform hands out the CLI it was built with, so it always matches the serve
 address (`https://openbelt.com`, `OPENBELT_HOST`) and from each workspace's host:
 
 - `curl -fsSL https://openbelt.com/install | sh` puts `openbelt` in `~/.local/bin`
-  (`OPENBELT_INSTALL_DIR` picks another folder), checks it against its sha256, and runs
+  (`OPENBELT_INSTALL_DIR`, or `$XDG_BIN_HOME`, picks another folder), checks it against its sha256, and runs
   `openbelt install`, which signs in to the OpenBelt the script came from without asking (under
   email sign-in, signing in there picks or creates your workspace; from a workspace's host,
   `curl -fsSL https://acme.openbelt.app/install | sh`, it's that workspace). The agents found on
@@ -104,7 +111,9 @@ OAuth's device sign-in (RFC 8628), described in [MCP](./mcp.md).
 
 The sign-in is `~/.config/openbelt/credentials.json` (or under `$XDG_CONFIG_HOME`), readable by you
 alone: an API token, or OAuth tokens it renews by itself. `openbelt logout` signs out and revokes
-them; `openbelt status` says which workspace you're in, as whom, and which agents have OpenBelt.
+them; `openbelt status [--json]` says which workspace you're in, as whom, your CLI build, and which
+agents have OpenBelt (and still works offline); `openbelt uninstall` removes OpenBelt from your
+agents and deletes its local files.
 
 ## For OpenBelt's own code
 

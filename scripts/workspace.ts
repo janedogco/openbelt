@@ -56,7 +56,7 @@ const USAGE = `usage: bun run workspace <command> (--run <dir> [--as <email>] | 
   admins add <email>   (--admin-token, or the launched instance's)
   connections list [--mine] | show <name> | add <id> (from the catalog) | add <name> [<url>] --provider <id>
   connections add <name> <url> --credential none|workspace|person|both [--everyone none|read|all] [--sign-in oauth|token] [--scopes "a b"]
-  connections add <name> [<base url>] --kind openapi|graphql --spec <url> --credential none|workspace|person|both [--auth bearer|basic|header:<n>|query:<n>] [--tags a,b|*]
+  connections add <name> [<base url>] --kind openapi|graphql --spec <url> --credential none|workspace|person|both [--auth bearer|basic|header:<n>|query:<n>] [--tags a,b|*] [--sign-in oauth|token] [--scopes "a b"]
   connections remove <name> | refresh <name> | token <name> --workspace|--mine [--from-env VAR] [--clear]   (token from stdin)
   connections connect <name> --workspace|--mine   (a server that signs in with OAuth: prints the link to open)
   connections renew <name> --workspace|--mine | client <name> --client-id ID [--from-env VAR]   (secret from stdin)
@@ -742,6 +742,12 @@ const commands = {
       if (values.tags !== undefined) api.tags = values.tags.split(",").map((t) => t.trim())
 
       if (values.everyone !== undefined) api.everyone = values.everyone
+
+      if (values["sign-in"] !== undefined) api.signIn = values["sign-in"]
+
+      if (values.scopes !== undefined) api.scopes = values.scopes
+
+      if (values["authorize-params"] !== undefined) api.authorizeParams = values["authorize-params"]
 
       const started = Date.now()
       const answer = Added(await request("/_workspace/connections/add", api))

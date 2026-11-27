@@ -5,48 +5,12 @@
 // (Server-Timing: traceparent on every answer, serve.ts).
 import * as Schema from "effect/Schema"
 import * as Tracer from "effect/Tracer"
+import { inlineJs } from "./client/inline.ts"
+import timingSource from "./client/timing.browser.js" with { type: "text" }
 import { recordSpan } from "./runtime/observe.ts"
 
 /** Sent once per page: after load, when no new file has started for a second (15 s at most), or when the page is left first. */
-export const TIMING_JS = String.raw`() => {
-  if (window.__openbeltTiming || !window.performance || !performance.getEntriesByType || !window.fetch) return;
-  window.__openbeltTiming = true;
-  let hidden = document.visibilityState !== "visible";
-  addEventListener("visibilitychange", () => { if (document.visibilityState !== "visible") hidden = true; });
-  const ms = (n) => Math.max(0, Math.round((n || 0) * 10) / 10);
-  const named = (url) => { const u = String(url).split(/[?#]/)[0]; return u.startsWith(location.origin) ? u.slice(location.origin.length) || "/" : u; };
-  const traced = (e) => { const s = (e.serverTiming || []).find((t) => t.name === "traceparent"); return s ? s.description.slice(0, 60) : undefined; };
-  const entry = (e) => ({ name: named(e.name).slice(0, 300), kind: String(e.initiatorType || "navigation").slice(0, 30), protocol: e.nextHopProtocol ? String(e.nextHopProtocol).slice(0, 20) : undefined,
-    at: [e.startTime, e.redirectStart, e.redirectEnd, e.fetchStart, e.domainLookupStart, e.domainLookupEnd, e.connectStart, e.secureConnectionStart, e.connectEnd, e.requestStart, e.responseStart, e.responseEnd].map(ms),
-    bytes: typeof e.transferSize === "number" ? e.transferSize : undefined, trace: traced(e) });
-  let sent = false;
-  const send = () => {
-    const nav = performance.getEntriesByType("navigation")[0];
-    if (sent || !nav) return;
-    sent = true;
-    const c = navigator.connection || {};
-    const paint = performance.getEntriesByName("first-contentful-paint")[0];
-    const body = { now: ms(performance.now()), page: named(location.href).slice(0, 300), hidden: hidden,
-      nav: Object.assign(entry(nav), { type: String(nav.type).slice(0, 20), redirects: nav.redirectCount || 0, interactive: ms(nav.domInteractive), ready: ms(nav.domContentLoadedEventEnd), loaded: ms(nav.loadEventEnd), paint: paint ? ms(paint.startTime) : undefined }),
-      resources: performance.getEntriesByType("resource").slice(0, 150).map(entry),
-      connection: typeof c.effectiveType === "string" ? c.effectiveType.slice(0, 10) : undefined, rtt: typeof c.rtt === "number" ? c.rtt : undefined, downlink: typeof c.downlink === "number" ? c.downlink : undefined };
-    try { fetch("/_timing", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), keepalive: true, credentials: "same-origin" }).catch(() => {}); } catch (e) {}
-  };
-  let seen = -1, still = 0, waited = 0;
-  const settle = () => {
-    const now = performance.getEntriesByType("resource").length;
-    still = now === seen ? still + 1 : 0;
-    seen = now;
-    waited += 500;
-    if (still >= 2 || waited >= 15000) send(); else setTimeout(settle, 500);
-  };
-  const start = () => setTimeout(settle, 500);
-  if (document.readyState === "complete") start(); else addEventListener("load", start, { once: true });
-  addEventListener("pagehide", send, { once: true });
-}`
-  .split("\n")
-  .map((line) => line.trim())
-  .join(" ")
+export const TIMING_JS = inlineJs(timingSource)
 
 /** A page's report is at most this large. */
 export const TIMING_BYTES = 64_000

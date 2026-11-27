@@ -263,15 +263,20 @@ export const urlProblem = (url: string, reach: Reach, sender: Sender) => {
   return undefined
 }
 
-export const resolvesPrivate = Effect.fn("upstream.resolvesPrivate")(function* (url: string) {
+export type ResolvedPublic = {
+  readonly address: string
+  readonly family: 4 | 6
+}
+
+export const resolvePublic = Effect.fn("upstream.resolvePublic")(function* (url: string) {
   const host = new URL(url).hostname
 
-  if (LOCAL_NAMES.has(host) || /^[\d.]+$/.test(host) || host.startsWith("[")) return
+  if (LOCAL_NAMES.has(host) || /^[\d.]+$/.test(host) || host.startsWith("[")) return undefined
 
   // A lookup is a wait outside the object: whoever asked gives up its turn meanwhile, so a slow resolver holds up one call, not the workspace.
   const addresses = yield* Runtime.idle(
     Effect.tryPromise({
-      try: async () => (await lookup(host, { all: true })).map((found) => found.address),
+      try: () => lookup(host, { all: true }),
       catch: (cause) =>
         cause instanceof Error &&
         "code" in cause &&
@@ -294,16 +299,31 @@ export const resolvesPrivate = Effect.fn("upstream.resolvesPrivate")(function* (
   )
 
   if (addresses.length === 0) {
-    yield* new Refused({ message: `${host} doesn't resolve to an address: check the URL` })
+    return yield* new Refused({ message: `${host} doesn't resolve to an address: check the URL` })
   }
 
-  const inside = addresses.find(privateAddress)
+  const inside = addresses.find((found) => privateAddress(found.address))
 
   if (inside !== undefined) {
-    yield* new Refused({
-      message: `${host} points at ${inside}, a private or local address, which OpenBelt doesn't send to: it sends from its own servers, so it must be a public host`,
+    return yield* new Refused({
+      message: `${host} points at ${inside.address}, a private or local address, which OpenBelt doesn't send to: it sends from its own servers, so it must be a public host`,
     })
   }
+
+  const first = addresses[0]
+
+  if (first === undefined) return undefined
+
+  const resolved: ResolvedPublic = {
+    address: first.address,
+    family: first.family === 6 ? 6 : 4,
+  }
+
+  return resolved
+})
+
+export const resolvesPrivate = Effect.fn("upstream.resolvesPrivate")(function* (url: string) {
+  yield* resolvePublic(url)
 })
 
 const LOOKUP_MS = 60_000

@@ -39,6 +39,8 @@ type FeedbackReport = {
   readonly tool: string
   /** The reporter's latest tool_calls rows, as JSON. */
   readonly calls: string
+  /** Optional downscaled image sent from the UI composer (type + base64 bytes). */
+  readonly image?: { readonly type: string; readonly base64: string } | undefined
 }
 
 /** The one ApexDO's name. */
@@ -148,12 +150,14 @@ export default class ApexDO extends Runtime.DurableObject(
       yield* sql.exec(
         "CREATE INDEX IF NOT EXISTS apex_workspaces_domain ON apex_workspaces (domain)",
       )
-      // Agents' reports of problems they hit (feedback_submit), from every workspace, with the reporter's recent calls.
+      // Reports of problems or ideas (feedback_submit, CLI, and UI), from every workspace.
       yield* sql.exec(`CREATE TABLE IF NOT EXISTS feedback (
         id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, workspace TEXT NOT NULL, person TEXT NOT NULL,
         category TEXT NOT NULL, summary TEXT NOT NULL, goal TEXT NOT NULL, details TEXT NOT NULL, tool TEXT NOT NULL,
         calls TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open')`)
       yield* sql.exec("CREATE INDEX IF NOT EXISTS feedback_workspace ON feedback (workspace, at)")
+      yield* sql.exec(`CREATE TABLE IF NOT EXISTS feedback_images (
+        feedback_id INTEGER PRIMARY KEY, type TEXT NOT NULL, body BLOB NOT NULL)`)
       yield* sql.exec(`CREATE TABLE IF NOT EXISTS trial_starts (
         who TEXT NOT NULL, at INTEGER NOT NULL)`)
       yield* sql.exec("CREATE INDEX IF NOT EXISTS trial_starts_who ON trial_starts (who, at)")
@@ -916,6 +920,85 @@ export default class ApexDO extends Runtime.DurableObject(
             : { kind: "taken" as const }
         }),
 
+        /** Whether `workspace` is currently free to claim (not reserved, renamed, or founded). */
+        isNameAvailable: Effect.fn("ApexDO.isNameAvailable")(function* (workspace: WorkspaceName) {
+          const id = idOfNewWorkspace(workspace)
+
+          return !(
+            workspace === defaultWorkspace ||
+            (yield* inDirectory(workspace)) ||
+            (yield* rows("SELECT 1 FROM apex_workspaces WHERE workspace = ?", workspace)).length >
+              0 ||
+            (yield* rows("SELECT 1 FROM workspace_ids WHERE workspace = ?", workspace)).length >
+              0 ||
+            Runtime.hasFile("WorkspaceDO", id)
+          )
+        }),
+
+        /**
+         * Claim `workspace` for a paid Pro checkout (skipping the free-workspace cap). Idempotent for the same founder;
+         * returns "taken" only if another founder or an unrelated existing workspace already holds the name.
+         */
+        claimPaid: Effect.fn("ApexDO.claimPaid")(function* (
+          workspace: WorkspaceName,
+          viewer: Viewer,
+        ) {
+          const lower = viewer.email.toLowerCase()
+          const id = idOfNewWorkspace(workspace)
+
+          const [existing] = yield* rows<{ creator: string }>(
+            "SELECT creator FROM apex_workspaces WHERE workspace = ?",
+            workspace,
+          )
+
+          if (existing !== undefined)
+            return existing.creator.toLowerCase() === lower
+              ? { kind: "claimed" as const }
+              : { kind: "taken" as const }
+
+          if (
+            workspace === defaultWorkspace ||
+            (yield* inDirectory(workspace)) ||
+            (yield* rows("SELECT 1 FROM workspace_ids WHERE workspace = ?", workspace)).length >
+              0 ||
+            Runtime.hasFile("WorkspaceDO", id)
+          )
+            return { kind: "taken" as const }
+
+          yield* state.storage.transaction(
+            Effect.gen(function* () {
+              yield* sql.exec(
+                "INSERT INTO apex_workspaces (workspace, creator, domain, created) VALUES (?, ?, ?, ?) ON CONFLICT (workspace) DO NOTHING",
+                workspace,
+                viewer.email,
+                workDomainOf(viewer.email),
+                new Date().toISOString(),
+              )
+
+              const [row] = yield* rows<{ creator: string }>(
+                "SELECT creator FROM apex_workspaces WHERE workspace = ?",
+                workspace,
+              )
+
+              if (row?.creator.toLowerCase() === lower)
+                yield* sql.exec(
+                  "INSERT INTO apex_members (email, workspace) VALUES (?, ?) ON CONFLICT DO NOTHING",
+                  lower,
+                  workspace,
+                )
+            }),
+          )
+
+          const [row] = yield* rows<{ creator: string }>(
+            "SELECT creator FROM apex_workspaces WHERE workspace = ?",
+            workspace,
+          )
+
+          return row?.creator.toLowerCase() === lower
+            ? { kind: "claimed" as const }
+            : { kind: "taken" as const }
+        }),
+
         /** Whether `email` already has a free (Personal) workspace (excluding `exclude`), when billing is enabled. */
         freeWorkspaceOf: Effect.fn("ApexDO.freeWorkspaceOf")(function* (
           email: string,
@@ -949,31 +1032,101 @@ export default class ApexDO extends Runtime.DurableObject(
 
         /** Keeps one report, or refuses it when its workspace sent FEEDBACK_PER_DAY in the last 24 hours. */
         feedbackSubmit: Effect.fn("ApexDO.feedbackSubmit")(function* (report: FeedbackReport) {
-          const [row] = yield* rows<{ n: number }>(
-            "SELECT COUNT(*) AS n FROM feedback WHERE workspace = ? AND at > ?",
-            report.workspace,
-            new Date(Date.now() - 86_400_000).toISOString(),
+          return yield* state.storage.transaction(
+            Effect.gen(function* () {
+              const [row] = yield* rows<{ n: number }>(
+                "SELECT COUNT(*) AS n FROM feedback WHERE workspace = ? AND at > ?",
+                report.workspace,
+                new Date(Date.now() - 86_400_000).toISOString(),
+              )
+
+              const count = row?.n ?? 0
+
+              if (count >= FEEDBACK_PER_DAY) return { kind: "limited" as const, count }
+
+              const [added] = yield* rows<{ id: number }>(
+                `INSERT INTO feedback (at, workspace, person, category, summary, goal, details, tool, calls)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+                new Date().toISOString(),
+                report.workspace,
+                report.person,
+                report.category,
+                report.summary,
+                report.goal,
+                report.details,
+                report.tool,
+                report.calls,
+              )
+
+              const id = added?.id ?? 0
+
+              if (report.image !== undefined && id > 0) {
+                yield* sql.exec(
+                  "INSERT INTO feedback_images (feedback_id, type, body) VALUES (?, ?, ?)",
+                  id,
+                  report.image.type,
+                  new Uint8Array(Buffer.from(report.image.base64, "base64")),
+                )
+              }
+
+              return { kind: "stored" as const, id }
+            }),
+          )
+        }),
+
+        /** Latest feedback reports across all workspaces, for the operator (GET /_ops/feedback). */
+        feedbackList: Effect.fn("ApexDO.feedbackList")(function* (limit = 50) {
+          const capped = Math.max(1, Math.min(200, Math.floor(limit)))
+
+          const found = yield* rows<{
+            id: number
+            at: string
+            workspace: string
+            person: string
+            category: string
+            summary: string
+            goal: string
+            details: string
+            tool: string
+            status: string
+            has_image: number
+          }>(
+            `SELECT f.id, f.at, f.workspace, f.person, f.category, f.summary, f.goal, f.details, f.tool, f.status,
+                    CASE WHEN i.feedback_id IS NULL THEN 0 ELSE 1 END AS has_image
+             FROM feedback f
+             LEFT JOIN feedback_images i ON i.feedback_id = f.id
+             ORDER BY f.id DESC LIMIT ?`,
+            capped,
           )
 
-          const count = row?.n ?? 0
+          return found.map((r) => ({
+            id: r.id,
+            at: r.at,
+            workspace: r.workspace,
+            person: r.person,
+            category: r.category,
+            summary: r.summary,
+            goal: r.goal,
+            details: r.details,
+            tool: r.tool,
+            status: r.status,
+            hasImage: r.has_image === 1,
+          }))
+        }),
 
-          if (count >= FEEDBACK_PER_DAY) return { kind: "limited" as const, count }
-
-          const [added] = yield* rows<{ id: number }>(
-            `INSERT INTO feedback (at, workspace, person, category, summary, goal, details, tool, calls)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-            new Date().toISOString(),
-            report.workspace,
-            report.person,
-            report.category,
-            report.summary,
-            report.goal,
-            report.details,
-            report.tool,
-            report.calls,
+        /** One report's attached image, or null when it has none (GET /_ops/feedback/:id/image). */
+        feedbackImage: Effect.fn("ApexDO.feedbackImage")(function* (id: number) {
+          const [row] = yield* rows<{ type: string; body: ArrayBuffer }>(
+            "SELECT type, body FROM feedback_images WHERE feedback_id = ?",
+            id,
           )
 
-          return { kind: "stored" as const, id: added?.id ?? 0 }
+          if (row === undefined) return null
+
+          return {
+            type: row.type,
+            base64: Buffer.from(new Uint8Array(row.body)).toString("base64"),
+          }
         }),
       }
     })

@@ -24,6 +24,7 @@ import context7Mcp from "./context7/mcp.json" with { type: "json" }
 import countriesGraphql from "./countries/graphql.json" with { type: "json" }
 import crossrefRest from "./crossref/rest.json" with { type: "json" }
 import datadogMcp from "./datadog/mcp.json" with { type: "json" }
+import dataforseoMcp from "./dataforseo/mcp.json" with { type: "json" }
 import deepwikiMcp from "./deepwiki/mcp.json" with { type: "json" }
 import digitaloceanMcp from "./digitalocean/mcp.json" with { type: "json" }
 import dovetailMcp from "./dovetail/mcp.json" with { type: "json" }
@@ -42,7 +43,6 @@ import googleCalendar from "./google/calendar.json" with { type: "json" }
 import googleChat from "./google/chat.json" with { type: "json" }
 import googleDocs from "./google/docs.json" with { type: "json" }
 import googleDrive from "./google/drive.json" with { type: "json" }
-import googleGmailApi from "./google/gmail-api.json" with { type: "json" }
 import googleGmail from "./google/gmail.json" with { type: "json" }
 import googleSearch from "./google/search.json" with { type: "json" }
 import googleSheets from "./google/sheets.json" with { type: "json" }
@@ -113,6 +113,7 @@ export const FILES = {
   "countries/graphql": countriesGraphql,
   "crossref/rest": crossrefRest,
   "datadog/mcp": datadogMcp,
+  "dataforseo/mcp": dataforseoMcp,
   "deepwiki/mcp": deepwikiMcp,
   "digitalocean/mcp": digitaloceanMcp,
   "dovetail/mcp": dovetailMcp,
@@ -131,7 +132,6 @@ export const FILES = {
   "google/chat": { ...googleFamily, ...googleChat },
   "google/docs": { ...googleFamily, ...googleDocs },
   "google/drive": { ...googleFamily, ...googleDrive },
-  "google/gmail-api": { ...googleFamily, ...googleGmailApi },
   "google/gmail": { ...googleFamily, ...googleGmail },
   "google/search": { ...googleFamily, ...googleSearch },
   "google/sheets": { ...googleFamily, ...googleSheets },
@@ -201,6 +201,7 @@ export const ICONS = {
   "context7/mcp": { file: "context7/icon.png", type: "image/png", hash: "1165942109f4" },
   "countries/graphql": { file: "countries/icon.svg", type: "image/svg+xml", hash: "22ecf19c7269" },
   "crossref/rest": { file: "crossref/icon.svg", type: "image/svg+xml", hash: "820c78e19f5c" },
+  "dataforseo/mcp": { file: "dataforseo/icon.png", type: "image/png", hash: "fa420d8b76e4" },
   "deepwiki/mcp": { file: "deepwiki/icon.png", type: "image/png", hash: "310e2c31a4f1" },
   "exa/mcp": { file: "exa/icon.svg", type: "image/svg+xml", hash: "5f9951723a6b" },
   "fathom/mcp": { file: "fathom/icon.png", type: "image/png", hash: "99b63354e347" },

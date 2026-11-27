@@ -1,4 +1,5 @@
 {
+  "title": "Journal",
   "description": "A daily log people and agents write to, to skim each evening",
   "color": "#c27a1e",
   "collections": {

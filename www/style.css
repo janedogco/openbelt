@@ -984,7 +984,7 @@ main > section.block {
   align-content: start;
 }
 
-.foot h2 {
+.foot .foot-heading {
   margin-bottom: var(--openbelt-space-sm);
   font: var(--openbelt-type-label);
 }

@@ -18,3 +18,8 @@ declare module "*.sh" {
   const text: string
   export default text
 }
+
+declare module "*.browser.js" {
+  const text: string
+  export default text
+}

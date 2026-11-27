@@ -4,5 +4,5 @@
     "lib": ["ES2024", "ESNext.TypedArrays"],
     "types": ["bun"]
   },
-  "include": ["src/**/*.ts", "providers/*.ts", "providers/*.json"]
+  "include": ["src/**/*.ts", "src/app-icons.json", "providers/*.ts", "providers/*.json"]
 }

@@ -7,20 +7,29 @@ import { crc32, deflateSync } from "node:zlib"
 import baseCss from "../../../brand/css/base.css" with { type: "text" }
 import componentsCss from "../../../brand/css/components.css" with { type: "text" }
 import tokensCss from "../../../brand/css/tokens.css" with { type: "text" }
+import appInstallSource from "./client/app-install.browser.js" with { type: "text" }
+import { renderClient } from "./client/inline.ts"
 import { appIconSvg } from "./app-icons.ts"
 import { nameOfSlug } from "./cards.ts"
 import { colorOfName } from "./colors.ts"
-import { escape } from "./home.ts"
+import { html, rawHtml, renderHtml } from "./html.ts"
 import { INSTALL_GUIDE_CSS, INSTALL_GUIDE_PATHS } from "./install.ts"
-import type { Theme } from "./model.ts"
+import type { DesktopBlock, Theme } from "./model.ts"
 import { THEME_DATA, THEME_SCRIPT } from "./theme.ts"
 
 export type AppPwaInfo = {
   readonly slug: string
+  readonly title?: string | null
   readonly description: string
   readonly color: string
   readonly iconName: string | null
   readonly workspace: string
+}
+
+export type AppDesktopMeta = {
+  readonly version: string | null
+  readonly updatedBy?: string | null
+  readonly desktop: DesktopBlock | null
 }
 
 export const APP_PWA_HEAD = `<link rel="manifest" href="/_pwa/manifest.webmanifest" crossorigin="use-credentials"><link rel="apple-touch-icon" href="/_pwa/icon-180.png">`
@@ -29,8 +38,12 @@ const ICON_CACHE_MAX = 256
 
 const iconCache = new Map<string, Uint8Array>()
 
-/** Display name for an installed app, from its slug ("expense-tracker" → "Expense tracker"). */
-const appDisplayName = (slug: string) => nameOfSlug(slug)
+/** Display name for an installed app: its openbelt.json "title" when set, else from its slug ("expense-tracker" -> "Expense tracker"). */
+export const appDisplayName = (slug: string, title?: string | null) =>
+  title !== null && title !== undefined && title !== "" ? title : nameOfSlug(slug)
+
+const appInitial = (info: AppPwaInfo) =>
+  ((info.title && info.title.charAt(0)) || info.slug.charAt(0) || "A").toUpperCase()
 
 /** Parse #rrggbb or hsl(h s% l%) into [r, g, b] in 0..255. */
 const parseColorRgb = (color: string): readonly [number, number, number] => {
@@ -495,7 +508,8 @@ const srgbLinear = (c: number) => {
  * vertical gradient and its Lucide icon (or uppercase initial letter) anti-aliased in the center.
  */
 export const appIconPng = (info: AppPwaInfo, size: 180 | 192 | 512): Uint8Array => {
-  const glyphKey = info.iconName ?? `letter:${(info.slug.charAt(0) || "A").toUpperCase()}`
+  const initial = appInitial(info)
+  const glyphKey = info.iconName ?? `letter:${initial}`
   const cacheKey = `${info.color}|${glyphKey}|${size}`
   const cached = iconCache.get(cacheKey)
 
@@ -516,9 +530,7 @@ export const appIconPng = (info: AppPwaInfo, size: 180 | 192 | 512): Uint8Array 
   if (svg !== null) {
     segments.push(...svgSegments(svg))
   } else {
-    const ch = (info.slug.charAt(0) || "A").toUpperCase()
-
-    parsePath(LETTER_PATHS.get(ch) ?? LETTER_PATHS.get("A") ?? "", segments)
+    parsePath(LETTER_PATHS.get(initial) ?? LETTER_PATHS.get("A") ?? "", segments)
   }
 
   // Paint into an alpha coverage buffer for the foreground strokes, then composite over the colour tile.
@@ -627,13 +639,13 @@ export const appIconPng = (info: AppPwaInfo, size: 180 | 192 | 512): Uint8Array 
 /** Stable short tag for an app's icon inputs so icon updates refresh manifest caches. */
 export const appIconVersion = (info: AppPwaInfo) =>
   createHash("sha256")
-    .update(`${info.color}|${info.iconName ?? info.slug.charAt(0).toUpperCase()}`)
+    .update(`${info.color}|${info.iconName ?? appInitial(info)}`)
     .digest("hex")
     .slice(0, 12)
 
 /** Web App Manifest for an individual app on its own origin (<app>--<workspace>). */
 export const appManifestJson = (info: AppPwaInfo) => {
-  const name = appDisplayName(info.slug)
+  const name = appDisplayName(info.slug, info.title)
   const v = appIconVersion(info)
   const themeColor = rgbToHex(parseColorRgb(info.color))
   const description = info.description.trim().slice(0, 200)
@@ -685,19 +697,58 @@ body {
   font: var(--openbelt-type-body-md);
 }
 .pwa-install-guide {
-  width: min(400px, 100%);
-  padding: 24px;
+  width: min(390px, 100%);
+  padding: 20px;
   background: var(--openbelt-color-neutral);
   color: var(--openbelt-color-primary);
-  border: 1px solid var(--openbelt-color-border);
-  border-radius: var(--openbelt-radius-lg);
+  border: 1px solid var(--openbelt-color-border-strong);
+  border-radius: 16px;
   font: var(--openbelt-type-body-md);
+}
+.pwa-install-guide .brand-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.pwa-install-guide .brand-top-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pwa-install-guide .eyebrow-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font: 600 12px/1 var(--openbelt-font-body);
+  color: var(--openbelt-color-primary);
+  letter-spacing: -0.01em;
+}
+.pwa-install-guide .slot-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background: var(--openbelt-color-primary);
+  color: var(--openbelt-color-on-primary);
+  flex: none;
+}
+.pwa-install-guide .slot-mark svg {
+  width: 10px;
+  height: 10px;
+  display: block;
 }
 .pwa-install-guide header {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-bottom: 20px;
+  padding: 12px 14px;
+  margin-bottom: 18px;
+  border-radius: var(--openbelt-radius-md);
+  clip-path: var(--openbelt-squircle-md);
+  background: var(--openbelt-color-subtle);
 }
 .pwa-install-guide header .app-tile {
   --size: 32px;
@@ -715,9 +766,23 @@ body {
   flex: 1;
   min-width: 0;
   font: var(--openbelt-type-h5);
+  letter-spacing: var(--openbelt-tracking-h5);
   overflow-wrap: anywhere;
 }
-.pwa-install-guide :where(button:not(.btn)) {
+.pwa-install-guide.desktop-5c header {
+  width: 100%;
+  padding: 12px 0 8px;
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 12px;
+}
+.pwa-install-guide.desktop-5c header .app-tile {
+  --size: 56px;
+  border-radius: var(--openbelt-tile-radius);
+  font-size: 24px;
+}
+.pwa-install-guide :where(button:not(.btn):not(.ob-btn):not(.quiet-btn)) {
   cursor: pointer;
   font: var(--openbelt-type-label);
   padding: 10px 12px;
@@ -727,24 +792,32 @@ body {
   color: var(--openbelt-color-primary);
 }
 .pwa-install-guide button:focus-visible,
-.pwa-install-guide a:focus-visible {
+.pwa-install-guide a:focus-visible,
+.pwa-install-guide summary:focus-visible {
   outline: 2px solid var(--openbelt-color-primary);
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 .pwa-install-guide button:disabled {
   opacity: 0.4;
   cursor: default;
 }
 .pwa-install-guide .install-close {
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0 4px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   border: 0;
+  border-radius: var(--openbelt-radius-sm);
   background: transparent;
   color: var(--openbelt-color-muted);
-  font-size: 24px;
-  line-height: 24px;
+  font-size: 20px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
   flex: none;
+}
+.pwa-install-guide .install-close:hover {
+  color: var(--openbelt-color-primary);
+  background: var(--openbelt-color-subtle);
 }
 .pwa-install-guide footer {
   display: flex;
@@ -820,216 +893,67 @@ ${INSTALL_GUIDE_CSS}
   color: var(--openbelt-color-success);
   flex: none;
 }
+.ob-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--openbelt-radius-full);
+  border: 1px solid var(--openbelt-color-border-strong);
+  background: var(--openbelt-color-neutral);
+  color: var(--openbelt-color-primary);
+  font: var(--openbelt-type-label);
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 140ms ease, background-color 140ms ease;
+}
+.ob-btn.primary {
+  background: var(--openbelt-color-primary);
+  color: var(--openbelt-color-on-primary);
+  border-color: var(--openbelt-color-primary);
+}
+.ob-btn.primary:hover {
+  opacity: 0.9;
+}
+.ob-btn.full {
+  width: 100%;
+}
+.ob-btn svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.desktop-actions {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+.quiet-btn {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: center;
+  font: var(--openbelt-type-body-sm);
+  color: var(--openbelt-color-muted);
+  padding: 4px 0;
+  cursor: pointer;
+}
+.quiet-btn:hover {
+  color: var(--openbelt-color-primary);
+}
 `
 
-const APP_INSTALL_SCRIPT = `(() => {
-  const mode = matchMedia("(display-mode: standalone)");
-  if (mode.matches || navigator.standalone === true) {
-    location.replace("/_app");
-    return;
-  }
-  const cfg = JSON.parse(document.getElementById("install-config").textContent);
-  const titleEl = document.getElementById("pwa-install-title");
-  const body = document.querySelector(".install-body");
-  const footer = document.querySelector(".pwa-install-guide > footer");
-  const previous = document.querySelector(".install-previous");
-  const next = document.querySelector(".install-next");
-  const progress = document.querySelector(".install-progress");
-  const closeBtn = document.querySelector(".install-close");
-  const ua = navigator.userAgent || "";
-  const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  const mobile = ios || /Android/.test(ua);
-  const macSafari = !ios && /Macintosh/.test(ua) && /Safari/.test(ua) && !/Chrome|Chromium|Edg|OPR|Brave|Firefox/.test(ua);
-  const firefox = /Firefox/.test(ua);
-  const paths = ${JSON.stringify(INSTALL_GUIDE_PATHS)};
-  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  const icon = (name) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + paths[name] + '"/></svg>';
-  const pointer = '<svg class="guide-pointer" viewBox="0 0 32 44"><path d="M12 3H20V25H29L16 41L3 25H12Z"/></svg>';
-  const checkSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>';
-  const downloadSvg = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>';
-  const iosSteps = [
-    ["Open the Safari menu", "Tap ••• at the bottom right. Share already in your toolbar? Tap it and skip ahead."],
-    ["Tap Share", "Choose Share at the top of the menu."],
-    ["Add to Home Screen", "Tap the + action along the bottom of the share sheet."],
-    ["Tap Add", "Leave Open as Web App on, then tap Add. Launch " + cfg.name + " from its new icon."],
-  ];
-  let nativePrompt = null;
-  let installed = false;
-  let busy = false;
-  let step = 0;
-
-  titleEl.textContent = mobile ? "Add " + cfg.name + " to your Home Screen" : "Install " + cfg.name;
-
-  function leave() {
-    const dest = installed ? "/_app" : cfg.frameHref;
-    if (window.opener) {
-      window.close();
-      setTimeout(() => {
-        if (!window.closed) location.href = dest;
-      }, 150);
-    } else {
-      location.href = dest;
-    }
-  }
-
-  function showStep(value) {
-    step = value;
-    body.querySelector(".install-phone").dataset.step = String(step);
-    body.querySelector(".install-instruction strong").textContent = iosSteps[step][0];
-    body.querySelector(".install-instruction p").textContent = iosSteps[step][1];
-    previous.disabled = step === 0;
-    next.textContent = step === iosSteps.length - 1 ? "Done" : "Next";
-    progress.textContent = (step + 1) + " of " + iosSteps.length;
-    body.querySelectorAll(".install-dots button").forEach((dot, i) => {
-      dot.dataset.complete = String(i <= step);
-      dot.setAttribute("aria-current", i === step ? "step" : "false");
-    });
-  }
-
-  function phoneMarkup() {
-    const row = (name, label, extra) => '<div class="guide-menu-row' + (extra || "") + '">' + icon(name) + label + (extra ? pointer : "") + "</div>";
-    const action = (name, label, target) => '<div class="guide-action' + (target ? " guide-target" : "") + '"><span class="guide-action-circle">' + icon(name) + "</span>" + label + (target ? pointer : "") + "</div>";
-    const keys = ["qwertyuiop", "asdfghjkl", "⇧zxcvbnm⌫"].map((k) => "<div>" + [...k].map((ch) => "<i>" + ch + "</i>").join("") + "</div>").join("");
-    const safeName = esc(cfg.name);
-    const safeIcon = esc(cfg.iconSrc);
-    return '<div class="install-stage"><div class="install-phone" aria-hidden="true">'
-      + '<div class="guide-status"><b>9:41</b><i class="guide-island"></i><span>•••</span></div>'
-      + '<div class="guide-page"><div class="guide-app-preview"><img class="guide-app-icon" src="' + safeIcon + '" alt=""><strong>' + safeName + '</strong><div class="guide-bars"><i></i><i></i><i></i></div></div></div>'
-      + '<div class="guide-toolbar"><span>‹</span><span class="guide-host"></span><span class="guide-menu-button guide-target">•••' + pointer + "</span></div>"
-      + '<div class="guide-safari-menu">' + row("share", "Share", " guide-share guide-target") + row("book", "Add to Bookmarks") + row("list", "Add Bookmark to…") + '<div class="guide-menu-row guide-menu-divider"><span>+</span>New Tab</div>' + row("box", "New Private Tab")
-      + '<div class="guide-menu-bottom"><span>' + icon("book") + "<small>Bookmarks</small></span><span>" + icon("tabs") + "<small>All Tabs</small></span></div></div>"
-      + '<div class="guide-sheet"><div class="guide-share-head"><img class="guide-app-icon" src="' + safeIcon + '" alt=""><div><strong>' + safeName + '</strong><small class="guide-host"></small><span class="guide-options">Options ›</span></div></div>'
-      + '<div class="guide-contacts">' + "<div><i></i><small>Contact</small></div>".repeat(4) + "</div>"
-      + '<div class="guide-apps">' + [["wifi", "AirDrop"], ["note", "Messages"], ["mail", "Mail"], ["list", "Notes"]].map(([name, label], i) => '<div><i class="guide-app-' + i + '">' + icon(name) + "</i><small>" + label + "</small></div>").join("") + "</div>"
-      + '<div class="guide-actions">' + action("note", "Copy") + action("book", "Add Bookmark") + action("home", "Add to Home Screen", true) + action("list", "Edit Actions") + "</div></div>"
-      + '<div class="guide-confirm"><div class="guide-confirm-head"><span class="guide-cancel">×</span><strong>Add to Home Screen</strong><b class="guide-target">Add' + pointer + "</b></div>"
-      + '<div class="guide-name"><img class="guide-app-icon" src="' + safeIcon + '" alt=""><div><span class="guide-name-text"><i class="guide-caret"></i></span><small class="guide-url"></small></div></div>'
-      + '<div class="guide-webapp"><span>Open as Web App</span><i class="guide-switch"></i></div>'
-      + '<p class="guide-confirm-note">An icon will be added to your Home Screen so you can open it quickly.</p>'
-      + '<div class="guide-keyboard">' + keys + '<div><i>123</i><i class="guide-space">space</i><i class="guide-key-done">✓</i></div></div></div>'
-      + '</div></div><div class="install-instruction" aria-live="polite"><strong></strong><p></p></div><div class="install-dots"></div>';
-  }
-
-  function stepList(items) {
-    return '<ol class="install-steps">' + items.map(([ic, title, detail]) =>
-      "<li><span>" + icon(ic) + "</span><div><strong>" + esc(title) + "</strong><p>" + esc(detail) + "</p></div></li>"
-    ).join("") + "</ol>";
-  }
-
-  function render() {
-    if (installed) {
-      body.innerHTML =
-        '<div class="done" role="status">' + checkSvg + "<span>" + esc(cfg.name) + " is installed on this device.</span></div>" +
-        '<div class="install-actions"><a class="btn btn-primary" href="/_app">Open ' + esc(cfg.name) + "</a>" +
-        (window.opener ? '<button type="button" class="btn btn-ghost" id="close-btn">Close window</button>' : "") +
-        "</div>";
-      body.querySelector("#close-btn")?.addEventListener("click", leave);
-      footer.hidden = true;
-      return;
-    }
-
-    if (!ios && (nativePrompt || typeof navigator.install === "function")) {
-      body.innerHTML =
-        stepList([
-          ["home", "Runs in its own window", "Launch " + cfg.name + " from your Dock, taskbar or app launcher."],
-        ]) +
-        '<div class="install-actions">' +
-        '<button type="button" class="btn btn-primary" id="install-btn"' + (busy ? ' disabled aria-busy="true"' : "") + ">" +
-        downloadSvg + (busy ? "Installing…" : "Install " + esc(cfg.name)) + "</button>" +
-        '<a class="btn btn-ghost" href="/_app">Open in browser instead</a>' +
-        "</div>";
-      body.querySelector("#install-btn")?.addEventListener("click", triggerInstall);
-      footer.hidden = true;
-      return;
-    }
-
-    if (ios) {
-      body.innerHTML = phoneMarkup();
-      body.querySelectorAll(".guide-host").forEach((node) => { node.textContent = location.host; });
-      body.querySelector(".guide-name-text").prepend(cfg.name);
-      body.querySelector(".guide-url").textContent = location.origin;
-      body.querySelectorAll(".install-phone .guide-target").forEach((target, i) => target.addEventListener("click", () => {
-        if (step === i && i < iosSteps.length - 1) showStep(i + 1);
-      }));
-      const dots = body.querySelector(".install-dots");
-      iosSteps.forEach(([title], i) => {
-        const dot = document.createElement("button");
-        dot.type = "button";
-        dot.setAttribute("aria-label", "Step " + (i + 1) + ": " + title);
-        dot.addEventListener("click", () => showStep(i));
-        dots.append(dot);
-      });
-      footer.hidden = false;
-      previous.hidden = progress.hidden = false;
-      showStep(step);
-      return;
-    }
-
-    if (macSafari) {
-      body.innerHTML = stepList([
-        ["share", "Choose File → Add to Dock", "Or click the Share button in Safari's toolbar and choose Add to Dock."],
-        ["check", "Click Add", "Then launch " + cfg.name + " from your Dock, Launchpad or Spotlight."],
-      ]);
-    } else if (firefox) {
-      body.innerHTML = stepList([
-        ["home", "Open in Chrome, Edge or Safari", "Desktop app installation isn't supported in this browser on this OS."],
-        ["check", "Or open directly", "You can still use " + cfg.name + " full-screen in a browser tab."],
-      ]) + '<div class="install-actions"><a class="btn btn-secondary" href="/_app">Open ' + esc(cfg.name) + "</a></div>";
-    } else {
-      body.innerHTML = stepList([
-        ["home", "Open your browser menu", "Choose Install " + cfg.name + " or Add to Home Screen."],
-        ["check", "Confirm installation", "Then launch " + cfg.name + " from its app icon."],
-      ]);
-    }
-    footer.hidden = false;
-    previous.hidden = progress.hidden = true;
-    next.textContent = "Done";
-  }
-
-  async function triggerInstall() {
-    if (busy) return;
-    busy = true;
-    render();
-    try {
-      if (nativePrompt) {
-        const prompt = nativePrompt;
-        nativePrompt = null;
-        await prompt.prompt();
-        const choice = await prompt.userChoice;
-        if (choice && choice.outcome === "accepted") installed = true;
-      } else if (typeof navigator.install === "function") {
-        await navigator.install({
-          manifest: location.origin + "/_pwa/manifest.webmanifest",
-          manifestId: location.origin + "/",
-        });
-        installed = true;
-      }
-    } catch {}
-    busy = false;
-    render();
-  }
-
-  previous.addEventListener("click", () => showStep(Math.max(0, step - 1)));
-  next.addEventListener("click", () => {
-    if (!ios || step === iosSteps.length - 1) leave();
-    else showStep(step + 1);
-  });
-  closeBtn.addEventListener("click", leave);
-
-  addEventListener("beforeinstallprompt", (event) => {
-    event.preventDefault();
-    if (!ios) {
-      nativePrompt = event;
-      render();
-    }
-  });
-  addEventListener("appinstalled", () => {
-    installed = true;
-    nativePrompt = null;
-    render();
-  });
-  render();
-})();`
+const APP_INSTALL_SCRIPT = renderClient(appInstallSource, {
+  __INSTALL_GUIDE_PATHS__: JSON.stringify(INSTALL_GUIDE_PATHS),
+})
 
 /** Compact standalone install page served at https://<app>--<workspace>/_install. */
 export const appInstallPage = (
@@ -1037,9 +961,11 @@ export const appInstallPage = (
   frameHref: string,
   theme: Theme = "system",
   iconToken?: string,
+  desktopMeta?: AppDesktopMeta,
 ) => {
-  const name = appDisplayName(info.slug)
-  const iconHtml = appIconSvg(info.iconName) ?? escape(info.slug.charAt(0).toUpperCase())
+  const name = appDisplayName(info.slug, info.title)
+  const svg = appIconSvg(info.iconName)
+  const iconContent = svg === null ? appInitial(info) : rawHtml(svg)
   const v = appIconVersion(info)
   const iconSrc = `/_pwa/icon-192.png?v=${v}`
 
@@ -1051,35 +977,65 @@ export const appInstallPage = (
   const themeScript = THEME_SCRIPT.replace(THEME_DATA, JSON.stringify({ theme, form: null }))
 
   const configJson = JSON.stringify({
+    slug: info.slug,
+    workspace: info.workspace,
     name,
     iconSrc,
     frameHref,
+    version: desktopMeta?.version ?? null,
+    desktop: desktopMeta?.desktop ?? null,
   }).replaceAll("<", "\\u003c")
 
-  return `<!doctype html>
-<html lang="en" data-theme="${theme}"><head>
-<script>${themeScript}</script>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Install ${escape(name)} · OpenBelt</title>
-<link rel="icon" href="${iconSrc}" type="image/png">
-<link rel="manifest" href="/_pwa/manifest.webmanifest" crossorigin="use-credentials">
-<link rel="apple-touch-icon" href="${appleIconHref}">
-<style>${tokensCss}${baseCss}${componentsCss}${APP_INSTALL_CSS}</style>
-</head><body>
-<main class="pwa-install-guide" aria-labelledby="pwa-install-title">
-  <header>
-    <span class="app-tile" style="--tile:${escape(info.color)}" aria-hidden="true">${iconHtml}</span>
-    <h1 id="pwa-install-title">Install ${escape(name)}</h1>
-    <button type="button" class="install-close" aria-label="Close install guide">×</button>
-  </header>
-  <div class="install-body"></div>
-  <footer>
-    <button type="button" class="install-previous">Back</button>
-    <span class="install-progress"></span>
-    <button type="button" class="install-next">Next</button>
-  </footer>
-</main>
-<script type="application/json" id="install-config">${configJson}</script>
-<script>${APP_INSTALL_SCRIPT}</script>
-</body></html>`
+  return renderHtml(html`<!doctype html>
+    <html lang="en" data-theme="${theme}">
+      <head>
+        <script>
+          ${rawHtml(themeScript)}
+        </script>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <title>Install ${name} · OpenBelt</title>
+        <link rel="icon" href="${iconSrc}" type="image/png" />
+        <link rel="manifest" href="/_pwa/manifest.webmanifest" crossorigin="use-credentials" />
+        <link rel="apple-touch-icon" href="${appleIconHref}" />
+        <style>
+          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(APP_INSTALL_CSS)}
+        </style>
+      </head>
+      <body>
+        <main class="pwa-install-guide" aria-labelledby="pwa-install-title">
+          <div class="brand-top">
+            <span class="eyebrow-brand"
+              ><span class="slot-mark"
+                ><svg viewBox="0 0 3 3" fill="currentColor" aria-hidden="true">
+                  <path d="M0 0H3V3H0V2H2V1H0Z" /></svg></span
+              >OpenBelt</span
+            >
+            <span class="brand-top-right">
+              <button type="button" class="install-close" aria-label="Close install guide">
+                ×
+              </button>
+            </span>
+          </div>
+          <header>
+            <span class="app-tile" style="--tile:${info.color}" aria-hidden="true"
+              >${iconContent}</span
+            >
+            <h1 id="pwa-install-title">${name}</h1>
+          </header>
+          <div class="install-body"></div>
+          <footer>
+            <button type="button" class="install-previous">Back</button>
+            <span class="install-progress"></span>
+            <button type="button" class="install-next">Next</button>
+          </footer>
+        </main>
+        <script type="application/json" id="install-config">
+          ${rawHtml(configJson)}
+        </script>
+        <script>
+          ${rawHtml(APP_INSTALL_SCRIPT)}
+        </script>
+      </body>
+    </html>`)
 }

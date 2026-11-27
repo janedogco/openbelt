@@ -22,6 +22,7 @@ services:
       # Each stage's marketing pages, at its bare host (www/ in the repository).
       - ./www:/srv/www:ro
       - caddy-data:/data
+    mem_limit: 512m
     restart: unless-stopped
     logging: *logs
 
@@ -36,6 +37,7 @@ services:
       # Who a tailnet request is from (tailscaled's local API, read only). A server off a tailnet has no such socket: the mount
       # is then an empty directory, and nobody is signed in by it.
       - /var/run/tailscale:/var/run/tailscale:ro
+    mem_limit: 256m
     restart: unless-stopped
     logging: *logs
 

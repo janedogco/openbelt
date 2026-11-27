@@ -31,6 +31,7 @@ export {
   NESTED_RUN,
   ranPastWall,
   type SandboxLoader,
+  stripTypeScript,
   syntaxProblem,
   WorkerLoader,
 } from "./sandbox.ts"

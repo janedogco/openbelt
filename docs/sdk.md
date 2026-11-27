@@ -1,6 +1,6 @@
 ---
 title: SDK
-description: The /sdk.js module every page can import: mutable JSON documents in collections (add, get, set, update, delete), paging, maintained counts and integer totals (db.aggregate), watch() and subscribe() for live changes, other apps' data and links, files people upload (files.put, a url for <img>), the workspace's connections (tools.call), preview environments, who is viewing, the person's theme, errors and limits.
+description: The /sdk.js module every page can import: mutable JSON documents in collections (add, get, set, update, delete), paging, maintained counts and integer totals (db.aggregate), watch() and subscribe() for live changes, other apps' data and links, files people upload (files.put, a url for <img>), the workspace's connections (tools.call), preview environments, who is viewing, the person's theme, device APIs, desktop capabilities (floating, tray, shortcuts, capture, clipboard), errors and limits.
 ---
 
 # SDK
@@ -94,7 +94,7 @@ import { db } from "/sdk.js"
 const votes = db.app("lunch").collection("votes") // the same API as db.collection()
 votes.watch((docs) => render(docs)) // get, list, subscribe, watch
 
-await db.apps() // [{ app, url, description, owner, env }]
+await db.apps() // [{ app, title, url, description, owner, env }]
 await db.app("lunch").collections() // [{ name, about, docs, lastWrite, writable, rules }]
 ```
 
@@ -491,6 +491,100 @@ const awake = await device.wakeLock() // the screen stays on while the app shows
   frame OpenBelt doesn't run).
 - To take a photo or pick one, a plain `<input type="file" accept="image/*">` needs no permission at
   all: phones offer the camera and the library. Upload it with `files.put`.
+
+## Desktop
+
+Progressive desktop capabilities when someone installs the app through OpenBelt Desktop (transparent
+floating windows, click-through overlays, menu bar HTML popovers that stay alive in the background,
+start at login, global shortcuts, native notifications, screen/region capture and system clipboard).
+In a regular browser or browser PWA, `desktop.available` is `false` and every call resolves with
+`{ ok: false, error: "BROWSER_MODE" }` instead of throwing.
+
+```js
+import { desktop } from "/sdk.js"
+
+if (desktop.available) {
+  const caps = await desktop.capabilities() // e.g. ["desktop.menubar", "desktop.startAtLogin", ...]
+  await desktop.setAlwaysOnTop(true)
+  await desktop.setClickThrough(false)
+  await desktop.setBounds({ x: 100, y: 100, width: 280, height: 280 })
+  await desktop.setTray({
+    title: "18:42",
+    tooltip: "Focus Timer",
+    menu: [{ id: "wave", label: "Wave" }], // menu is for "tray": true apps (ignored by "menuBar")
+  })
+  await desktop.popover.show()
+  await desktop.popover.resize({ width: 340, height: 380 })
+  await desktop.openWindow("/")
+  const stopTray = desktop.onTrayAction((actionId) => handleAction(actionId))
+  const stopKey = desktop.onShortcut("Alt+Shift+J", () => toggleMood())
+  await desktop.notify({ title: "Jolly Pet", body: "Build passed" })
+  const shot = await desktop.capture.region()
+  const clip = await desktop.clipboard.read()
+  await desktop.clipboard.write({ text: "Copied from OpenBelt" })
+}
+```
+
+- Declare what the app needs in `openbelt.json` under `"desktop"` (`floating`, `tray`, `menuBar`,
+  `startAtLogin`, `shortcuts`, `notify`, `capture`, `clipboard`, `width`, `height`). OpenBelt
+  Desktop shows a native permission sheet pinned to the app's live `x-openbelt-version` hash.
+- When a new version deploys, desktop calls return `{ ok: false, error: "VERSION_CHANGED_REPROMPT_REQUIRED", grantedVersion, liveVersion }`
+  until the person approves the update (via `await desktop.requestPermissions()` or the OpenBelt
+  Desktop menu bar item **Approve update…**).
+- `desktop.capabilities()` returns the array of currently granted capability strings for this app's
+  live version (`"desktop.floating"`, `"desktop.tray"`, `"desktop.menubar"`, `"desktop.startAtLogin"`,
+  `"desktop.shortcut"`, `"desktop.notify"`, `"desktop.capture"`, `"desktop.clipboard"`). People can
+  revoke individual capabilities or switch the app to sandbox mode from the OpenBelt Desktop tray
+  menu without removing the app.
+- **Menu-bar HTML popover & background-alive apps:** declare `"menuBar": { "path": "/menubar.html", "width": 340, "height": 380, "tooltip": "Focus Timer" }`
+  (do not also set `"tray": true`: `"menuBar"` replaces `"tray"`, and setting both is refused on deploy).
+  - OpenBelt Desktop creates the app's own menu-bar icon, loads `/menubar.html` once in a hidden
+    pre-warmed frameless popover window as soon as the app is installed (and at login if
+    `"startAtLogin": true`), anchors it under the menu bar on left-click, and adds a right-click
+    host menu (Open window, Start at login, Permissions, Quit).
+  - **Always-alive background page:** `/menubar.html` stays loaded and unthrottled even when both
+    the main window and the popover are closed, until the person quits the app. Put background
+    timers, `db` watches, `desktop.setTray({ title, tooltip })`, and `desktop.onShortcut(...)`
+    (calling `desktop.popover.show()` to wake the popover) inside `/menubar.html` so they keep
+    working after `index.html` closes. Share live state between `index.html` and `menubar.html`
+    via OpenBelt `db` (`/sdk.js`) or same-origin `BroadcastChannel` (`index.html` and `menubar.html`
+    run in separate browser contexts on the same origin).
+  - `desktop.popover.show()`, `desktop.popover.hide()`, and `desktop.popover.resize({ width, height })`
+    (200-800 x 140-900) control the popover; `desktop.openWindow(path?)` opens or focuses the main
+    window (`index.html`, or an in-app path like `"/settings.html"`).
+  - `desktop.setTray({ title, tooltip })` updates the menu-bar text (rendered beside the icon on
+    macOS; ignored on Linux/Windows where `tooltip` shows on hover) and tooltip live from either
+    `menubar.html` or `index.html`.
+- **Start at login:** declare `"startAtLogin": true` in `openbelt.json` so OpenBelt Desktop
+  restores the app hidden in the menu bar when the computer logs in (people can toggle it per app
+  from the OpenBelt Desktop menu bar).
+- `desktop.setAlwaysOnTop(enabled)`, `desktop.setClickThrough(enabled)` and `desktop.setBounds({ x, y, width, height })`
+  require `"floating": true`.
+- `desktop.setTray({ title, tooltip, menu })` and `desktop.onTrayAction(fn)` with a native OS
+  dropdown `menu` (up to 12 `{ id, label }` items) require `"tray": true`; `onTrayAction` returns
+  an unsubscribe function.
+- `desktop.onShortcut(accelerator, fn)` requires `"shortcuts"` in `openbelt.json` to list that exact
+  accelerator string, and returns an unsubscribe function. Calling an unlisted shortcut returns
+  `{ ok: false, error: "SHORTCUT_NOT_DECLARED" }`.
+- `desktop.notify({ title, body })` requires `"notify": true`.
+- `desktop.capture` requires `"capture": true`:
+  - `sources({ types, thumbnailSize, fetchWindowIcons })` lists screens and windows with thumbnails.
+  - `screen({ sourceId, displayId, bounds, hideSelf, maxWidth, maxHeight })` captures a display or
+    window (`{ ok, dataUrl, width, height, bounds, displayId, sourceId, sourceName }`).
+  - `region({ bounds, displayId, hideSelf })` opens a native crosshair selector (or crops
+    `bounds` directly when supplied).
+  - `prepareStream({ sourceId, audio })` pre-selects a source for the next 15 seconds so
+    `navigator.mediaDevices.getDisplayMedia()` starts without an OS picker prompt.
+- `desktop.clipboard` requires `"clipboard": true`: `read({ includeImage })` returns
+  `{ ok, formats, text, html, imageDataUrl, imageSize }` even when triggered from a global shortcut
+  without window focus; `write({ text, html, imageDataUrl })` writes text, HTML or PNG images.
+- Window helpers: `desktop.getDisplay()` (requires `"floating"` or `"capture"`) returns the current
+  display's `bounds`, `workArea`, `scaleFactor` and `windowBounds`; `desktop.show()` and
+  `desktop.hide()` show/focus or hide the window when any desktop capability is granted. OpenBelt
+  Desktop saves each app's window position and size and clamps it onto active displays when reopened.
+- Calling a capability not declared in `openbelt.json`, declined in the sheet or later revoked
+  returns `{ ok: false, error: "CAPABILITY_NOT_GRANTED" }`. Calling from an ungranted origin returns
+  `{ ok: false, error: "PERMISSION_DENIED" }`.
 
 ## Under the hood
 

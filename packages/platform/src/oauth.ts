@@ -5,7 +5,9 @@ import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import {
   type AgentApps,
+  type AgentConnections,
   type AgentLevel,
+  connectionsOf,
   decodeAgentApps,
   DEFAULT_LEVEL,
   type Held,
@@ -13,6 +15,7 @@ import {
   levelOf,
   PersonId,
   storedApps,
+  storedConnections,
 } from "./model.ts"
 import { lookedUp, type Reach, urlProblem } from "./upstream.ts"
 import { exchange, textUpTo } from "./outbound.ts"
@@ -105,9 +108,11 @@ const CHALLENGE = /^[A-Za-z0-9_-]{43}$/
 
 const decodePersonId = Schema.decodeUnknownSync(PersonId)
 
-export const metadataOf = (origin: string, workspace: string) => ({
+export type McpPath = "/mcp" | "/mcp/directory"
+
+export const metadataOf = (origin: string, workspace: string, mcpPath: McpPath = "/mcp") => ({
   resource: {
-    resource: `${origin}/mcp`,
+    resource: `${origin}${mcpPath}`,
     authorization_servers: [origin],
     scopes_supported: [SCOPE],
     bearer_methods_supported: ["header"],
@@ -145,20 +150,28 @@ export const workspaceHintOf = (address: string | undefined) => {
   return hint === undefined || hint === "" ? undefined : hint
 }
 
-/** Whether `address` is `origin`'s MCP server: `<origin>/mcp`, with at most a `?workspace=` hint. */
+/** Whether `address` is `origin`'s MCP server: `<origin>/mcp` or `<origin>/mcp/directory`, with at most a `?workspace=` hint. */
 export const isMcpOf = (origin: string, address: string) => {
   const at = URL.parse(address)
 
+  if (at === null) return false
+
+  const base = `${at.origin}${at.pathname.replace(/\/$/, "")}`
+
   return (
-    at !== null &&
-    `${at.origin}${at.pathname.replace(/\/$/, "")}` === `${origin}/mcp` &&
+    (base === `${origin}/mcp` || base === `${origin}/mcp/directory`) &&
     [...at.searchParams.keys()].every((key) => key === "workspace")
   )
 }
 
-export const challengeHeader = (origin: string, failed: string | undefined, hint?: string) =>
+export const challengeHeader = (
+  origin: string,
+  failed: string | undefined,
+  hint?: string,
+  mcpPath: McpPath = "/mcp",
+) =>
   [
-    `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp${hint === undefined ? "" : `?workspace=${encodeURIComponent(hint)}`}"`,
+    `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource${mcpPath}${hint === undefined ? "" : `?workspace=${encodeURIComponent(hint)}`}"`,
     `scope="${SCOPE}"`,
     ...(failed === undefined
       ? []
@@ -306,6 +319,7 @@ export type SignedIn = {
   readonly used: string
   readonly apps: AgentApps
   readonly level: AgentLevel
+  readonly connections: AgentConnections
 }
 
 type AccessCheck =
@@ -316,6 +330,7 @@ type AccessCheck =
       readonly client: string
       readonly apps: AgentApps
       readonly level: AgentLevel
+      readonly connections: AgentConnections
     }
   | { readonly kind: "unknown" }
   | { readonly kind: "expired"; readonly expired: string }
@@ -368,6 +383,7 @@ type GrantRow = {
   refresh_previous: string | null
   apps: string
   level: string | null
+  connections: string | null
 }
 
 type Pair = {
@@ -423,8 +439,8 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
   )
 
   // apps and level: which apps the sign-in may use and what it can do (model.ts AgentApps, AgentLevel); no level stored is the
-  // default, "all".
-  for (const column of ["refresh_current", "refresh_previous", "apps", "level"]) {
+  // default, "all". connections: what it may do with each connection (model.ts AgentConnections); none stored follows its level.
+  for (const column of ["refresh_current", "refresh_previous", "apps", "level", "connections"]) {
     if (!grantColumns.includes(column))
       yield* sql.exec(`ALTER TABLE oauth_grants ADD COLUMN ${column} TEXT`)
   }
@@ -898,8 +914,8 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
       if (asked.clientId === "")
         return {
           kind: "page",
-          title: "This sign-in link is incomplete",
-          message: "Go back to your agent and start signing in again.",
+          title: "Invalid sign-in link",
+          message: "Go back to your agent and sign in again.",
         }
 
       const found = yield* clientOf(asked.clientId)
@@ -1194,8 +1210,12 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
 
             // What the person chose on the consent page; with no page (allowed before), a new sign-in by the same agent (its name,
             // and where it sends you back) keeps the apps and the level its last one had.
-            const [last] = yield* rows<{ apps: string; level: string | null }>(
-              "SELECT apps, level FROM oauth_grants WHERE person = ? AND client_name = ? AND redirect_host = ? ORDER BY created DESC LIMIT 1",
+            const [last] = yield* rows<{
+              apps: string
+              level: string | null
+              connections: string | null
+            }>(
+              "SELECT apps, level, connections FROM oauth_grants WHERE person = ? AND client_name = ? AND redirect_host = ? ORDER BY created DESC LIMIT 1",
               person,
               client.name,
               redirectHost,
@@ -1203,7 +1223,7 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
 
             yield* sql.exec(
               `INSERT INTO oauth_grants (id, client, client_name, redirect_host, person, scope, created,
-                 used, refresh_current, apps, level) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 used, refresh_current, apps, level, connections) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               grant,
               client.id,
               client.name,
@@ -1215,6 +1235,7 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
               pair.refreshHash,
               row.apps ?? last?.apps ?? storedApps("every"),
               row.level ?? last?.level ?? DEFAULT_LEVEL,
+              last?.connections ?? null,
             )
             yield* sql.exec("UPDATE oauth_codes SET grant_id = ? WHERE hash = ?", grant, hash)
             yield* keepPair(grant, pair)
@@ -1485,8 +1506,9 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
         expires: number
         apps: string
         level: string | null
+        connections: string | null
       }>(
-        `SELECT g.id, g.person, g.client_name, g.used, g.revoked, g.revoked_why, t.kind, t.expires, g.apps, g.level FROM oauth_tokens t
+        `SELECT g.id, g.person, g.client_name, g.used, g.revoked, g.revoked_why, t.kind, t.expires, g.apps, g.level, g.connections FROM oauth_tokens t
          JOIN oauth_grants g ON g.id = t.grant_id WHERE t.hash = ?`,
         hash,
       )
@@ -1534,6 +1556,7 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
         client: row.client_name,
         apps: decodeAgentApps(row.apps),
         level: levelOf(row.level),
+        connections: connectionsOf(row.connections),
       } satisfies AccessCheck
     }),
 
@@ -1570,6 +1593,7 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
         used: g.used,
         apps: decodeAgentApps(g.apps),
         level: levelOf(g.level),
+        connections: connectionsOf(g.connections),
       }))
     }),
 
@@ -1588,6 +1612,20 @@ export const openOAuth = Effect.fn("OAuth.open")(function* (
         "UPDATE oauth_grants SET apps = ?, level = ? WHERE id = ? AND person = ? AND revoked IS NULL",
         storedApps(held.apps),
         held.level,
+        grant,
+        person,
+      )
+    }),
+
+    /** What a sign-in may do with each connection (model.ts AgentConnections), as its Connections pages save it. */
+    setConnections: Effect.fnUntraced(function* (
+      person: PersonId,
+      grant: string,
+      connections: AgentConnections,
+    ) {
+      return yield* written(
+        "UPDATE oauth_grants SET connections = ? WHERE id = ? AND person = ? AND revoked IS NULL",
+        storedConnections(connections),
         grant,
         person,
       )

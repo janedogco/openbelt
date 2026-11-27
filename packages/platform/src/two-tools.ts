@@ -11,8 +11,36 @@ import * as Schema from "effect/Schema"
 import type { Json } from "./model.ts"
 import { wordsIn } from "./words.ts"
 
-/** The tools tools/list shows. */
+/** The tools tools/list shows on /mcp. */
 const LISTED: ReadonlySet<string> = new Set(["search", "call"])
+
+/**
+ * The curated discrete first-party tools exposed on /mcp/directory (for plugin/connector
+ * directories that disallow generic search+call dispatchers and require explicit per-tool
+ * schemas and annotations).
+ */
+export const DIRECTORY_TOOLS: ReadonlySet<string> = new Set([
+  "whoami",
+  "docs",
+  "starter_list",
+  "starter_add",
+  "app_list",
+  "app_info",
+  "app_files",
+  "app_logs",
+  "deploy_app",
+  "promote_app",
+  "check_app",
+  "collection_list",
+  "collection_add",
+  "collection_update",
+  "collection_delete",
+  "call_function",
+])
+
+/** Server instructions shown to clients connected to /mcp/directory. */
+export const DIRECTORY_INSTRUCTIONS =
+  'OpenBelt builds and runs small web apps for a workspace (pages, data and server functions). Read docs({ page: "apps" }) and docs({ page: "sdk" }) before deploying an app, use a preview environment for browser writes, and run check_app to verify the result. Never ask for credentials in chat.'
 
 /** The client whose tools/list has every tool: the openbelt CLI makes a command of each (cli/src/mcp.rs, CLIENT). */
 export const LISTS_EVERY_TOOL = "openbelt-cli"
@@ -166,7 +194,12 @@ export const unknownOperation = (reply: Json): Json => {
 }
 
 /** A tools/list reply with only the listed tools in it. */
-export const listedOnly = (reply: Json): Json => {
+export const listedOnly = (reply: Json): Json => filterListed(reply, LISTED)
+
+/** A tools/list reply with only the curated discrete directory tools in it. */
+export const directoryOnly = (reply: Json): Json => filterListed(reply, DIRECTORY_TOOLS)
+
+const filterListed = (reply: Json, allow: ReadonlySet<string>): Json => {
   if (!isNode(reply)) return reply
 
   const result = reply["result"]
@@ -176,10 +209,65 @@ export const listedOnly = (reply: Json): Json => {
   return Object.assign({}, reply, {
     result: Object.assign({}, result, {
       tools: result["tools"].filter(
-        (t) => isNode(t) && Predicate.isString(t["name"]) && LISTED.has(t["name"]),
+        (t) => isNode(t) && Predicate.isString(t["name"]) && allow.has(t["name"]),
       ),
     }),
   })
+}
+
+/** Rewrite an initialize reply's server instructions for /mcp/directory. */
+export const withDirectoryInstructions = (reply: Json): Json => {
+  if (!isNode(reply)) return reply
+
+  const result = reply["result"]
+
+  if (!isNode(result) || !Predicate.isString(result["instructions"])) return reply
+
+  return Object.assign({}, reply, {
+    result: Object.assign({}, result, { instructions: DIRECTORY_INSTRUCTIONS }),
+  })
+}
+
+const disallowedDirectoryOne = (message: Json): Json | undefined => {
+  if (!isNode(message) || message["method"] !== "tools/call") return undefined
+
+  const params = message["params"]
+  const name = isNode(params) ? params["name"] : undefined
+
+  if (!Predicate.isString(name) || DIRECTORY_TOOLS.has(name)) return undefined
+
+  return {
+    jsonrpc: "2.0",
+    id: message["id"] ?? null,
+    error: {
+      code: -32602,
+      message: `Tool '${name}' is not available on /mcp/directory.`,
+    },
+  }
+}
+
+/**
+ * If a JSON-RPC body on /mcp/directory calls a tool outside DIRECTORY_TOOLS, return a JSON-RPC
+ * InvalidParams error response; otherwise undefined.
+ */
+export const disallowedDirectoryReply = (body: string): Json | undefined => {
+  if (!body.includes('"tools/call"')) return undefined
+
+  const parsed = Option.getOrUndefined(decodeJson(body))
+
+  if (parsed === undefined) return undefined
+
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      const denied = disallowedDirectoryOne(item)
+
+      if (denied !== undefined) return denied
+    }
+
+    return undefined
+  }
+
+  return disallowedDirectoryOne(parsed)
 }
 
 const STOP = new Set([

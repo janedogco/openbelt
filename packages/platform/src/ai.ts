@@ -522,7 +522,11 @@ const verifySiwcIdToken = async (
 
   if (Option.isNone(jwksOpt)) return { ok: false, error: "invalid OpenAI JWKS document" }
 
-  const jwk = jwksOpt.value.keys.find((k) => header.kid === undefined || k.kid === header.kid)
+  const jwk = jwksOpt.value.keys.find((k) =>
+    k.kid === undefined
+      ? header.kid === undefined
+      : header.kid !== undefined && k.kid === header.kid,
+  )
 
   if (jwk === undefined || jwk.n === undefined || jwk.e === undefined)
     return { ok: false, error: "no matching signing key in OpenAI JWKS" }
@@ -1340,6 +1344,13 @@ export const streamAiStep = (params: StepStreamParams): ReadableStream<Uint8Arra
 
               if (name === ANSWER_TOOL) {
                 answerToolRaw = rawArgs
+
+                return
+              }
+
+              if (!toolByName.has(name)) {
+                emittedToolCalls += 1
+                emit({ type: "tool_call_raw_error", id, name, raw: rawArgs })
 
                 return
               }

@@ -5,7 +5,7 @@ import * as Option from "effect/Option"
 import * as Redacted from "effect/Redacted"
 import * as Schema from "effect/Schema"
 import { sizeOf } from "./files.ts"
-import { Refused, WorkspaceId } from "./model.ts"
+import { Refused, WorkspaceId, WorkspaceName } from "./model.ts"
 import { exchange, textUpTo } from "./outbound.ts"
 import type { DurableObjectStorage } from "./runtime/index.ts"
 
@@ -91,9 +91,22 @@ export const PLANS: Readonly<Record<Plan, PlanSpec>> = {
   },
 }
 
+/** Quiet secondary subtitle for a workspace in switchers (e.g. "Personal", "Pro · 6 people", "Enterprise · 18 people"). */
+export const planSubtitle = (plan: Plan, people: number) => {
+  if (plan === "personal") return PLANS.personal.label
+
+  const label = PLANS[plan].label
+
+  return people > 0 ? `${label} · ${people} ${people === 1 ? "person" : "people"}` : label
+}
+
 /** Why someone who already has a free Personal workspace cannot create or claim another one yet. */
 export const freeWorkspaceRefusalMessage = (workspaceName: string, billingUrl: string) =>
   `The Personal plan includes 1 free workspace (${workspaceName}). Upgrade ${workspaceName} to Pro ($29/month) at ${billingUrl} before creating another workspace.`
+
+/** The same refusal on a page whose button is the upgrade, so the words carry no address. */
+export const freeWorkspaceRefusalLine = (workspaceName: string) =>
+  `The Personal plan includes 1 free workspace (${workspaceName}). Upgrade it to Pro to add another.`
 
 export type BillingConfig =
   | { readonly enabled: false }
@@ -162,6 +175,8 @@ const decodePlanOption = Schema.decodeUnknownOption(Plan)
 const decodeStatusOption = Schema.decodeUnknownOption(SubscriptionStatus)
 
 const decodeWorkspaceIdOption = Schema.decodeUnknownOption(WorkspaceId)
+
+const decodeWorkspaceNameOption = Schema.decodeUnknownOption(WorkspaceName)
 
 const CheckoutResponse = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ id: Schema.String, url: Schema.String })),
@@ -258,6 +273,138 @@ export const workspaceIdFromEvent = (event: StripeEventPayload): WorkspaceId | u
 
   return undefined
 }
+
+/**
+ * When a `checkout.session.completed` event came from `/start/new` (creating a paid Pro workspace while keeping an
+ * existing free workspace), returns the workspace identity and founder to provision before applying the billing event.
+ */
+export const newWorkspaceFromEvent = (
+  event: StripeEventPayload,
+):
+  | {
+      readonly workspaceId: WorkspaceId
+      readonly workspaceName: WorkspaceName
+      readonly founder: { readonly email: string; readonly name: string }
+    }
+  | undefined => {
+  if (event.type !== "checkout.session.completed") return undefined
+
+  const meta = event.data.object.metadata
+
+  if (stringAt(meta, "createWorkspace") !== "1") return undefined
+
+  const workspaceId = workspaceIdFromEvent(event)
+  const rawName = stringAt(meta, "workspaceName")
+  const email = stringAt(meta, "founderEmail")
+
+  if (workspaceId === undefined || rawName === undefined || email === undefined) return undefined
+
+  const workspaceName = decodeWorkspaceNameOption(rawName)
+
+  if (Option.isNone(workspaceName)) return undefined
+
+  return {
+    workspaceId,
+    workspaceName: workspaceName.value,
+    founder: {
+      email,
+      name: stringAt(meta, "founderName") ?? email.split("@")[0] ?? email,
+    },
+  }
+}
+
+/** Start a Stripe Checkout session to create a brand-new Pro workspace without altering any existing free workspace. */
+export const createNewWorkspaceCheckout = Effect.fn("Billing.createNewWorkspaceCheckout")(
+  function* (
+    config: BillingConfig,
+    workspaceId: WorkspaceId,
+    workspaceName: WorkspaceName,
+    founder: { readonly email: string; readonly name: string },
+    baseOrigin: string,
+  ) {
+    if (!config.enabled)
+      return yield* new Refused({
+        message:
+          "Billing is disabled on this OpenBelt server (OPENBELT_STRIPE_SECRET_KEY is not set): all features are unlocked.",
+        said: "Billing is not enabled on this server.",
+      })
+
+    const price = config.pricePro
+
+    if (price === "")
+      return yield* new Refused({
+        message: "Stripe price ID for Pro is not configured (set OPENBELT_STRIPE_PRICE_PRO).",
+        said: "Pro billing is not configured on this server yet.",
+      })
+
+    const params = new URLSearchParams()
+
+    params.set("mode", "subscription")
+    params.set("line_items[0][price]", price)
+    params.set("line_items[0][quantity]", "1")
+    params.set(
+      "success_url",
+      `${baseOrigin}/start/checkout?workspace=${encodeURIComponent(workspaceName)}`,
+    )
+    params.set(
+      "cancel_url",
+      `${baseOrigin}/start/new?name=${encodeURIComponent(workspaceName)}&checkout=cancel`,
+    )
+    params.set("client_reference_id", workspaceId)
+    params.set("customer_email", founder.email)
+    params.set("metadata[workspaceId]", workspaceId)
+    params.set("metadata[workspaceName]", workspaceName)
+    params.set("metadata[plan]", "pro")
+    params.set("metadata[createWorkspace]", "1")
+    params.set("metadata[founderEmail]", founder.email)
+    params.set("metadata[founderName]", founder.name)
+    params.set("subscription_data[metadata][workspaceId]", workspaceId)
+    params.set("subscription_data[metadata][plan]", "pro")
+
+    const result = yield* exchange(
+      {
+        kind: "billing",
+        method: "POST",
+        url: `${config.apiBase}/v1/checkout/sessions`,
+        headers: {
+          authorization: `Bearer ${Redacted.value(config.secretKey)}`,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: params.toString(),
+        timeoutMs: STRIPE_TIMEOUT_MS,
+      },
+      (answer) =>
+        Effect.map(textUpTo(answer, STRIPE_MOST_BYTES), (text) => ({
+          status: answer.status,
+          text: text ?? "",
+        })),
+    ).pipe(
+      Effect.mapError(
+        (err) =>
+          new Refused({
+            message: `Could not reach Stripe to start checkout (${err.detail}). Try again shortly.`,
+            said: "Could not reach Stripe right now. Try again.",
+          }),
+      ),
+    )
+
+    if (result.status < 200 || result.status >= 300)
+      return yield* new Refused({
+        message: stripeFailureMessage(result.status, result.text),
+        said: stripeFailureMessage(result.status, result.text),
+      })
+
+    const decoded = CheckoutResponse(result.text)
+
+    if (Option.isNone(decoded))
+      return yield* new Refused({
+        message: "Stripe returned a checkout response without a redirect URL.",
+        said: "Stripe returned an unexpected response. Try again.",
+      })
+
+    return { id: decoded.value.id, url: decoded.value.url }
+  },
+)
 
 const effectivePlanOf = (plan: Plan, status: SubscriptionStatus): Plan => {
   if (plan === "enterprise") return "enterprise"

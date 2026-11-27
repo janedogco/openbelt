@@ -39,10 +39,13 @@ const sixDigits = () => {
   }
 }
 
-/** Any failure is "wrong", whatever the reason (no code, expired, used up, mistyped): telling them apart says who may sign in. */
+/** Why a sign-in failed internally (logged for the funnel, never told to the browser). */
+type WrongCodeReason = "missing" | "expired" | "too_many_tries" | "mismatch" | "not_allowed"
+
+/** Any failure is "wrong" to the browser, whatever the reason (no code, expired, used up, mistyped): telling them apart says who may sign in. */
 type Finished =
   | { readonly kind: "signed_in"; readonly session: string; readonly until: number }
-  | { readonly kind: "wrong" }
+  | { readonly kind: "wrong"; readonly reason: WrongCodeReason }
 
 type Redeemed =
   | { readonly kind: "signed_in"; readonly session: string; readonly until: number }
@@ -108,6 +111,31 @@ const SIGNIN_ALLOW = Config.String("OPENBELT_SIGNIN_ALLOW").pipe(
   ),
 )
 
+/**
+ * Fixed 6-digit codes for non-interactive review accounts (OPENBELT_SIGNIN_FIXED): "email:123456" entries
+ * separated by commas or spaces. Unset or empty in normal operation; when set, those addresses accept their
+ * configured code without sending email.
+ */
+const SIGNIN_FIXED = Config.String("OPENBELT_SIGNIN_FIXED").pipe(
+  Config.withDefault(""),
+  Config.map((given) => {
+    const map = new Map<string, string>()
+
+    for (const entry of given.split(/[\s,]+/)) {
+      const at = entry.lastIndexOf(":")
+
+      if (at <= 0) continue
+
+      const address = entry.slice(0, at).trim().toLowerCase()
+      const code = entry.slice(at + 1).trim()
+
+      if (address !== "" && /^\d{6}$/.test(code)) map.set(address, code)
+    }
+
+    return map
+  }),
+)
+
 /** Whether `email` is on the list (an exact address, or one at a listed @domain); an empty list allows everyone. */
 const allowedBy = (list: ReadonlyArray<string>, email: string) => {
   const address = email.toLowerCase()
@@ -130,6 +158,7 @@ export const openLogin = Effect.fn("Login.open")(function* (
 ) {
   const { sql } = storage
   const allow = yield* SIGNIN_ALLOW.pipe(Effect.orDie)
+  const fixed = yield* SIGNIN_FIXED.pipe(Effect.orDie)
 
   const rows = <T extends Record<string, SqlValue>>(query: string, ...bindings: Array<SqlValue>) =>
     Effect.flatMap(sql.exec<T>(query, ...bindings), (cursor) => cursor.toArray())
@@ -216,6 +245,12 @@ export const openLogin = Effect.fn("Login.open")(function* (
         return
       }
 
+      if (fixed.has(email.toLowerCase())) {
+        yield* why(`sign-in: fixed code active for ${email}; skipping email send`)
+
+        return
+      }
+
       const [had] = yield* rows<CodeRow>("SELECT * FROM login_codes WHERE email = ?", email)
 
       if (had !== undefined && now - had.sent < RESEND_MS) {
@@ -255,15 +290,29 @@ export const openLogin = Effect.fn("Login.open")(function* (
     /** The code typed for `email`: a session when it's the one sent and still good; each wrong one uses up a try. */
     finish: Effect.fnUntraced(function* (email: string, code: string) {
       const now = Date.now()
+      const fixedCode = fixed.get(email.toLowerCase())
+
+      if (fixedCode !== undefined) {
+        const givenHash = yield* loginKey(`${email.toLowerCase()}:${code.replaceAll(/\s/g, "")}`)
+        const fixedHash = yield* loginKey(`${email.toLowerCase()}:${fixedCode}`)
+
+        if (givenHash === fixedHash && allowedBy(allow, email) && (yield* people.mayJoin(email)))
+          return yield* startSession(email, now)
+      }
+
       const [row] = yield* rows<CodeRow>("SELECT * FROM login_codes WHERE email = ?", email)
 
-      if (row === undefined || row.expires < now || row.tries >= CODE_TRIES)
-        return { kind: "wrong" } satisfies Finished
+      if (row === undefined) return { kind: "wrong", reason: "missing" } satisfies Finished
+
+      if (row.expires < now) return { kind: "wrong", reason: "expired" } satisfies Finished
+
+      if (row.tries >= CODE_TRIES)
+        return { kind: "wrong", reason: "too_many_tries" } satisfies Finished
 
       if ((yield* loginKey(`${email}:${code.replaceAll(/\s/g, "")}`)) !== row.hash) {
         yield* sql.exec("UPDATE login_codes SET tries = tries + 1 WHERE email = ?", email)
 
-        return { kind: "wrong" } satisfies Finished
+        return { kind: "wrong", reason: "mismatch" } satisfies Finished
       }
 
       yield* sql.exec(
@@ -379,7 +428,7 @@ export const openLogin = Effect.fn("Login.open")(function* (
     /** Someone a provider vouched for: a session, if they may sign in here at all (the same rules as a code). */
     verified: Effect.fnUntraced(function* (email: string) {
       if (!allowedBy(allow, email) || !(yield* people.mayJoin(email)))
-        return { kind: "wrong" } satisfies Finished
+        return { kind: "wrong", reason: "not_allowed" } satisfies Finished
 
       return yield* startSession(email, Date.now())
     }),
@@ -610,6 +659,50 @@ export const openLogin = Effect.fn("Login.open")(function* (
       return live === undefined
         ? ({ kind: "gone" } satisfies Redeemed)
         : ({ kind: "signed_in", session: row.session, until: live.expires } satisfies Redeemed)
+    }),
+
+    /** A one-time ticket (60 s) letting OpenBelt Desktop on `device` start its own session on `host`. */
+    desktopConnect: Effect.fnUntraced(function* (email: string, host: string, device: string) {
+      if (device === "" || !(yield* people.mayJoin(email))) return null
+
+      const now = Date.now()
+      const ticket = secret()
+
+      yield* sweep(now)
+      yield* sql.exec(
+        "INSERT INTO login_tickets (hash, kind, email, session, host, attempt, expires) VALUES (?, 'link', ?, NULL, ?, ?, ?)",
+        yield* loginKey(ticket),
+        email,
+        host,
+        yield* loginKey(`desktop:${device}`),
+        now + HANDOFF_MS,
+      )
+
+      return ticket
+    }),
+
+    /** OpenBelt Desktop redeeming a connect ticket for `device` on `host`: starts a 30-day desktop session once. */
+    redeemDesktopConnect: Effect.fnUntraced(function* (
+      ticket: string,
+      host: string,
+      device: string,
+    ) {
+      if (ticket === "" || device === "") return { kind: "gone" } satisfies Redeemed
+
+      const now = Date.now()
+
+      const [row] = yield* rows<{ email: string }>(
+        "DELETE FROM login_tickets WHERE hash = ? AND kind = 'link' AND session IS NULL AND host = ? AND attempt = ? AND expires > ? RETURNING email",
+        yield* loginKey(ticket),
+        host,
+        yield* loginKey(`desktop:${device}`),
+        now,
+      )
+
+      if (row === undefined || !(yield* people.mayJoin(row.email)))
+        return { kind: "gone" } satisfies Redeemed
+
+      return yield* startSession(row.email, now)
     }),
   }
 })

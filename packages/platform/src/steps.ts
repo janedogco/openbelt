@@ -336,18 +336,36 @@ export const fillSaved = (step: CheckStep, saved: ReadonlyMap<string, string>): 
   return filled
 }
 
-const OTHER_IN_ENV = /^\/a\/[a-z0-9-]+\/_preview\/[a-z0-9-]+\//
+const OTHER_IN_ENV = /^\/a\/[a-z0-9-]+\/_preview\/([a-z0-9-]+)\//
 
 const gotoUrl = (root: string, value: string) => {
   const current = new URL(root)
+  const previewEnv = /^\/_preview\/([^/]+)\//.exec(current.pathname)?.[1]
 
   const scoped =
     current.pathname !== "/" &&
     (value === current.pathname.slice(0, -1) || value.startsWith(current.pathname))
 
-  return OTHER_IN_ENV.test(value) || scoped
-    ? new URL(value, root).toString()
-    : root + value.replace(/^\//, "")
+  const candidate =
+    OTHER_IN_ENV.test(value) || scoped
+      ? new URL(value, root)
+      : new URL(root + value.replace(/^\//, ""))
+
+  if (candidate.origin !== current.origin)
+    throw new Problem(`goto "${value}" leaves ${current.origin}`)
+
+  if (previewEnv !== undefined) {
+    const otherMatch = OTHER_IN_ENV.exec(candidate.pathname)
+
+    const stays =
+      candidate.pathname === current.pathname.slice(0, -1) ||
+      candidate.pathname.startsWith(current.pathname) ||
+      otherMatch?.[1] === previewEnv
+
+    if (!stays) throw new Problem(`goto "${value}" leaves preview environment "${previewEnv}"`)
+  }
+
+  return candidate.toString()
 }
 
 const json = (value: string | number | boolean) => JSON.stringify(value)

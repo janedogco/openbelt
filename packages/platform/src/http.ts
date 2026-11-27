@@ -144,6 +144,7 @@ export const WORKSPACE_PAGE = {
   "x-frame-options": "DENY",
   "cache-control": "no-store",
   "referrer-policy": "same-origin",
+  "x-robots-tag": "noindex, nofollow",
 }
 
 /**

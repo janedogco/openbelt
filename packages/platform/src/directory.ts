@@ -15,6 +15,8 @@ const DirectoryEntry = Schema.Struct({
   updated: Schema.NullOr(Schema.String),
   /** When its picture for the home page was taken; null while it has none. */
   shot: Schema.NullOr(Schema.String),
+  /** Its display name (openbelt.json "title"), or null to show its URL slug; absent from an app on a build before it. */
+  title: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** The colour it gave itself (openbelt.json, its theme-color, its picture's): its gallery card's. Null when only its name gives one;
    * absent from an app on a build before it. */
   color: Schema.optionalKey(
@@ -49,6 +51,8 @@ const decodeFields = Schema.decodeUnknownSync(Fields)
 /** An app as the directory lists it: its record (the `apps` table) and its entry, when it has sent one. */
 export type Listed = {
   readonly name: string
+  /** Its display name (openbelt.json "title"), or null when unset. */
+  readonly title: string | null
   readonly id: string
   readonly owner: string
   readonly created: string
@@ -67,6 +71,7 @@ export type Listed = {
 
 type Row = {
   name: string
+  title: string | null
   id: string
   owner: string
   created: string
@@ -79,12 +84,13 @@ type Row = {
   people: number
 }
 
-const LISTED = `SELECT a.name, a.id, a.owner, a.created, a.description, d.updated, d.shot, d.color, d.icon, d.fields,
+const LISTED = `SELECT a.name, d.title, a.id, a.owner, a.created, a.description, d.updated, d.shot, d.color, d.icon, d.fields,
   (SELECT COUNT(*) FROM app_opens o WHERE o.app_id = a.id) AS people
   FROM apps a LEFT JOIN directory d ON d.app_id = a.id`
 
 const listedOf = (row: Row): Listed => ({
   name: row.name,
+  title: row.title,
   id: row.id,
   owner: row.owner,
   created: row.created,
@@ -102,7 +108,7 @@ export type Sort = "updated" | "created" | "name" | "people"
 const ORDER: Record<Sort, string> = {
   updated: "d.updated IS NULL, d.updated DESC, a.name",
   created: "a.created DESC, a.name",
-  name: "a.name",
+  name: "lower(COALESCE(d.title, a.name)), a.name",
   people: "people DESC, d.updated IS NULL, d.updated DESC, a.name",
 }
 
@@ -128,7 +134,12 @@ const WEIGHT = { name: 4, description: 3, field: 2, line: 1 } as const
 /** The words an app is found by, each with how much the app holds it (WEIGHT). Its name's words also count run together ("time-off"
  * holds "timeoff"), and its owner's address counts as a line (a search by who made it). */
 const wordsOf = (
-  app: { readonly name: string; readonly description: string; readonly owner: string },
+  app: {
+    readonly name: string
+    readonly title: string | null
+    readonly description: string
+    readonly owner: string
+  },
   fields: typeof Fields.Type | undefined,
 ) => {
   const words = new Map<string, number>()
@@ -137,13 +148,19 @@ const wordsOf = (
     for (const w of found) if ((words.get(w) ?? 0) < weight) words.set(w, weight)
   }
 
-  const parts = app.name.split(/[^a-z0-9]+/i).filter((p) => p !== "")
+  const holdName = (text: string) => {
+    const parts = text.split(/[^a-z0-9]+/i).filter((p) => p !== "")
 
-  hold(wordsIn(app.name), WEIGHT.name)
+    hold(wordsIn(text), WEIGHT.name)
 
-  for (let from = 0; from < parts.length; from++)
-    for (let to = from + 2; to <= parts.length; to++)
-      hold(wordsIn(parts.slice(from, to).join("")), WEIGHT.name)
+    for (let from = 0; from < parts.length; from++)
+      for (let to = from + 2; to <= parts.length; to++)
+        hold(wordsIn(parts.slice(from, to).join("")), WEIGHT.name)
+  }
+
+  holdName(app.name)
+
+  if (app.title !== null && app.title !== "") holdName(app.title)
 
   hold(wordsIn(app.description), WEIGHT.description)
   hold(wordsIn(app.owner), WEIGHT.line)
@@ -162,15 +179,16 @@ const wordsOf = (
 
 /** What an app's words were indexed from, in TypeScript and in SQL (`unindexed` compares the two). Its first line names how they are
  * indexed: a new one (wordsOf changed) indexes every app again, from the workspace's own table, waking none. */
-const INDEXED_AS = "words-2"
+const INDEXED_AS = "words-3"
 
 const indexedText = (app: {
   readonly name: string
+  readonly title: string | null
   readonly description: string
   readonly owner: string
-}) => `${INDEXED_AS}\n${app.owner}\n${app.name}\n${app.description}`
+}) => `${INDEXED_AS}\n${app.owner}\n${app.name}\n${app.title ?? ""}\n${app.description}`
 
-const INDEXED_SQL = `'${INDEXED_AS}' || char(10) || a.owner || char(10) || a.name || char(10) || a.description`
+const INDEXED_SQL = `'${INDEXED_AS}' || char(10) || a.owner || char(10) || a.name || char(10) || COALESCE(d.title, '') || char(10) || a.description`
 
 /** A name or search as letters and digits alone: an app named what was searched comes first. */
 const flat = (text: string) => text.toLowerCase().replaceAll(/[^a-z0-9]/g, "")
@@ -313,6 +331,9 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
 
   if (!columns.some((column) => column.name === "icon"))
     yield* sql.exec("ALTER TABLE directory ADD COLUMN icon TEXT")
+
+  if (!columns.some((column) => column.name === "title"))
+    yield* sql.exec("ALTER TABLE directory ADD COLUMN title TEXT")
 
   yield* sql.exec("CREATE INDEX IF NOT EXISTS directory_updated ON directory (updated)")
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS app_words (
@@ -525,6 +546,7 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
     const apps = yield* (yield* sql.exec<{
       id: string
       name: string
+      title: string | null
       covered: number
       score: number
       hit: number
@@ -534,8 +556,8 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
          FROM app_words w JOIN m ON m.word = w.word
          ${within === undefined ? "" : `JOIN apps a ON a.id = w.app_id WHERE ${within.where}`}
          GROUP BY w.app_id, m.qi)
-       SELECT per.app_id AS id, a.name, COUNT(*) AS covered, SUM(per.best) AS score, MAX(per.hit) AS hit
-       FROM per JOIN apps a ON a.id = per.app_id
+       SELECT per.app_id AS id, a.name, d.title, COUNT(*) AS covered, SUM(per.best) AS score, MAX(per.hit) AS hit
+       FROM per JOIN apps a ON a.id = per.app_id LEFT JOIN directory d ON d.app_id = a.id
        GROUP BY per.app_id ORDER BY covered DESC, hit DESC, score DESC LIMIT ?`,
       ...counts.flat(),
       ...(within?.bindings ?? []),
@@ -590,6 +612,7 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
       .map((k) => ({
         id: k.id,
         name: k.name,
+        title: k.title,
         score:
           k.score *
           (1 + Math.min(1, Math.log2(1 + (opened.get(k.id) ?? 0)) / Math.log2(1 + BOOST_PEOPLE))) *
@@ -599,19 +622,24 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
 
     const top = ranked[0]?.score ?? 0
     const best = ranked.filter((r) => r.score * 4 >= top)
-    const named = best.filter((r) => flat(r.name) === flat(query))
 
-    return [...named, ...best.filter((r) => flat(r.name) !== flat(query))].map((r) => r.id)
+    const exact = (r: { readonly name: string; readonly title: string | null }) =>
+      flat(r.name) === flat(query) || (r.title !== null && flat(r.title) === flat(query))
+
+    const named = best.filter(exact)
+
+    return [...named, ...best.filter((r) => !exact(r))].map((r) => r.id)
   })
 
   const put = Effect.fn("Directory.put")(function* (appId: string, entry: DirectoryEntry) {
     yield* sql.exec(
-      `INSERT INTO directory (app_id, updated, shot, color, icon, fields, tools) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO directory (app_id, updated, shot, title, color, icon, fields, tools) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (app_id) DO UPDATE SET updated = excluded.updated, shot = excluded.shot,
-         color = excluded.color, icon = excluded.icon, fields = excluded.fields, tools = excluded.tools`,
+         title = excluded.title, color = excluded.color, icon = excluded.icon, fields = excluded.fields, tools = excluded.tools`,
       appId,
       entry.updated,
       entry.shot,
+      entry.title ?? null,
       entry.color ?? null,
       entry.icon ?? null,
       JSON.stringify({
@@ -661,7 +689,7 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
       seen: Seen,
     ) {
       const found = yield* (yield* sql.exec<Row & { opened: string }>(
-        `SELECT a.name, a.id, a.owner, a.created, a.description, d.updated, d.shot, d.color, d.icon, d.fields, o.last AS opened
+        `SELECT a.name, d.title, a.id, a.owner, a.created, a.description, d.updated, d.shot, d.color, d.icon, d.fields, o.last AS opened
          FROM app_opens o JOIN apps a ON a.id = o.app_id LEFT JOIN directory d ON d.app_id = a.id
          WHERE o.person = ? AND o.last >= ? AND ${seen.where} ORDER BY o.last DESC LIMIT ?`,
         person,
@@ -696,7 +724,7 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
     /** The apps `person` pinned to their sidebar, in the order pinned, limited to those they may see. */
     pinnedBy: Effect.fn("Directory.pinnedBy")(function* (person: string, seen: Seen) {
       const found = yield* (yield* sql.exec<Row>(
-        `SELECT a.name, a.id, a.owner, a.created, a.description, d.updated, d.shot, d.color, d.icon, d.fields,
+        `SELECT a.name, d.title, a.id, a.owner, a.created, a.description, d.updated, d.shot, d.color, d.icon, d.fields,
            (SELECT COUNT(*) FROM app_opens o WHERE o.app_id = a.id) AS people
          FROM app_pins p JOIN apps a ON a.id = p.app_id LEFT JOIN directory d ON d.app_id = a.id
          WHERE p.person = ? AND ${seen.where} ORDER BY p.pinned ASC, a.name ASC`,
@@ -743,7 +771,7 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
       // person who opened 5,000 apps took 27 ms ranked in JavaScript, 13 ms checked first, 2.6 ms so.
       // An app they opened that's since private to them drops out, so a list can come back short only if most of theirs did.
       const found = yield* (yield* sql.exec<Row>(
-        `SELECT a.name, a.id, a.owner, a.created, a.description, d.updated, d.shot, d.color, d.icon, d.fields
+        `SELECT a.name, d.title, a.id, a.owner, a.created, a.description, d.updated, d.shot, d.color, d.icon, d.fields
          FROM (SELECT o.app_id, o.last, ${USAGE_SQL} AS used FROM app_opens o
                WHERE o.person = ? AND o.last >= ? ORDER BY used DESC, o.last DESC LIMIT ?) k
          JOIN apps a ON a.id = k.app_id LEFT JOIN directory d ON d.app_id = a.id
@@ -761,7 +789,7 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
     /** Up to `limit` apps whose words aren't indexed from their name and description as they are now. */
     unindexed: Effect.fnUntraced(function* (limit: number) {
       return (yield* (yield* sql.exec<{ id: string }>(
-        `SELECT a.id FROM apps a LEFT JOIN app_indexed i ON i.app_id = a.id
+        `SELECT a.id FROM apps a LEFT JOIN directory d ON d.app_id = a.id LEFT JOIN app_indexed i ON i.app_id = a.id
          WHERE i.text IS NULL OR i.text != ${INDEXED_SQL} LIMIT ?`,
         limit,
       )).toArray()).map((r) => r.id)
@@ -844,16 +872,16 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
       const typed = ask.q.trim().toLowerCase()
       const like = `%${typed.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
 
-      const where = `${ask.seen.where} AND (? = '' OR lower(a.name) LIKE ? ESCAPE '\\' OR lower(a.description) LIKE ? ESCAPE '\\' OR lower(a.owner) LIKE ? ESCAPE '\\')`
-      const bindings = [...ask.seen.bindings, typed, like, like, like]
+      const where = `${ask.seen.where} AND (? = '' OR lower(a.name) LIKE ? ESCAPE '\\' OR lower(COALESCE(d.title, '')) LIKE ? ESCAPE '\\' OR lower(a.description) LIKE ? ESCAPE '\\' OR lower(a.owner) LIKE ? ESCAPE '\\')`
+      const bindings = [...ask.seen.bindings, typed, like, like, like, like]
 
       const [counted] = yield* (yield* sql.exec<{ n: number }>(
-        `SELECT COUNT(*) AS n FROM apps a WHERE ${where}`,
+        `SELECT COUNT(*) AS n FROM apps a LEFT JOIN directory d ON d.app_id = a.id WHERE ${where}`,
         ...bindings,
       )).toArray()
 
       const shown = yield* rows(
-        `WHERE ${where} ORDER BY a.name LIMIT ? OFFSET ?`,
+        `WHERE ${where} ORDER BY lower(COALESCE(d.title, a.name)), a.name LIMIT ? OFFSET ?`,
         ...bindings,
         ask.limit,
         ask.offset,

@@ -21,6 +21,17 @@ files } })`. Every operation these pages name (`deploy_app`, `check_app`, `app_i
 way, with the arguments they show as `args`. The harness composes calls, in its own code mode if it
 has one; OpenBelt runs no second sandbox for it.
 
+### Directory endpoint (`/mcp/directory`)
+
+Plugin and connector directories that disallow generic `search` + `call` dispatchers can connect to
+`<origin>/mcp/directory` instead of `/mcp`. It uses the same OAuth flow and permissions, lists a
+curated set of discrete first-party OpenBelt tools (`whoami`, `docs`, `starter_list`,
+`starter_add`, `app_list`, `app_info`, `app_files`, `app_logs`, `deploy_app`, `promote_app`,
+`check_app`, `collection_list`, `collection_add`, `collection_update`, `collection_delete`,
+`call_function`) with explicit `title`, `readOnlyHint`, `destructiveHint` and `openWorldHint`
+annotations, and refuses calls outside that set. On the base host, `OPENBELT_OPENAI_APPS_CHALLENGE`
+serves `/.well-known/openai-apps-challenge` as `text/plain` when set.
+
 Workspace management uses the same sign-in. `search` offers the operations that person may use:
 admins get workspace administration, members get their own connection settings and tokens. Each
 call checks the current role, so after a promotion or demotion, search again; a remembered admin
@@ -173,8 +184,8 @@ https://acme.<your domain>/mcp"_ (with "custom server", or it looks in its marke
 Authorize on the card it shows and Allow on OpenBelt's page within about 15 minutes. Grok Bot signs
 in as Cursor (it's Cursor's client), so the consent page and Settings, Agents say Cursor and send
 you back to `www.cursor.com`. OpenBelt shows itself with its mark: `initialize`'s `serverInfo.icons` (to clients on
-2025-11-25 or later), and `/favicon.ico`. The server icon uses the standard tile with a 54% mark;
-browser favicons use a 62% mark for legibility at 16-32px.
+2025-11-25 or later), and `/favicon.ico`. The server icon uses the Ink tile with a 54% mark;
+browser favicons use the same Ink style with a 62% mark for legibility at 16-32px.
 
 ### Refreshing, and how OpenBelt forgives clients
 
@@ -243,7 +254,8 @@ its sections); `docs({ page })` is one page and `docs({ page, section })` one se
 
 - Finding operations and what the workspace has: `search({ query: "expense reports" })` lists the
   operations that match (up to 6, each with its input schema) and the few apps (each with
-  up to 4 functions, matching first, with their input schema and the exact `call_function` call,
+  up to 4 functions, matching first, then the ones its description names, with their input schema and the exact `call_function` call
+  (`more` names the `app_info` call that lists the rest),
   and the collections and skills that match, and its owner) and connections that fit, a few KB however big the
   workspace. Among apps that match as well, yours (you made it or ran its functions) and the ones more
   people run come first, so in a workspace of thousands the app everyone files expenses with outranks
@@ -289,7 +301,8 @@ its sections); `docs({ page })` is one page and `docs({ page, section })` one se
   or other, a one-line `summary`, the person's `goal`, the `details`, and the `tool` involved) keeps
   the report with your last 20 tool calls as the workspace's activity records them, and returns its
   id (`FB-12`). A workspace sends at most 20 a day. The guide names it, with its arguments, so an
-  agent reports without a search first; the CLI's command is `openbelt feedback`.
+  agent reports without a search first; the CLI's command is `openbelt feedback`, and signed-in people
+  can send notes (with an optional image) from **Send feedback** at the foot of the workspace sidebar.
 - Connections, the MCP servers the workspace's admins added: `connections` (which you can use, and
   why) and `connection_call` (call one's tool through OpenBelt). See [Connections](./connections.md).
 

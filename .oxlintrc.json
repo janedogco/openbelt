@@ -30,7 +30,9 @@
     // The replayer (bun scripts/replay.ts): the same, for a recorded journal: it reads untyped JSON lines and drives the runtime
     // from outside with them. Its recorder, runtime/journal.ts, is platform code and held to the rules.
     "scripts/replay.ts",
-    "scripts/replay-worker.ts"
+    "scripts/replay-worker.ts",
+    // Bundled Three.js module for the OpenBelt Desktop first-run intro (minified upstream bundle).
+    "desktop/intro/vendor/**"
   ],
   "rules": {
     // Bun 1.4 S3 multipart uploads of a Bun.file body hang on some sizes (nightly backups and the journal uploader).
@@ -168,8 +170,61 @@
       }
     },
     {
-      "files": ["scripts/**"],
-      "rules": { "no-console": "off" }
+      // Browser scripts loaded as text (packages/platform/src/client/*.browser.js) and their global
+      // declarations: keep correctness, suspicious, oxc and typescript rules active while relaxing
+      // server-only Effect/Bun/anti-slop restrictions and classic-script IIFE / JSDoc-cast rules
+      // that do not apply to plain browser JS.
+      "files": [
+        "packages/platform/src/client/**/*.browser.js",
+        "packages/platform/src/client/globals.d.ts"
+      ],
+      "rules": {
+        "node/no-process-env": "off",
+        "no-restricted-globals": "off",
+        "no-restricted-properties": "off",
+        "no-console": "off",
+        "eslint/no-await-in-loop": "off",
+        "eslint/no-underscore-dangle": "off",
+        "unicorn/consistent-function-scoping": "off",
+        "typescript/no-unsafe-type-assertion": "off",
+        "typescript/no-base-to-string": "off",
+        "anti-slop/no-runtime-typeof": "off",
+        "anti-slop/no-unknown-parameters": "off",
+        "anti-slop/no-unknown-returns": "off",
+        "anti-slop/no-unsafe-dictionary-type": "off",
+        "anti-slop/no-known-value-widening": "off",
+        "anti-slop/no-chained-type-assertions": "off",
+        "anti-slop/no-conditional-empty-object-spread": "off",
+        "anti-slop/no-object-parameters": "off",
+        "anti-slop/require-safety-comment-for-type-assertion": "off",
+        "anti-slop-effect/prefer-effect-match": "off"
+      }
+    },
+    {
+      "files": ["scripts/**", "desktop/build/**"],
+      "rules": {
+        "no-console": "off"
+      }
+    },
+    {
+      "files": ["scripts/verify-desktop.mjs"],
+      "rules": {
+        "anti-slop-effect/prefer-effect-match": "off"
+      }
+    },
+    {
+      // Electron desktop host (CommonJS runtime shell): validates plain JS IPC and JSON inputs at the OS boundary.
+      "files": ["desktop/**"],
+      "rules": {
+        "anti-slop/no-runtime-typeof": "off"
+      }
+    },
+    {
+      // Browser Three.js scene for the first-run intro: exposes __ready/__seek/__stats/__bench dev hooks.
+      "files": ["desktop/intro/**"],
+      "rules": {
+        "eslint/no-underscore-dangle": "off"
+      }
     }
   ]
 }

@@ -1,11 +1,13 @@
 import {
   type Actor,
   type AgentApps,
+  type AgentConnections,
   type AgentLevel,
   DEFAULT_LEVEL,
   goesTo,
   onApps,
   storedApps,
+  storedConnections,
 } from "./model.ts"
 
 /**
@@ -167,8 +169,9 @@ export const readerFor = (caller: Caller, verdict: Allowed) =>
 /**
  * The way in to McpDO for a credential the workspace checked (a token, an OAuth sign-in, the built-in agent's own): which object
  * answers it, and what the gateway says of its caller. An object keeps what each request says of its caller, so the agents
- * that share one must hold the same: one person's agents at one level with every app do; an agent limited to some apps gets
- * an object of its own. (A level change moves an agent to another object, so its MCP session starts again.)
+ * that share one must hold the same: one person's agents at one level with every app and connections that follow it do; an
+ * agent limited to some apps, or with connections of its own, gets an object of its own. (A level change moves an agent to
+ * another object, so its MCP session starts again.)
  */
 type Checked = {
   readonly person: { readonly id: string; readonly email: string }
@@ -176,10 +179,11 @@ type Checked = {
   readonly credential: string
   readonly apps: AgentApps
   readonly level: AgentLevel
+  readonly connections: AgentConnections
 }
 
 export const mcpNameOf = (workspace: string, check: Checked) =>
-  check.apps !== "every"
+  check.apps !== "every" || check.connections !== "level"
     ? `${workspace}/${check.person.id}/${check.credential}`
     : check.level === DEFAULT_LEVEL
       ? `${workspace}/${check.person.id}`
@@ -201,4 +205,5 @@ export const callerSaid = (
   "x-openbelt-credential": check.credential,
   "x-openbelt-apps": encodeURIComponent(storedApps(check.apps)),
   "x-openbelt-level": check.level,
+  "x-openbelt-connections": encodeURIComponent(storedConnections(check.connections) ?? ""),
 })

@@ -6,17 +6,21 @@
     "packages/platform/src/server.ts",
     "packages/platform/src/runtime/browser-lifeline.ts",
     "packages/platform/src/binary.ts",
+    "packages/platform/src/client/sdk.browser.js",
     "brand/**/*.css",
     "brand/film/*.js",
-    "www/**/*.{js,css}"
+    "www/**/*.{js,css}",
+    "desktop/src/main.cjs",
+    "desktop/src/preload.cjs",
+    "desktop/src/sheet-preload.cjs",
+    "desktop/src/intro-preload.cjs",
+    "desktop/src/capture-preload.cjs",
+    "desktop/intro/app.js",
+    "desktop/src/doctor.cjs",
+    "desktop/src/timing.cjs",
+    "desktop/build/package-mac.mjs"
   ],
-  "ignoreDependencies": [
-    "agent-browser",
-    "@google/design.md",
-    "@oxlint/plugins",
-    "matter-js",
-    "three"
-  ],
+  "ignoreDependencies": ["agent-browser", "@oxlint/plugins", "lucide-static"],
   "rules": {
     "duplicate-exports": "off",
     "package-cycle": "off",
@@ -28,8 +32,18 @@
   "ignorePatterns": [
     "tools/oxlint/anti-slop/**",
     ".references/**",
-    "packages/platform/starters/**"
+    "packages/platform/starters/**",
+    "desktop/intro/vendor/**"
   ],
-  "ignoreBinaries": ["gitleaks", "memory_pressure", "pi", "stripe", "tailscale"],
+  "ignoreBinaries": [
+    "gitleaks",
+    "grim",
+    "hyprctl",
+    "lsappinfo",
+    "memory_pressure",
+    "pi",
+    "stripe",
+    "tailscale"
+  ],
   "usedClassMembers": ["toString"]
 }

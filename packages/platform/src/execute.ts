@@ -1,11 +1,10 @@
 // The execute tool runs an agent's JavaScript in a sandbox (the kind functions run in, its own harness), with the workspace in reach as `workspace`: every app's functions, data and the
-import type * as Runtime from "./runtime/index.ts"
+import * as Runtime from "./runtime/index.ts"
 import * as Cause from "effect/Cause"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
-import { transform } from "sucrase"
 import type { Thrown } from "./functions.ts"
 import type { Json } from "./model.ts"
 import { member } from "./contracts.ts"
@@ -129,13 +128,6 @@ const isOneFunction = (text: string) => {
   )
 }
 
-const SyntaxAt = Schema.Struct({
-  message: Schema.String,
-  loc: Schema.Struct({ line: Schema.Number, column: Schema.Number }),
-})
-
-const decodeSyntaxAt = Schema.decodeUnknownOption(SyntaxAt)
-
 type Prepared =
   | {
       readonly ok: true
@@ -163,30 +155,26 @@ const prepare = (code: string): Prepared => {
       ? [`export default (${source.replace(/;\s*$/, "")})`, 0]
       : [`export default async function () {\n${iife ? `return await ${source}` : source}\n}`, 1]
 
-  try {
-    const stripped = transform(wrapped, {
-      transforms: ["typescript"],
-      disableESTransforms: true,
-      keepUnusedImports: true,
-    }).code
+  const stripped = Runtime.stripTypeScript(wrapped)
+
+  if (!stripped.ok) {
+    if (stripped.line === undefined)
+      return { ok: false, message: `it doesn't parse: ${stripped.message}`, line: null }
+
+    const yours = Math.min(Math.max(stripped.line - offset, 1), source.split("\n").length)
 
     return {
-      ok: true,
-      module: stripped,
-      offset,
-      returns: /\breturn\b/.test(source) || offset === 0,
+      ok: false,
+      message: `it doesn't parse: ${stripped.message} at line ${yours}`,
+      line: yours,
     }
-  } catch (error) {
-    const at = decodeSyntaxAt(error)
+  }
 
-    if (Option.isNone(at))
-      return { ok: false, message: `it doesn't parse: ${String(error)}`, line: null }
-
-    const { line, column } = at.value.loc
-    const shown = at.value.message.slice(0, -` (${line}:${column})`.length)
-    const yours = Math.min(Math.max(line - offset, 1), source.split("\n").length)
-
-    return { ok: false, message: `it doesn't parse: ${shown} at line ${yours}`, line: yours }
+  return {
+    ok: true,
+    module: stripped.code,
+    offset,
+    returns: /\breturn\b/.test(source) || offset === 0,
   }
 }
 

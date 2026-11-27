@@ -141,12 +141,31 @@ const HANDSHAKE = [
   "sec-websocket-extensions",
 ]
 
+/** Fixed code that `bun run dev`'s front door swaps for the latest logged email code on POST /signin/code. */
+export const DEV_SIGNIN_CODE = "000000"
+
+const LOGGED_CODE =
+  /^sign-in: mail to ([^\s]+) \(no email service is set up, so it is only in this log\): your code for .+ is (\d{6})$/
+
+/** Extract the email and 6-digit code from a `mail.sendCode` log message when no email service is set up. */
+export const parseLoggedCode = (
+  message: string,
+): { readonly email: string; readonly code: string } | undefined => {
+  const match = LOGGED_CODE.exec(message)
+
+  return match === null || match[1] === undefined || match[2] === undefined
+    ? undefined
+    : { email: match[1].toLowerCase(), code: match[2] }
+}
+
 export const openFrontDoor = (options: {
   readonly listeners: ReadonlyArray<Listener>
   readonly to: number
   readonly updating?: string
   /** Public apps' host (OPENBELT_PUBLIC_HOST): the owner door also answers names under it, for nobody. */
   readonly publicHost?: string
+  /** Dev-only (`bun run dev`): resolves the latest logged email code so `DEV_SIGNIN_CODE` works without reading logs. */
+  readonly devCode?: (email: string) => string | undefined
 }) => {
   const upstream = `127.0.0.1:${options.to}`
 
@@ -235,8 +254,32 @@ export const openFrontDoor = (options: {
             : new Response("expected a WebSocket upgrade\n", { status: 400 })
         }
 
-        const body =
+        let body: ArrayBuffer | string | null =
           request.method === "GET" || request.method === "HEAD" ? null : await request.arrayBuffer()
+
+        if (
+          options.devCode !== undefined &&
+          request.method === "POST" &&
+          url.pathname === "/signin/code" &&
+          body !== null &&
+          (request.headers.get("content-type") ?? "")
+            .toLowerCase()
+            .startsWith("application/x-www-form-urlencoded")
+        ) {
+          const params = new URLSearchParams(new TextDecoder().decode(body))
+          const submitted = (params.get("code") ?? "").replace(/\s+/g, "")
+          const email = (params.get("email") ?? "").trim().toLowerCase()
+
+          if (submitted === DEV_SIGNIN_CODE && email !== "") {
+            const actual = options.devCode(email)
+
+            if (actual !== undefined) {
+              params.set("code", actual)
+              body = params.toString()
+              headers.delete("content-length")
+            }
+          }
+        }
 
         const deadline = Date.now() + HOLD_MS
 

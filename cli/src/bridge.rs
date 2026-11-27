@@ -7,7 +7,8 @@ use crate::auth;
 use crate::mcp::{self, Failure, Session};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 pub fn run() -> i32 {
     let Some(credentials) = auth::load() else {
@@ -16,7 +17,7 @@ pub fn run() -> i32 {
     };
     let session = Arc::new(Mutex::new(Session::bridge(credentials)));
     let out = Arc::new(Mutex::new(std::io::stdout()));
-    let mut threads = vec![];
+    let active = Arc::new((Mutex::new(0usize), Condvar::new()));
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -68,12 +69,21 @@ pub fn run() -> i32 {
         if initialize {
             work();
         } else {
-            threads.push(std::thread::spawn(work));
+            let active = active.clone();
+            *active.0.lock().unwrap() += 1;
+            std::thread::spawn(move || {
+                work();
+                let mut count = active.0.lock().unwrap();
+                *count = count.saturating_sub(1);
+                active.1.notify_all();
+            });
         }
     }
-    for t in threads {
-        let _ = t.join();
-    }
+    // stdin closed: give quick in-flight calls a moment to finish, then exit so a hung call never leaves a zombie process.
+    let count = active.0.lock().unwrap();
+    let _ = active
+        .1
+        .wait_timeout_while(count, Duration::from_secs(2), |n| *n > 0);
     0
 }
 

@@ -33,6 +33,7 @@ const ORDER = ["messages", "journal", "tasks", "sketch", "pulse"]
 const About = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({
+      title: Schema.optionalKey(Schema.String),
       description: Schema.String,
       color: Schema.String,
       collections: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
@@ -66,6 +67,8 @@ const Pictured = Schema.decodeUnknownOption(
 
 export type Starter = {
   readonly name: string
+  /** Its openbelt.json title: how it reads on Today, Apps and in the header. */
+  readonly title: string
   /** Its openbelt.json description: what it's for, in one line. */
   readonly description: string
   /** Its openbelt.json color: its gallery card's tint, kept with its picture made ahead. */
@@ -240,6 +243,7 @@ const starterAt = (name: string): Starter => {
 
   return {
     name,
+    title: about.title ?? name.charAt(0).toUpperCase() + name.slice(1),
     description: about.description,
     color: about.color,
     inside: insideOf(dir, about, paths),

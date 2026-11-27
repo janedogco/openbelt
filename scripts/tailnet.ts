@@ -1,14 +1,14 @@
-// OpenBelt on this Mac for your tailnet: `bun run tailnet up [ref]` runs a release of this repo as launchd services.
+// OpenBelt on this machine for your tailnet: `bun run tailnet up [ref]` runs a release of this repo as launchd (macOS) or systemd --user (Linux) services.
 //   up [ref] [--drop]   start it, or move it to ref (default main): tried on a copy of the data first, then switched
 //   rollback [--data]   back to the version before the last up (--data: and the data as it was before it)
 //   status | token [email]
 //   logs [--follow]     its log's last 50 lines (--follow: keep following)
 //   down                stop the services (the front door too); the data stays
 //   <name>-data/data/      the data: apps, documents, tokens (every Durable Object's SQLite file, under the namespace <name>)
-// Secrets, ports and the domain: ~/.config/openbelt/<name>.env. Two launchd services: the platform
-// (packages/platform/src/server.ts on 127.0.0.1:INNER_PORT, from the current release) and the front door: HTTPS on this Mac's
+// Secrets, ports and the domain: ~/.config/openbelt/<name>.env. Two services: the platform
+// (packages/platform/src/server.ts on 127.0.0.1:INNER_PORT, from the current release) and the front door: HTTPS on this machine's
 // tailnet address (HTTPS_PORT), and plain HTTP on 127.0.0.1:OPENBELT_PORT for this script's own calls (nobody is signed in there).
-// The platform owns the data, so a snapshot or a copy is taken with it stopped, or tried by a second platform on a copy.
+// The platform owns the data, so a snapshot or a copy is taken with it stopped, or tried by a second platform on a live backup copy.
 import { createHash, randomBytes } from "node:crypto"
 import {
   existsSync,
@@ -25,7 +25,9 @@ import { homedir, platform, tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { Option, Schema } from "effect"
 import type { Inventory } from "../packages/platform/src/model.ts"
+import { backup } from "../packages/platform/src/runtime/backups.ts"
 import { writePrivateAtomic } from "../packages/platform/src/runtime/private-file.ts"
+import { copy } from "../packages/platform/src/runtime/snapshot.ts"
 import {
   certificatesOf,
   describeDomain,
@@ -123,6 +125,12 @@ function fail(message: string): never {
   return process.exit(1)
 }
 
+const IS_MAC = platform() === "darwin"
+
+const IS_LINUX = platform() === "linux"
+
+if (!IS_MAC && !IS_LINUX) fail("it runs as launchd (macOS) or systemd --user (Linux) services only")
+
 if (!/^[a-z][a-z0-9-]{0,30}$/.test(NAME))
   fail(`OPENBELT_TAILNET is "${NAME}": use lowercase letters, digits and dashes`)
 
@@ -154,6 +162,9 @@ const Env = Schema.decodeUnknownSync(
     OPENBELT_PORT: Schema.NumberFromString,
     INNER_PORT: Schema.NumberFromString,
     HTTPS_PORT: Schema.NumberFromString,
+    OPENBELT_NAMESPACE: Schema.optional(Schema.String),
+    OPENBELT_UPLOADS: Schema.optional(Schema.String),
+    OPENBELT_ALLOW_LOCAL_CONNECTIONS: Schema.optional(Schema.String),
     OPENBELT_DEV_DOMAIN: Schema.optional(Schema.String),
     OPENBELT_DEV_CERT: Schema.optional(Schema.String),
     OPENBELT_DEV_KEY: Schema.optional(Schema.String),
@@ -161,6 +172,8 @@ const Env = Schema.decodeUnknownSync(
 )
 
 type Env = ReturnType<typeof Env>
+
+const namespaceOf = (env: Env) => env.OPENBELT_NAMESPACE ?? NAMESPACE
 
 const envLines = () =>
   existsSync(ENV_FILE)
@@ -172,7 +185,11 @@ const envLines = () =>
       )
     : {}
 
-const readEnv = () => Env(envLines())
+const readEnv = () => {
+  if (!existsSync(ENV_FILE)) fail("not set up: bun run tailnet up")
+
+  return Env(envLines())
+}
 
 const domainIn = (env: Env): Domain =>
   env.OPENBELT_DEV_DOMAIN === undefined
@@ -324,7 +341,7 @@ const snapshot = (from: string | null, to: string, keep?: string) => {
   )
 
   mkdirSync(dir, { recursive: true })
-  must(["cp", "-c", "-R", DATA_DIR, join(dir, "data")])
+  copy(DATA_DIR, join(dir, "data"))
 
   const all = readdirSync(SNAPSHOTS).toSorted()
 
@@ -341,7 +358,7 @@ const restore = (dir: string) => {
 
   mkdirSync(DATA, { recursive: true })
   rmSync(incoming, { recursive: true, force: true })
-  must(["cp", "-c", "-R", join(dir, "data"), incoming])
+  copy(join(dir, "data"), incoming)
   rmSync(DATA_DIR, { recursive: true, force: true })
   renameSync(incoming, DATA_DIR)
 }
@@ -354,21 +371,49 @@ const runsReleases = (release: string) =>
     STORAGE,
   ].every((file) => existsSync(join(release, file)))
 
-/** Seconds launchd lets a service stop before it kills it (the default is 20; the platform stops within 22). */
+/** Seconds the service manager lets a service stop before killing it (the platform stops within 22). */
 const EXIT_TIMEOUT = 60
 
-const loaded = (label: string) =>
-  Bun.spawnSync(["launchctl", "print", `${DOMAIN}/${label}`]).exitCode === 0
+const unitName = (label: string) =>
+  label === FRONT_LABEL ? `openbelt-${NAME}-front.service` : `openbelt-${NAME}.service`
+
+const unitPath = (label: string) => join(homedir(), ".config", "systemd", "user", unitName(label))
+
+const serviceEnvPath = (label: string) => join(SHARE, `${unitName(label)}.env`)
+
+const systemdArg = (arg: string) =>
+  /[\s"'\\]/.test(arg) ? `"${arg.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"` : arg
+
+const loaded = (label: string) => {
+  if (IS_LINUX) {
+    if (label === ENGINE_LABEL) return false
+
+    const state = Bun.spawnSync(
+      ["systemctl", "--user", "show", "-p", "ActiveState", "--value", unitName(label)],
+      { stdin: "ignore" },
+    )
+      .stdout.toString()
+      .trim()
+
+    return state !== "" && state !== "inactive" && state !== "failed"
+  }
+
+  return Bun.spawnSync(["launchctl", "print", `${DOMAIN}/${label}`]).exitCode === 0
+}
 
 /**
- * Stop a service and wait until launchd has let it go: bootout returns while it is still
+ * Stop a service and wait until the service manager has let it go: launchctl bootout returns while it is still
  * stopping its tree, and loading it again before then fails. A service has EXIT_TIMEOUT seconds
- * after SIGTERM before launchd kills it (its plist), and this waits a little longer.
+ * after SIGTERM before it is killed, and this waits a little longer.
  */
 const unload = (label: string) => {
   if (!loaded(label)) return
 
-  Bun.spawnSync(["launchctl", "bootout", `${DOMAIN}/${label}`])
+  if (IS_LINUX) {
+    Bun.spawnSync(["systemctl", "--user", "stop", unitName(label)], { stdin: "ignore" })
+  } else {
+    Bun.spawnSync(["launchctl", "bootout", `${DOMAIN}/${label}`])
+  }
 
   const deadline = Date.now() + (EXIT_TIMEOUT + 15) * 1000
 
@@ -376,7 +421,9 @@ const unload = (label: string) => {
 
   if (loaded(label))
     fail(
-      `launchd didn't stop ${label} within ${EXIT_TIMEOUT + 15}s: launchctl print ${DOMAIN}/${label}`,
+      IS_LINUX
+        ? `systemd didn't stop ${unitName(label)} within ${EXIT_TIMEOUT + 15}s: systemctl --user status ${unitName(label)}`
+        : `launchd didn't stop ${label} within ${EXIT_TIMEOUT + 15}s: launchctl print ${DOMAIN}/${label}`,
     )
 }
 
@@ -385,16 +432,58 @@ const plistPath = (label: string) => join(homedir(), "Library", "LaunchAgents", 
 const xml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 
 /**
- * A launchd service, started at login and restarted if it stops; loaded fresh. `extra` is its
- * environment beyond PATH (the platform's secrets: the plist is readable only by you).
+ * A launchd (macOS) or systemd --user (Linux) service, started at login and restarted if it stops; loaded fresh. `extra` is its
+ * environment beyond PATH (the platform's secrets: its file is readable only by you).
  */
 const load = (
   label: string,
   program: ReadonlyArray<string>,
   cwd: string,
   log: string,
-  extra: Readonly<Record<string, string>> = {},
+  extra: Readonly<Record<string, string | undefined>> = {},
 ) => {
+  const defined = Object.entries(extra).flatMap(([k, v]) =>
+    v === undefined ? [] : [[k, v] as const],
+  )
+
+  if (IS_LINUX) {
+    const envPath = serviceEnvPath(label)
+    const unit = unitName(label)
+    const isFront = label === FRONT_LABEL
+
+    writePrivateAtomic(
+      envPath,
+      `${[["OPENBELT_TAILNET", NAME] as const, ...defined]
+        .map(([k, v]) => `${k}=${v}`)
+        .join("\n")}\n`,
+    )
+
+    const service = `[Unit]
+Description=OpenBelt Tailnet ${isFront ? "Front Door" : "Platform"} (${NAME})
+After=network-online.target${isFront ? ` ${unitName(LABEL)}` : ""}
+${isFront ? `Wants=${unitName(LABEL)}\n` : ""}
+[Service]
+Type=simple
+WorkingDirectory=${cwd}
+Environment=PATH=${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=${envPath}
+ExecStart=${program.map(systemdArg).join(" ")}
+Restart=always
+RestartSec=2
+TimeoutStopSec=${EXIT_TIMEOUT}
+
+[Install]
+WantedBy=default.target
+`
+
+    writePrivateAtomic(unitPath(label), service)
+    must(["systemctl", "--user", "daemon-reload"])
+    must(["systemctl", "--user", "enable", unit])
+    must(["systemctl", "--user", "restart", unit])
+
+    return
+  }
+
   const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -406,9 +495,7 @@ const load = (
   <key>EnvironmentVariables</key><dict>
     <key>PATH</key><string>${dirname(process.execPath)}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
     <key>OPENBELT_TAILNET</key><string>${NAME}</string>
-    ${Object.entries(extra)
-      .map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`)
-      .join("\n    ")}
+    ${defined.map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`).join("\n    ")}
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -423,19 +510,42 @@ const load = (
   must(["launchctl", "bootstrap", DOMAIN, plistPath(label)])
 }
 
+type PlatformEnv = {
+  OPENBELT_NAMESPACE: string
+  OPENBELT_DATA: string
+  OPENBELT_PORT: string
+  OPENBELT_ADMIN_TOKEN: string
+  OPENBELT_SESSION_SECRET: string
+  OPENBELT_SECRETS_KEY: string
+  OPENBELT_SIGNIN: string
+  OPENBELT_HOST: string
+  OPENBELT_COMMIT: string
+  OPENBELT_UPLOADS?: string
+  OPENBELT_ALLOW_LOCAL_CONNECTIONS?: string
+}
+
 /** The environment of the platform from the release at `root`, listening on `port`, on the data at `data`. */
-const platformEnv = (root: string, env: Env, port: number, data: string) => ({
-  OPENBELT_NAMESPACE: NAMESPACE,
-  OPENBELT_DATA: data,
-  OPENBELT_PORT: String(port),
-  OPENBELT_ADMIN_TOKEN: env.OPENBELT_ADMIN_TOKEN,
-  OPENBELT_SESSION_SECRET: env.OPENBELT_SESSION_SECRET,
-  OPENBELT_SECRETS_KEY: env.OPENBELT_SECRETS_KEY,
-  OPENBELT_SIGNIN: "tailscale",
-  // Apps' hosts are beside its workspaces': <app>--acme.<domain>.
-  OPENBELT_HOST: domainIn(env).domain,
-  OPENBELT_COMMIT: gitIn(root, "rev-parse", "--short=7", "HEAD") ?? "",
-})
+const platformEnv = (root: string, env: Env, port: number, data: string): PlatformEnv => {
+  const vars: PlatformEnv = {
+    OPENBELT_NAMESPACE: namespaceOf(env),
+    OPENBELT_DATA: data,
+    OPENBELT_PORT: String(port),
+    OPENBELT_ADMIN_TOKEN: env.OPENBELT_ADMIN_TOKEN,
+    OPENBELT_SESSION_SECRET: env.OPENBELT_SESSION_SECRET,
+    OPENBELT_SECRETS_KEY: env.OPENBELT_SECRETS_KEY,
+    OPENBELT_SIGNIN: "tailscale",
+    // Apps' hosts are beside its workspaces': <app>--acme.<domain>.
+    OPENBELT_HOST: domainIn(env).domain,
+    OPENBELT_COMMIT: gitIn(root, "rev-parse", "--short=7", "HEAD") ?? "",
+  }
+
+  if (env.OPENBELT_UPLOADS !== undefined) vars.OPENBELT_UPLOADS = env.OPENBELT_UPLOADS
+
+  if (env.OPENBELT_ALLOW_LOCAL_CONNECTIONS !== undefined)
+    vars.OPENBELT_ALLOW_LOCAL_CONNECTIONS = env.OPENBELT_ALLOW_LOCAL_CONNECTIONS
+
+  return vars
+}
 
 /** What runs the platform from the release at `root`. */
 const platformProgram = (root: string) => [
@@ -590,7 +700,7 @@ const answers = async (
 const spawnLogged = (
   cmd: ReadonlyArray<string>,
   cwd: string,
-  env: Record<string, string>,
+  env: Readonly<Record<string, string | undefined>>,
   out: (text: string) => void,
 ) => {
   const child = Bun.spawn([...cmd], {
@@ -624,9 +734,10 @@ const tryOnCopy = async (release: string, env: Env) => {
   let held: Option.Option<Inventory> = Option.none()
 
   try {
-    const copy = join(dir, "data")
+    const copyDir = join(dir, "data")
 
-    if (existsSync(DATA_DIR)) must(["cp", "-c", "-R", DATA_DIR, copy])
+    // Live backup holds .snapshot.lock and copies wake files via VACUUM INTO so SQLite WALs are never torn.
+    if (existsSync(DATA_DIR)) backup(DATA_DIR, copyDir)
 
     const port = await freeFrom(20_000 + Math.floor(Math.random() * 20_000))
     const out = (text: string) => log.push(text)
@@ -634,7 +745,7 @@ const tryOnCopy = async (release: string, env: Env) => {
     const server = spawnLogged(
       platformProgram(release),
       dir,
-      platformEnv(release, env, port, copy),
+      platformEnv(release, env, port, copyDir),
       out,
     )
 
@@ -691,18 +802,20 @@ const changes = (from: string, to: string) => {
 }
 
 const switchBack = async (env: Env, sha: string, data: string | undefined) => {
+  const release = ensureRelease(sha)
+
   unloadStack()
+  writeUpdatingPage(release)
+  ensureFront(release, env)
 
   if (data !== undefined) restore(data)
 
-  loadStack(ensureRelease(sha))
+  loadStack(release)
 
   return answers(inner(env), 120_000, sha)
 }
 
 const up = async () => {
-  if (platform() !== "darwin") fail("it runs as launchd services, so macOS only for now")
-
   const { host, login } = tailscale()
   const env = await ensureEnv(domainOf(fail))
   const ref = rest[0] ?? "main"
@@ -898,14 +1011,25 @@ const rollback = async () => {
   if (flag("data") && saved === undefined)
     fail(`no snapshot from the up ${short(previous)} → ${short(current)} (they're in ${SNAPSHOTS})`)
 
-  if (!flag("data"))
+  const previousRelease = ensureRelease(previous)
+
+  if (!flag("data")) {
     refuseLostCallbacks(
       current,
       previous,
       `bun run tailnet rollback --data also puts the data back as it was before that up (writes since are lost), or go to a version that registers them: bun run tailnet up <ref>.`,
     )
 
-  if (!runsReleases(ensureRelease(previous)))
+    if (
+      existsSync(join(DATA_DIR, namespaceOf(env), ".workspace-v1")) &&
+      !existsSync(join(previousRelease, "packages", "platform", "src", "workspace.ts"))
+    )
+      fail(
+        `${short(previous)} predates workspace storage (.workspace-v1), so it can't run on migrated data. Use bun run tailnet rollback --data to also restore the pre-upgrade data snapshot. Nothing changed.`,
+      )
+  }
+
+  if (!runsReleases(previousRelease))
     fail(
       `${short(previous)} is older than this way of running OpenBelt, so rollback can't run it. The data from before the upgrade is in ${SNAPSHOTS}.`,
     )
@@ -973,9 +1097,21 @@ else if (command === "status") await status()
 else if (command === "token") await token()
 else if (command === "down") down()
 else if (command === "logs")
-  Bun.spawnSync(["tail", flag("follow") ? "-f" : "-n50", LOG], {
-    stdio: ["inherit", "inherit", "inherit"],
-  })
+  Bun.spawnSync(
+    IS_LINUX
+      ? [
+          "journalctl",
+          "--user",
+          "-u",
+          unitName(LABEL),
+          flag("follow") ? "-f" : "-n50",
+          "--no-pager",
+        ]
+      : ["tail", flag("follow") ? "-f" : "-n50", LOG],
+    {
+      stdio: ["inherit", "inherit", "inherit"],
+    },
+  )
 else {
   console.error(
     "usage: bun run tailnet up [ref] [--drop] | rollback [--data] | status | token [email] | logs [--follow] | down",

@@ -1,52 +1,18 @@
-import { INSTALL_SCRIPT } from "./install.ts"
-import { TIMING_JS } from "./timing.ts"
-import { TOAST_CSS } from "./toast.ts"
-import tileSvg from "../../../brand/logo/tile-dark.svg" with { type: "text" }
-import wordmarkSvg from "../../../brand/logo/openbelt.svg" with { type: "text" }
 import { createHash } from "node:crypto"
 import { readFileSync, readdirSync } from "node:fs"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
-
-const root = new URL("./", import.meta.url)
-
-const hash = createHash("sha256")
-
-for (const name of readdirSync(root)
-  .filter((entry) => entry.endsWith(".ts"))
-  .toSorted()) {
-  hash.update(name).update(readFileSync(new URL(name, root)))
-}
-
-for (const name of ["tokens", "base", "components"]) {
-  hash.update(readFileSync(new URL(`../../../brand/css/${name}.css`, import.meta.url)))
-}
-
-// The keys' font (brand/fonts/keys.woff2): JetBrains Mono cut to what a key shows, with the ⌘ ⌥ ⇧ ⌃ the brand's mono subset
-// drops. Made with: pyftsubset 'JetBrainsMono[wght].ttf' --text="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 /acehilnorst⌘⌥⇧⌃↑↓←→"
-//   --layout-features='' --no-hinting --desubroutinize --flavor=woff2 --output-file=keys.woff2
-const KEYS_FONT = new Uint8Array(
-  readFileSync(new URL("../../../brand/fonts/keys.woff2", import.meta.url)),
-)
-
-hash.update(KEYS_FONT)
-
-const VERSION = hash.digest("hex").slice(0, 20)
-
-/** Where pages load the keys' font from (palette.ts), kept by the browser until the next build changes it. */
-export const KEYS_FONT_URL = `/_pwa/keys.woff2?v=${VERSION}`
-
-// iOS takes the full square apple-touch-icon and rounds it itself; Android masks the maskable one.
-const icons = new Map(
-  ["icon-192", "icon-512", "icon-maskable-512", "apple-touch-icon"].map((name) => [
-    `/_pwa/${name}.png`,
-    new Uint8Array(readFileSync(new URL(`../../../brand/logo/png/${name}.png`, import.meta.url))),
-  ]),
-)
-
-export const PWA_HEAD = `<link rel="manifest" href="/_pwa/manifest.webmanifest" crossorigin="use-credentials">
-<link rel="apple-touch-icon" href="/_pwa/apple-touch-icon.png">
-<meta name="openbelt-version" content="${VERSION}">
-<script defer src="/_pwa/client.js?v=${VERSION}"></script>`
+import wordmarkSvg from "../../../brand/logo/openbelt.svg" with { type: "text" }
+import tileSvg from "../../../brand/logo/tile-ink.svg" with { type: "text" }
+import { renderClient } from "./client/inline.ts"
+import paletteSource from "./client/palette.browser.js" with { type: "text" }
+import pwaNotifySource from "./client/pwa-notify.browser.js" with { type: "text" }
+import pwaRefreshSource from "./client/pwa-refresh.browser.js" with { type: "text" }
+import pwaSwSource from "./client/pwa-sw.browser.js" with { type: "text" }
+import pwaToastSource from "./client/pwa-toast.browser.js" with { type: "text" }
+import themeSource from "./client/theme.browser.js" with { type: "text" }
+import { INSTALL_SCRIPT } from "./install.ts"
+import { TIMING_JS } from "./timing.ts"
+import { TOAST_CSS } from "./toast.ts"
 
 /** Lucide icons for toasts (brand/css/components.css "toast"). */
 const lucide = (paths: string) =>
@@ -75,185 +41,80 @@ const NOTICE_ICONS = {
  * workspace's key, POST /_push). In an app's frame, an app that tried to notify the viewer (state "asked") gets a toast: Allow or Not now.
  * Where a browser can't take a push (Safari on an iPhone before the workspace is on the Home Screen), none of it shows.
  */
-const NOTIFY_SCRIPT = `(() => {
-  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return;
-  const send = (method, path, body) => fetch(path, { method, credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }).then(async response => { const answer = await response.json(); if (!response.ok) throw Error(answer.error || 'refused'); return answer; });
-  const b64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/[+]/g, '-').replace(/[/]/g, '_').replace(/=+$/, '');
-  const subscription = async () => { const registration = await navigator.serviceWorker.getRegistration('/'); return registration ? registration.pushManager.getSubscription() : null; };
-  const deviceOn = async () => { if (Notification.permission !== 'granted') return false; const current = await subscription(); return current !== null && (await send('POST', '/_push/status', current)).on; };
-  const turnOnDevice = async () => {
-    if ((await Notification.requestPermission()) !== 'granted') return false;
-    const registration = await navigator.serviceWorker.register('/_pwa/sw.js', { scope: '/' }).then(() => navigator.serviceWorker.ready);
-    const { key } = await send('GET', '/_push');
-    let current = await registration.pushManager.getSubscription();
-    if (current && current.options.applicationServerKey && b64(current.options.applicationServerKey) !== key) { await current.unsubscribe(); current = null; }
-    current ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)) });
-    return (await send('POST', '/_push', current)).on;
-  };
-  const state = async app => {
-    const { state } = await send('GET', '/_push/apps/' + encodeURIComponent(app));
-    return { state, on: state === 'on' && (await deviceOn()), blocked: Notification.permission === 'denied' };
-  };
-  const answer = async (app, on) => {
-    if (on && !(await turnOnDevice())) return state(app);
-    await send('POST', '/_push/apps/' + encodeURIComponent(app), { on });
-    const now = await state(app);
-    dispatchEvent(new CustomEvent('openbelt:notify', { detail: now }));
-    return now;
-  };
-  window.openbeltNotify = { state, answer };
-  const frame = document.querySelector('main.stage > .frame');
-  const app = location.pathname.startsWith('/a/') ? decodeURIComponent(location.pathname.split('/')[2] || '') : '';
-  if (!frame || app === '') return;
-  state(app).then(now => {
-    if (now.state !== 'asked' || now.blocked) return;
-    const ask = document.createElement('aside');
-    ask.className = 'toast notify-ask'; ask.setAttribute('role', 'dialog'); ask.setAttribute('aria-labelledby', 'notify-ask-title');
-    ask.innerHTML = ${JSON.stringify(BELL)} + '<h2 class="toast-title" id="notify-ask-title">Get notifications from this app?</h2><div class="toast-actions"><button type="button" class="btn btn-primary allow">Allow</button><button type="button" class="btn btn-ghost later">Not now</button></div>';
-    document.body.append(ask);
-    const title = ask.querySelector('.toast-title');
-    const pick = async (button, on) => {
-      ask.querySelectorAll('button').forEach(b => { b.disabled = true; });
-      button.setAttribute('aria-busy', 'true');
-      try {
-        const now = await answer(app, on);
-        if (!on || now.on) { ask.remove(); return; }
-        title.textContent = now.blocked ? 'Notifications are blocked in the browser settings' : 'Could not turn on notifications. Try again';
-      } catch { title.textContent = 'Could not save. Try again'; }
-      button.removeAttribute('aria-busy');
-      ask.querySelectorAll('button').forEach(b => { b.disabled = false; });
-    };
-    ask.querySelector('.allow').addEventListener('click', event => pick(event.currentTarget, true));
-    ask.querySelector('.later').addEventListener('click', event => pick(event.currentTarget, false));
-  }).catch(() => {});
-})();`
+const NOTIFY_SCRIPT = renderClient(pwaNotifySource, {
+  __PWA_BELL__: JSON.stringify(BELL),
+})
 
 /** The toast component, for the app frame: the workspace's own pages load it with components.css, and an injected copy is the same rules. */
-const TOAST_STYLE = `(() => {
-  const style = document.createElement('style');
-  style.textContent = ${JSON.stringify(TOAST_CSS)};
-  document.head.append(style);
-})();`
+const TOAST_STYLE = renderClient(pwaToastSource, {
+  __TOAST_CSS__: JSON.stringify(TOAST_CSS),
+})
 
-const SCRIPT =
-  TOAST_STYLE +
-  INSTALL_SCRIPT.replace("__OPENBELT_WORDMARK__", JSON.stringify(wordmarkSvg)).replace(
-    "__OPENBELT_TILE__",
-    JSON.stringify(tileSvg.trim()),
-  ) +
-  `(${TIMING_JS})();` +
-  `(() => {
-  const mode = matchMedia('(display-mode: standalone)');
-  if (!mode.matches && navigator.standalone !== true) return;
-  const current = document.querySelector('meta[name="openbelt-version"]').content;
-  const menu = document.querySelector('.you-page') ?? document.getElementById('you-menu');
-  const side = document.querySelector('#side');
-  if ((!menu && !side) || document.querySelector('main.stage > .frame')) return;
-  const style = document.createElement('style');
-  style.textContent = \`
-    .pwa-refresh { font: inherit; cursor: pointer; }
-    .side > .pwa-refresh { display: flex; align-items: center; gap: 8px; margin: auto 8px 16px; padding: 10px; border: 0; border-radius: var(--openbelt-radius-sm); background: transparent; color: var(--openbelt-color-muted); font-size: 13px; }
-    .side > .pwa-refresh:hover { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
-    .pwa-refresh svg { width: 16px; height: 16px; flex: none; }
-    .pwa-refresh:focus-visible { outline: 2px solid var(--openbelt-color-primary); outline-offset: 3px; }
-  \`;
-  document.head.append(style);
-  const refresh = document.createElement('button');
-  refresh.type = 'button';
-  refresh.className = menu ? 'menu-item pwa-refresh' : 'pwa-refresh';
-  refresh.innerHTML = '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg><span>Refresh app</span>';
-  if (menu) { refresh.setAttribute('role', 'menuitem'); (menu.querySelector('[data-menu-end]') ?? menu).prepend(refresh); }
-  else side.append(refresh);
-  // Today and Apps switch by swapping the body (home.ts, TAB_SWITCH): Refresh and its notice go into the new one.
-  addEventListener('openbelt:swap', () => { const menu = document.querySelector('.you-page') ?? document.getElementById('you-menu'); (menu?.querySelector('[data-menu-end]') ?? menu)?.prepend(refresh); document.body.append(notice); });
-  const notice = document.createElement('aside');
-  notice.className = 'toast toast-status pwa-notice'; notice.hidden = true; notice.setAttribute('role', 'status');
-  const icons = ${JSON.stringify(NOTICE_ICONS)};
-  const label = document.createElement('span'); label.className = 'toast-title';
-  const actions = document.createElement('div'); actions.className = 'toast-actions';
-  const action = document.createElement('button'); action.type = 'button'; action.className = 'btn btn-primary'; action.textContent = 'Refresh';
-  actions.append(action); notice.append(label, actions); document.body.append(notice);
-  let checking = null, lastCheck = 0, refreshing = false, changed = false;
-  const show = (icon, text, retry = true) => { notice.querySelector('.toast-icon')?.remove(); notice.insertAdjacentHTML('afterbegin', icons[icon]); label.textContent = text; action.hidden = !retry; notice.hidden = false; };
-  const dirty = new Set();
-  const inset = document.querySelector('.inset');
-  document.addEventListener('input', event => {
-    if (event.target.matches('input:not([type="search"]), textarea, select, [contenteditable="true"]')) dirty.add(event.target);
-  });
-  const busy = () => [...dirty].some(element => element.isConnected) || document.querySelector('dialog[open]');
-  async function check(force = false) {
-    if (checking) return checking;
-    if (!force && Date.now() - lastCheck < 30000) return null;
-    lastCheck = Date.now();
-    checking = (async () => {
-      if (!navigator.onLine) throw Error('offline');
-      const response = await fetch('/_pwa/version', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(10000) });
-      const version = await response.text();
-      if (!response.ok || !response.headers.get('content-type')?.startsWith('text/plain') || !/^[a-f0-9]{20}$/.test(version)) throw Error('version unavailable');
-      changed = version !== current;
-      if (changed) show('update', 'Update available');
-      return version;
-    })();
-    try { return await checking; } finally { checking = null; }
-  }
-  async function reload() {
-    if (refreshing) return;
-    if (busy()) { show('editing', 'Save your work, then reopen this page to refresh.', false); return; }
-    refreshing = true; refresh.disabled = action.disabled = true; action.setAttribute('aria-busy', 'true');
-    try {
-      const version = await check(true);
-      if (busy()) { show('editing', 'Finish editing before refreshing.', false); return; }
-      try {
-        sessionStorage.setItem('openbelt-pwa-refresh', JSON.stringify({ path: location.pathname + location.search + location.hash, scroll: scrollY, insetScroll: inset?.scrollTop ?? 0, version }));
-      } catch {}
-      location.reload();
-    } catch { if (navigator.onLine) show('failed', 'Could not refresh. Try again.'); else show('offline', 'You are offline. Reconnect to refresh.'); }
-    finally { refreshing = false; refresh.disabled = action.disabled = false; action.removeAttribute('aria-busy'); }
-  }
-  refresh.addEventListener('click', reload); action.addEventListener('click', reload);
-  try {
-    const saved = JSON.parse(sessionStorage.getItem('openbelt-pwa-refresh'));
-    sessionStorage.removeItem('openbelt-pwa-refresh');
-    if (saved && saved.path === location.pathname + location.search + location.hash && typeof saved.scroll === 'number' && saved.version === current) {
-      requestAnimationFrame(() => {
-        scrollTo(0, saved.scroll);
-        if (inset && Number.isFinite(saved.insetScroll)) inset.scrollTop = saved.insetScroll;
-      });
-      show('done', 'Up to date', false);
-      setTimeout(() => { if (!changed) notice.hidden = true; }, 4000);
-    }
-  } catch {}
-  const quiet = () => { if (!document.hidden) check().catch(() => {}); };
-  document.addEventListener('visibilitychange', quiet);
-  addEventListener('pageshow', quiet); addEventListener('online', quiet);
-  setInterval(quiet, 300000); quiet();
-})();` +
-  NOTIFY_SCRIPT
+const CLOSE =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>'
+
+const PWA_REFRESH_SCRIPT = renderClient(pwaRefreshSource, {
+  __PWA_NOTICE_ICONS__: JSON.stringify(NOTICE_ICONS),
+  __PWA_CLOSE__: JSON.stringify(CLOSE),
+})
+
+const SCRIPT = [
+  TOAST_STYLE,
+  renderClient(INSTALL_SCRIPT, {
+    __OPENBELT_WORDMARK__: JSON.stringify(wordmarkSvg),
+    __OPENBELT_TILE__: JSON.stringify(tileSvg.trim()),
+  }),
+  TIMING_JS,
+  PWA_REFRESH_SCRIPT,
+  NOTIFY_SCRIPT,
+].join(";\n")
 
 /** The worker that shows a push (push.ts) and opens its page on a tap. No fetch handler: pages load as they did without it. */
-const SERVICE_WORKER = `self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
-self.addEventListener('push', event => {
-  let sent = {};
-  try { sent = event.data ? event.data.json() : {}; } catch {}
-  const shown = sent.notification || {};
-  const navigate = typeof shown.navigate === 'string' && new URL(shown.navigate, location.origin).origin === location.origin ? shown.navigate : '/';
-  event.waitUntil(self.registration.showNotification(shown.title || 'OpenBelt', { body: shown.body || '', icon: '/_pwa/icon-192.png', data: { navigate } }));
-});
-self.addEventListener('notificationclick', event => {
-  event.notification.close();
-  const url = new URL(event.notification.data?.navigate || '/', location.origin).href;
-  event.waitUntil((async () => {
-    const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const page = open.find(client => new URL(client.url).origin === location.origin);
-    if (page) {
-      await page.focus();
-      if (page.url !== url) await page.navigate(url).catch(() => self.clients.openWindow(url));
-      return;
-    }
-    await self.clients.openWindow(url);
-  })());
-});`
+const SERVICE_WORKER = pwaSwSource
+
+const root = new URL("./", import.meta.url)
+
+const hash = createHash("sha256")
+
+for (const name of readdirSync(root)
+  .filter((entry) => entry.endsWith(".ts"))
+  .toSorted()) {
+  hash.update(name).update(readFileSync(new URL(name, root)))
+}
+
+for (const name of ["tokens", "base", "components"]) {
+  hash.update(readFileSync(new URL(`../../../brand/css/${name}.css`, import.meta.url)))
+}
+
+// Hash bundled browser scripts directly so VERSION updates on client/ edits in both dev and compiled binaries.
+hash.update(SCRIPT).update(SERVICE_WORKER).update(paletteSource).update(themeSource)
+
+// The keys' font (brand/fonts/keys.woff2): JetBrains Mono cut to what a key shows, with the ⌘ ⌥ ⇧ ⌃ the brand's mono subset
+// drops. Made with: pyftsubset 'JetBrainsMono[wght].ttf' --text="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 /acehilnorst⌘⌥⇧⌃↑↓←→"
+//   --layout-features='' --no-hinting --desubroutinize --flavor=woff2 --output-file=keys.woff2
+const KEYS_FONT = new Uint8Array(
+  readFileSync(new URL("../../../brand/fonts/keys.woff2", import.meta.url)),
+)
+
+hash.update(KEYS_FONT)
+
+const VERSION = hash.digest("hex").slice(0, 20)
+
+/** Where pages load the keys' font from (palette.ts), kept by the browser until the next build changes it. */
+export const KEYS_FONT_URL = `/_pwa/keys.woff2?v=${VERSION}`
+
+// iOS takes the full square apple-touch-icon and rounds it itself; Android masks the maskable one.
+const icons = new Map(
+  ["icon-192", "icon-512", "icon-maskable-512", "apple-touch-icon"].map((name) => [
+    `/_pwa/${name}.png`,
+    new Uint8Array(readFileSync(new URL(`../../../brand/logo/png/${name}.png`, import.meta.url))),
+  ]),
+)
+
+export const PWA_HEAD = `<link rel="manifest" href="/_pwa/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="/_pwa/apple-touch-icon.png">
+<meta name="openbelt-version" content="${VERSION}">
+<script defer src="/_pwa/client.js?v=${VERSION}"></script>`
 
 /**
  * The version and the worker are asked fresh each time. The page's script is the same for a whole build, so a page asks for it

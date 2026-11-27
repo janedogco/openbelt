@@ -70,8 +70,10 @@ you sign in.
 
 A name is lowercase letters, digits and single dashes ("Studio Lab" becomes `studio-lab`).
 A name another workspace has, or used to have, is refused: pick another. A trial must be claimed first.
-When billing is enabled, the Personal plan includes 1 free workspace; upgrade it to Pro at
-`/admin/billing` before creating another. One person can make 5 workspaces an hour.
+When billing is enabled, each workspace has its own plan. The Personal plan includes 1 free workspace;
+in the browser (`/start/new`) you can start another workspace directly on Pro ($29/month) while keeping
+your free workspace free, or upgrade an existing workspace at `/admin/billing`. One person can make 5
+workspaces an hour.
 
 ```sh
 openbelt workspace create studio-lab
@@ -135,7 +137,7 @@ including its access and refresh tokens. These are separate from API tokens.
 
 Each sign-in and token holds two choices. Its person picks them on the consent page when the
 agent signs in: Full access (Everything, every app), Read only (on every app), or Custom, which
-opens both lists. They change them in Settings, Agents (Change on a sign-in's page, or on each token). Both
+opens both lists. They change them in Settings, Agents (a sign-in's Apps page, or Change on each token). Both
 start at everything, so an agent nobody limited works as before.
 
 What it can do, each step with the ones before it:
@@ -161,8 +163,20 @@ apps is never a workspace admin, can't make a workspace, and can't change any ag
 With tools: `token_create` takes `apps` and `level` (a token gets no more of either than the agent
 making it); `token_apps_set`, `token_level_set`, `agent_apps_set` and `agent_level_set` change
 them; `token_list` and `agent_signins` say each one's. An agent that signs in again without the
-consent page keeps what its last sign-in held. Connections aren't limited by the apps: an agent
-uses your connections at its level as before.
+consent page keeps what its last sign-in held. Connections aren't limited by the apps.
+
+### Which connections a sign-in may use
+
+A sign-in's connections follow its level until its person chooses them: from Write up it calls
+every connection you can, below Write none. Its page in Settings, Agents has a Connections row; each
+connection there takes Off, Read only (its tools that only read), Read and edit (all of them) or
+Custom, which picks tools one by one on its Tools page (Read and Edit, each with Turn all on). A
+choice saves as it's made and needs no new sign-in; the first one moves the agent to an MCP session of
+its own, so its client starts a new session once. `connection_call` (and `workspace.connections` in
+`execute`) is then refused a tool the agent wasn't given, saying which choice refused it. It never
+gets more than you: your own level on the connection, and tools an admin disabled ("Disabled by
+admin"), still apply. API tokens follow their level. Calls an app's functions make for the agent
+aren't limited by its connections.
 
 ```sh
 openbelt token create --label laptop --days 30

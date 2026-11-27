@@ -18,7 +18,15 @@
 // goes to the journal's writer thread (journal-writer.ts), which compresses, seals and appends it; past OPENBELT_JOURNAL_QUEUE_MB
 // handed and not yet written (a slow or full disk), records are dropped, counted, said (log line, metric) and marked in the
 // segment by a gap record, where a replay cuts the object.
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { basename, join, relative } from "node:path"
 import type { Sink, SinkHooks, Snapshot } from "./journal-sink.ts"
 import {
@@ -266,8 +274,11 @@ export const openWindowSink = (dir: string, hooks: SinkHooks, pid = runName()): 
   const commit = runningCommit()
   const fingerprint = codeFingerprint()
 
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  chmodSync(dir, 0o700)
+
   for (const sub of ["p", "o", "undo", "pins", "bundles"])
-    mkdirSync(join(dir, sub), { recursive: true })
+    mkdirSync(join(dir, sub), { recursive: true, mode: 0o700 })
 
   const instances = new Map<number, Instance>()
 

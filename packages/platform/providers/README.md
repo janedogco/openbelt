@@ -7,7 +7,6 @@ server or API in it, bundled with the Worker through `index.ts`:
 providers/
   google/family.json   what Google's entries share: one Google OAuth app, its quirks
   google/gmail.json    google-gmail, with what's its own (name, about, url, scopes)
-  google/gmail-api.json  google-gmail-api: an API people sign in to (an "api" block, oauth)
   linear/mcp.json      linear: a family's one entry, or its MCP server, has the family's name
   pokeapi/rest.json    pokeapi: an API (an "api" block, below)
 ```

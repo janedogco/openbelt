@@ -18,6 +18,33 @@ const copyText = (text) => {
   if (!ok && navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {})
 }
 
+// First-party marketing action beacon (base.ts POST /_event): cookieless, same-origin, fire-and-forget.
+const sendEvent = (event, place) => {
+  try {
+    fetch("/_event", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(place ? { event, place } : { event }),
+      keepalive: true,
+      credentials: "same-origin",
+    }).catch(() => {})
+  } catch {}
+}
+
+const placeOf = (el) => {
+  const area = el.closest("header")
+    ? "nav"
+    : el.closest("footer")
+      ? "footer"
+      : el.closest("section")?.id || (el.closest(".hero") ? "hero" : "page")
+
+  if (el.matches("[data-copy]")) return area
+
+  const target = (el.getAttribute("href") || "").replace(/^\//, "").replace(/[^a-z0-9]/gi, "_")
+
+  return target ? `${area}_${target}` : area
+}
+
 for (const button of document.querySelectorAll("[data-copy]")) {
   let timer
   button.addEventListener("click", () => {
@@ -28,7 +55,15 @@ for (const button of document.querySelectorAll("[data-copy]")) {
     button.classList.add("copied")
     clearTimeout(timer)
     timer = setTimeout(() => button.classList.remove("copied"), 1600)
+    sendEvent(
+      button.dataset.copy === "install-command" ? "copy_cli" : "copy_prompt",
+      placeOf(button),
+    )
   })
+}
+
+for (const link of document.querySelectorAll('a[href="/start"], a[href="/signin"]')) {
+  link.addEventListener("click", () => sendEvent("cta_click", placeOf(link)))
 }
 
 // A link to another page stays pressed until that page paints.
@@ -52,6 +87,8 @@ if ("IntersectionObserver" in window) {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue
         entry.target.classList.add("in")
+
+        if (entry.target.id === "pricing") sendEvent("pricing_seen", "pricing")
         seen.unobserve(entry.target)
       }
     },
@@ -134,7 +171,7 @@ void main() {
   gl_FragColor = vec4(c * min(m.x, 2.5) + vec3(0.45, 0.6, 1.0) * 0.09 * min(m.y, 1.0), 1.0);
 }`
 
-const startEyes = (canvas) => {
+const startEyes = (canvas, firstEvent) => {
   const gl = canvas.getContext("webgl", { alpha: false, antialias: false, depth: false })
 
   if (!gl) return
@@ -295,6 +332,7 @@ const startEyes = (canvas) => {
 
   // The smallest layer that still covers the stage at this screen's pixels.
   fit()
+  const initial = firstEvent ? { type: firstEvent.type, ...at(firstEvent) } : null
   const need = Math.max(width, height / aspect)
   imgW = sizes.find((size) => size >= need) ?? sizes.at(-1)
   imgH = Math.round(imgW * aspect)
@@ -310,6 +348,19 @@ const startEyes = (canvas) => {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, bitmap)
       ready = true
+
+      if (initial?.type === "pointerdown") {
+        Object.assign(rings[nextRing], { x: initial.x, y: initial.y, born: clock })
+        nextRing = (nextRing + 1) % RINGS
+      } else if (initial?.type === "pointermove") {
+        aimAt.x = initial.x
+        aimAt.y = initial.y
+        pointer.x = initial.x
+        pointer.y = initial.y
+        pointer.target = 1
+        pointer.seen = true
+      }
+
       draw(performance.now())
       canvas.classList.add("on")
 
@@ -318,8 +369,33 @@ const startEyes = (canvas) => {
     .catch(() => {})
 }
 
-// After the page has loaded, so the frame itself stays the first thing the browser fetches and paints.
+// Defer WebGL setup past initial load (and until first tap on touch-only screens, where eyes only light on tap).
 if (eyes && "IntersectionObserver" in window && "createImageBitmap" in window) {
-  if (document.readyState === "complete") startEyes(eyes)
-  else addEventListener("load", () => startEyes(eyes), { once: true })
+  let started = false
+  const stageEl = eyes.parentElement.parentElement
+
+  const boot = (event) => {
+    if (started) return
+    started = true
+    startEyes(eyes, event)
+  }
+
+  if (matchMedia("(hover: none)").matches) {
+    stageEl.addEventListener("pointerdown", (event) => boot(event), { once: true, passive: true })
+  } else {
+    const schedule = () => {
+      if ("requestIdleCallback" in window) requestIdleCallback(() => boot(), { timeout: 1500 })
+      else setTimeout(() => boot(), 1)
+    }
+
+    stageEl.addEventListener(
+      "pointermove",
+      (event) => event.pointerType === "mouse" && boot(event),
+      { once: true, passive: true },
+    )
+    stageEl.addEventListener("pointerdown", (event) => boot(event), { once: true, passive: true })
+
+    if (document.readyState === "complete") schedule()
+    else addEventListener("load", schedule, { once: true })
+  }
 }

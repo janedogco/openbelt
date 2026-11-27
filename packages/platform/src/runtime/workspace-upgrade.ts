@@ -268,6 +268,37 @@ const migrateAppConfigs = (db: Database) => {
   }
 }
 
+/** Mark a freshly restored namespace as already on workspace-v1 when none of its files carry pre-cutover storage. */
+export const markRestoredWorkspaceLayout = (directory: string) => {
+  const done = join(directory, ".workspace-v1")
+
+  if (!existsSync(directory) || existsSync(done)) return
+
+  const files = readdirSync(directory).filter((file) => file.endsWith(".sqlite"))
+
+  if (files.length === 0) return
+
+  for (const file of files) {
+    if (/^OrgDO-.+-[a-f0-9]{8}\.sqlite$/.test(file)) return
+
+    const db = new Database(join(directory, file), { readonly: true })
+
+    try {
+      const legacy = db
+        .query(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('apex_orgs', 'org_names', 'org_current', 'org_ids', 'browser_orgs') LIMIT 1",
+        )
+        .values()
+
+      if (legacy.length > 0) return
+    } finally {
+      db.close()
+    }
+  }
+
+  writeFileSync(done, "1\n")
+}
+
 /** Runs before any platform process opens this namespace. Each file commits independently and can be retried after a crash. */
 export const upgradeWorkspaces = async (directory: string, master: string) => {
   const done = join(directory, ".workspace-v1")

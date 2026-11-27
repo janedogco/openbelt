@@ -36,12 +36,3 @@ Verification artifacts contain only check names and pass/fail values. Their raw 
 screenshots, database files, tokens and result details remain on the runner. Reproduce
 failures locally to inspect that evidence. Image builds also upload Docker build records;
 review those records and workflow logs before making the repository public.
-
-## Dependency audit limitation
-
-`@google/design.md@0.4.0` embeds Zod 3.25.76 in its design-lint CLI. The registry reports
-[GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) for that version.
-The latest design-lint release has no compatible update that removes it. It checks the
-repository's `brand/DESIGN.md` during development; it is not a platform production dependency.
-Do not use this CLI on untrusted documents. Updating a separate Zod dependency does not
-replace the bundled code. Remove this note when an upstream update fixes it.

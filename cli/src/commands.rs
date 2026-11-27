@@ -162,6 +162,40 @@ struct Parsed {
     flags: Map<String, Value>,
     json: bool,
     help: bool,
+    output: Option<PathBuf>,
+}
+
+fn camel(kebab: &str) -> String {
+    let mut out = String::new();
+    let mut upper = false;
+    for c in kebab.chars() {
+        if c == '-' || c == '_' {
+            upper = true;
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn resolve_flag(
+    name: &str,
+    props: &Map<String, Value>,
+    local: &[(&str, &str, &str)],
+) -> Option<(String, Value)> {
+    let candidates = [name.to_string(), name.replace('-', "_"), camel(name)];
+    for c in candidates {
+        if let Some(s) = props.get(&c) {
+            return Some((c, s.clone()));
+        }
+        if let Some((_, t, _)) = local.iter().find(|(n, _, _)| *n == c) {
+            return Some((c, json!({ "type": t })));
+        }
+    }
+    None
 }
 
 fn kinds(s: &Value) -> Vec<String> {
@@ -240,11 +274,13 @@ fn parse_args(cmd: &Command, words: &[String]) -> Result<Parsed, Error> {
         .as_object()
         .cloned()
         .unwrap_or_default();
+    let local = local_flags(&cmd.tool);
     let mut p = Parsed {
         pos: vec![],
         flags: Map::new(),
         json: false,
         help: false,
+        output: None,
     };
     let mut i = 0;
     while i < words.len() {
@@ -256,18 +292,33 @@ fn parse_args(cmd: &Command, words: &[String]) -> Result<Parsed, Error> {
             p.json = true;
         } else if w == "--help" || w == "-h" {
             p.help = true;
-        } else if let Some(f) = w.strip_prefix("--") {
+        } else if let Some(f) = w.strip_prefix("--").filter(|f| !f.is_empty()) {
             let (name, inline) = match f.split_once('=') {
                 Some((n, v)) => (n.to_string(), Some(v.to_string())),
                 None => (f.to_string(), None),
             };
-            let local = local_flags(&cmd.tool);
-            let Some(schema) = props.get(&name).cloned().or_else(|| {
-                local
-                    .iter()
-                    .find(|(n, _, _)| *n == name)
-                    .map(|(_, t, _)| json!({ "type": t }))
-            }) else {
+            if name == "output" && !props.contains_key("output") {
+                let raw = match inline {
+                    Some(v) => v,
+                    None if words.get(i).is_some_and(|next| !next.starts_with("--")) => {
+                        i += 1;
+                        words[i - 1].clone()
+                    }
+                    None => return Err(usage("--output needs a path")),
+                };
+                p.output = Some(PathBuf::from(raw));
+                continue;
+            }
+            if inline.is_none()
+                && resolve_flag(&name, &props, local).is_none()
+                && let Some(pos) = name.strip_prefix("no-")
+                && let Some((key, schema)) = resolve_flag(pos, &props, local)
+                && kinds(&schema).iter().all(|k| k == "boolean")
+            {
+                p.flags.insert(key, Value::Bool(false));
+                continue;
+            }
+            let Some((key, schema)) = resolve_flag(&name, &props, local) else {
                 let mut known: Vec<String> = props
                     .keys()
                     .filter(|k| !cmd.slots.iter().any(|s| s.names.contains(k)))
@@ -293,14 +344,14 @@ fn parse_args(cmd: &Command, words: &[String]) -> Result<Parsed, Error> {
                     words[i - 1].clone()
                 }
                 None if only_bool => "true".into(),
-                None if i < words.len() => {
+                None if words.get(i).is_some_and(|next| !next.starts_with("--")) => {
                     i += 1;
                     words[i - 1].clone()
                 }
                 None => return Err(usage(format!("--{name} needs a value"))),
             };
             p.flags
-                .insert(name.clone(), coerce(&raw, &schema, &format!("--{name}"))?);
+                .insert(key, coerce(&raw, &schema, &format!("--{name}"))?);
         } else {
             p.pos.push(w.clone());
         }
@@ -451,7 +502,7 @@ pub fn run(
                 "collection_update" => many_updates(&mut input)?,
                 _ => {}
             }
-            session.call(tool, Value::Object(input))?
+            session.call_with_output(tool, Value::Object(input), p.output.as_deref())?
         }
     };
     match cmd.tool.as_str() {
@@ -720,7 +771,7 @@ pub fn help_all(cmds: &[Command]) {
     println!(
         "\n{}",
         output::dim(
-            "Values are words, numbers or JSON ('{\"a\": 1}', @file, or - for stdin). Output is JSON when piped, or with --json.\n--agent <name> (or OPENBELT_AGENT) names the agent acting for you: what it writes says so.\nopenbelt <command> --help shows a command's flags."
+            "Values are words, numbers or JSON ('{\"a\": 1}', @file, or - for stdin). Output is JSON when piped, or with --json.\n--agent <name> (or OPENBELT_AGENT) names the agent acting for you; --output <path> saves returned images there; --no-<flag> turns booleans off.\nopenbelt <command> --help shows a command's flags."
         )
     );
 }
@@ -731,7 +782,7 @@ pub const SETUP: &[(&str, &str)] = &[
         "Sign in, and set OpenBelt up in your agents",
     ),
     (
-        "status",
+        "status [--json]",
         "Your workspace, who you are, which agents have OpenBelt",
     ),
     (
@@ -741,6 +792,10 @@ pub const SETUP: &[(&str, &str)] = &[
     (
         "update [--check]",
         "This openbelt swapped for your workspace's newest",
+    ),
+    (
+        "uninstall",
+        "Sign out, remove OpenBelt from your agents and delete its files",
     ),
     ("call <tool> [json]", "Call any MCP tool by name"),
 ];

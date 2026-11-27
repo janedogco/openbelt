@@ -13,17 +13,33 @@ for a do
 done
 [ "$SIGN_IN_HERE" = 1 ] && set -- "$ORIGIN" "$@"
 
-case "$(uname -s)-$(uname -m)" in
+OS="$(uname -s)"
+ARCH="$(uname -m)"
+if [ "$OS" = Darwin ] && [ "$ARCH" = x86_64 ]; then
+  if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
+    ARCH=arm64
+  fi
+fi
+case "$OS-$ARCH" in
   Darwin-arm64) T=aarch64-apple-darwin ;;
   Darwin-x86_64) T=x86_64-apple-darwin ;;
   Linux-x86_64 | Linux-amd64) T=x86_64-unknown-linux-musl ;;
   Linux-aarch64 | Linux-arm64) T=aarch64-unknown-linux-musl ;;
   *)
-    echo "openbelt: there's no build for $(uname -s) $(uname -m) here. On Windows, download $ORIGIN/_cli/openbelt-x86_64-pc-windows-gnu.exe" >&2
+    echo "openbelt: there's no build for $OS $ARCH here. On Windows, download $ORIGIN/_cli/openbelt-x86_64-pc-windows-gnu.exe" >&2
     exit 1 ;;
 esac
 
-DIR="${OPENBELT_INSTALL_DIR:-$HOME/.local/bin}"
+if [ -n "${OPENBELT_INSTALL_DIR:-}" ]; then
+  DIR="$OPENBELT_INSTALL_DIR"
+elif [ -n "${XDG_BIN_HOME:-}" ]; then
+  case "$XDG_BIN_HOME" in
+    /*) DIR="$XDG_BIN_HOME" ;;
+    *) DIR="$HOME/.local/bin" ;;
+  esac
+else
+  DIR="$HOME/.local/bin"
+fi
 if [ "$DRY" = 1 ]; then
   TMP="$(mktemp "${TMPDIR:-/tmp}/openbelt.XXXXXX")"
 else
@@ -183,7 +199,8 @@ esac
 trap - EXIT
 rm -f "$SUM" "$ERR"
 if [ -t 1 ] && (exec </dev/tty) 2>/dev/null; then
-  OPENBELT_FROM="$ORIGIN" exec "$DIR/openbelt" install "$@" </dev/tty
+  { TTY_PATH=$(tty <&3 2>/dev/null) || TTY_PATH=/dev/tty; } 3<&1
+  OPENBELT_FROM="$ORIGIN" exec "$DIR/openbelt" install "$@" <"$TTY_PATH"
 else
   OPENBELT_FROM="$ORIGIN" exec "$DIR/openbelt" install "$@"
 fi

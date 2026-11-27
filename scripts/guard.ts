@@ -6,6 +6,7 @@ import { hasMark, iconProblem } from "../packages/platform/src/marks.ts"
 import type * as Catalog from "../packages/platform/src/providers.ts"
 import { ICON_UNSAFE_SVG, indexSource, providerFiles } from "./providers.ts"
 import { STARTERS } from "../packages/platform/src/starters.ts"
+import { DIRECTORY_TOOLS } from "../packages/platform/src/two-tools.ts"
 
 const ROOT = resolve(import.meta.dir, "..")
 
@@ -204,9 +205,19 @@ for (const f of files) {
 const refusal =
   /new (?:Refused|Denied|Missing|Conflict)\b|\b(?:missing|checkSeq|sized|conflict|allow)\(/
 
+const refusableFiles = files.filter(
+  (f) =>
+    f === `${PLATFORM}app.ts` ||
+    f.startsWith(`${PLATFORM}app/`) ||
+    f === `${PLATFORM}workspace.ts` ||
+    f.startsWith(`${PLATFORM}workspace/`) ||
+    f === `${PLATFORM}data.ts` ||
+    f === `${PLATFORM}versions.ts`,
+)
+
 const refusable = new Set(
-  ["app.ts", "workspace.ts", "data.ts", "versions.ts"].flatMap((file) => {
-    const text = read(`${PLATFORM}${file}`)
+  refusableFiles.flatMap((file) => {
+    const text = read(file)
     const ends = [...text.matchAll(/Effect\.fn(?:Untraced)?\(/g)].map((m) => m.index)
 
     const starts = [
@@ -221,18 +232,24 @@ const refusable = new Set(
   }),
 )
 
-const mcpSource = read(`${PLATFORM}mcp.ts`)
+const mcpFiles = files.filter(
+  (f) => f === `${PLATFORM}mcp.ts` || (f.startsWith(`${PLATFORM}mcp/`) && f.endsWith(".ts")),
+)
 
-for (const m of mcpSource.matchAll(/(?:getByName\([^)]*\)|workspace\(\)|\btarget)\.(\w+)\(/g)) {
-  const method = m[1] ?? ""
-  const before = mcpSource.slice(mcpSource.lastIndexOf("yield*", m.index), m.index)
+for (const mcpFile of mcpFiles) {
+  const src = read(mcpFile)
 
-  if (refusable.has(method) && !before.includes("remote(")) {
-    const line = mcpSource.slice(0, m.index).split("\n").length
+  for (const m of src.matchAll(/(?:getByName\([^)]*\)|workspace\(\)|\btarget)\.(\w+)\(/g)) {
+    const method = m[1] ?? ""
+    const before = src.slice(src.lastIndexOf("yield*", m.index), m.index)
 
-    problems.push(
-      `${PLATFORM}mcp.ts:${line}: .${method}(...) can be refused, so call it through remote(...): RPC drops the Refused class and the agent would get an internal error instead of the message.`,
-    )
+    if (refusable.has(method) && !before.includes("remote(")) {
+      const line = src.slice(0, m.index).split("\n").length
+
+      problems.push(
+        `${mcpFile}:${line}: .${method}(...) can be refused, so call it through remote(...): RPC drops the Refused class and the agent would get an internal error instead of the message.`,
+      )
+    }
   }
 }
 
@@ -641,14 +658,13 @@ for (const file of files.filter(
 const COPY_WORDS = 8
 
 const COPY_KEPT = new Set<string>([
-  "${escape(p.name)} is already added as ${escape(p.id)}. Add it again under another name, for a second account or workspace.",
-  "${escape(workspace)} has no group of that name: it may have been deleted.",
+  "${p.name} is already added as ${p.id}. Add it again under another name, for a second account or workspace.",
+  "${workspace} has no group of that name: it may have been deleted.",
   "Go back to your agent; you can close this tab.",
-  "It uses the ${escape(maker)} OAuth app your workspace already set up.",
+  "It uses the ${maker} OAuth app your workspace already set up.",
   "Once per workspace. You can also do it later, on its page.",
   "Paste it here, never into a chat with an agent.",
-  "Signed in as ${escape(c.email)}. Your agent made this workspace and its apps; claimed, it's yours: you're its admin, its apps open for you and whoever you invite, and the agent goes on working, as you.",
-  "Your access to ${escape(label)} is off, so ${app} can",
+  "Your access to ${label} is off, so ${app} can",
   "Your own account, or the workspace's while you have none.",
 ])
 
@@ -667,15 +683,19 @@ for (const file of files.filter((f) => f.startsWith(PLATFORM) && f.endsWith(".ts
   const found = [
     ...[
       ...source.matchAll(
-        /class=\\?"(?:[\w-]+ )*(?:small|sub|note|muted|hint|when|intro)(?: [\w-]+)*\\?">([^<'`"]*)/g,
+        /class=\\?"(?:[\w-]+ )*(?:small|sub|note|muted|hint|when|intro)(?: [\w-]+)*\\?"\s*>([^<'`"]*)/g,
       ),
     ].map((m) => m[1] ?? ""),
-    ...[...source.matchAll(/(?<![\w.])sub\(\s*(["'`])((?:(?!\1)[^\\]|\\.)*)\1/g)].map(
+    ...[...source.matchAll(/(?<![\w.])sub\(\s*(?:html)?(["'`])((?:(?!\1)[^\\]|\\.)*)\1/g)].map(
       (m) => m[2] ?? "",
     ),
   ]
 
-  for (const text of found.flatMap((t) => (copyWords(t.trim()) > COPY_WORDS ? [t.trim()] : []))) {
+  for (const text of found.flatMap((t) => {
+    const clean = t.trim().replaceAll(/\s+/g, " ")
+
+    return copyWords(clean) > COPY_WORDS ? [clean] : []
+  })) {
     copySeen.add(text)
 
     if (!COPY_KEPT.has(text))
@@ -690,6 +710,56 @@ for (const text of COPY_KEPT)
     problems.push(
       `scripts/guard.ts: COPY_KEPT has "${text.slice(0, 80)}", which no page has any more: remove it.`,
     )
+
+// SafeHtml enforcement: views must compose HTML with html`...` from html.ts instead of manual escape()
+// or untagged HTML template literals.
+const SAFE_HTML_FILES = new Set([
+  `${PLATFORM}home.ts`,
+  `${PLATFORM}frame.ts`,
+  `${PLATFORM}dials.ts`,
+  `${PLATFORM}app-pwa.ts`,
+])
+
+const isSafeHtmlFile = (file: string) =>
+  SAFE_HTML_FILES.has(file) ||
+  (file.startsWith(`${PLATFORM}pages/`) && file.endsWith(".ts")) ||
+  (file.startsWith(`${PLATFORM}home/`) && file.endsWith(".ts"))
+
+const RAW_HTML_TAG =
+  /`\s*(?:<!doctype\s+html|<\/?(?:html|head|body|div|section|main|header|nav|footer|aside|dialog|form|table|thead|tbody|tr|th|td|ul|ol|li|dl|dt|dd|p|span|a|button|label|input|select|option|textarea|details|summary|h[1-6]|figure|figcaption)\b)/gi
+
+for (const file of files.filter(isSafeHtmlFile)) {
+  const source = read(file)
+
+  if (/(?<![.\w])escape\s*\(/.test(source))
+    problems.push(
+      `${file}: manual escape() call is forbidden in SafeHtml views; compose with html\`...\` from html.ts instead.`,
+    )
+
+  if (/\s[a-z][a-z0-9:-]*='[^']*\$\{/.test(source))
+    problems.push(
+      `${file}: use double-quoted HTML attributes around interpolations (escapeHtml escapes double quotes, not apostrophes).`,
+    )
+
+  if (
+    (file.startsWith(`${PLATFORM}pages/`) && file !== `${PLATFORM}pages/styles.ts`) ||
+    (file.startsWith(`${PLATFORM}home/`) &&
+      file !== `${PLATFORM}home/shell-styles.ts` &&
+      file !== `${PLATFORM}home/gallery-styles.ts`)
+  ) {
+    for (const m of source.matchAll(RAW_HTML_TAG)) {
+      const before = source.slice(Math.max(0, m.index - 24), m.index)
+
+      if (!/(?:\bhtml|\brawHtml\(\s*)$/.test(before)) {
+        const line = source.slice(0, m.index).split("\n").length
+
+        problems.push(
+          `${file}:${line}: raw HTML template literal outside html\`...\` / rawHtml(...); tag it with html\`...\` so interpolations are auto-escaped.`,
+        )
+      }
+    }
+  }
+}
 
 // A starter's gallery picture made ahead must show its files and data as they are (starters.ts): one of older ones would be shown
 // for a starter that looks otherwise, so the platform ignores it, and it's made again here.
@@ -761,18 +831,20 @@ const mcpDescriptions: Array<{
   readonly text: string
 }> = []
 
-const mcpConsts = numericConstants(mcpSource)
+for (const mcpFile of mcpFiles) {
+  const src = read(mcpFile)
+  const consts = numericConstants(src)
 
-for (const m of mcpSource.matchAll(/\bTool\.make\(\s*"([^"]+)"\s*,\s*\{\s*description:\s*/g)) {
-  const text = readLiteral(mcpSource, m.index + m[0].length, mcpConsts)
+  for (const m of src.matchAll(/\bTool\.make\(\s*"([^"]+)"\s*,\s*\{\s*description:\s*/g)) {
+    const text = readLiteral(src, m.index + m[0].length, consts)
 
-  if (text !== undefined)
-    mcpDescriptions.push({ file: `${PLATFORM}mcp.ts`, name: m[1] ?? "", text })
+    if (text !== undefined) mcpDescriptions.push({ file: mcpFile, name: m[1] ?? "", text })
+  }
 }
 
 for (const [file, symbol, name] of [
-  [`${PLATFORM}mcp.ts`, "APP_PICTURE_DESCRIPTION", "app_picture"],
-  [`${PLATFORM}mcp.ts`, "SEARCH_DESCRIPTION", "search"],
+  [`${PLATFORM}mcp/tools-check.ts`, "APP_PICTURE_DESCRIPTION", "app_picture"],
+  [`${PLATFORM}mcp/tools-workspace.ts`, "SEARCH_DESCRIPTION", "search"],
   [`${PLATFORM}two-tools.ts`, "CALL_DESCRIPTION", "call"],
 ] as const) {
   const src = read(file)
@@ -809,6 +881,62 @@ for (const { file, name, text } of mcpDescriptions) {
   if (text.includes("OpenBelt hosts small apps"))
     problems.push(
       `${file}: MCP tool "${name}" description repeats the server introduction ("OpenBelt hosts small apps").`,
+    )
+}
+
+// Browser scripts live in packages/platform/src/client/*.browser.js (checked by tsc -b, oxlint, and oxfmt)
+// instead of raw template literals in server TS files.
+const RAW_SCRIPT_CONST = /\bconst\s+(?:[A-Z0-9_]+_)?SCRIPT\s*=\s*`/g
+
+for (const file of files.filter(
+  (f) => f.startsWith(PLATFORM) && f.endsWith(".ts") && !f.startsWith(`${PLATFORM}client/`),
+)) {
+  const source = read(file)
+
+  for (const m of source.matchAll(RAW_SCRIPT_CONST)) {
+    const line = source.slice(0, m.index).split("\n").length
+
+    problems.push(
+      `${file}:${line}: raw inline JS template literal (${m[0].trim()}); move browser JS into packages/platform/src/client/*.browser.js and import it with { type: "text" } (using renderClient() for placeholders).`,
+    )
+  }
+}
+
+// Circles (border-radius: 50%) need corner-shape: round so global squircle overrides don't turn spinners or dots into squircles.
+for (const file of files.filter(
+  (f) =>
+    (f.startsWith("brand/") && f.endsWith(".css")) ||
+    (f.startsWith(PLATFORM) && f.endsWith(".ts")) ||
+    (f.startsWith("desktop/src/") && f.endsWith(".cjs")),
+)) {
+  const source = read(file)
+
+  for (const m of source.matchAll(/border-radius\s*:\s*50%/g)) {
+    const open = source.lastIndexOf("{", m.index)
+    const close = source.indexOf("}", m.index)
+    const block = open !== -1 && close !== -1 ? source.slice(open, close) : ""
+
+    if (!/corner-shape\s*:\s*round/.test(block)) {
+      const line = source.slice(0, m.index).split("\n").length
+
+      problems.push(
+        `${file}:${line}: border-radius: 50% without corner-shape: round in the same rule (pseudo-elements don't inherit corner-shape, so spinners and dots render as squircles).`,
+      )
+    }
+  }
+}
+
+// Every tool exposed on /mcp/directory must have a short name (<= 64 chars) and must never include
+// generic catch-all dispatchers or third-party proxy callers rejected by OpenAI (§6.2b) and Anthropic.
+const DISALLOWED_DIRECTORY_TOOLS = new Set(["search", "call", "execute", "connection_call"])
+
+for (const name of DIRECTORY_TOOLS) {
+  if (name.length > 64)
+    problems.push(`two-tools.ts: DIRECTORY_TOOLS entry "${name}" exceeds 64 characters.`)
+
+  if (DISALLOWED_DIRECTORY_TOOLS.has(name))
+    problems.push(
+      `two-tools.ts: DIRECTORY_TOOLS must not include catch-all or proxy tool "${name}".`,
     )
 }
 

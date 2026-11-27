@@ -289,11 +289,10 @@ square with its corners rounded `logo.tileRadius` (0.22, so 22%) of its side, th
 stays square). An app icon a platform rounds itself (iOS's apple-touch-icon) stays a full square. The lockup pairs the tile with "OpenBelt" in Geist 650 at -0.035em.
 The tile is four-thirds the wordmark's cap height, with a gap one-quarter of the tile's side.
 Centre the wordmark's capitals vertically against the tile; its descender hangs below.
-The compact product size is a 16px tile with 12px capitals. Standalone sign-in and outcome
-pages, and an agent's consent page, use a 32px tile with 24px capitals and 32px below the logo. An
-app's consent page leads instead with what asks and what it gets, two 48px tiles joined by an arrow
-(the app's letter tile, then the connection's mark), and carries the logo at a 14px tile, muted, at
-its foot. The marketing header
+The compact product size is a 16px tile with 12px capitals. Standalone pages (sign-in, workspace
+picker, consent, remix, secret and outcome pages) carry the logo at a 14px tile, muted, anchored
+at their foot; consent and agent sign-in pages lead at the top with what asks and what it gets,
+two 48px tiles joined by an arrow. The marketing header
 uses a 24px tile with 18px capitals.
 `logo/wordmark.svg` owns the outlined letters; `../scripts/brand-logo.ts` generates every combined logo and
 its shared CSS. Use the generated files and `.brand-logo` (inline SVG) or `.logo` (CSS mask),
@@ -304,8 +303,9 @@ Use these prebuilt assets; do not recreate a tile with CSS padding or inline pat
 
 | Use                                                                          | Asset under `brand/logo/`                                                  |
 | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Light tile, dark mark: marketing diagrams, MCP server icon, social animation | `tile-light.svg`                                                           |
+| Light tile, dark mark: marketing diagrams, social animation                  | `tile-light.svg`                                                           |
 | Dark tile, light mark                                                        | `tile-dark.svg`                                                            |
+| Ink tile (black tile, silver gradient mark): MCP server icon, install prompt | `tile-ink.svg`                                                             |
 | Name with tile                                                               | `openbelt.svg` (current color), `openbelt-black.svg`, `openbelt-white.svg` |
 | Standalone mark with no background                                           | `slot.svg`                                                                 |
 | Browser tab, optimized for 16–32px                                           | `favicon.svg`, `png/favicon-16.png`, `png/favicon-32.png`                  |
@@ -318,13 +318,15 @@ use the injected `BRAND.markRatio` and `BRAND.tileRadius` with the shared `K.slo
 Overall display sizes can vary by placement.
 
 Only browser tabs use `logo.faviconMarkRatio` (0.62, 19% padding) for small-size legibility.
-Do not use the favicon for MCP server icons or larger illustrations. The SVG favicon has a dark tile
-and light mark in light mode, reversing in dark mode. PNG favicons match its light-mode colors.
-The app icons (`apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`) are
+Do not use the favicon for MCP server icons or larger illustrations. Browser favicons
+(`favicon.svg`, `favicon-16.png`, `favicon-32.png`), the Ink tile (`tile-ink.svg`), and the app
+icons (`apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`) all use
 Ink: a pure black tile and a silver mark that fades from white at the top to grey at the bottom
-(`logo.appIcon`), so the icon sits well among the black and silver icons on a home screen. The tile
-can take a gradient too (top and bottom colours, reaching the bottom 70% of the way down). The
-maskable icon is a full square: Android cuts its own shape, and the 54% mark stays inside its safe zone.
+(`logo.appIcon`), with no dark-mode inversion, so the icon stays calm in dark browser tabs, MCP
+clients and install prompts, and sits well among the black and silver icons on a home screen. The
+tile can take a gradient too (top and bottom colours, reaching the bottom 70% of the way down). The
+maskable icon is a full square: Android cuts its own shape, and the 54% mark stays inside its safe
+zone.
 
 `bun run brand sync` generates the tile SVGs, favicon, PNGs and wordmark tile geometry from these
 values. `bun run brand check` rejects changed geometry, colors or stale consumer copies.

@@ -4,11 +4,26 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>Privacy · OpenBelt</title>
+    <title>Privacy Policy · OpenBelt</title>
     <meta
       name="description"
       content="What OpenBelt keeps about you, what it doesn't do, and how to delete it."
     />
+    <link rel="canonical" href="https://openbelt.com/privacy" />
+    <meta property="og:title" content="Privacy Policy · OpenBelt" />
+    <meta
+      property="og:description"
+      content="What OpenBelt keeps about you, what it doesn't do, and how to delete it."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="OpenBelt" />
+    <meta property="og:url" content="https://openbelt.com/privacy" />
+    <meta property="og:image" content="https://openbelt.com/brand/logo/social/og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="OpenBelt: Any agent. Your tools." />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="brand/logo/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="brand/logo/png/apple-touch-icon.png" />
     <link rel="stylesheet" href="brand/css/openbelt.css" />
@@ -28,7 +43,7 @@
     <main>
       <article class="legal">
         <h1>Privacy</h1>
-        <p class="muted">Updated November 17, 2026</p>
+        <p class="muted">Updated November 26, 2026</p>
 
         <h2>What OpenBelt keeps</h2>
         <ul>
@@ -42,12 +57,13 @@
           </li>
           <li>
             Usage: who opened which app on which day, kept 90 days. Each app keeps its last 500 log
-            lines. Server logs and traces are kept 14 days.
+            lines. Server logs and traces are kept 30 days.
           </li>
           <li>
-            Visits to the home, Start and sign-in pages, in the server logs. Each visitor is counted
-            by an ID that changes every day, made from your network address and browser. The address
-            itself isn't kept.
+            Visits to the home, Start and sign-in pages (and clicks on their copy and sign-up
+            buttons), plus product milestones (sign-ins, deploys, connections and billing events),
+            kept 365 days. Each visitor is counted by an ID that changes every day, made from your
+            network address and browser. The address itself isn't kept.
           </li>
           <li>
             Which site sent you here (for example news.ycombinator.com), in a cookie, for 7 days. It
@@ -87,14 +103,16 @@
           </li>
           <li>A workspace admin can remove you from the workspace.</li>
           <li>
-            To delete your account or a whole workspace, open an issue on GitHub. Don't put private
-            details in it; we'll reply there and confirm with you before deleting anything.
+            To delete your account or a whole workspace, email
+            <a href="mailto:hello@openbelt.com">hello@openbelt.com</a> or open an issue on GitHub.
+            Don't put private details in a public issue; we'll confirm with you before deleting
+            anything.
           </li>
         </ul>
 
         <h2>Contact</h2>
         <p>
-          Questions go to
+          Questions go to <a href="mailto:hello@openbelt.com">hello@openbelt.com</a> or
           <a href="https://github.com/janedogco/openbelt/issues"
             >github.com/janedogco/openbelt/issues</a
           >.
@@ -105,31 +123,33 @@
       <div class="foot-inner">
         <div class="foot-brand">
           <a class="logo" href="/" aria-label="OpenBelt"></a>
-          <span class="muted">Bring your tools to any agent.</span>
+          <span class="muted">Your personal workspace for apps and agents.</span>
         </div>
         <nav aria-label="Product">
-          <h2>Product</h2>
+          <p class="foot-heading">Product</p>
           <ul>
             <li><a href="/#connections">Connections</a></li>
             <li><a href="/#built-in">Built in</a></li>
             <li><a href="/#pricing">Pricing</a></li>
             <li><a href="/#faq">Questions</a></li>
+            <li><a href="https://github.com/janedogco/openbelt">GitHub</a></li>
           </ul>
         </nav>
         <nav aria-label="For agents">
-          <h2>For agents</h2>
+          <p class="foot-heading">For agents</p>
           <ul>
-            <li><a href="/start.md">start.md</a></li>
-            <li><a href="/auth.md">auth.md</a></li>
-            <li><a href="/llms.txt">llms.txt</a></li>
+            <li><a href="/start.md" type="text/markdown">start.md</a></li>
+            <li><a href="/auth.md" type="text/markdown">auth.md</a></li>
+            <li><a href="/llms.txt" type="text/plain">llms.txt</a></li>
           </ul>
         </nav>
         <nav aria-label="Account">
-          <h2>Account</h2>
+          <p class="foot-heading">Account</p>
           <ul>
             <li><a href="/start">Start building</a></li>
             <li><a href="/signin">Sign in</a></li>
             <li><a href="/privacy">Privacy</a></li>
+            <li><a href="/terms">Terms</a></li>
           </ul>
         </nav>
       </div>

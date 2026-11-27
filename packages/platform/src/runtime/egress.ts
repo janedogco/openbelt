@@ -15,43 +15,119 @@ import { connect, isIP } from "node:net"
 import type { Duplex } from "node:stream"
 import { say } from "./observe.ts"
 
+const privateV4Parts = (a: number, b: number, c: number) =>
+  a === 0 ||
+  a === 10 ||
+  a === 127 ||
+  a >= 224 ||
+  (a === 100 && b >= 64 && b <= 127) ||
+  (a === 169 && b === 254) ||
+  (a === 172 && b >= 16 && b <= 31) ||
+  (a === 192 && b === 168) ||
+  (a === 192 && b === 0 && c === 0) ||
+  (a === 198 && (b === 18 || b === 19))
+
 const privateV4 = (ip: string) => {
   const parts = ip.split(".").map(Number)
 
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255))
-    return false
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true
 
   const [a = 0, b = 0, c = 0] = parts
 
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    a >= 224 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 192 && b === 0 && c === 0) ||
-    (a === 198 && (b === 18 || b === 19))
-  )
+  return privateV4Parts(a, b, c)
+}
+
+const parseV6Side = (side: string): Array<number> | null => {
+  if (side === "") return []
+
+  const raw = side.split(":")
+  const out: Array<number> = []
+
+  for (let i = 0; i < raw.length; i++) {
+    const part = raw[i] ?? ""
+
+    if (part.includes(".")) {
+      if (i !== raw.length - 1) return null
+
+      const v4 = part.split(".").map(Number)
+
+      if (v4.length !== 4 || v4.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null
+
+      out.push(((v4[0] ?? 0) << 8) | (v4[1] ?? 0), ((v4[2] ?? 0) << 8) | (v4[3] ?? 0))
+    } else {
+      if (!/^[0-9a-f]{1,4}$/.test(part)) return null
+
+      out.push(Number.parseInt(part, 16))
+    }
+  }
+
+  return out
+}
+
+const parseV6 = (ip: string): ReadonlyArray<number> | null => {
+  const bare = ip.toLowerCase().split("%")[0] ?? ""
+  const split = bare.split("::")
+
+  if (split.length > 2) return null
+
+  const head = parseV6Side(split[0] ?? "")
+  const tail = split.length === 2 ? parseV6Side(split[1] ?? "") : []
+
+  if (head === null || tail === null) return null
+
+  if (split.length === 1) return head.length === 8 ? head : null
+
+  const missing = 8 - head.length - tail.length
+
+  if (missing < 1) return null
+
+  return [...head, ...Array.from<number>({ length: missing }).fill(0), ...tail]
 }
 
 const privateV6 = (ip: string) => {
-  const lower = ip.toLowerCase()
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower)?.[1]
+  const h = parseV6(ip)
 
-  if (mapped !== undefined) return privateV4(mapped)
+  if (h === null) return true
 
-  if (/^::ffff:[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(lower)) return true
+  const [h0 = 0, h1 = 0, h2 = 0, h3 = 0, h4 = 0, h5 = 0, h6 = 0, h7 = 0] = h
+  const zeroLead5 = h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0
 
+  // Unspecified (::), loopback (::1), and deprecated IPv4-compatible (::/96)
+  if (zeroLead5 && h5 === 0) return true
+
+  // IPv4-mapped (::ffff:0:0/96)
+  if (zeroLead5 && h5 === 0xffff) return privateV4Parts(h6 >> 8, h6 & 0xff, h7 >> 8)
+
+  // IPv4-translated / SIIT (::ffff:0:0:0/96)
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0xffff && h5 === 0) return true
+
+  // NAT64 (64:ff9b::/96 and 64:ff9b:1::/48)
+  if (
+    h0 === 0x0064 &&
+    h1 === 0xff9b &&
+    (h2 === 0x0001 || (h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0))
+  )
+    return true
+
+  // Discard-only (100::/64)
+  if (h0 === 0x0100 && h1 === 0 && h2 === 0 && h3 === 0) return true
+
+  // Teredo (2001::/32), benchmarking (2001:2::/48), ORCHID (2001:10::/28), documentation (2001:db8::/32)
+  if (
+    h0 === 0x2001 &&
+    (h1 === 0x0000 || (h1 === 0x0002 && h2 === 0x0000) || (h1 & 0xfff0) === 0x0010 || h1 === 0x0db8)
+  )
+    return true
+
+  // 6to4 (2002::/16): carries an embedded IPv4 address in h1..h2
+  if (h0 === 0x2002) return privateV4Parts(h1 >> 8, h1 & 0xff, h2 >> 8)
+
+  // Unique local (fc00::/7), link-local (fe80::/10), deprecated fec0::/10, multicast (ff00::/8)
   return (
-    lower === "::" ||
-    lower === "::1" ||
-    /^f[cd][0-9a-f]{0,2}:/.test(lower) ||
-    /^fe[89ab][0-9a-f]?:/.test(lower) ||
-    /^ff[0-9a-f]{0,2}:/.test(lower) ||
-    lower.startsWith("64:ff9b:")
+    (h0 & 0xfe00) === 0xfc00 ||
+    (h0 & 0xffc0) === 0xfe80 ||
+    (h0 & 0xffc0) === 0xfec0 ||
+    (h0 & 0xff00) === 0xff00
   )
 }
 
@@ -87,8 +163,15 @@ const OWN_PORTS = new Set(
 
 const loopbackName = (name: string) => name === "localhost" || name.endsWith(".localhost")
 
-const ownName = (name: string) =>
-  loopbackName(name) || name === HOST || name === BASE_HOST || name.endsWith(`.${HOST}`)
+const ownName = (name: string) => {
+  if (loopbackName(name) || name === HOST || name === BASE_HOST) return true
+
+  if (!name.endsWith(`.${HOST}`)) return false
+
+  const label = name.slice(0, -(HOST.length + 1))
+
+  return label !== "" && !label.includes(".")
+}
 
 type Where = { readonly address: string; readonly port: number } | { readonly refused: string }
 
@@ -113,19 +196,29 @@ const where = async (hostname: string, port: string): Promise<Where> => {
     .replace(/^\[|\]$/g, "")
     .replace(/\.$/, "")
 
-  // A localhost name is this machine, where only OpenBelt's own ports are OpenBelt. Under OPENBELT_HOST, the proxy in front answers too.
+  // A localhost name is this machine, where only OpenBelt's own ports are OpenBelt (only when HOST is localhost: in hosted prod, check browsers reach OpenBelt via OPENBELT_HOST, never direct loopback).
   if (loopbackName(name))
-    return OWN_PORTS.has(port)
+    return HOST === "localhost" && OWN_PORTS.has(port)
       ? { address: "127.0.0.1", port: Number(port) }
       : { refused: `${name}:${port} isn't one of OpenBelt's ports` }
 
   // The public host on one of OpenBelt's own ports is this machine (bun run dev, verify); on 443 it is wherever its DNS says.
-  if (publicName(name) && OWN_PORTS.has(port)) return { address: "127.0.0.1", port: Number(port) }
+  if (publicName(name) && HOST === "localhost" && OWN_PORTS.has(port))
+    return { address: "127.0.0.1", port: Number(port) }
 
-  if (CHECK_DOOR !== null && ownName(name) && port === "443")
-    return { address: CHECK_DOOR[1] ?? "", port: Number(CHECK_DOOR[2]) }
+  if (CHECK_DOOR !== null && ownName(name))
+    return port === "443"
+      ? { address: (CHECK_DOOR[1] ?? "").replace(/^\[|\]$/g, ""), port: Number(CHECK_DOOR[2]) }
+      : { refused: `${name}:${port} isn't allowed when OPENBELT_CHECK_DOOR is configured` }
 
-  if (ownName(name) && !OWN_PORTS.has(port) && port !== "80" && port !== "443")
+  const httpsPort = process.env["OPENBELT_HTTPS_PORT"] ?? ""
+
+  if (
+    ownName(name) &&
+    port !== "80" &&
+    port !== "443" &&
+    (HOST === "localhost" ? !OWN_PORTS.has(port) : httpsPort === "" || port !== httpsPort)
+  )
     return { refused: `${name}:${port} isn't one of OpenBelt's ports` }
 
   const addresses = isIP(name) === 0 ? await addressesOf(name) : [name]
@@ -200,7 +293,22 @@ const answer = async (req: IncomingMessage, res: ServerResponse) => {
 const tunnel = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
   const target = req.url ?? ""
   const at = target.lastIndexOf(":")
-  const to = await where(target.slice(0, at), target.slice(at + 1))
+  const portText = at > 0 ? target.slice(at + 1) : ""
+  const portNum = Number(portText)
+
+  if (
+    at <= 0 ||
+    !/^\d+$/.test(portText) ||
+    !Number.isInteger(portNum) ||
+    portNum < 1 ||
+    portNum > 65535
+  ) {
+    socket.end("HTTP/1.1 400 Bad Request\r\n\r\ninvalid CONNECT target\n")
+
+    return
+  }
+
+  const to = await where(target.slice(0, at), portText)
 
   if ("refused" in to) {
     socket.end(`HTTP/1.1 403 Forbidden\r\n\r\n${refusal(`CONNECT ${target}`, to.refused)}`)

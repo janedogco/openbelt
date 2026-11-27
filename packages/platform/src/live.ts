@@ -382,7 +382,8 @@ export const openLive = (hooks: Hooks) => {
       yield* rebuild()
 
       for (const entry of entries.values()) {
-        if (entry.spec.kind !== "aggregate" || entry.spec.env !== env) continue
+        if (entry.spec.env !== env) continue
+        entry.last = null
         entry.dirty = true
         yield* refresh(entry)
       }

@@ -41,6 +41,7 @@ const FILES = [
   "logo/favicon.svg",
   "logo/tile-light.svg",
   "logo/tile-dark.svg",
+  "logo/tile-ink.svg",
   "logo/openbelt-black.svg",
   "logo/openbelt-white.svg",
   "logo/png/favicon-16.png",
@@ -69,6 +70,9 @@ const Gradient = Schema.Tuple([
 
 const Design = Schema.decodeUnknownSync(
   Schema.Struct({
+    version: Schema.String,
+    name: Schema.String,
+    description: Schema.String,
     colors: Schema.Record(Schema.String, Schema.String),
     typography: Schema.Record(Schema.String, Typography),
     rounded: Schema.Record(Schema.String, Schema.String),
@@ -93,19 +97,29 @@ const Icons = Schema.decodeUnknownSync(
   ),
 )
 
-const Lint = Schema.decodeUnknownSync(
-  Schema.fromJsonString(
-    Schema.Struct({
-      findings: Schema.Array(
-        Schema.Struct({
-          severity: Schema.String,
-          message: Schema.String,
-          path: Schema.optional(Schema.String),
-        }),
-      ),
-    }),
-  ),
-)
+const APP_ICONS_FILE = join(ROOT, "packages/platform/src/app-icons.json")
+
+const appIconsJson = () => {
+  const dir = join(
+    dirname(Bun.fileURLToPath(import.meta.resolve("lucide-static/package.json"))),
+    "icons",
+  )
+
+  const entries = readdirSync(dir)
+    .filter((file) => file.endsWith(".svg"))
+    .toSorted()
+    .map((file): readonly [string, string] => {
+      const svg = readFileSync(join(dir, file), "utf8")
+
+      const body = svg
+        .slice(svg.indexOf(">", svg.indexOf("<svg")) + 1, svg.lastIndexOf("</svg>"))
+        .replaceAll(/\s*\n\s*/g, "")
+
+      return [file.slice(0, -4), body]
+    })
+
+  return `${JSON.stringify(Object.fromEntries(entries), null, 2)}\n`
+}
 
 const read = (rel: string) => readFileSync(join(BRAND, rel), "utf8")
 
@@ -262,24 +276,47 @@ const roundedLogo = (rel: string, r: number) =>
     rel.includes("-black") ? "#0c0b0a" : rel.includes("-white") ? "#fffefb" : "currentColor",
   )
 
-const tileSvg = (ratio: number, dark: boolean, adaptive = false) => {
+/** The share of the way down where the app icon's tile reaches its bottom colour (DESIGN.md, the app icons). */
+const TILE_FADE = 0.7
+
+const tileSvg = (ratio: number, dark: boolean) => {
   const d = design()
   const ink = d.colors["neutral-dark"] ?? "#000000"
   const lightPaper = d.colors["primary-light"] ?? "#fffefb"
   const darkPaper = d.colors["primary-dark"] ?? "#f8f7f3"
   const paper = dark ? darkPaper : lightPaper
 
-  const style = adaptive
-    ? `<style>@media (prefers-color-scheme:dark){.t{fill:${darkPaper}}.s{fill:${ink}}}</style>`
-    : ""
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect class="t" fill="${dark ? paper : ink}" width="32" height="32" rx="${decimal(32 * d.logo.tileRadius)}"/><path class="s" fill="${dark ? ink : paper}" d="${slotPath(32, ratio)}"/></svg>\n`
+}
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">${style}<rect class="t" fill="${dark ? paper : ink}" width="32" height="32" rx="${decimal(32 * d.logo.tileRadius)}"/><path class="s" fill="${dark ? ink : paper}" d="${slotPath(32, ratio)}"/></svg>\n`
+const inkTileSvg = (ratio: number) => {
+  const d = design()
+  const [tileTop, tileBottom] = d.logo.appIcon.tile
+  const [markTop, markBottom] = d.logo.appIcon.mark
+  const defs: Array<string> = []
+
+  if (tileTop !== tileBottom)
+    defs.push(
+      `<linearGradient id="t" x1="0" y1="0" x2="0" y2="${TILE_FADE}"><stop offset="0" stop-color="${tileTop}"/><stop offset="1" stop-color="${tileBottom}"/></linearGradient>`,
+    )
+
+  if (markTop !== markBottom)
+    defs.push(
+      `<linearGradient id="m" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${markTop}"/><stop offset="1" stop-color="${markBottom}"/></linearGradient>`,
+    )
+
+  const defsTag = defs.length > 0 ? `<defs>${defs.join("")}</defs>` : ""
+  const tileFill = tileTop !== tileBottom ? "url(#t)" : tileTop
+  const markFill = markTop !== markBottom ? "url(#m)" : markTop
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">${defsTag}<rect fill="${tileFill}" width="32" height="32" rx="${decimal(32 * d.logo.tileRadius)}"/><path fill="${markFill}" d="${slotPath(32, ratio)}"/></svg>\n`
 }
 
 const tiles = () => ({
   "logo/tile-light.svg": tileSvg(design().logo.markRatio, true),
   "logo/tile-dark.svg": tileSvg(design().logo.markRatio, false),
-  "logo/favicon.svg": tileSvg(design().logo.faviconMarkRatio, false, true),
+  "logo/tile-ink.svg": inkTileSvg(design().logo.markRatio),
+  "logo/favicon.svg": inkTileSvg(design().logo.faviconMarkRatio),
 })
 
 const ICONS: ReadonlyArray<readonly [string, number, "app" | "favicon", boolean]> = [
@@ -314,26 +351,18 @@ const inSlot = (u: number, v: number, size: number) => {
   return x >= 0 && x < 3 && y >= 0 && y < 3 && !(x < 2 && y >= 1 && y < 2)
 }
 
-/** The share of the way down where the app icon's tile reaches its bottom colour (DESIGN.md, the app icons). */
-const TILE_FADE = 0.7
-
 const mix = (a: ReadonlyArray<number>, b: ReadonlyArray<number>, t: number) =>
   a.map((c, i) => c + ((b[i] ?? 0) - c) * Math.min(Math.max(t, 0), 1))
 
 /**
  * An icon's scanlines as a PNG stores them before compression: each row a 0 (no filter), then RGBA.
- * A favicon is flat: a dark tile, a light mark. An app icon is Ink: logo.appIcon's gradients, top to bottom.
+ * App icons and favicons both use Ink: logo.appIcon's gradients, top to bottom, at markRatio or faviconMarkRatio.
  */
 const iconScanlines = (side: number, kind: "app" | "favicon", r: number) => {
   const d = design()
   const slot = iconRatio(kind)
-  const flat = (hex: string) => [rgb(hex), rgb(hex)] as const
-
-  const [tileTop, tileBottom] =
-    kind === "favicon" ? flat(d.colors["neutral-dark"] ?? "#000000") : d.logo.appIcon.tile.map(rgb)
-
-  const [markTop, markBottom] =
-    kind === "favicon" ? flat(d.colors["primary-light"] ?? "#ffffff") : d.logo.appIcon.mark.map(rgb)
+  const [tileTop, tileBottom] = d.logo.appIcon.tile.map(rgb)
+  const [markTop, markBottom] = d.logo.appIcon.mark.map(rgb)
 
   const raw = Buffer.alloc((side * 4 + 1) * side)
 
@@ -418,6 +447,7 @@ const sync = () => {
   write(join(BRAND, "css/tokens.css"), tokensCss())
   write(join(BRAND, "css/logo.css"), logoCss())
   write(join(BRAND, "icons/sprite.svg"), spriteSvg())
+  write(APP_ICONS_FILE, appIconsJson())
 
   const r = tileRadius()
 
@@ -432,29 +462,74 @@ const sync = () => {
 
   for (const rel of FILES) write(join(ROOT, COPY, rel), copyOf(rel))
 
-  console.log(`brand: ${COPY} (${FILES.length} files)`)
+  console.log(`brand: ${COPY} (${FILES.length} files), app-icons.json`)
 }
 
+const VALID_COLOR =
+  /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|(?:rgb|rgba|hsl|hsla|hwb|oklch|oklab|lch|lab|color-mix)\([^)]+\)|transparent|[a-z]+)$/i
+
+const VALID_DIMENSION = /^(?:0|-?(?:\d+\.?\d*|\.\d+)(?:px|em|rem|%))$/
+
+const DESIGN_SECTIONS: ReadonlyArray<ReadonlyArray<string>> = [
+  ["Overview", "Brand & Style"],
+  ["Colors"],
+  ["Typography"],
+  ["Layout", "Layout & Spacing"],
+  ["Elevation & Depth", "Elevation"],
+  ["Shapes"],
+  ["Components"],
+  ["Do's and Don'ts"],
+]
+
 const lintDesign = () => {
-  const proc = Bun.spawnSync(
-    ["bun", "x", "designmd", "lint", "--format", "json", "brand/DESIGN.md"],
-    {
-      cwd: ROOT,
-      stdout: "pipe",
-      stderr: "pipe",
-    },
+  const problems: Array<string> = []
+  const raw = read("DESIGN.md")
+
+  let parsed: ReturnType<typeof design>
+
+  try {
+    parsed = design()
+  } catch (error) {
+    return [`brand/DESIGN.md: ${error instanceof Error ? error.message : String(error)}`]
+  }
+
+  for (const [name, value] of Object.entries(parsed.colors)) {
+    if (!VALID_COLOR.test(value.trim()))
+      problems.push(`brand/DESIGN.md (colors.${name}): "${value}" isn't a valid CSS color`)
+  }
+
+  for (const [name, token] of Object.entries(parsed.typography)) {
+    if (!VALID_DIMENSION.test(token.fontSize))
+      problems.push(
+        `brand/DESIGN.md (typography.${name}.fontSize): "${token.fontSize}" isn't a dimension`,
+      )
+
+    if (token.letterSpacing !== undefined && !VALID_DIMENSION.test(token.letterSpacing))
+      problems.push(
+        `brand/DESIGN.md (typography.${name}.letterSpacing): "${token.letterSpacing}" isn't a dimension`,
+      )
+  }
+
+  for (const [name, value] of Object.entries(parsed.rounded)) {
+    if (!VALID_DIMENSION.test(value))
+      problems.push(`brand/DESIGN.md (rounded.${name}): "${value}" isn't a dimension`)
+  }
+
+  for (const [name, value] of Object.entries(parsed.spacing)) {
+    if (!VALID_DIMENSION.test(value))
+      problems.push(`brand/DESIGN.md (spacing.${name}): "${value}" isn't a dimension`)
+  }
+
+  const headings = new Set(
+    [...raw.matchAll(/^## +(.+?)\s*$/gm)].map((match) => match[1]?.trim() ?? ""),
   )
 
-  const out = proc.stdout.toString()
+  for (const aliases of DESIGN_SECTIONS) {
+    if (!aliases.some((heading) => headings.has(heading)))
+      problems.push(`brand/DESIGN.md: missing required "## ${aliases[0] ?? ""}" section`)
+  }
 
-  if (out.trim() === "")
-    return [`brand/DESIGN.md: the linter printed nothing: ${proc.stderr.toString().trim()}`]
-
-  return Lint(out).findings.flatMap((f) =>
-    f.severity === "error" || f.severity === "warning"
-      ? [`brand/DESIGN.md${f.path === undefined ? "" : ` (${f.path})`}: ${f.message}`]
-      : [],
-  )
+  return problems
 }
 
 const same = (path: string, expected: string | Uint8Array) =>
@@ -877,6 +952,12 @@ const check = () => {
     problems.push("brand/icons/sprite.svg is out of date with icons.json: run bun run brand sync")
   }
 
+  if (!same(APP_ICONS_FILE, appIconsJson())) {
+    problems.push(
+      "packages/platform/src/app-icons.json is out of date with lucide-static: run bun run brand sync",
+    )
+  }
+
   if (!same(join(BRAND, "css/logo.css"), logoCss()))
     problems.push("brand/css/logo.css is out of date: run bun run brand sync")
 
@@ -1045,6 +1126,48 @@ const svgUri = (text: string) => `data:image/svg+xml;base64,${Buffer.from(text).
  * The link preview card (og-card.html), rendered frame by frame: logo/social/og.mp4, a loop iMessage plays in the
  * preview (og:video), and og.png, the moment the name is whole, for everything that shows a still (og:image).
  */
+const VENDOR_CACHE = join(ROOT, ".verify/brand-cache")
+
+const MATTER_CDN = {
+  url: "https://cdn.jsdelivr.net/npm/matter-js@0.19.0/build/matter.min.js",
+  sha256: "bdf68e297d6c4ec85b8dd693b8781d99db0090449c9a3ba69948eede08c9275a",
+  file: "matter-0.19.0.min.js",
+} as const
+
+const THREE_CDN = {
+  url: "https://cdn.jsdelivr.net/npm/three@0.150.1/build/three.min.js",
+  sha256: "72c8a8302444fb39cb8e04be1f556b2fdca798e606a99b4b37c8cfe3e3ee3272",
+  file: "three-0.150.1.min.js",
+} as const
+
+const sha256Hex = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex")
+
+/** Offline render scripts (brand card, brand film) fetched on demand and verified by SHA-256. */
+const vendorScript = async (url: string, sha256: string, file: string) => {
+  const cached = join(VENDOR_CACHE, file)
+
+  if (existsSync(cached)) {
+    const text = readFileSync(cached, "utf8")
+
+    if (sha256Hex(text) === sha256) return text
+  }
+
+  const res = await fetch(url)
+
+  if (!res.ok) throw new Error(`brand: failed to fetch ${url} (${res.status})`)
+
+  const text = await res.text()
+  const got = sha256Hex(text)
+
+  if (got !== sha256)
+    throw new Error(`brand: ${url} sha256 mismatch (got ${got}, expected ${sha256})`)
+
+  mkdirSync(VENDOR_CACHE, { recursive: true })
+  writeFileSync(cached, text)
+
+  return text
+}
+
 const card = async () => {
   if (Bun.which("ffmpeg") === null)
     throw new Error("brand card needs ffmpeg to encode the video: brew install ffmpeg")
@@ -1075,10 +1198,7 @@ const card = async () => {
 
   const html = readFileSync(join(import.meta.dir, "og-card.html"), "utf8")
 
-  const matter = readFileSync(
-    Bun.fileURLToPath(import.meta.resolve("matter-js/build/matter.min.js")),
-    "utf8",
-  )
+  const matter = await vendorScript(MATTER_CDN.url, MATTER_CDN.sha256, MATTER_CDN.file)
 
   const video = join(BRAND, "logo/social/og.mp4")
   const view = new Bun.WebView({ width: CARD.width, height: CARD.height })
@@ -1185,12 +1305,9 @@ const ab = (...a: ReadonlyArray<string>) => {
   return r.stdout.toString().trim()
 }
 
-const filmHtml = () => {
+const filmHtml = async () => {
   // The film is a classic script that reads the global THREE: three's r150 build, which its exports don't name.
-  const three = readFileSync(
-    join(dirname(Bun.fileURLToPath(import.meta.resolve("three"))), "three.min.js"),
-    "utf8",
-  )
+  const three = await vendorScript(THREE_CDN.url, THREE_CDN.sha256, THREE_CDN.file)
 
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1218,12 +1335,12 @@ ${script(read("film/player.js"))}
  * its score (synthesised by the film itself), into .film/openbelt-story-1080.mp4 and -720.mp4. `--page` stops
  * at .film/story.html, the film with its player, to watch it.
  */
-const film = (args: ReadonlyArray<string>) => {
+const film = async (args: ReadonlyArray<string>) => {
   mkdirSync(FILM.out, { recursive: true })
 
   const page = join(FILM.out, "story.html")
 
-  writeFileSync(page, filmHtml())
+  writeFileSync(page, await filmHtml())
   console.log(`brand: ${relative(ROOT, page)}`)
 
   if (args.includes("--page")) return
@@ -1363,7 +1480,7 @@ if (command === "sync") sync()
 else if (command === "check") check()
 else if (command === "icon" && rest[0] === "add" && rest.length > 1) await iconAdd(rest.slice(1))
 else if (command === "card") await card()
-else if (command === "film") film(rest)
+else if (command === "film") await film(rest)
 else if (command === "show") show()
 else {
   console.error(

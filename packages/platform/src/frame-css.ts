@@ -1,0 +1,72 @@
+/** Shared iframe surface rules for both the workspace-framed app and the public host bar. */
+export const SHARED_FRAME_CSS = `
+.frame { height: 100%; min-height: 0; overflow: clip; background: transparent; }
+iframe { border: 0; width: 100%; height: 100%; display: block; color-scheme: light; background: transparent; }
+:root[data-theme="dark"] iframe { color-scheme: dark; }
+@media (prefers-color-scheme: dark) { :root[data-theme="system"] iframe { color-scheme: dark; } }
+`
+
+/** An app inside the shared two-tone workspace shell: centered shell bar (aligned with the sidebar switcher) over the squircle canvas. */
+export const APP_FRAME_CSS = `
+body { height: 100dvh; overflow: clip; background: var(--openbelt-color-sidebar); }
+.ob-app-shell { height: 100dvh; min-height: 0; overflow: clip; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.ob-app-shell.panel-open { grid-template-columns: var(--sb-w, 240px) minmax(0, 1fr) 292px; }
+.ob-app-shell.panel-open .ob-canvas-wrap { padding-right: 0; }
+.ob-app-shell.panel-open .panel-toggle { display: none; }
+.ob-app-shell .ob-sb { height: 100%; }
+.ob-app-shell .ob-canvas-wrap { flex-direction: column; height: 100%; min-height: 0; padding: 0 8px 8px 0; }
+.ob-app-shell .ob-canvas { position: relative; flex: 1; height: auto; min-height: 0; overflow: hidden; clip-path: none; }
+.ob-app-shell .ob-canvas::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 0.5px var(--openbelt-color-border); pointer-events: none; z-index: 1; }
+.ob-app-shell header.head { display: grid; grid-template-columns: minmax(36px, 1fr) minmax(0, auto) minmax(36px, 1fr); align-items: center; gap: 8px; height: 54px; padding: 12px 2px 8px 2px; flex: none; background: transparent; }
+.app-mob-menu { display: none; grid-column: 1; justify-self: start; }
+.ob-app-shell .namemenu { grid-column: 2; justify-self: center; margin-right: 0; max-width: 100%; }
+.ob-app-shell .namebtn { height: 34px; padding: 0 8px 0 6px; gap: 7px; font-weight: 600; }
+.ob-app-shell .namebtn .app-tile { --size: 20px; flex: none; }
+.ob-app-shell .namebtn .app-tile > .icon { width: 54%; height: 54%; stroke-width: 2; color: inherit; }
+.ob-app-shell .namemenu .menu { left: 50%; translate: -50% 0; }
+.ob-app-shell .sharepop { left: 50%; translate: -50% 0; }
+.ob-app-shell .panel-toggle { grid-column: 3; justify-self: end; }
+.stage { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+${SHARED_FRAME_CSS}
+.ob-app-shell .frame iframe { opacity: 0; transition: opacity 100ms cubic-bezier(0.22, 1, 0.36, 1); }
+.ob-app-shell .frame iframe.ready { opacity: 1; }
+@media (max-width: 820px) {
+  body { background: var(--openbelt-color-neutral); }
+  .ob-app-shell { display: flex; flex-direction: column; height: 100dvh; background: var(--openbelt-color-neutral); }
+  .ob-app-shell.panel-open .panel-toggle { display: grid; }
+  .ob-app-shell .ob-sb { height: 100dvh; }
+  .ob-app-shell .ob-canvas-wrap { flex: 1; height: auto; min-height: 0; padding: 0; }
+  .ob-app-shell .ob-canvas { height: 100%; min-height: 0; }
+  .ob-app-shell .ob-canvas::after { display: none; }
+  .ob-app-shell header.head { grid-template-columns: minmax(44px, 1fr) minmax(0, auto) minmax(44px, 1fr); height: 52px; padding: 0 6px; background: var(--openbelt-color-neutral); box-shadow: inset 0 -0.5px 0 var(--openbelt-color-border); }
+  .ob-app-shell .namebtn { height: 44px; padding: 0 8px 0 6px; }
+  .ob-app-shell .sharepop { left: 0; translate: none; }
+  .ob-app-shell .panel-toggle { width: 36px; height: 36px; }
+  .app-mob-menu { display: inline-grid; width: 44px; height: 44px; }
+}
+@media (max-width: 560px) {
+  .ob-app-shell header.head { height: 48px; }
+}
+`
+
+/** The app's name in the frame's header, a menu: Fullscreen (the page in a new tab on the app's own host, without the frame) and Copy link. */
+export const NAME_MENU_CSS = `
+.namemenu { position: relative; min-width: 0; margin-right: auto; }
+.namebtn { display: flex; align-items: center; gap: 4px; max-width: 100%; height: 32px; padding: 0 6px 0 8px; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+.namebtn span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.namebtn:hover, .namebtn:focus-visible, .namebtn[aria-expanded="true"] { background: var(--openbelt-color-subtle); }
+.namebtn:active, .namemenu .mi:active { transform: translateY(1px); }
+.namemenu .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; color: var(--openbelt-color-muted); }
+.namebtn .icon { width: 14px; height: 14px; }
+@media (max-width: 820px), (pointer: coarse) { .home { width: 44px; height: 44px; } .namebtn { height: 44px; } }
+.namemenu .menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; min-width: 220px; padding: 6px; background: var(--openbelt-color-neutral); box-shadow: 0 0 0 0.5px var(--openbelt-color-border-strong), 0 16px 40px rgba(0, 0, 0, 0.18); }
+.namemenu .menu[hidden] { display: none; }
+.namemenu .mi { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 10px; border: 0; border-radius: var(--openbelt-radius-sm); background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; white-space: nowrap; cursor: pointer; }
+.namemenu .mi:hover, .namemenu .mi:focus-visible { background: var(--openbelt-color-subtle); outline: none; }
+.namemenu .mi[data-pinned="1"] .icon { color: var(--openbelt-color-primary); }
+.namemenu .mi[aria-busy="true"] { opacity: 0.55; cursor: progress; pointer-events: none; }
+.namemenu .msep { height: 1px; margin: 4px 2px; background: var(--openbelt-color-border); }
+@media (max-width: 560px) { .namemenu .mi { min-height: 44px; } }
+`
+
+export const OPT_FRAME_CSS = `${APP_FRAME_CSS}${NAME_MENU_CSS}`

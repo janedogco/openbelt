@@ -5,15 +5,16 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>OpenBelt: Any agent. Your tools.</title>
+    <title>OpenBelt: Open-source MCP platform for agent-built apps</title>
     <meta
       name="description"
-      content="An open-source app store where any agent can build, host and share software for you or your team."
+      content="Connect GitHub, Linear, Notion and more once over MCP, then let Claude Code, Codex or Cursor build, host and share apps for your team. Free or self-hosted."
     />
-    <meta property="og:title" content="OpenBelt: Any agent. Your tools." />
+    <link rel="canonical" href="https://openbelt.com/" />
+    <meta property="og:title" content="OpenBelt: Open-source MCP platform for agent-built apps" />
     <meta
       property="og:description"
-      content="An open-source app store where any agent can build, host and share software for you or your team."
+      content="Connect GitHub, Linear, Notion and more once over MCP, then let Claude Code, Codex or Cursor build, host and share apps for your team. Free or self-hosted."
     />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="OpenBelt" />
@@ -43,6 +44,85 @@
       href="brand/fonts/inter-tight.woff2"
     />
     <link rel="alternate" type="text/markdown" href="/auth.md" title="For AI agents" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "name": "OpenBelt",
+            "url": "https://openbelt.com/"
+          },
+          {
+            "@type": "SoftwareApplication",
+            "name": "OpenBelt",
+            "url": "https://openbelt.com/",
+            "image": "https://openbelt.com/brand/logo/png/apple-touch-icon.png",
+            "sameAs": ["https://github.com/janedogco/openbelt"],
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "Web, Docker",
+            "description": "An open-source app store and MCP platform where any AI agent can build, host and share software for you or your team.",
+            "offers": [
+              { "@type": "Offer", "name": "Personal", "price": "0", "priceCurrency": "USD" },
+              { "@type": "Offer", "name": "Pro", "price": "29", "priceCurrency": "USD" }
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "What is OpenBelt?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "OpenBelt is an open-source app store for you and your agents. Your agents build small browser apps in plain files, and OpenBelt hosts them with a database, realtime, functions, jobs and webhooks built in."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Which agents work with it?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Any agent that speaks MCP: Claude Code, Codex, Cursor, Gemini CLI, opencode, pi, GitHub Copilot, Zed, Warp, Amp, Goose, Devin and more. Connect once by copying a prompt or running one terminal command."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How is this different from building inside one AI?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "An app built inside one AI product stays trapped there. On OpenBelt, every app lives in your own workspace, so you can switch agents or models whenever you want."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Do my agents see my keys?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. You connect a service like GitHub, Linear or Stripe once in OpenBelt, and your agents and apps can use it without ever seeing the key."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Where do my apps run?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "On openbelt.com under your own workspace URL, or on any Docker host you run yourself. OpenBelt is open source under the MIT license."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can I take my apps with me?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Every app is a folder of plain files with no build step, and you can export it at any time."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
     <script type="speculationrules">
       {
         "prefetch": [
@@ -132,9 +212,16 @@
               <span class="copy-idle"
                 ><span class="copy-marks" aria-hidden="true"
                   ><i class="claude" style="--mark: url(assets/agents/claude-code.svg)"></i
-                  ><img class="openai" src="assets/agents/openai.svg" alt="" /><img
+                  ><img
+                    class="openai"
+                    src="assets/agents/openai.svg"
+                    width="18"
+                    height="18"
+                    alt="" /><img
                     class="cursor"
                     src="assets/agents/cursor.svg"
+                    width="18"
+                    height="18"
                     alt="" /></span
                 >Copy prompt</span
               >
@@ -156,18 +243,24 @@
             <img
               class="only-light"
               src="shots/r2/today.dark.desktop.webp"
+              srcset="shots/r2/today.dark.1440.webp 1440w, shots/r2/today.dark.desktop.webp 2880w"
+              sizes="(max-width: 640px) calc(100vw - 32px), min(1080px, calc(100vw - 48px))"
               width="2880"
               height="1800"
               alt="The acme workspace home page: recent apps, most used and new"
               loading="lazy"
+              decoding="async"
             />
             <img
               class="only-dark"
               src="shots/r2/today.light.desktop.webp"
+              srcset="shots/r2/today.light.1440.webp 1440w, shots/r2/today.light.desktop.webp 2880w"
+              sizes="(max-width: 640px) calc(100vw - 32px), min(1080px, calc(100vw - 48px))"
               width="2880"
               height="1800"
               alt="The acme workspace home page: recent apps, most used and new"
               loading="lazy"
+              decoding="async"
             />
           </div>
         </figure>
@@ -215,9 +308,16 @@
               height="1010" />
             <img
               src="shots/r2/app-posters.dark.desktop.webp"
+              srcset="
+                shots/r2/app-posters.dark.1440.webp    1440w,
+                shots/r2/app-posters.dark.desktop.webp 2880w
+              "
+              sizes="min(1080px, calc(100vw - 48px))"
               width="2880"
               height="1800"
               alt="The posters app open in OpenBelt, with people and agents working in it"
+              loading="lazy"
+              decoding="async"
           /></picture>
           <picture class="only-dark"
             ><source
@@ -227,9 +327,16 @@
               height="1010" />
             <img
               src="shots/r2/app-posters.light.desktop.webp"
+              srcset="
+                shots/r2/app-posters.light.1440.webp    1440w,
+                shots/r2/app-posters.light.desktop.webp 2880w
+              "
+              sizes="min(1080px, calc(100vw - 48px))"
               width="2880"
               height="1800"
               alt="The posters app open in OpenBelt, with people and agents working in it"
+              loading="lazy"
+              decoding="async"
           /></picture>
           <div class="live-cursors" aria-hidden="true">
             <span class="cursor c-pia">
@@ -383,31 +490,139 @@
           seeing the key.
         </p>
         <ul class="marks" aria-label="Services">
-          <li><img src="assets/logos/github.svg" alt="GitHub" class="flip" /></li>
-          <li><img src="assets/logos/linear.svg" alt="Linear" class="flip" /></li>
-          <li><img src="assets/logos/notion.svg" alt="Notion" /></li>
-          <li><img src="assets/logos/gmail.svg" alt="Gmail" /></li>
-          <li><img src="assets/logos/stripe.svg" alt="Stripe" /></li>
-          <li><img src="assets/logos/sentry.svg" alt="Sentry" class="flip" /></li>
-          <li><img src="assets/logos/zendesk.svg" alt="Zendesk" class="flip" /></li>
-          <li><img src="assets/logos/drive.svg" alt="Google Drive" /></li>
-          <li><img src="assets/logos/calendar.svg" alt="Google Calendar" /></li>
-          <li><img src="assets/logos/jira.svg" alt="Jira" /></li>
+          <li>
+            <img
+              src="assets/logos/github.svg"
+              width="30"
+              height="30"
+              alt="GitHub"
+              class="flip"
+              loading="lazy"
+              decoding="async"
+            />
+          </li>
+          <li>
+            <img
+              src="assets/logos/linear.svg"
+              width="30"
+              height="30"
+              alt="Linear"
+              class="flip"
+              loading="lazy"
+              decoding="async"
+            />
+          </li>
+          <li>
+            <img
+              src="assets/logos/notion.svg"
+              width="30"
+              height="30"
+              alt="Notion"
+              loading="lazy"
+              decoding="async"
+            />
+          </li>
+          <li>
+            <img
+              src="assets/logos/gmail.svg"
+              width="30"
+              height="30"
+              alt="Gmail"
+              loading="lazy"
+              decoding="async"
+            />
+          </li>
+          <li>
+            <img
+              src="assets/logos/stripe.svg"
+              width="30"
+              height="30"
+              alt="Stripe"
+              loading="lazy"
+              decoding="async"
+            />
+          </li>
+          <li>
+            <img
+              src="assets/logos/sentry.svg"
+              width="30"
+              height="30"
+              alt="Sentry"
+              class="flip"
+              loading="lazy"
+              decoding="async"
+            />
+          </li>
+          <li>
+            <img
+              src="assets/logos/zendesk.svg"
+              width="30"
+              height="30"
+              alt="Zendesk"
+              class="flip"
+              loading="lazy"
+              decoding="async"
+            />
+          </li>
+          <li>
+            <img
+              src="assets/logos/drive.svg"
+              width="30"
+              height="30"
+              alt="Google Drive"
+              loading="lazy"
+              decoding="async"
+            />
+          </li>
+          <li>
+            <img
+              src="assets/logos/calendar.svg"
+              width="30"
+              height="30"
+              alt="Google Calendar"
+              loading="lazy"
+              decoding="async"
+            />
+          </li>
+          <li>
+            <img
+              src="assets/logos/jira.svg"
+              width="30"
+              height="30"
+              alt="Jira"
+              loading="lazy"
+              decoding="async"
+            />
+          </li>
         </ul>
         <div class="window screen">
           <img
             class="only-light"
             src="shots/r2/connections.dark.desktop.webp"
+            srcset="
+              shots/r2/connections.dark.1440.webp    1440w,
+              shots/r2/connections.dark.desktop.webp 2880w
+            "
+            sizes="(max-width: 640px) calc(100vw - 32px), min(1080px, calc(100vw - 48px))"
             width="2880"
             height="1800"
             alt="Connections in the acme workspace: Linear, GitHub, Google Drive, Notion and more"
+            loading="lazy"
+            decoding="async"
           />
           <img
             class="only-dark"
             src="shots/r2/connections.light.desktop.webp"
+            srcset="
+              shots/r2/connections.light.1440.webp    1440w,
+              shots/r2/connections.light.desktop.webp 2880w
+            "
+            sizes="(max-width: 640px) calc(100vw - 32px), min(1080px, calc(100vw - 48px))"
             width="2880"
             height="1800"
             alt="Connections in the acme workspace: Linear, GitHub, Google Drive, Notion and more"
+            loading="lazy"
+            decoding="async"
           />
         </div>
       </section>
@@ -497,16 +712,30 @@
             <img
               class="only-light"
               src="shots/r2/request-vercel.dark.desktop.webp"
+              srcset="
+                shots/r2/request-vercel.dark.1440.webp    1440w,
+                shots/r2/request-vercel.dark.desktop.webp 2880w
+              "
+              sizes="(max-width: 640px) calc(100vw - 32px), min(680px, calc(100vw - 48px))"
               width="2880"
               height="1800"
               alt="Access requests for Vercel in the acme workspace, with group permissions and Allow controls"
+              loading="lazy"
+              decoding="async"
             />
             <img
               class="only-dark"
               src="shots/r2/request-vercel.light.desktop.webp"
+              srcset="
+                shots/r2/request-vercel.light.1440.webp    1440w,
+                shots/r2/request-vercel.light.desktop.webp 2880w
+              "
+              sizes="(max-width: 640px) calc(100vw - 32px), min(680px, calc(100vw - 48px))"
               width="2880"
               height="1800"
               alt="Access requests for Vercel in the acme workspace, with group permissions and Allow controls"
+              loading="lazy"
+              decoding="async"
             />
           </div>
         </div>
@@ -514,16 +743,30 @@
           <img
             class="only-light"
             src="shots/r2/activity.dark.desktop.webp"
+            srcset="
+              shots/r2/activity.dark.1440.webp    1440w,
+              shots/r2/activity.dark.desktop.webp 2880w
+            "
+            sizes="(max-width: 640px) calc(100vw - 32px), min(1080px, calc(100vw - 48px))"
             width="2880"
             height="1800"
             alt="Activity in the acme workspace: 7-day call chart and every call by app, person and agent"
+            loading="lazy"
+            decoding="async"
           />
           <img
             class="only-dark"
             src="shots/r2/activity.light.desktop.webp"
+            srcset="
+              shots/r2/activity.light.1440.webp    1440w,
+              shots/r2/activity.light.desktop.webp 2880w
+            "
+            sizes="(max-width: 640px) calc(100vw - 32px), min(1080px, calc(100vw - 48px))"
             width="2880"
             height="1800"
             alt="Activity in the acme workspace: 7-day call chart and every call by app, person and agent"
+            loading="lazy"
+            decoding="async"
           />
         </div>
       </section>
@@ -552,12 +795,67 @@
             </div>
           </div>
           <ul class="hosts" aria-label="Hosts">
-            <li><img src="assets/logos/docker.svg" alt="Docker" /></li>
-            <li><img src="assets/logos/aws.svg" alt="AWS" class="ink" /></li>
-            <li><img src="assets/logos/hetzner.svg" alt="Hetzner" /></li>
-            <li><img src="assets/logos/digitalocean.svg" alt="DigitalOcean" /></li>
-            <li><img src="assets/logos/ubuntu.svg" alt="Ubuntu" /></li>
-            <li><img src="assets/logos/vultr.svg" alt="Vultr" /></li>
+            <li>
+              <img
+                src="assets/logos/docker.svg"
+                width="30"
+                height="30"
+                alt="Docker"
+                loading="lazy"
+                decoding="async"
+              />
+            </li>
+            <li>
+              <img
+                src="assets/logos/aws.svg"
+                width="30"
+                height="30"
+                alt="AWS"
+                class="ink"
+                loading="lazy"
+                decoding="async"
+              />
+            </li>
+            <li>
+              <img
+                src="assets/logos/hetzner.svg"
+                width="30"
+                height="30"
+                alt="Hetzner"
+                loading="lazy"
+                decoding="async"
+              />
+            </li>
+            <li>
+              <img
+                src="assets/logos/digitalocean.svg"
+                width="30"
+                height="30"
+                alt="DigitalOcean"
+                loading="lazy"
+                decoding="async"
+              />
+            </li>
+            <li>
+              <img
+                src="assets/logos/ubuntu.svg"
+                width="30"
+                height="30"
+                alt="Ubuntu"
+                loading="lazy"
+                decoding="async"
+              />
+            </li>
+            <li>
+              <img
+                src="assets/logos/vultr.svg"
+                width="30"
+                height="30"
+                alt="Vultr"
+                loading="lazy"
+                decoding="async"
+              />
+            </li>
           </ul>
         </div>
       </section>
@@ -732,14 +1030,91 @@
       <section class="block" id="start">
         <div class="panel final">
           <ul class="agent-row" aria-label="Agents">
-            <li><img src="assets/agents/claude-code.svg" alt="Claude Code" /></li>
-            <li><img src="assets/agents/openai.svg" alt="Codex" class="flip" /></li>
-            <li><img src="assets/agents/cursor.svg" alt="Cursor" class="flip" /></li>
-            <li><img src="assets/agents/gemini.svg" alt="Gemini CLI" /></li>
-            <li><img src="assets/agents/opencode.svg" alt="opencode" class="flip" /></li>
-            <li><img src="assets/agents/copilot.svg" alt="GitHub Copilot" class="flip" /></li>
-            <li><img src="assets/agents/zed.svg" alt="Zed" /></li>
-            <li><img src="assets/agents/pi.svg" alt="pi" class="flip" /></li>
+            <li>
+              <img
+                src="assets/agents/claude-code.svg"
+                width="26"
+                height="26"
+                alt="Claude Code"
+                loading="lazy"
+                decoding="async"
+              />
+            </li>
+            <li>
+              <img
+                src="assets/agents/openai.svg"
+                width="26"
+                height="26"
+                alt="Codex"
+                class="flip"
+                loading="lazy"
+                decoding="async"
+              />
+            </li>
+            <li>
+              <img
+                src="assets/agents/cursor.svg"
+                width="26"
+                height="26"
+                alt="Cursor"
+                class="flip"
+                loading="lazy"
+                decoding="async"
+              />
+            </li>
+            <li>
+              <img
+                src="assets/agents/gemini.svg"
+                width="26"
+                height="26"
+                alt="Gemini CLI"
+                loading="lazy"
+                decoding="async"
+              />
+            </li>
+            <li>
+              <img
+                src="assets/agents/opencode.svg"
+                width="26"
+                height="26"
+                alt="opencode"
+                class="flip"
+                loading="lazy"
+                decoding="async"
+              />
+            </li>
+            <li>
+              <img
+                src="assets/agents/copilot.svg"
+                width="26"
+                height="26"
+                alt="GitHub Copilot"
+                class="flip"
+                loading="lazy"
+                decoding="async"
+              />
+            </li>
+            <li>
+              <img
+                src="assets/agents/zed.svg"
+                width="26"
+                height="26"
+                alt="Zed"
+                loading="lazy"
+                decoding="async"
+              />
+            </li>
+            <li>
+              <img
+                src="assets/agents/pi.svg"
+                width="26"
+                height="26"
+                alt="pi"
+                class="flip"
+                loading="lazy"
+                decoding="async"
+              />
+            </li>
           </ul>
           <h2>Build it once. Open it anywhere.</h2>
           <div class="row-actions center">
@@ -768,7 +1143,7 @@
           <span class="muted">The open-source app store for you and your agents.</span>
         </div>
         <nav aria-label="Product">
-          <h2>Product</h2>
+          <p class="foot-heading">Product</p>
           <ul>
             <li><a href="#connections">Connections</a></li>
             <li><a href="#built-in">Built in</a></li>
@@ -778,19 +1153,20 @@
           </ul>
         </nav>
         <nav aria-label="For agents">
-          <h2>For agents</h2>
+          <p class="foot-heading">For agents</p>
           <ul>
-            <li><a href="/start.md">start.md</a></li>
-            <li><a href="/auth.md">auth.md</a></li>
-            <li><a href="/llms.txt">llms.txt</a></li>
+            <li><a href="/start.md" type="text/markdown">start.md</a></li>
+            <li><a href="/auth.md" type="text/markdown">auth.md</a></li>
+            <li><a href="/llms.txt" type="text/plain">llms.txt</a></li>
           </ul>
         </nav>
         <nav aria-label="Account">
-          <h2>Account</h2>
+          <p class="foot-heading">Account</p>
           <ul>
             <li><a href="/start">Start building</a></li>
             <li><a href="/signin">Sign in</a></li>
             <li><a href="/privacy">Privacy</a></li>
+            <li><a href="/terms">Terms</a></li>
           </ul>
         </nav>
       </div>

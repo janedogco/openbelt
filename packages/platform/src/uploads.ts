@@ -224,11 +224,12 @@ export const deleteUpload = Effect.fn("uploads.delete")(function* (
     readonly id: string
     readonly by: string
     readonly trace: string
+    readonly env?: string
   },
 ) {
   const removed = yield* apps
     .getByName(doomed.appId)
-    .fileRemoved(doomed.id, doomed.by, doomed.trace)
+    .fileRemoved(doomed.id, doomed.by, doomed.trace, doomed.env)
 
   if (removed.kind !== "deleted") return removed
 

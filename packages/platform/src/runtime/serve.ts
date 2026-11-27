@@ -165,22 +165,48 @@ const noteRequest = (request: Request, response: Response, ms: number) => {
   recordRequest(response.status, ms)
 
   const span = spanOf.get(response)
+  const attrs = span?.attributes instanceof Map ? span.attributes : undefined
+
+  const tag = (key: string) => {
+    const value = attrs?.get(`openbelt.${key}`)
+
+    return typeof value === "string" && value !== "" ? value : undefined
+  }
+
+  const workspace = tag("workspace")
+  const app = tag("app")
+  const person = tag("person")
+  const probe = tag("probe") === "true"
 
   const url = new URL(request.url)
   const path = shownPath(url.pathname)
   const trace = response.headers.get("x-openbelt-trace") ?? undefined
 
+  const warn =
+    (response.status >= 400 && (!probe || response.status >= 500)) || ms >= SLOW_REQUEST_MS
+
+  const fields: Record<string, string | number> = {
+    method: request.method,
+    host: url.host,
+    path,
+    status: response.status,
+    ms: Math.round(ms),
+  }
+
+  if (trace !== undefined) fields["trace"] = trace
+
+  if (workspace !== undefined) fields["workspace"] = workspace
+
+  if (app !== undefined) fields["app"] = app
+
+  if (person !== undefined) fields["person"] = person
+
+  if (probe) fields["probe"] = "true"
+
   say(
-    response.status >= 400 || ms >= SLOW_REQUEST_MS ? "warn" : "debug",
+    warn ? "warn" : "debug",
     `request: ${request.method} ${url.host}${path} answered ${response.status} in ${Math.round(ms)} ms`,
-    {
-      method: request.method,
-      host: url.host,
-      path,
-      status: response.status,
-      ms: Math.round(ms),
-      ...(trace === undefined ? {} : { trace }),
-    },
+    fields,
     span,
   )
 }

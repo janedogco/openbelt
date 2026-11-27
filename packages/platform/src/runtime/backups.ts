@@ -24,6 +24,7 @@ import { exitWithParent } from "./lifeline.ts"
 import { dataDir } from "./localdb.ts"
 import { records, SoonestJob, storeOf, type WakeRow, WakeRows } from "./replicate.ts"
 import { copy, copyWakeFiles, holdingObjects } from "./snapshot.ts"
+import { markRestoredWorkspaceLayout } from "./workspace-upgrade.ts"
 
 /** A copy of the data in `dest` (made whole, then moved into place: a backup with a BACKUP.json is complete). */
 export const backup = (data: string, dest: string) => {
@@ -197,6 +198,7 @@ export const restoreBackup = async (url: string, data: string) => {
     const wakes = new Map<string, Map<string, Wake>>()
     const taken: Array<{ readonly namespace: string; readonly rows: ReadonlyArray<Wake> }> = []
     const bad: Array<string> = []
+    const namespaces = new Set<string>()
 
     for (const [db, list] of files) {
       list.sort((a, b) => a.time - b.time || a.batch - b.batch || a.seq - b.seq)
@@ -216,8 +218,10 @@ export const restoreBackup = async (url: string, data: string) => {
         continue
       }
 
+      const ns = dirname(db)
       const path = join(data, db)
 
+      namespaces.add(ns)
       mkdirSync(dirname(path), { recursive: true })
       writeFileSync(path, dataOf(snapshot))
 
@@ -262,16 +266,18 @@ export const restoreBackup = async (url: string, data: string) => {
 
           if (at !== null && named !== undefined) {
             const { cls, name } = named
-            const rows = wakes.get(dirname(db)) ?? new Map<string, Wake>()
+            const rows = wakes.get(ns) ?? new Map<string, Wake>()
 
             rows.set(`${cls}/${name}`, { key: `${cls}/${name}`, cls, name, at })
-            wakes.set(dirname(db), rows)
+            wakes.set(ns, rows)
           }
         }
       } finally {
         sqlite.close()
       }
     }
+
+    for (const ns of namespaces) markRestoredWorkspaceLayout(join(data, ns))
 
     // The wake rows taken with every file once, for objects no later piece names (one that did is set from its own jobs above).
     for (const { namespace, rows } of taken) {

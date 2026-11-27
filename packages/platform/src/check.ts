@@ -77,6 +77,7 @@ type CheckTarget = {
   readonly others: ReadonlyArray<string>
   readonly trace: string
   readonly tools: boolean
+  readonly isPublic?: boolean
   /** With a gallery picture: the app's link preview cards are drawn from it too (cards.ts). */
   readonly card: CardAsk | null
 }
@@ -160,12 +161,12 @@ const ours = (url: string) => /\/_log$|^[^?]*\/favicon\.ico$/.test(url)
 const READS = new Set(["GET", "HEAD", "OPTIONS"])
 
 const isWrite = (request: Request, root: URL) => {
+  if (READS.has(request.method())) return false
+
   const url = new URL(request.url())
 
-  return (
-    inWorkspace(url, workspaceOfApp(root)) &&
-    !READS.has(request.method()) &&
-    !/^(?:\/_preview\/[^/]+)?\/_log$/.test(url.pathname)
+  return !(
+    inWorkspace(url, workspaceOfApp(root)) && /^(?:\/_preview\/[^/]+)?\/_log$/.test(url.pathname)
   )
 }
 
@@ -326,10 +327,11 @@ const watch = async (
         return
       }
 
+      const url = new URL(request.url())
+
       if (
-        FN_CALL.test(new URL(request.url()).pathname) ||
-        TOOLS_CALL.test(new URL(request.url()).pathname) ||
-        AI_STEP.test(new URL(request.url()).pathname)
+        inWorkspace(url, workspaceOfApp(home)) &&
+        (FN_CALL.test(url.pathname) || TOOLS_CALL.test(url.pathname) || AI_STEP.test(url.pathname))
       ) {
         route
           .continue({ headers: { ...request.headers(), "x-openbelt-readonly": "1" } })
@@ -455,6 +457,8 @@ const watch = async (
       )
     }
   })
+
+  return protocol
 }
 
 type Tab = {
@@ -506,12 +510,14 @@ const inspect = async (browser: Browser, target: Sealed, started: number, lap: L
   }
 
   const version = browser.version()
-  const agent = `Mozilla/5.0 Chrome/${version} OpenBeltCheck/${target.trace}`
+  const agent = `Mozilla/5.0 Chrome/${version} OpenBeltCheck/${target.trace}${target.blockWrites ? " OpenBeltCheckRO/1" : ""}`
 
   const timeLimit = checkTimeLimit(target.people.length, target.tools)
 
   const lines: Array<StepLine> = []
   const tabs: Array<Tab> = []
+  const contexts: Array<Awaited<ReturnType<Browser["newContext"]>>> = []
+  const protocols: Array<{ readonly detach: () => Promise<void> }> = []
   const saved = new Map<string, string>()
   const preview = target.root.includes("/_preview/")
   let hinted = false
@@ -519,15 +525,48 @@ const inspect = async (browser: Browser, target: Sealed, started: number, lap: L
   let status: number | null = null
   let shown = ""
   const stop = new AbortController()
+  let closed = false
 
   const open = async (who: string, email: string, cookies: Cookies): Promise<Tab> => {
-    const page = await within(10_000, "opening a tab", async () =>
-      (await browser.newContext({ userAgent: agent, serviceWorkers: "block" })).newPage(),
+    let timedOut = false
+    const pending = browser.newContext({ userAgent: agent, serviceWorkers: "block" })
+
+    const context = await within(10_000, "opening a tab", () => pending).catch((cause: unknown) => {
+      timedOut = true
+      void pending.then(
+        (late) => late.close().catch(() => undefined),
+        () => undefined,
+      )
+      throw cause
+    })
+
+    if (timedOut || stop.signal.aborted || closed) {
+      await context.close().catch(() => undefined)
+      throw new Error("check stopped while opening a tab")
+    }
+
+    contexts.push(context)
+
+    await within(5000, "opening a tab", () =>
+      context.addInitScript(() => {
+        Object.defineProperty(globalThis, "SharedWorker", {
+          value: undefined,
+          writable: false,
+          configurable: false,
+        })
+      }),
     )
+
+    const page = await within(10_000, "opening a tab", () => context.newPage())
+
+    if (stop.signal.aborted || closed) {
+      await context.close().catch(() => undefined)
+      throw new Error("check stopped while opening a tab")
+    }
 
     const requests: Array<DataRequest> = []
 
-    await watch(
+    const protocol = await watch(
       page,
       target.root,
       target.blockWrites,
@@ -536,6 +575,8 @@ const inspect = async (browser: Browser, target: Sealed, started: number, lap: L
       requests,
       target.scope.kind === "apps" ? target.scope.apps : [target.scope.app],
     )
+
+    protocols.push(protocol)
 
     const document: Tab["document"] = { status: undefined }
 
@@ -546,6 +587,8 @@ const inspect = async (browser: Browser, target: Sealed, started: number, lap: L
     })
 
     await within(5000, "setting up the tab", async () => {
+      if (stop.signal.aborted || closed) return
+
       await page.setViewportSize({
         width: target.width,
         height: target.screenshot === "gallery" ? GALLERY.height : target.width < 600 ? 844 : 768,
@@ -554,17 +597,37 @@ const inspect = async (browser: Browser, target: Sealed, started: number, lap: L
       // A __Host- cookie: Secure, on that host alone (the browser keeps it to http://*.localhost
       // too), sealed for that host. SameSite=None: an app that frames another (workspace_embed_set) has the
       // framed app's session in a preview holding both, also where the browser counts each *.localhost host apart.
-      await page.context().addCookies(
-        cookies.map(({ url, value }) => ({
-          name: COOKIE,
-          value,
-          domain: new URL(url).hostname,
-          path: "/",
-          secure: true,
-          httpOnly: true,
-          sameSite: "None" as const,
-        })),
-      )
+      if (cookies.length > 0 && !stop.signal.aborted && !closed) {
+        await page.context().addCookies(
+          cookies.map(({ url, value }) => {
+            const parsed = new URL(url)
+
+            return parsed.protocol === "https:"
+              ? {
+                  name: COOKIE,
+                  value,
+                  url: `${parsed.origin}/`,
+                  secure: true,
+                  httpOnly: true,
+                  sameSite: "None" as const,
+                }
+              : {
+                  name: COOKIE,
+                  value,
+                  domain: parsed.hostname,
+                  path: "/",
+                  secure: true,
+                  httpOnly: true,
+                  sameSite: "None" as const,
+                }
+          }),
+        )
+
+        if (stop.signal.aborted || closed) {
+          await context.close().catch(() => undefined)
+          throw new Error("check stopped while setting cookies")
+        }
+      }
 
       if (target.screenshot === "gallery") {
         await page.emulateMedia({ colorScheme: "light" })
@@ -713,200 +776,222 @@ const inspect = async (browser: Browser, target: Sealed, started: number, lap: L
     }
   }
 
-  const finished = await new Promise<boolean>((resolve, reject) => {
-    const timer = setTimeout(
-      () => resolve(false),
-      Math.max(timeLimit - (Date.now() - started), 1000),
-    )
-
-    run()
-      .then(
-        () => resolve(true),
-        (cause: Error) => reject(cause),
-      )
-      .finally(() => clearTimeout(timer))
-  })
-
-  stop.abort()
-
-  const incomplete = finished
-    ? null
-    : `stopped at the ${timeLimit / 1000}s limit for a check; below is what it saw until then`
-
-  for (const line of lines) {
-    if (line.state === "running") {
-      line.state = "FAILED"
-      line.detail = `: still running at the ${timeLimit / 1000}s limit`
-    }
-  }
-
-  for (const step of target.steps.slice(lines.length)) {
-    const who = target.people.length === 0 ? "" : (step.as ?? target.people[0]?.name ?? "")
-
-    lines.push({ who, label: label(step), state: "not run", detail: "" })
-  }
-
-  const steps = lines.map((line) => `${prefix(line.who)}${line.state}: ${line.label}${line.detail}`)
-
-  lap("steps")
-
-  const summaries = await Promise.all(
-    tabs.map((tab) =>
-      within(READ_LIMIT_MS, "reading the page", () => tab.page.evaluate(SUMMARY)).then(
-        (raw) => Option.getOrElse(decodeSummary(String(raw)), () => EMPTY),
-        () => EMPTY,
-      ),
-    ),
-  )
-
-  lap("read")
-
-  const current = tabs.find((tab) => tab.who === shown)
-  const summary = (current === undefined ? undefined : summaries[tabs.indexOf(current)]) ?? EMPTY
-
-  const gallery = (page: Page) =>
-    within(READ_LIMIT_MS, "the screenshot", () =>
-      (async () => {
-        const session = await page.context().newCDPSession(page)
-
+  const cleanup = async () => {
+    closed = true
+    await Promise.allSettled([
+      ...protocols.map((p) => p.detach().catch(() => undefined)),
+      ...contexts.map(async (ctx) => {
         try {
-          const shot = await session.send("Page.captureScreenshot", {
-            format: "webp",
-            quality: GALLERY.quality,
-            clip: {
-              x: 0,
-              y: 0,
-              width: GALLERY.width,
-              height: GALLERY.height,
-              scale: GALLERY.scale,
-            },
-          })
-
-          return Buffer.from(shot.data, "base64")
-        } finally {
-          await session.detach()
+          await ctx.close()
+        } catch {
+          await ctx.clearCookies().catch(() => undefined)
+          await ctx.unrouteAll({ behavior: "ignoreErrors" }).catch(() => undefined)
+          await ctx.close().catch(() => undefined)
         }
-      })(),
-    ).then(
-      (bytes) => new Uint8Array(bytes),
-      () => undefined,
-    )
+      }),
+    ])
+  }
 
-  const screenshot =
-    target.screenshot === "none" || current === undefined
-      ? undefined
-      : target.screenshot === "gallery"
-        ? await gallery(current.page)
-        : await within(READ_LIMIT_MS, "the screenshot", () =>
-            current.page.screenshot({ type: "jpeg", quality: 60 }),
-          ).then(
-            (bytes) => new Uint8Array(bytes),
-            () => undefined,
-          )
+  try {
+    const finished = await new Promise<boolean>((resolve, reject) => {
+      const timer = setTimeout(
+        () => resolve(false),
+        Math.max(timeLimit - (Date.now() - started), 1000),
+      )
 
-  const dark =
-    target.screenshot === "gallery" && current !== undefined && screenshot !== undefined
-      ? await within(READ_LIMIT_MS, "switching the page to dark", async () => {
-          await current.page.emulateMedia({ colorScheme: "dark" })
-          await current.page.evaluate(DARK_SETTLE)
-          await current.page
-            .waitForLoadState("networkidle", { timeout: 1000 })
-            .catch(() => undefined)
-        }).then(
-          () => gallery(current.page),
-          () => undefined,
+      run()
+        .then(
+          () => resolve(true),
+          (cause: Error) => reject(cause),
         )
-      : undefined
+        .finally(() => clearTimeout(timer))
+    })
 
-  const ask = target.card
+    stop.abort()
 
-  const cards: CardsDrawn =
-    ask === null
-      ? { kind: "none", why: "none asked for" }
-      : current === undefined || screenshot === undefined || target.screenshot !== "gallery"
-        ? { kind: "none", why: "no picture to draw them from" }
-        : await within(CARDS_LIMIT_MS, "drawing the link preview cards", async () => {
-            const theme = decodeTheme(await current.page.evaluate(THEME_COLOR))
+    const incomplete = finished
+      ? null
+      : `stopped at the ${timeLimit / 1000}s limit for a check; below is what it saw until then`
 
-            return renderCards(
-              browser,
-              ask,
-              { title: summary.title, theme: Option.getOrNull(theme) },
-              screenshot,
-            )
-          }).then(
-            (drawn): CardsDrawn => ({ kind: "drawn", cards: drawn }),
-            (cause: unknown): CardsDrawn => ({
-              kind: "none",
-              why: `drawing them failed: ${reason(cause)}`,
-            }),
-          )
-
-  lap("pictures")
-
-  const share = Math.max(tabs.length, 1)
-
-  const people = tabs.map((tab, index) => {
-    const seenThere = summaries[index] ?? EMPTY
-
-    return {
-      name: tab.who,
-      email: tab.email,
-      url: urlShown(tab.page.url(), new URL(target.root)),
-      title: seenThere.title,
-      text: seenThere.text.slice(0, Math.floor(MAX_TEXT / share)),
-      controls: seenThere.controls.slice(0, Math.floor(MAX_CONTROLS / share)),
-    }
-  })
-
-  const withPeople = target.people.length > 0
-  const denied: Array<CheckReport["denied"][number]> = []
-  const expectedDenials: Array<CheckReport["denied"][number]> = []
-  const failed = [...seen.failed]
-
-  for (const tab of tabs) {
-    for (const request of tab.requests) {
-      const { status: got, rule } = request
-
-      if (got === null || got < 400 || got === BLOCKED_STATUS) continue
-
-      if (rule !== undefined) {
-        const person = tab.who === "" ? null : tab.who
-
-        ;(request.expected ? expectedDenials : denied).push({
-          person,
-          method: request.method,
-          path: request.path,
-          rule,
-        })
-      } else if (!request.expected) {
-        push(failed, `${prefix(tab.who)}${got} ${request.method} ${request.path}`)
+    for (const line of lines) {
+      if (line.state === "running") {
+        line.state = "FAILED"
+        line.detail = `: still running at the ${timeLimit / 1000}s limit`
       }
     }
+
+    for (const step of target.steps.slice(lines.length)) {
+      const who = target.people.length === 0 ? "" : (step.as ?? target.people[0]?.name ?? "")
+
+      lines.push({ who, label: label(step), state: "not run", detail: "" })
+    }
+
+    const steps = lines.map(
+      (line) => `${prefix(line.who)}${line.state}: ${line.label}${line.detail}`,
+    )
+
+    lap("steps")
+
+    const summaries = await Promise.all(
+      tabs.map((tab) =>
+        within(READ_LIMIT_MS, "reading the page", () => tab.page.evaluate(SUMMARY)).then(
+          (raw) => Option.getOrElse(decodeSummary(String(raw)), () => EMPTY),
+          () => EMPTY,
+        ),
+      ),
+    )
+
+    lap("read")
+
+    const current = tabs.find((tab) => tab.who === shown)
+    const summary = (current === undefined ? undefined : summaries[tabs.indexOf(current)]) ?? EMPTY
+
+    const gallery = (page: Page) =>
+      within(READ_LIMIT_MS, "the screenshot", () =>
+        (async () => {
+          const session = await page.context().newCDPSession(page)
+
+          try {
+            const shot = await session.send("Page.captureScreenshot", {
+              format: "webp",
+              quality: GALLERY.quality,
+              clip: {
+                x: 0,
+                y: 0,
+                width: GALLERY.width,
+                height: GALLERY.height,
+                scale: GALLERY.scale,
+              },
+            })
+
+            return Buffer.from(shot.data, "base64")
+          } finally {
+            await session.detach().catch(() => undefined)
+          }
+        })(),
+      ).then(
+        (bytes) => new Uint8Array(bytes),
+        () => undefined,
+      )
+
+    const screenshot =
+      target.screenshot === "none" || current === undefined
+        ? undefined
+        : target.screenshot === "gallery"
+          ? await gallery(current.page)
+          : await within(READ_LIMIT_MS, "the screenshot", () =>
+              current.page.screenshot({ type: "jpeg", quality: 60 }),
+            ).then(
+              (bytes) => new Uint8Array(bytes),
+              () => undefined,
+            )
+
+    const dark =
+      target.screenshot === "gallery" && current !== undefined && screenshot !== undefined
+        ? await within(READ_LIMIT_MS, "switching the page to dark", async () => {
+            await current.page.emulateMedia({ colorScheme: "dark" })
+            await current.page.evaluate(DARK_SETTLE)
+            await current.page
+              .waitForLoadState("networkidle", { timeout: 1000 })
+              .catch(() => undefined)
+          }).then(
+            () => gallery(current.page),
+            () => undefined,
+          )
+        : undefined
+
+    const ask = target.card
+
+    const cards: CardsDrawn =
+      ask === null
+        ? { kind: "none", why: "none asked for" }
+        : current === undefined || screenshot === undefined || target.screenshot !== "gallery"
+          ? { kind: "none", why: "no picture to draw them from" }
+          : await within(CARDS_LIMIT_MS, "drawing the link preview cards", async () => {
+              const theme = decodeTheme(await current.page.evaluate(THEME_COLOR))
+
+              return renderCards(
+                browser,
+                ask,
+                { title: summary.title, theme: Option.getOrNull(theme) },
+                screenshot,
+              )
+            }).then(
+              (drawn): CardsDrawn => ({ kind: "drawn", cards: drawn }),
+              (cause: unknown): CardsDrawn => ({
+                kind: "none",
+                why: `drawing them failed: ${reason(cause)}`,
+              }),
+            )
+
+    lap("pictures")
+
+    const share = Math.max(tabs.length, 1)
+
+    const people = tabs.map((tab, index) => {
+      const seenThere = summaries[index] ?? EMPTY
+
+      return {
+        name: tab.who,
+        email: tab.email,
+        url: urlShown(tab.page.url(), new URL(target.root)),
+        title: seenThere.title,
+        text: seenThere.text.slice(0, Math.floor(MAX_TEXT / share)),
+        controls: seenThere.controls.slice(0, Math.floor(MAX_CONTROLS / share)),
+      }
+    })
+
+    const withPeople = target.people.length > 0
+    const denied: Array<CheckReport["denied"][number]> = []
+    const expectedDenials: Array<CheckReport["denied"][number]> = []
+    const failed = [...seen.failed]
+
+    for (const tab of tabs) {
+      for (const request of tab.requests) {
+        const { status: got, rule } = request
+
+        if (got === null || got < 400 || got === BLOCKED_STATUS) continue
+
+        if (rule !== undefined) {
+          const person = tab.who === "" ? null : tab.who
+
+          ;(request.expected ? expectedDenials : denied).push({
+            person,
+            method: request.method,
+            path: request.path,
+            rule,
+          })
+        } else if (!request.expected) {
+          push(failed, `${prefix(tab.who)}${got} ${request.method} ${request.path}`)
+        }
+      }
+    }
+
+    const base: CheckReport = {
+      url: current === undefined ? "" : urlShown(current.page.url(), new URL(target.root)),
+      status,
+      title: summary.title,
+      errors: seen.errors,
+      console: seen.console,
+      dialogs: seen.dialogs,
+      failedRequests: failed,
+      denied,
+      expectedDenials,
+      blocked: seen.blocked,
+      refusedTools: seen.refusedTools,
+      steps,
+      text: withPeople ? "" : summary.text,
+      controls: withPeople ? [] : summary.controls,
+      incomplete,
+      ms: Date.now() - started,
+    }
+
+    const report: CheckReport = withPeople ? { ...base, people } : base
+
+    return { report, screenshot, dark, cards }
+  } finally {
+    await within(3000, "closing check contexts", cleanup).catch(() => undefined)
   }
-
-  const base: CheckReport = {
-    url: current === undefined ? "" : urlShown(current.page.url(), new URL(target.root)),
-    status,
-    title: summary.title,
-    errors: seen.errors,
-    console: seen.console,
-    dialogs: seen.dialogs,
-    failedRequests: failed,
-    denied,
-    expectedDenials,
-    blocked: seen.blocked,
-    refusedTools: seen.refusedTools,
-    steps,
-    text: withPeople ? "" : summary.text,
-    controls: withPeople ? [] : summary.controls,
-    incomplete,
-    ms: Date.now() - started,
-  }
-
-  const report: CheckReport = withPeople ? { ...base, people } : base
-
-  return { report, screenshot, dark, cards }
 }
 
 /** The most a check's steps may take, for `people` signed in, with or without the app's tools: what check_app books (mcp.ts). */
@@ -928,35 +1013,54 @@ export class Checker extends Context.Service<
         check: Effect.fn("Checker.check")(function* (target: CheckTarget) {
           const started = Date.now()
           const timed = phases()
-          const until = started + SESSION_MS
+
+          const until =
+            started +
+            Math.min(SESSION_MS, checkTimeLimit(target.people.length, target.tools) + 15_000)
+
           const urls = [new URL(target.root).origin, ...target.others]
+          const previewEnv = /^\/_preview\/([^/]+)\//.exec(new URL(target.root).pathname)?.[1]
+          const envScope = previewEnv === undefined ? {} : { env: previewEnv }
+          const readonly = target.blockWrites ? { readonly: true } : {}
 
           const sealFor = (who: Person | undefined) =>
-            Effect.forEach(urls, (url) => {
-              const host = new URL(url).host
+            target.isPublic === true
+              ? Effect.succeed<Cookies>([])
+              : Effect.forEach(urls, (url) => {
+                  const host = new URL(url).host
 
-              const { scope } = target
+                  const { scope } = target
 
-              return Effect.map(
-                cookies.seal(
-                  scope.kind === "picture"
-                    ? { kind: "shot", host, until, app: scope.app }
-                    : who === undefined
-                      ? { kind: "check", host, until, by: target.by, apps: scope.apps }
-                      : {
-                          kind: "test",
-                          email: who.email,
-                          name: who.shown,
-                          groups: who.groups,
-                          host,
-                          until,
-                          by: target.by,
-                          apps: scope.apps,
-                        },
-                ),
-                (value) => ({ url, value }),
-              )
-            })
+                  return Effect.map(
+                    cookies.seal(
+                      scope.kind === "picture"
+                        ? { kind: "shot", host, until, app: scope.app }
+                        : who === undefined
+                          ? {
+                              kind: "check",
+                              host,
+                              until,
+                              by: target.by,
+                              apps: scope.apps,
+                              ...envScope,
+                              ...readonly,
+                            }
+                          : {
+                              kind: "test",
+                              email: who.email,
+                              name: who.shown,
+                              groups: who.groups,
+                              host,
+                              until,
+                              by: target.by,
+                              apps: scope.apps,
+                              ...envScope,
+                              ...readonly,
+                            },
+                    ),
+                    (value) => ({ url, value }),
+                  )
+                })
 
           const sealed: Sealed = {
             ...target,
@@ -969,7 +1073,19 @@ export class Checker extends Context.Service<
           // A browser launch can fail for reasons of its own (a busy machine is slow to start Chrome):
           // two more tries, 2s then 4s apart, before refusing.
           const owned = yield* Effect.tryPromise({
-            try: () => within(20_000, "starting the browser", () => chrome.launch()),
+            try: () => {
+              const launching = chrome.launch()
+
+              return within(20_000, "starting the browser", () => launching).catch(
+                (cause: unknown) => {
+                  void launching.then(
+                    (late) => late.close().catch(() => undefined),
+                    () => undefined,
+                  )
+                  throw cause
+                },
+              )
+            },
             catch: (cause) =>
               new Refused({
                 message: `check_app couldn't start a browser (${reason(cause)}). Try again in a minute.`,
@@ -1013,7 +1129,7 @@ export class Checker extends Context.Service<
                 cards: { kind: "none", why: "the browser stopped" },
               }
             } finally {
-              await owned.close()
+              await owned.close().catch(() => undefined)
               timed.lap("close")
             }
           })

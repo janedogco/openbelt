@@ -1,0 +1,17 @@
+{
+  "id": "dataforseo",
+  "name": "DataForSEO",
+  "about": "SERP, keyword, backlink, domain and on-page SEO data",
+  "url": "https://mcp.dataforseo.com/v3/mcp",
+  "docs": "https://dataforseo.com/help-center/connecting-the-remote-dataforseo-mcp-server-using-oauth",
+  "signIn": "oauth",
+  "issuer": "https://data.dataforseo.com",
+  "registration": {
+    "kind": "dcr"
+  },
+  "scopes": ["api"],
+  "credential": "person",
+  "level": "all",
+  "probed": "2026-11-25",
+  "note": "Each API request is billed to the DataForSEO account that signs in."
+}

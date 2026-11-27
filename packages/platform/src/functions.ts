@@ -148,6 +148,7 @@ export type Thrown = {
   readonly code: ErrorCode
   readonly seq?: number
   readonly url?: string
+  readonly tool?: string
 }
 
 export const thrown = (error: string, status = 400, code: ErrorCode = "invalid"): Thrown => ({
@@ -166,7 +167,11 @@ const thrownOf = Match.type<Refused | Denied | Missing | Conflict>().pipe(
         e.code ?? "invalid",
       )
 
-      return e.connect === undefined ? base : { ...base, url: e.connect.url }
+      if (e.connect === undefined) return base
+
+      return e.connect.tool === undefined
+        ? { ...base, url: e.connect.url }
+        : { ...base, url: e.connect.url, tool: e.connect.tool }
     },
     Denied: (e): Thrown => thrown(e.message, 403, "denied"),
     Missing: (e): Thrown => thrown(e.message, 404, "missing"),
@@ -372,7 +377,7 @@ export default class Runner {
     }
     const call = (op) => track((async () => {
       const reply = await host(_parse(_stringify(op)))
-      if (!reply.ok) throw _assign(new _Error(reply.error), { status: reply.status, code: reply.code }, reply.seq === undefined ? {} : { seq: reply.seq }, reply.url === undefined ? {} : { url: reply.url })
+      if (!reply.ok) throw _assign(new _Error(reply.error), { status: reply.status, code: reply.code }, reply.seq === undefined ? {} : { seq: reply.seq }, reply.url === undefined ? {} : { url: reply.url }, reply.tool === undefined ? {} : { tool: reply.tool })
       return reply.value
     })())
     const run = { logs: [], call, clock: false, track, started }
@@ -430,6 +435,7 @@ export default class Runner {
         error: error instanceof Error ? error.message : show(error),
         code: error && typeof error === "object" && typeof error.code === "string" ? error.code : undefined,
         url: error && typeof error === "object" && typeof error.url === "string" ? error.url : undefined,
+        tool: error && typeof error === "object" && typeof error.tool === "string" ? error.tool : undefined,
         logs,
         clock: run.clock,
       }
@@ -473,6 +479,7 @@ const Returned = Schema.Struct({
   error: Schema.optionalKey(Schema.String),
   code: Schema.optionalKey(Schema.String),
   url: Schema.optionalKey(Schema.String),
+  tool: Schema.optionalKey(Schema.String),
   logs: Schema.optionalKey(Schema.Array(LogEntry)),
   clock: Schema.optionalKey(Schema.Boolean),
   read: Schema.optionalKey(InputReadsCodec),
@@ -517,6 +524,7 @@ export type Ran =
       readonly error: string
       readonly code?: string
       readonly url?: string
+      readonly tool?: string
       readonly kind: "threw" | "timeout" | "load" | "limit" | "busy"
       readonly logs: ReadonlyArray<LogEntry>
       readonly calls: number
@@ -778,19 +786,18 @@ export const openFunctions = (
     const logs = returned.value.logs ?? []
 
     if (!returned.value.ok) {
-      const base: Extract<Ran, { ok: false }> = {
+      let result: Extract<Ran, { ok: false }> = {
         ...failed("threw", returned.value.error ?? "it threw", logs),
         clock: returned.value.clock ?? false,
       }
 
-      if (returned.value.code !== undefined && returned.value.url !== undefined)
-        return { ...base, code: returned.value.code, url: returned.value.url }
+      if (returned.value.code !== undefined) result = { ...result, code: returned.value.code }
 
-      if (returned.value.code !== undefined) return { ...base, code: returned.value.code }
+      if (returned.value.url !== undefined) result = { ...result, url: returned.value.url }
 
-      if (returned.value.url !== undefined) return { ...base, url: returned.value.url }
+      if (returned.value.tool !== undefined) result = { ...result, tool: returned.value.tool }
 
-      return base
+      return result
     }
 
     const json = returned.value.json ?? "null"

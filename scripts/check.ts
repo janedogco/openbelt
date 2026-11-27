@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { availableParallelism } from "node:os"
 import { join, relative } from "node:path"
 import { stripVTControlCharacters } from "node:util"
 import { cargoEnv, checkoutFlags } from "./cargo.ts"
@@ -16,6 +17,8 @@ type Stage = {
   readonly fix?: string
   /** Set for this stage only. */
   readonly env?: Readonly<Record<string, string>>
+  /** Rough duration weight so the slowest stages start first when running concurrently. */
+  readonly weight?: number
 }
 
 const STAGES: ReadonlyArray<Stage> = [
@@ -29,8 +32,9 @@ const STAGES: ReadonlyArray<Stage> = [
     name: "lint",
     cmd: ["bun", "x", "oxlint", "--type-aware", "--format", "agent"],
     fix: "bun run fix (handles some; the rest are by hand)",
+    weight: 5,
   },
-  { name: "typecheck", cmd: ["bun", "x", "tsc", "-b", "--force", "--pretty", "false"] },
+  { name: "typecheck", cmd: ["bun", "x", "tsc", "-b", "--force", "--pretty", "false"], weight: 3 },
   { name: "guard", cmd: ["bun", "scripts/guard.ts"] },
   {
     name: "turns",
@@ -57,21 +61,25 @@ const STAGES: ReadonlyArray<Stage> = [
     name: "turns model",
     cmd: ["bun", "scripts/turns-model.ts"],
     fix: "the turn table (runtime/turn.ts) broke an oracle: the trace it prints is the interleaving, step by step",
+    weight: 2,
   },
   {
     name: "turns model mutants",
     cmd: ["bun", "scripts/turns-model.ts", "--mutants"],
     fix: "a seeded bug in scripts/turns-model-mutants.json went uncaught: an oracle or a configuration of scripts/turns-model.ts lost its teeth",
+    weight: 2,
   },
   {
     name: "turns fuzz",
     cmd: ["bun", "scripts/turns-fuzz.ts"],
     fix: "rerun the seed it names: bun scripts/turns-fuzz.ts --seed <n>",
+    weight: 3,
   },
   {
     name: "sim",
     cmd: ["bun", "scripts/sim/run.ts", "--seeds-file", "scripts/sim/seeds.txt"],
     fix: "replay the failing seed (its line says how): its trace and DIAGNOSIS say who holds which turn",
+    weight: 5,
   },
   {
     name: "sim timeouts",
@@ -86,21 +94,25 @@ const STAGES: ReadonlyArray<Stage> = [
       "300",
     ],
     fix: "an event went on without its turn after a timeout gave up on its wait: replay the seed it names (holdingTimeout, reclaimTurn)",
+    weight: 7,
   },
   {
     name: "turnless rollback",
     cmd: ["bun", "scripts/turnless-rollback.ts", "--rounds", "2"],
     fix: "an event's writes were rolled back, or a watched aggregate went stale: its platform.log names any refused storage call (a fiber left running after its event, a live refresh): make that work an event of its own (ObjectState.ownEvent)",
+    weight: 4,
   },
   {
     name: "mcp after end",
     cmd: ["bun", "scripts/mcp-after-end.ts"],
     fix: "an MCP reply was still being made after its request's event ended (its storage calls were refused: platform.log's turns: lines say where): make the reply whole inside the event (mcp.ts handle)",
+    weight: 6,
   },
   {
     name: "turns ops",
     cmd: ["bun", "scripts/turns-ops.ts"],
     fix: "an ops lever prod's alerts or the stuck-workspace runbook rely on stopped working (turns: lines, openbelt_turn_violations_total, /_ops/turns, /_ops/inflight, drive turns, drive turns release, drive snapshot, /_ops/actors/sleep): its line says which, its evidence folder what it saw",
+    weight: 16,
   },
   { name: "grafana", cmd: ["bun", "scripts/grafana.ts", "check"], fix: "bun run grafana build" },
   {
@@ -126,6 +138,7 @@ const STAGES: ReadonlyArray<Stage> = [
     name: "brand",
     cmd: ["bun", "scripts/brand.ts", "check"],
     fix: "bun run brand sync (brand/AGENTS.md)",
+    weight: 6,
   },
   {
     name: "deadcode",
@@ -154,41 +167,81 @@ mkdirSync(LOGS, { recursive: true })
 
 for (const line of tidy()) console.log(`check: ${line}`)
 
-for (const stage of STAGES) {
+const active = STAGES.filter((stage) => {
   const script = stage.cmd[0] === "bun" ? stage.cmd[1] : undefined
 
-  if (script !== undefined && script.startsWith("scripts/") && !existsSync(join(ROOT, script)))
-    continue
+  return !(script !== undefined && script.startsWith("scripts/") && !existsSync(join(ROOT, script)))
+})
 
+const envJobs = Number(process.env.OPENBELT_CHECK_JOBS)
+
+const jobs =
+  Number.isInteger(envJobs) && envJobs > 0
+    ? envJobs
+    : Math.min(8, Math.max(2, availableParallelism()))
+
+const baseEnv = cargoEnv()
+
+const runStage = async (stage: Stage) => {
   const started = Date.now()
 
-  const proc = Bun.spawnSync([...stage.cmd], {
+  const proc = Bun.spawn([...stage.cmd], {
     cwd: ROOT,
+    stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...cargoEnv(), ...stage.env },
+    env: { ...baseEnv, ...stage.env },
   })
 
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+
   const seconds = ((Date.now() - started) / 1000).toFixed(1)
-  const output = proc.stdout.toString() + proc.stderr.toString()
 
-  if (proc.exitCode === 0) {
-    console.log(`✓ ${stage.name} (${seconds}s)`)
-    continue
-  }
-
-  const log = join(LOGS, `${stage.name}.log`)
-  const lines = clean(output)
-
-  writeFileSync(log, output)
-  console.log(`✗ ${stage.name} (exit ${proc.exitCode}, ${seconds}s)`)
-  console.log(lines.slice(0, MAX_LINES).join("\n"))
-
-  if (lines.length > MAX_LINES) console.log(`… ${lines.length - MAX_LINES} more lines`)
-
-  console.log(`full log: ${relative(ROOT, log)}`)
-
-  if (stage.fix !== undefined) console.log(`fix: ${stage.fix}`)
-
-  process.exit(1)
+  return { stage, exitCode, seconds, output: stdout + stderr }
 }
+
+const totalStarted = Date.now()
+
+const queue = active.toSorted((a, b) => (b.weight ?? 1) - (a.weight ?? 1))
+
+let failed = false
+
+await Promise.all(
+  Array.from({ length: Math.min(jobs, queue.length) }, async () => {
+    for (let stage = queue.shift(); stage !== undefined; stage = queue.shift()) {
+      if (failed) return
+
+      const res = await runStage(stage)
+
+      if (res.exitCode === 0) {
+        console.log(`✓ ${stage.name} (${res.seconds}s)`)
+        continue
+      }
+
+      failed = true
+
+      const log = join(LOGS, `${stage.name}.log`)
+      const lines = clean(res.output)
+
+      writeFileSync(log, res.output)
+      console.log(`✗ ${stage.name} (exit ${res.exitCode}, ${res.seconds}s)`)
+      console.log(lines.slice(0, MAX_LINES).join("\n"))
+
+      if (lines.length > MAX_LINES) console.log(`… ${lines.length - MAX_LINES} more lines`)
+
+      console.log(`full log: ${relative(ROOT, log)}`)
+
+      if (stage.fix !== undefined) console.log(`fix: ${stage.fix}`)
+    }
+  }),
+)
+
+if (failed) process.exit(1)
+
+console.log(
+  `check: ${active.length} stages passed in ${((Date.now() - totalStarted) / 1000).toFixed(1)}s (${jobs} jobs)`,
+)

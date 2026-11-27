@@ -357,9 +357,9 @@
               src="logo/tile-light.svg"
               alt="Light tile"
             /><img src="logo/tile-dark.svg" alt="Dark tile" /><img
-              src="logo/png/icon-192.png"
-              alt="App icon"
-            />
+              src="logo/tile-ink.svg"
+              alt="Ink tile"
+            /><img src="logo/png/icon-192.png" alt="App icon" />
           </div>
           <p class="note" style="margin-top: var(--openbelt-space-md)">
             .brand-logo.logo (css/logo.css) for the wordmark, .slot for the mark alone, logo/ for
@@ -452,6 +452,28 @@
                 ><button class="btn btn-ghost" aria-label="Copy">
                   <svg class="icon"><use href="icons/sprite.svg#copy" /></svg>
                 </button>
+              </div>
+            </div>
+          </div>
+          <div class="spec">
+            <h3>Code input <code class="note">.otp .otp-input .otp-slots .otp-slot</code></h3>
+            <div class="stage block">
+              <div class="otp" style="max-width: 352px">
+                <input
+                  class="otp-input"
+                  inputmode="numeric"
+                  autocomplete="one-time-code"
+                  aria-label="Code"
+                  value="482"
+                  readonly
+                />
+                <div class="otp-slots" aria-hidden="true">
+                  <span class="otp-slot" data-filled="true">4</span
+                  ><span class="otp-slot" data-filled="true">8</span
+                  ><span class="otp-slot" data-filled="true">2</span
+                  ><span class="otp-slot" data-active="true" data-caret="true"></span
+                  ><span class="otp-slot"></span><span class="otp-slot"></span>
+                </div>
               </div>
             </div>
           </div>
@@ -829,16 +851,73 @@
             <h3>
               Toast
               <code class="note"
-                >.toast .toast-icon .toast-logo .toast-brand .toast-title .toast-actions
-                .toast-status</code
+                >.toast .toast-icon .toast-logo .toast-brand .toast-title .toast-detail
+                .toast-actions .toast-status .toast-success .toast-error .toast-warning
+                .toast-close</code
               >
             </h3>
             <p class="note" style="margin: 0 0 var(--openbelt-space-sm)">
-              Three kinds, as the platform builds them: an ask from OpenBelt (its wordmark, sdk.ts),
-              an ask with the OpenBelt tile, and a one-line status with at most one button (pwa.ts).
+              Inverted warm-paper / deep-ink toasts: content-hugging pills for status, errors,
+              updates, and undo; compact cards for asks and consent.
             </p>
             <div class="stage toasts">
-              <div class="toast">
+              <div class="toast toast-status toast-success" role="status">
+                <svg class="toast-icon"><use href="icons/sprite.svg#circle-check" /></svg>
+                <span class="toast-title">Sent to OpenBelt</span>
+              </div>
+              <div class="toast toast-status toast-error" role="alert">
+                <svg class="toast-icon"><use href="icons/sprite.svg#circle-x" /></svg>
+                <span class="toast-title">Couldn't update pin</span>
+                <div class="toast-actions">
+                  <button class="btn btn-primary">Retry</button>
+                  <button class="toast-close" type="button" aria-label="Dismiss">
+                    <svg><use href="icons/sprite.svg#x" /></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="toast toast-status toast-warning" role="status">
+                <svg class="toast-icon"><use href="icons/sprite.svg#triangle-alert" /></svg>
+                <span class="toast-title">You are offline</span>
+                <div class="toast-actions">
+                  <button class="btn btn-primary">Refresh</button>
+                  <button class="toast-close" type="button" aria-label="Dismiss">
+                    <svg><use href="icons/sprite.svg#x" /></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="toast toast-status" role="status">
+                <svg class="toast-icon"><use href="icons/sprite.svg#rotate-cw" /></svg>
+                <span class="toast-title">Update available</span>
+                <div class="toast-actions">
+                  <button class="btn btn-primary">Reload</button>
+                  <button class="btn btn-ghost">Later</button>
+                </div>
+              </div>
+              <div class="toast" role="dialog" aria-label="Where">
+                <span class="app-tile" style="--tile: var(--openbelt-color-art-blue)"
+                  ><svg class="icon"><use href="icons/sprite.svg#globe" /></svg
+                ></span>
+                <h2 class="toast-title">Where</h2>
+                <p class="toast-detail">
+                  <svg class="icon"><use href="icons/sprite.svg#bell" /></svg
+                  ><span>Wants to send you notifications</span>
+                </p>
+                <div class="toast-actions">
+                  <button class="btn btn-primary">Allow</button
+                  ><button class="btn btn-ghost">Not now</button>
+                </div>
+              </div>
+              <div class="toast" role="dialog" aria-label="Install OpenBelt">
+                <span class="toast-logo" aria-hidden="true"
+                  ><img src="logo/tile-ink.svg" alt=""
+                /></span>
+                <h2 class="toast-title">Install OpenBelt</h2>
+                <div class="toast-actions">
+                  <button class="btn btn-primary">Install app</button
+                  ><button class="btn btn-ghost">Not now</button>
+                </div>
+              </div>
+              <div class="toast" role="dialog" aria-label="This app wants to use your GitHub">
                 <div class="toast-brand">
                   <span class="brand-logo logo" style="--logo-size: 14px"></span>
                 </div>
@@ -847,23 +926,6 @@
                   <button class="btn btn-primary">Review</button
                   ><button class="btn btn-ghost">Not now</button>
                 </div>
-              </div>
-              <div class="toast">
-                <span class="toast-logo" aria-hidden="true"
-                  ><svg viewBox="0 0 32 32">
-                    <rect class="t" width="32" height="32" rx="7.04" />
-                    <path class="s" d="M6.08 6.08H25.92V25.92H6.08V19.31H19.31V12.69H6.08Z" /></svg
-                ></span>
-                <h2 class="toast-title">Install OpenBelt on this phone?</h2>
-                <div class="toast-actions">
-                  <button class="btn btn-primary">Install</button
-                  ><button class="btn btn-ghost">Not now</button>
-                </div>
-              </div>
-              <div class="toast toast-status" role="status">
-                <svg class="toast-icon"><use href="icons/sprite.svg#rotate-cw" /></svg>
-                <span class="toast-title">A new version of OpenBelt is ready</span>
-                <div class="toast-actions"><button class="btn btn-primary">Refresh</button></div>
               </div>
             </div>
           </div>

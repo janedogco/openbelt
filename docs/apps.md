@@ -1,6 +1,6 @@
 ---
 title: Apps
-description: What an OpenBelt app is, the frame people open it in (keys, routes in the path, the tab's title, the person's theme), deploying it whole or changing it with edits, preview environments over separate data (one or several apps), promoting and rolling back, conflicts, versions, openbelt.json, skills (skills/<name>/SKILL.md and the one OpenBelt writes), link previews (card, color), public apps for anyone (openbelt.json public, <app>--<workspace>.<public host>), names and the limits.
+description: What an OpenBelt app is, the frame people open it in (keys, routes in the path, the tab's title, the person's theme, Devices panel), deploying it whole or changing it with edits, preview environments over separate data (one or several apps), promoting and rolling back, conflicts, versions, openbelt.json (including desktop capabilities), skills (skills/<name>/SKILL.md and the one OpenBelt writes), link previews (card, color), public apps for anyone (openbelt.json public, <app>--<workspace>.<public host>), names and the limits.
 ---
 
 # Apps
@@ -214,6 +214,7 @@ one per person per day, each changed or taken back only by whoever cast it:
 
 ```json
 {
+  "title": "Lunch Votes",
   "description": "Lunch votes, one per person per day",
   "collections": { "votes": "one doc per person per day, id <day>:<email>: { day, place }" },
   "writable": ["votes"],
@@ -228,6 +229,9 @@ one per person per day, each changed or taken back only by whoever cast it:
 }
 ```
 
+- `title`: the app's human-readable display name (up to 60 characters, one line), shown on Today,
+  Apps, the sidebar, the app frame, installed browser/desktop apps and link previews, separate from
+  its URL slug (e.g. `"Lunch Votes"` for `/a/lunch`). Without it, OpenBelt shows the slug.
 - `description`: the app's line in `search`, the home page and `db.apps()` (it wins over `deploy_app`'s).
 - `collections`: one line per collection saying what a document holds (fields, id scheme, units).
   It's shown as `about`, even while the collection is empty. Or the line and a JSON Schema that every
@@ -261,7 +265,7 @@ one per person per day, each changed or taken back only by whoever cast it:
   which of its collections and functions they reach ([Public apps](#public-apps-anyone-opens-them-on-the-public-host)).
 - `card`: what a link to the app shows in Slack, iMessage, X and the like, whose previews never sign
   in. `"private"` (the default) shows the workspace's card, "An app in <workspace>", and nothing of the app.
-  `"public"` shows its page's `<title>`, its `description` and a picture of it to anyone with the
+  `"public"` shows its `title` (else its page's `<title>`), its `description` and a picture of it to anyone with the
   link ([Link previews](#link-previews)).
 - `color`: its colour, a hex colour like `"#2563eb"`: its tile's, its link preview card's, and the tint behind its
   picture in Jump back in on Today. Without it, OpenBelt takes the page's `<meta name="theme-color">`, else the
@@ -270,9 +274,21 @@ one per person per day, each changed or taken back only by whoever cast it:
   name of any [Lucide icon](https://lucide.dev/icons), like `"scissors"` or `"calendar-days"`. Without it, the tile
   shows the app's first letter, and `deploy_app` warns until it has one. Pick one that says what the app does,
   and set `color` with it.
+- `desktop`: optional capabilities requested when someone installs the app through OpenBelt Desktop
+  (`floating`, `tray`, `menuBar`, `startAtLogin`, `shortcuts`, `notify`, `capture`, `clipboard`,
+  `width`, `height`), e.g.
+  `{ "menuBar": { "path": "/menubar.html", "width": 340, "height": 380 }, "startAtLogin": true, "shortcuts": ["Alt+Shift+F"], "notify": true }`.
+  Use `"menuBar"` for an interactive HTML menu-bar popover that stays loaded and running in the
+  background even when both its main window and popover are closed (must name a deployed HTML file
+  like `"/menubar.html"`, width 200-800, height 140-900; do not also set `"tray": true`, which is
+  refused on deploy), or `"tray": true` for a simple OS dropdown menu.
+  `shortcuts` entries require a modifier plus a key (`Alt+Shift+J`, `CommandOrControl+Shift+K`);
+  `width` and `height` are integers from 120 to 3840 (height up to 2160). OpenBelt Desktop prompts
+  the person with a native permission sheet pinned to the live deploy version (`x-openbelt-version`);
+  regular browsers and browser PWAs ignore this block ([SDK](./sdk.md#desktop)).
 - `collections` and `rules` take a prefix ending in `*` as a key: `"v_*"` covers every collection
   whose name starts with `v_`.
-- Limits: `description` up to 300 characters, each collection's and function's line up to 500.
+- Limits: `title` up to 60 characters, `description` up to 300 characters, each collection's and function's line up to 500.
 - It takes effect when its version goes live (in a preview environment, for that environment's
   data). A bad openbelt.json (an unknown key, a bad collection name, a line over its limit, a rule
   that doesn't parse, not JSON) refuses the deploy with the shape it expects.
@@ -536,9 +552,7 @@ A link to the app's own host opens it here too, unless the app opened it itself 
 Click the app's name in the header for its menu: Fullscreen opens the page you're on in a new tab at the app's own host, without the
 frame (a reload keeps it there), and Copy link copies the page's address.
 If your session ends inside the frame, click Sign in to continue to sign in in the full tab.
-The frame's top right has the app's panel. Its first page has Share, the app's link (its public link once it's public),
-the viewer's own **Auto-update** switch for this app (saved per account: on reloads automatically on deploy, off holds off and shows an **Update available** toast with **Later** and **Reload**),
-and its header opens About (description, owner, live version). Every member who may open the app sees those; its owner
+The frame's top right has the app's panel. Its first page has **Devices** (install the app in this browser or on any of your computers running OpenBelt Desktop, or remove it there), the viewer's own **Notifications** and **Auto-update** switches for this app (saved per account: on reloads automatically on deploy, off holds off and shows an **Update available** toast with **Later** and **Reload**), and its header opens About (description, owner, live version). Every member who may open the app sees those; its owner
 and the workspace's admins also see who can view it, Stats (below), History (its last 20 versions and its preview
 environments), Data (its collections and how many documents each holds) and Logs (its newest lines). Only they change
 who can view it: the row opens in place on Private (only them: for any other member the app isn't there. Its pages, data,

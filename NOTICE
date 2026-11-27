@@ -7,7 +7,7 @@ This product includes software and artwork from third parties, each under its ow
   (tools/oxlint/anti-slop/LICENSE, upstream in UPSTREAM.md).
 - tools/oxlint/anti-slop/vendor/eslint-stylistic: ESLint Stylistic, Copyright OpenJS Foundation
   and other contributors, and ESLint Stylistic contributors. MIT License (its LICENSE).
-- brand/icons, www/brand/icons: Lucide, Copyright (c) 2026 Lucide Icons and Contributors.
+- brand/icons, www/brand/icons, packages/platform/src/app-icons.json: Lucide, Copyright (c) 2026 Lucide Icons and Contributors.
   ISC License (LICENSE-lucide.txt).
 - brand/fonts, www/brand/fonts, brand/film: Inter, Inter Tight, JetBrains Mono and Geist.
   SIL Open Font License 1.1 (OFL.txt in each folder).

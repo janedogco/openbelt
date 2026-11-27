@@ -5,6 +5,7 @@ import { readFileSync, statSync } from "node:fs"
 import { extname, join } from "node:path"
 import firstToolMd from "../../../docs/start.md" with { type: "text" }
 import { allSections } from "./docs.ts"
+import { FAVICON_VERSION } from "./favicon.ts"
 import { DEVICE_GRANT } from "./oauth.ts"
 import * as Runtime from "./runtime/index.ts"
 
@@ -234,7 +235,41 @@ const TYPES = new Map([
 const PAGES = new Map([
   ["/", "index.html"],
   ["/privacy", "privacy.html"],
+  ["/terms", "terms.html"],
 ])
+
+/** Root-level asset paths that browsers and crawlers probe directly. */
+const ASSET_ALIASES = new Map([["/apple-touch-icon.png", "brand/logo/png/apple-touch-icon.png"]])
+
+/** The extension-bearing paths (/index.html, /privacy.html) mapped to their canonical paths. */
+const CANONICAL_REDIRECTS = new Map<string, string>(
+  [...PAGES.entries()].map(([canonical, file]) => [`/${file}`, canonical] as const),
+)
+
+export const canonicalPageRedirect = (path: string) => CANONICAL_REDIRECTS.get(path) ?? null
+
+export const robotsTxt = (origin: string) => `User-agent: *
+Allow: /
+Disallow: /_oauth
+Disallow: /signedout
+Disallow: /claim
+Disallow: /trial
+Disallow: /_event
+
+Sitemap: ${origin}/sitemap.xml
+`
+
+export const sitemapXml = (origin: string) => {
+  const urls = [...PAGES.keys()]
+    .map((path) => `  <url><loc>${origin}${path}</loc></url>`)
+    .join("\n")
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${urls}
+</urlset>
+`
+}
 
 /** A path inside www/ that stays inside it: letters, digits, dashes, dots and slashes, no "..". */
 const WWW_PATH = /^[A-Za-z0-9_-][A-Za-z0-9_./-]*$/
@@ -265,7 +300,7 @@ const SIGNED_OUT_NAV = /<a class="nav-signin" href="\/signin">Sign in<\/a>/
  * and its header has Dashboard for someone signed in.
  */
 export const wwwFile = (path: string, origin: string, signedIn: boolean) => {
-  const file = PAGES.get(path) ?? path.slice(1)
+  const file = PAGES.get(path) ?? ASSET_ALIASES.get(path) ?? path.slice(1)
 
   if (!WWW_PATH.test(file) || file.includes("..")) return null
 
@@ -282,15 +317,17 @@ export const wwwFile = (path: string, origin: string, signedIn: boolean) => {
 
   if (extname(file) !== ".html") return { bytes, type }
 
-  const text = new TextDecoder().decode(bytes).replace("</body>", `${ANALYTICS}</body>`)
+  const text = new TextDecoder()
+    .decode(bytes)
+    .replaceAll("https://openbelt.com", origin)
+    .replace('href="brand/logo/favicon.svg"', `href="brand/logo/favicon.svg?v=${FAVICON_VERSION}"`)
+    .replace("</body>", `${ANALYTICS}</body>`)
 
   if (file !== "index.html") return { bytes: new TextEncoder().encode(text), type }
 
-  const page = text
-    .replaceAll("https://openbelt.com", origin)
-    .replace(SIGNED_OUT_NAV, (links) =>
-      signedIn ? '<a class="nav-signin" href="/start">Dashboard</a>' : links,
-    )
+  const page = text.replace(SIGNED_OUT_NAV, (links) =>
+    signedIn ? '<a class="nav-signin" href="/start">Dashboard</a>' : links,
+  )
 
   return { bytes: new TextEncoder().encode(page), type }
 }

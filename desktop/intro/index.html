@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; font-src 'self'; connect-src 'self'"
+    />
+    <title>OpenBelt Desktop Intro</title>
+    <style>
+      @font-face {
+        font-family: Geist;
+        src: url("fonts/geist.woff2") format("woff2");
+        font-weight: 100 900;
+        font-display: block;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      body {
+        font-family: Geist, system-ui, sans-serif;
+        color: #fff;
+        -webkit-font-smoothing: antialiased;
+      }
+      #root {
+        position: fixed;
+        inset: 0;
+        overflow: hidden;
+        opacity: 1;
+        transition: opacity 0.24s ease-out;
+      }
+      #root.leaving {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #dim {
+        position: fixed;
+        inset: 0;
+        background: #000;
+        opacity: 0;
+        pointer-events: none;
+      }
+      #gl {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+      #film {
+        position: fixed;
+        left: 50%;
+        top: 50%;
+        width: 1440px;
+        height: 900px;
+        transform-origin: center;
+        overflow: hidden;
+        pointer-events: none;
+        visibility: hidden;
+        background: #000;
+      }
+      #fly,
+      #eyes {
+        position: absolute;
+        inset: 0;
+        width: 1440px;
+        height: 900px;
+        display: block;
+        pointer-events: none;
+      }
+      #fly {
+        object-fit: cover;
+        background: #000;
+      }
+      #eyes {
+        mix-blend-mode: screen;
+      }
+      #shade {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        opacity: 0;
+        background: radial-gradient(
+          ellipse 330px 240px at 50% 50%,
+          rgba(0, 0, 0, 0.85) 30%,
+          rgba(0, 0, 0, 0.5) 60%,
+          rgba(0, 0, 0, 0) 100%
+        );
+      }
+      #flash {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        opacity: 0;
+        mix-blend-mode: screen;
+        background: radial-gradient(
+          circle at 50% 50%,
+          #fff 0%,
+          #f3eaff 35%,
+          #c9b8ff 70%,
+          #8f86ff 100%
+        );
+      }
+      #intro {
+        position: fixed;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%) scale(var(--intro-scale, 1));
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        pointer-events: none;
+      }
+      #intro > * {
+        opacity: 0;
+        will-change: transform, opacity;
+      }
+      #tile {
+        width: 96px;
+        height: 96px;
+        border-radius: 21px;
+        background: #000;
+        display: grid;
+        place-items: center;
+        box-shadow:
+          inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+          inset 0 1px 0 rgba(255, 255, 255, 0.14),
+          0 0 0 1px rgba(0, 0, 0, 0.6),
+          0 18px 60px rgba(150, 140, 255, 0.3),
+          0 0 90px rgba(190, 180, 255, 0.16);
+      }
+      #tile svg {
+        width: 52px;
+        height: 52px;
+        display: block;
+      }
+      #line {
+        margin-top: 30px;
+        font-size: 34px;
+        font-weight: 560;
+        letter-spacing: -0.025em;
+        text-shadow: 0 2px 30px rgba(0, 0, 0, 0.6);
+      }
+      #go {
+        margin-top: 30px;
+        pointer-events: auto;
+        height: 48px;
+        min-width: 164px;
+        padding: 0 28px;
+        border: 0;
+        border-radius: 999px;
+        background: #fff;
+        color: #0a0a0f;
+        font:
+          560 16px/1 Geist,
+          system-ui,
+          sans-serif;
+        letter-spacing: -0.01em;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        box-shadow: 0 10px 40px rgba(120, 110, 255, 0.35);
+        transition:
+          background 0.15s,
+          transform 0.12s,
+          box-shadow 0.2s;
+      }
+      #go:hover {
+        background: #ecebff;
+        box-shadow: 0 12px 50px rgba(140, 130, 255, 0.55);
+      }
+      #go:focus {
+        outline: none;
+      }
+      #go:focus-visible {
+        outline: 2px solid rgba(201, 184, 255, 0.9);
+        outline-offset: 3px;
+      }
+      #go:active {
+        transform: scale(0.96) !important;
+        background: #dcdaff;
+      }
+      #go[data-loading] {
+        pointer-events: none;
+        background: #e7e6f5;
+      }
+      #go[data-loading] .label {
+        opacity: 0.55;
+      }
+      #go .spin {
+        display: none;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        border: 2px solid rgba(10, 10, 15, 0.2);
+        border-top-color: #0a0a0f;
+        animation: spin 0.7s linear infinite;
+      }
+      #go[data-loading] .spin {
+        display: block;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      #ctl {
+        position: fixed;
+        right: 20px;
+        bottom: 20px;
+        display: flex;
+        gap: 8px;
+        opacity: 0;
+        transition: opacity 0.4s;
+      }
+      #ctl.on {
+        opacity: 1;
+      }
+      #ctl button {
+        height: 36px;
+        padding: 0 14px;
+        border: 0;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.12);
+        color: #fff;
+        font:
+          500 13px/1 Geist,
+          system-ui,
+          sans-serif;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        cursor: pointer;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        transition:
+          background 0.15s,
+          transform 0.1s;
+      }
+      #ctl button:hover {
+        background: rgba(255, 255, 255, 0.22);
+      }
+      #ctl button:focus {
+        outline: none;
+      }
+      #ctl button:focus-visible {
+        outline: 2px solid rgba(201, 184, 255, 0.9);
+        outline-offset: 2px;
+      }
+      #ctl button:active {
+        transform: scale(0.95);
+        background: rgba(255, 255, 255, 0.3);
+      }
+      #ctl svg {
+        width: 15px;
+        height: 15px;
+      }
+      #fps {
+        position: fixed;
+        left: 12px;
+        bottom: 10px;
+        font:
+          500 11px/1 ui-monospace,
+          monospace;
+        color: rgba(255, 255, 255, 0.5);
+        display: none;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div id="dim"></div>
+      <canvas id="gl"></canvas>
+      <div id="film">
+        <video id="fly" muted playsinline preload="auto"></video>
+        <canvas id="eyes" width="1440" height="900"></canvas>
+      </div>
+      <div id="shade"></div>
+      <div id="flash"></div>
+      <div id="intro">
+        <div id="tile">
+          <svg viewBox="0 0 3 3" aria-label="OpenBelt">
+            <defs>
+              <linearGradient id="mark" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#fefefe" />
+                <stop offset="1" stop-color="#a7a7a7" />
+              </linearGradient>
+            </defs>
+            <path d="M0 0H3V3H0V2H2V1H0Z" fill="url(#mark)" />
+          </svg>
+        </div>
+        <div id="line">Any agent. Your tools.</div>
+        <button id="go" type="button">
+          <span class="spin"></span><span class="label">Get started</span>
+        </button>
+      </div>
+      <div id="ctl">
+        <button id="sound" type="button" aria-label="Toggle sound">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M11 5 6 9H3v6h3l5 4V5Z" fill="currentColor" />
+            <path class="w" d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" />
+            <path class="x" d="m16 9 6 6m0-6-6 6" style="display: none" /></svg
+          ><span>Sound on</span>
+        </button>
+      </div>
+      <div id="fps"></div>
+    </div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

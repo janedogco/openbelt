@@ -16,8 +16,8 @@ separate test data first, where several apps can be tested together.
   four next steps.
 - **[Apps](./apps.md)**: what an app is, deploys and patches, preview environments, promoting and rolling
   back, conflicts, versions, names and limits.
-- **[SDK](./sdk.md)**: `/sdk.js`, the data and realtime API every page can import, and using
-  another app's data.
+- **[SDK](./sdk.md)**: `/sdk.js`, the data, realtime, files, connections, device and desktop
+  capabilities API every page can import, and using another app's data.
 - **[Who is viewing](./viewers.md)**: `db.me()`, sign-in, what a document's `author` proves, and
   testing as several people.
 - **[Functions](./functions.md)**: an app's server code (`functions/<name>.js`), called from its

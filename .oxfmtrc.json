@@ -11,6 +11,8 @@
     "deploy/grafana/dashboards/**",
     "brand/film/**",
     // Third-party libraries a starter ships as published (minified), never edited here.
-    "packages/platform/starters/*/vendor/**"
+    "packages/platform/starters/*/vendor/**",
+    // Bundled Three.js module for the OpenBelt Desktop first-run intro (minified upstream bundle).
+    "desktop/intro/vendor/**"
   ]
 }

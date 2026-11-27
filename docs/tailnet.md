@@ -1,11 +1,11 @@
 ---
 title: OpenBelt on your tailnet
-description: Run OpenBelt on one Mac for your Tailscale tailnet with bun run tailnet: always on, one workspace, everyone signed in as their Tailscale login, agents connected over MCP from any device; the domain it needs once, upgrading (tried on a copy first, snapshotted, rolled back by itself if it fails), rollback, stopping, where the data lives, and what it trusts.
+description: Run OpenBelt on one machine (macOS or Linux) for your Tailscale tailnet with bun run tailnet: always on, one workspace, everyone signed in as their Tailscale login, agents connected over MCP from any device; the domain it needs once, upgrading (tried on a live backup copy first, snapshotted, rolled back by itself if it fails), rollback, stopping, where the data lives, and what it trusts.
 ---
 
 # OpenBelt on your tailnet
 
-`bun run tailnet up` runs OpenBelt on this Mac for everyone on your tailnet. Agents on any device
+`bun run tailnet up` runs OpenBelt on this machine (launchd on macOS, `systemd --user` on Linux) for everyone on your tailnet. Agents on any device
 connect over MCP, people open apps in the browser, and nobody off the tailnet can reach it. It
 needs Tailscale running and logged in, and a domain set up once (below). Nothing else to sign up for.
 
@@ -180,11 +180,9 @@ from hosted `openbelt.com` (and from other tailnet members).
 
 ## Limits
 
-- `bun run tailnet` manages launchd services on macOS only. On an always-on Linux box on your
-  tailnet, run `scripts/frontdoor.ts` and `packages/platform/src/server.ts` (or `bun run dev`) under
-  `systemd --user` with the same `~/.config/openbelt/dev.env` wildcard domain and certificate.
+- `bun run tailnet` manages `launchd` services on macOS and `systemd --user` services on Linux (enable `loginctl enable-linger` on a headless Linux box so the services keep running after logout).
 - One machine: when it sleeps or is off, the apps are down.
 - Port 443 is often held by something else on a Mac (a local proxy, OrbStack), so it serves on
   8444 or the next free port.
-- No CPU limit per request. A bug in OpenBelt that loops forever hangs the platform (launchd
+- No CPU limit per request. A bug in OpenBelt that loops forever hangs the platform (the service manager
   restarts it only when it exits); run `bun run tailnet up` again.

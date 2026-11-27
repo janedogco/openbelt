@@ -190,21 +190,6 @@ admin, and only once they allowed the app all of what it asks for there. Another
 calling the function, and a `later` or trigger run they started, get the workspace's token only (on a
 connection that takes only people's own tokens, the call is refused, saying so).
 
-## Sending mail with Gmail API
-
-Google's Gmail MCP server (`google-gmail`) reads, searches, labels and drafts mail, but doesn't
-send it. `google-gmail-api` is in the catalog for sending alone (`gmail.send`), read from Google's
-Discovery document and sharing the workspace's one Google OAuth app ([below](#signing-in-what-admins-set-up)):
-
-```js
-connection_call({
-  tool: "google-gmail-api.gmail_users_messages_send",
-  input: { userId: "me", body: { raw: "<the RFC 2822 message, base64url>" } },
-})
-```
-
-Any other Google REST API can still be added by its Discovery document URL (`--kind openapi --spec https://www.googleapis.com/discovery/v1/apis/<api>/<version>/rest`, [below](#apis-openapi-and-graphql)).
-
 ## Marks
 
 A connection's tile in Connections is its service's logo on the service's brand color (GitHub,
@@ -313,8 +298,7 @@ OpenBelt has a catalog of MCP servers it knows (Linear, Notion, Jira and Conflue
 Stripe, Supabase, Cloudflare, Vercel, Neon, PostHog, Datadog, Grafana, PagerDuty, GitLab, Airtable,
 PayPal, Paddle, Ramp, Webflow, Canva, Miro, ClickUp, Attio, Granola, GitHub, Google Workspace,
 DeepWiki, Microsoft Learn, AWS Knowledge, fal, Higgsfield, Apify and more; `bun run providers list`
-lists them all), of APIs people sign in to (Gmail API for sending,
-[above](#sending-mail-with-gmail-api)), and of public APIs that need no sign-in (OSV, Open-Meteo, World Bank,
+lists them all), and of public APIs that need no sign-in (OSV, Open-Meteo, World Bank,
 Crossref, ClinicalTrials.gov, Spaceflight News, PokeAPI, Countries, the National Weather Service,
 Frankfurter's exchange rates, Wikipedia, xkcd, and Swagger's Petstore sandbox).
 Each knows its address, how people sign in, and good defaults: whose account (each person's own,
@@ -358,7 +342,7 @@ add the connection. A few need more:
   service's name for a client of its sign-in) there once: their Add page, and the connection's
   page until it's done, say where, show the callback URL to give it, and take its client ID and
   secret. GitHub's OAuth apps need the secret even with PKCE. The callback URL is the same for
-  every connection at that sign-in server, so all of Google's (its MCP servers and its APIs)
+  every connection at that sign-in server, so all of Google's
   share one Google OAuth app: once one has it, adding the others asks for nothing. To replace it, use the connection's
   page, or `bun run workspace connections client <name> --client-id <id> < secret.txt`.
 - Google's Workspace MCP servers (Gmail, Drive, Docs, Sheets, Slides, Calendar, Chat, Tasks and
@@ -369,7 +353,6 @@ add the connection. A few need more:
   skips app review and the 7-day Testing token limit. For a multi-user workspace, create a Web OAuth
   client in Google Cloud Console with "Use this client for an AI-powered agent" ticked and the
   Workspace MCP services enabled ([Google's setup guide](https://developers.google.com/workspace/guides/configure-mcp-servers)).
-  Google's REST APIs need neither.
 - Zendesk reads OpenBelt's client metadata document from your workspace host, so the workspace host has to be
   reachable from the internet: https, with no tailnet in front of it.
   Linear and some others refuse an `http://` callback: connect from an https workspace host
@@ -515,8 +498,8 @@ bun run workspace connections add ghql https://api.github.com/graphql --kind gra
   name overrides it (xkcd's spec says http, which OpenBelt doesn't send to).
 - The token goes where the spec's security scheme says (an API key header or query parameter,
   HTTP basic, else a bearer header); `--auth bearer|basic|header:<name>|query:<name>` says
-  otherwise. An API added by its spec takes a pasted token; one from the catalog that people sign
-  in to ([Gmail API](#sending-mail-with-gmail-api)) signs in with OAuth like an MCP server: where its protected
+  otherwise. An API added by its spec takes a pasted token by default; one added with `--sign-in oauth`
+  (or from the catalog with OAuth) signs in with OAuth like an MCP server: where its protected
   resource metadata says, else at its catalog entry's issuer. Its token is refreshed once when the
   API answers 401, and a 403 for a missing scope hands the person a link that asks for it.
 - A spec of more than 300 operations isn't added until you pick its tags: the refusal lists them

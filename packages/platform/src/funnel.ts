@@ -14,15 +14,31 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Option from "effect/Option"
 import * as Redacted from "effect/Redacted"
+import * as Schema from "effect/Schema"
 import { browserOf, clientAddress } from "./http.ts"
 import { REMEMBERED_COOKIE, SESSION_SECRET } from "./session.ts"
+
+/** Client-side marketing interactions sent by the marketing page to POST /_event. */
+const MarketingEventName = Schema.Literals(["copy_prompt", "copy_cli", "cta_click", "pricing_seen"])
+
+export const MarketingEvent = Schema.Struct({
+  event: MarketingEventName,
+  place: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9_-]{1,32}$/))),
+})
+
+export const EVENT_BYTES = 512
 
 /** The steps, in order: a person's in the browser, then an agent's (each agent's later steps are its tool calls' own lines). */
 export type Step =
   | "landing"
+  | "copy_prompt"
+  | "copy_cli"
+  | "cta_click"
+  | "pricing_seen"
   | "start"
   | "signin"
   | "code"
+  | "code_failed"
   | "google"
   | "sso"
   | "signed_in"
@@ -157,9 +173,25 @@ export const funnel = Effect.fnUntraced(function* (
 
   const shown = [more.email, more.detail].filter((part) => part !== undefined && part !== "")
 
-  const line = Effect.logInfo(`funnel: ${[step, ...shown].join(" ")}`).pipe(
-    Effect.annotateLogs({ trace, step, visitor, kind, source, browser: browserOf(agent) }),
+  const person = (more.email ?? more.viewer ?? "").toLowerCase()
+
+  const base = Effect.logInfo(`funnel: ${[step, ...shown].join(" ")}`).pipe(
+    Effect.annotateLogs({
+      trace,
+      step,
+      visitor,
+      kind,
+      source,
+      browser: browserOf(agent),
+    }),
   )
+
+  const detailed =
+    more.detail !== undefined && more.detail !== ""
+      ? base.pipe(Effect.annotateLogs("detail", more.detail))
+      : base
+
+  const line = person === "" ? detailed : detailed.pipe(Effect.annotateLogs("person", person))
 
   yield* more.agent === undefined ? line : line.pipe(Effect.annotateLogs("agent", more.agent))
 

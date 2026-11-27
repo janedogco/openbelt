@@ -13,7 +13,16 @@ import { member } from "./contracts.ts"
 import { functionPath } from "./functions.ts"
 import { skillProblems } from "./skills.ts"
 import type { FileContent, LogLine, AppEdit, AppFile, VersionEntry } from "./model.ts"
-import { CONFIG_LIMITS, contractOf, Refused, AppConfig, PublicBlock, secretsOf } from "./model.ts"
+import {
+  aiEnabledOf,
+  aiWebSearchOf,
+  CONFIG_LIMITS,
+  contractOf,
+  Refused,
+  AppConfig,
+  PublicBlock,
+  secretsOf,
+} from "./model.ts"
 import { publicProblems } from "./public.ts"
 import type { RemixRef } from "./remix.ts"
 
@@ -209,7 +218,7 @@ const parseWhole = (text: string, publicProblem: string | undefined) =>
       : Result.mapError(
           decodeConfig(text, { onExcessProperty: "error" }),
           (e) =>
-            `openbelt.json isn't valid: ${e.message.replaceAll("Expected no excess property", "unknown key").replaceAll(/\s*\n\s*/g, " ")}. All of it is optional; its shape is ${CONFIG_EXAMPLE} (collections: what a document in each holds, a line or {"description": "...", "schema": {JSON Schema}} that every write there must fit (a JSON Schema here or in a function takes type, properties, required, additionalProperties, items, enum, const, anyOf, minimum, maximum, minLength, maxLength, minItems, maxItems and description, not pattern or format); writable: collections other apps' pages may write to; rules: who may read, create, update and delete in each collection, all four when it has any, e.g. "rules": {"polls": {"read": "anyone", "create": "signedIn", "update": "doc.author == me", "delete": "doc.author == me"}}, see docs({ page: "rules" }); tools: the connection tools its pages call with tools.call, and whose credential each runs with, e.g. "tools": {"linear.list_issues": "viewer", "deepwiki.ask_wiki_question": "workspace"}; functions: each server function, functions/<name>.js, with a line on what it does, its input and result, e.g. "functions": {"vote": "records the caller's vote. input: {option}; returns {counts}"}; schedules: functions the live version runs on a cron, e.g. "schedules": {"digest": {"cron": "0 9 * * 1-5", "timezone": "America/Denver"}}; webhooks: functions outside systems POST to, e.g. "webhooks": {"build": {"verify": "hmac-sha256"}}; triggers: functions run after a change to a collection, e.g. "triggers": {"notify": {"on": "add:members"}}; secrets: API keys its functions send, set with set_secret, e.g. "secrets": {"MAPS_API_KEY": "the maps service's key"} or {"MAPS_API_KEY": {"for": "the maps service's key", "hosts": ["api.example.com"]}}; network: the hosts its functions may fetch, e.g. "network": ["api.example.com", "localhost:4599"]; uses: the workspace's connections its functions call, e.g. "uses": {"deepwiki": "answers questions about a repo"}; card: what a link preview shows to someone not signed in, "private" (the default: the workspace only) or "public" (the app's own card: its name, description and a look at its page); color: its colour, behind its icon and on its link preview card, e.g. "color": "#2563eb"; icon: a Lucide icon for its tile, e.g. "icon": "scissors"; public: the app for anyone on the public host, with what they may reach, e.g. ${PUBLIC_EXAMPLE}; a function's entry can also be {"description": "...", "kind": "query", "internal": true, "input": {JSON Schema}, "output": {JSON Schema}}, where internal: true lets only the app's own code run it). Limits: description up to ${CONFIG_LIMITS.description} characters, each collection's line up to ${CONFIG_LIMITS.collection}, each function's up to ${CONFIG_LIMITS.function}; collection names are 1-40 lowercase letters, digits, "_" and "-".`,
+            `openbelt.json isn't valid: ${e.message.replaceAll("Expected no excess property", "unknown key").replaceAll(/\s*\n\s*/g, " ")}. All of it is optional; its shape is ${CONFIG_EXAMPLE} (collections: what a document in each holds, a line or {"description": "...", "schema": {JSON Schema}} that every write there must fit (a JSON Schema here or in a function takes type, properties, required, additionalProperties, items, enum, const, anyOf, minimum, maximum, minLength, maxLength, minItems, maxItems and description, not pattern or format); writable: collections other apps' pages may write to; rules: who may read, create, update and delete in each collection, all four when it has any, e.g. "rules": {"polls": {"read": "anyone", "create": "signedIn", "update": "doc.author == me", "delete": "doc.author == me"}}, see docs({ page: "rules" }); tools: the connection tools its pages call with tools.call, and whose credential each runs with, e.g. "tools": {"linear.list_issues": "viewer", "deepwiki.ask_wiki_question": "workspace"}; functions: each server function, functions/<name>.js, with a line on what it does, its input and result, e.g. "functions": {"vote": "records the caller's vote. input: {option}; returns {counts}"}; schedules: functions the live version runs on a cron, e.g. "schedules": {"digest": {"cron": "0 9 * * 1-5", "timezone": "America/Denver"}}; webhooks: functions outside systems POST to, e.g. "webhooks": {"build": {"verify": "hmac-sha256"}}; triggers: functions run after a change to a collection, e.g. "triggers": {"notify": {"on": "add:members"}}; secrets: API keys its functions send, set with set_secret, e.g. "secrets": {"MAPS_API_KEY": "the maps service's key"} or {"MAPS_API_KEY": {"for": "the maps service's key", "hosts": ["api.example.com"]}}; network: the hosts its functions may fetch, e.g. "network": ["api.example.com", "localhost:4599"]; uses: the workspace's connections its functions call, e.g. "uses": {"deepwiki": "answers questions about a repo"}; card: what a link preview shows to someone not signed in, "private" (the default: the workspace only) or "public" (the app's own card: its name, description and a look at its page); color: its colour, behind its icon and on its link preview card, e.g. "color": "#2563eb"; icon: a Lucide icon for its tile, e.g. "icon": "scissors"; title: its human-readable display name shown on cards and in the header, separate from its URL slug, e.g. "title": "STL Studio"; desktop: optional OpenBelt Desktop capabilities (floating, tray, shortcuts, notify, capture, clipboard, width, height), e.g. "desktop": {"floating": true, "tray": true, "shortcuts": ["Alt+Shift+J"], "notify": true, "capture": true, "clipboard": true}; public: the app for anyone on the public host, with what they may reach, e.g. ${PUBLIC_EXAMPLE}; a function's entry can also be {"description": "...", "kind": "query", "internal": true, "input": {JSON Schema}, "output": {JSON Schema}}, where internal: true lets only the app's own code run it). Limits: title up to ${CONFIG_LIMITS.title} characters, description up to ${CONFIG_LIMITS.description} characters, each collection's line up to ${CONFIG_LIMITS.collection}, each function's up to ${CONFIG_LIMITS.function}; collection names are 1-40 lowercase letters, digits, "_" and "-".`,
         )
 
 const parseConfig = (text: string) => parseWhole(text, publicBlockProblem(text))
@@ -258,6 +267,29 @@ const readConfig = (text: string, version: string): StoredConfig => {
 
 export const fromLaterOpenBelt = (stored: StoredConfig) =>
   stored.kind === "unreadable" || stored.skipped.length > 0
+
+const desktopProblems = (
+  config: AppConfig,
+  files: ReadonlyMap<string, Entry>,
+): ReadonlyArray<string> => {
+  const menuPath = config.desktop?.menuBar?.path
+
+  if (menuPath === undefined || menuPath === "/") return []
+
+  const rel = menuPath.replace(/^\/+/, "")
+
+  if (files.has(rel)) return []
+
+  if (!rel.endsWith(".html") && files.has(`${rel}.html`)) {
+    return [
+      `openbelt.json desktop.menuBar.path "${menuPath}" does not match a file in this deploy: use "/${rel}.html"`,
+    ]
+  }
+
+  return [
+    `openbelt.json desktop.menuBar.path "${menuPath}" was not found in this deploy: add "${rel}" or point path at an existing HTML file`,
+  ]
+}
 
 export const settingsOf = (stored: StoredConfig): AppConfig =>
   stored.kind === "read" ? stored.config : {}
@@ -368,20 +400,42 @@ const reachAdded = (live: AppConfig, next: AppConfig): ReadonlyArray<string> => 
   ...Object.keys(next.uses ?? {})
     .filter((used) => !Object.keys(live.uses ?? {}).includes(used))
     .map((used) => `"uses" connection ${used}`),
-  ...Object.keys(next.tools ?? {})
-    .filter((tool) => !Object.keys(live.tools ?? {}).includes(tool))
-    .map((tool) => `"tools" tool ${tool}`),
-  ...Object.keys(next.webhooks ?? {})
-    .filter((hook) => !Object.keys(live.webhooks ?? {}).includes(hook))
-    .map((hook) => `"webhooks" entry ${hook}`),
+  ...Object.entries(next.tools ?? {})
+    .filter(([tool, binding]) => live.tools?.[tool] !== binding)
+    .map(([tool]) =>
+      Object.hasOwn(live.tools ?? {}, tool)
+        ? `"tools" binding for ${tool}`
+        : `"tools" tool ${tool}`,
+    ),
+  ...Object.entries(next.webhooks ?? {})
+    .filter(
+      ([hook, spec]) =>
+        !Object.hasOwn(live.webhooks ?? {}, hook) ||
+        JSON.stringify(live.webhooks?.[hook]) !== JSON.stringify(spec),
+    )
+    .map(([hook]) =>
+      Object.hasOwn(live.webhooks ?? {}, hook)
+        ? `"webhooks" verification for ${hook}`
+        : `"webhooks" entry ${hook}`,
+    ),
   ...(next.public !== undefined && JSON.stringify(next.public) !== JSON.stringify(live.public)
     ? [live.public === undefined ? 'a "public" block' : 'a changed "public" block']
     : []),
+  ...(next.card === "public" && live.card !== "public" ? ['"card": "public"'] : []),
+  ...(!aiEnabledOf(live) && aiEnabledOf(next) ? ['"ai"'] : []),
+  ...(!aiWebSearchOf(live) && aiWebSearchOf(next) ? ['"ai" webSearch'] : []),
 ]
 
 /** What an agent that may not add reach is told when the version it would make live does. */
 const reachRefusal = (added: ReadonlyArray<string>, by: string) =>
   `making this version live adds to what leaves OpenBelt or who gets in (${added.join(", ")}), and this agent's level stops short of that ("all"). Deploy it into a preview environment (preview: "<name>"), then ${by} makes it live on the app's panel (History), or raises this agent's level to "all" in Settings, Agents.`
+
+export type PromoteUndo = {
+  readonly version: string
+  readonly promotedAt: string | null
+  readonly promotedBy: string | null
+  readonly n: number
+}
 
 export const openVersions = Effect.fn("Versions.open")(function* (
   storage: DurableObjectStorage,
@@ -566,7 +620,7 @@ export const openVersions = Effect.fn("Versions.open")(function* (
 
     const config = parsed === undefined ? {} : Result.getOrElse(parsed, (): AppConfig => ({}))
     const listed = Object.keys(config.functions ?? {})
-    const problems: Array<string> = [...publicProblems(config)]
+    const problems: Array<string> = [...publicProblems(config), ...desktopProblems(config, files)]
     const loadable: Array<{ name: string; hash: string; code: string }> = []
 
     for (const name of Object.keys(config.schedules ?? {})) {
@@ -1087,10 +1141,32 @@ export const openVersions = Effect.fn("Versions.open")(function* (
       })
     }
 
+    const targetConfig = yield* config(version)
+
+    if (targetConfig.kind === "unreadable") {
+      yield* hooks.log("warn", trace, `promote refused: ${targetConfig.problem}`)
+
+      return yield* new Refused({
+        message: `version "${version}" can't be made live because this OpenBelt can't read its openbelt.json (probably a later OpenBelt wrote it, before a rollback). Deploy a new version with a valid openbelt.json instead. ${targetConfig.problem}`,
+      })
+    }
+
     if (!reach) {
-      const added = reachAdded(settingsOf(yield* config()), settingsOf(yield* config(version)))
+      const added = reachAdded(settingsOf(yield* config()), settingsOf(targetConfig))
 
       if (added.length > 0) return yield* new Refused({ message: reachRefusal(added, by) })
+    }
+
+    const [prior] = yield* (yield* sql.exec<{ n: number }>(
+      "SELECT n FROM versions WHERE version = ?",
+      version,
+    )).toArray()
+
+    const undo: PromoteUndo = {
+      version,
+      promotedAt: target.promotedAt,
+      promotedBy: target.promotedBy,
+      n: prior?.n ?? 0,
     }
 
     const previous = liveName() ?? null
@@ -1112,10 +1188,25 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     )
     yield* hooks.wentLive(version, previous)
 
-    return { version, previous }
+    return { version, previous, undo }
   })
 
-  const restore = Effect.fnUntraced(function* (previous: string | null, trace: string) {
+  const restore = Effect.fnUntraced(function* (
+    previous: string | null,
+    trace: string,
+    undo?: PromoteUndo,
+  ) {
+    if (undo !== undefined) {
+      yield* sql.exec(
+        "UPDATE versions SET promoted_at = ?, promoted_by = ?, n = ? WHERE version = ?",
+        undo.promotedAt,
+        undo.promotedBy,
+        undo.n,
+        undo.version,
+      )
+      yield* forget
+    }
+
     if (previous === null) kv.delete("live")
     else kv.put("live", previous)
 

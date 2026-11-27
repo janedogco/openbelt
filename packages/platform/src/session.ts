@@ -45,6 +45,8 @@ const Session = Schema.Union([
     by: Schema.NullOr(Schema.String),
     /** The apps its check reaches, the checked app first (mcp.ts checkApp): any other app refuses it (gateway.ts onAppHost). */
     apps: Schema.Array(AppName),
+    env: Schema.optionalKey(Schema.String),
+    readonly: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("check"),
@@ -52,6 +54,8 @@ const Session = Schema.Union([
     until: Schema.Number,
     by: Schema.NullOr(Schema.String),
     apps: Schema.Array(AppName),
+    env: Schema.optionalKey(Schema.String),
+    readonly: Schema.optionalKey(Schema.Boolean),
   }),
   // OpenBelt taking app `app`'s gallery picture (shots.ts): that app, and the apps that aren't private (gateway.ts onAppHost).
   Schema.Struct({
@@ -122,7 +126,7 @@ export const SIGNIN = Config.Literals(SIGN_INS, "OPENBELT_SIGNIN").pipe(
   Config.withDefault("off" as const),
 )
 
-export const openHosts = (signIn: SignIn) => signIn === "off"
+export const openHosts = (signIn: SignIn) => signIn !== "tailscale"
 
 /**
  * Who may say who is viewing: the front door. That's a proxy on this machine (tailscale serve, bun run dev's and bun run tailnet's
@@ -155,6 +159,7 @@ export const GATEWAY_HEADERS = [
   AUTO_UPDATE_HEADER,
   "x-openbelt-caller",
   "x-openbelt-caller-env",
+  "x-openbelt-readonly",
   "x-openbelt-path",
   "x-openbelt-from",
   "x-openbelt-trace",

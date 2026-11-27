@@ -9,7 +9,7 @@ import { createServer } from "node:net"
 import { join, resolve } from "node:path"
 import { Option, Schema } from "effect"
 import { certificatesOf, describeDomain, domainOf, SETUP, tailnetAddress } from "./domain.ts"
-import { openFrontDoor } from "./frontdoor.ts"
+import { DEV_SIGNIN_CODE, openFrontDoor, parseLoggedCode } from "./frontdoor.ts"
 import { sweep } from "./sweep.ts"
 import { tidy } from "./tidy.ts"
 import { servedTo, tailscale } from "./tailscale.ts"
@@ -169,12 +169,20 @@ const Said = Schema.decodeUnknownOption(
   ),
 )
 
+/** Latest email sign-in code logged per address when no mail service is set up, so `DEV_SIGNIN_CODE` works through the front door. */
+const devCodes = new Map<string, string>()
+
 /** A JSON log line as a person reads it in this terminal (the file keeps the JSON): time, level, message, trace, cause. */
 const readable = (line: string) =>
   Option.match(Said(line), {
     onNone: () => line,
-    onSome: (l) =>
-      `${new Date(l.at).toTimeString().slice(0, 8)} ${l.level.padEnd(5)} ${l.msg}${l.trace === undefined ? "" : `  (trace ${l.trace})`}${l.cause === undefined ? "" : `\n${l.cause}`}`,
+    onSome: (l) => {
+      const logged = parseLoggedCode(l.msg)
+
+      if (logged !== undefined) devCodes.set(logged.email, logged.code)
+
+      return `${new Date(l.at).toTimeString().slice(0, 8)} ${l.level.padEnd(5)} ${l.msg}${l.trace === undefined ? "" : `  (trace ${l.trace})`}${l.cause === undefined ? "" : `\n${l.cause}`}`
+    },
   })
 
 const tee = async (from: ReadableStream<Uint8Array>, to: NodeJS.WriteStream) => {
@@ -196,6 +204,8 @@ void tee(child.stdout, process.stdout)
 
 void tee(child.stderr, process.stderr)
 
+const emailMode = process.argv.includes("--email")
+
 const door = openFrontDoor({
   listeners: [
     { address: "127.0.0.1", port: PORT, certificates: [], owner: { login, name } },
@@ -204,9 +214,7 @@ const door = openFrontDoor({
       : [
           {
             address,
-            identity: process.argv.includes("--email")
-              ? ("email" as const)
-              : ("tailscale" as const),
+            identity: emailMode ? ("email" as const) : ("tailscale" as const),
             port: HTTPS_PORT,
             certificates: certificatesOf(
               domain,
@@ -218,6 +226,7 @@ const door = openFrontDoor({
   ],
   to: INNER,
   publicHost: PUBLIC_HOST,
+  devCode: (email) => devCodes.get(email),
 })
 
 // Ctrl-C reaches the server already; stopped from outside (a closed terminal, kill, timeout),
@@ -259,7 +268,9 @@ if (
   const tailnet =
     domain === undefined
       ? `not on it yet. ${SETUP}`
-      : `https://acme.${domain.domain}:${HTTPS_PORT}, ${process.argv.includes("--email") ? "email sign-in" : "everyone there as their own Tailscale login"}`
+      : emailMode
+        ? `https://${domain.domain}:${HTTPS_PORT} (onboarding) and https://acme.${domain.domain}:${HTTPS_PORT}, email sign-in (dev code: ${DEV_SIGNIN_CODE})`
+        : `https://acme.${domain.domain}:${HTTPS_PORT}, everyone there as their own Tailscale login`
 
   console.log(`
   OpenBelt is running (workspace "acme"; each app on its own host, <app>--acme.<host>):

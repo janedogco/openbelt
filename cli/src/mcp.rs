@@ -222,6 +222,15 @@ impl Session {
     /// Calls a tool: its structured result (else its text, as JSON when it is), or the refusal. A
     /// terminal can't show an image, so each one goes to a file and the result names its path.
     pub fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, Failure> {
+        self.call_with_output(tool, arguments, None)
+    }
+
+    pub fn call_with_output(
+        &mut self,
+        tool: &str,
+        arguments: Value,
+        output: Option<&std::path::Path>,
+    ) -> Result<Value, Failure> {
         let r = self.request(
             "tools/call",
             json!({ "name": tool, "arguments": arguments }),
@@ -242,13 +251,20 @@ impl Session {
             Some(v) if !v.is_null() => v.clone(),
             _ => serde_json::from_str(&text).unwrap_or(Value::String(text)),
         };
-        if let (Value::Object(o), Some(path)) = (&mut result, save_image(tool, &r["content"])?) {
+        let saved = save_images(tool, &r["content"], output)?;
+        if let (Value::Object(o), Some(first)) = (&mut result, saved.first()) {
             let key = if tool == "check_app" {
                 "screenshot"
             } else {
                 "image"
             };
-            o.insert(key.into(), Value::String(path));
+            o.insert(key.into(), Value::String(first.clone()));
+            if saved.len() > 1 {
+                o.insert(
+                    "images".into(),
+                    Value::Array(saved.into_iter().map(Value::String).collect()),
+                );
+            }
         }
         Ok(result)
     }
@@ -259,38 +275,72 @@ enum Posted {
     Unauthorized,
 }
 
-/// A result's first image, written to `<temp>/openbelt/<tool>-<ms>-<pid>.<type>`: its path, or None
-/// when the result has none.
-fn save_image(tool: &str, content: &Value) -> Result<Option<String>, Failure> {
+/// Every image in a result, written to `--output` (if given) or `<temp>/openbelt/<tool>-<ms>-<pid>.<type>`.
+fn save_images(
+    tool: &str,
+    content: &Value,
+    output: Option<&std::path::Path>,
+) -> Result<Vec<String>, Failure> {
     use base64::Engine;
-    let Some(image) = content
+    let images: Vec<&Value> = content
         .as_array()
-        .and_then(|c| c.iter().find(|p| p["type"] == "image"))
-    else {
-        return Ok(None);
-    };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(image["data"].as_str().unwrap_or(""))
-        .map_err(|e| Failure::Error(format!("{tool} sent an image that isn't base64: {e}")))?;
-    let kind = image["mimeType"]
-        .as_str()
-        .and_then(|m| m.strip_prefix("image/"))
-        .filter(|k| k.chars().all(|c| c.is_ascii_alphanumeric()))
-        .unwrap_or("bin");
-    let dir = std::env::temp_dir().join("openbelt");
+        .into_iter()
+        .flatten()
+        .filter(|p| p["type"] == "image")
+        .collect();
+    if images.is_empty() {
+        return Ok(vec![]);
+    }
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    let path = dir.join(format!("{tool}-{ms}-{}.{kind}", std::process::id()));
-    std::fs::create_dir_all(&dir)
-        .and_then(|()| std::fs::write(&path, bytes))
-        .map_err(|e| {
+    let pid = std::process::id();
+    let mut paths = Vec::with_capacity(images.len());
+    for (idx, image) in images.iter().enumerate() {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(image["data"].as_str().unwrap_or(""))
+            .map_err(|e| Failure::Error(format!("{tool} sent an image that isn't base64: {e}")))?;
+        let kind = image["mimeType"]
+            .as_str()
+            .and_then(|m| m.strip_prefix("image/"))
+            .filter(|k| k.chars().all(|c| c.is_ascii_alphanumeric()))
+            .unwrap_or("bin");
+        let path = match output {
+            Some(chosen) if idx == 0 => chosen.to_path_buf(),
+            Some(chosen) => {
+                let stem = chosen
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("image");
+                let ext = chosen.extension().and_then(|e| e.to_str()).unwrap_or(kind);
+                chosen.with_file_name(format!("{stem}.{idx}.{ext}"))
+            }
+            None => {
+                let dir = std::env::temp_dir().join("openbelt");
+                if idx == 0 {
+                    dir.join(format!("{tool}-{ms}-{pid}.{kind}"))
+                } else {
+                    dir.join(format!("{tool}-{ms}-{pid}-{idx}.{kind}"))
+                }
+            }
+        };
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| {
+                Failure::Error(format!(
+                    "can't save {tool}'s image to {}: {e}",
+                    path.display()
+                ))
+            })?;
+        }
+        std::fs::write(&path, bytes).map_err(|e| {
             Failure::Error(format!(
                 "can't save {tool}'s image to {}: {e}",
                 path.display()
             ))
         })?;
-    Ok(Some(path.display().to_string()))
+        paths.push(path.display().to_string());
+    }
+    Ok(paths)
 }
 
 pub fn signed_out(c: &Credentials) -> Failure {

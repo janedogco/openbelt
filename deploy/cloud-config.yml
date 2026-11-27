@@ -17,8 +17,8 @@
 #   2. ufw: the same, and SSH (2222) only on tailscale0 once the machine is on the tailnet.
 #   3. sshd: keys only, holu only, no root, no forwarding. CI and deploys come in as `deploy` over Tailscale SSH, which the
 #      tailnet policy allows (docs/running.md) and which doesn't use sshd.
-#   4. deploy: runs Docker and nothing else (no sudo, no password, no key).
-#   5. unattended-upgrades: security updates daily, rebooting at 04:00 UTC when one needs it.
+#   4. deploy: runs Docker and reads system/upgrade logs via adm/systemd-journal (no sudo, no password, no key).
+#   5. unattended-upgrades: security updates daily, rebooting at 10:00 UTC when one needs it.
 
 ssh_pwauth: false
 disable_root: true
@@ -45,6 +45,7 @@ packages:
   - ufw
   - unattended-upgrades
   - docker.io
+  - docker-buildx
   - docker-compose-v2
 
 write_files:
@@ -70,7 +71,7 @@ write_files:
   - path: /etc/apt/apt.conf.d/52openbelt-unattended
     content: |
       Unattended-Upgrade::Automatic-Reboot "true";
-      Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+      Unattended-Upgrade::Automatic-Reboot-Time "10:00";
       Unattended-Upgrade::Remove-Unused-Dependencies "true";
   - path: /etc/apt/apt.conf.d/20auto-upgrades
     content: |
@@ -104,7 +105,7 @@ runcmd:
       "-c",
       'if [ ! -f /swapfile ]; then fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo "/swapfile none swap sw 0 0" >> /etc/fstab; fi',
     ]
-  - usermod -aG docker deploy
+  - usermod -aG docker,adm,systemd-journal deploy
   - systemctl enable --now docker fail2ban unattended-upgrades
   - ufw default deny incoming
   - ufw default allow outgoing

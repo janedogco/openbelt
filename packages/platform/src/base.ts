@@ -4,11 +4,14 @@
 // new one they make (its first admin, invite-only). An agent's codes and tokens then carry their workspace (<workspace>~<token>), so this
 // host's /mcp and /_oauth/token pass each to that workspace's own (oauth.ts, mcp.ts), which decide as they would on the workspace's host.
 import { createHash } from "node:crypto"
+import * as Runtime from "./runtime/index.ts"
+import * as Config from "effect/Config"
 import * as Effect from "effect/Effect"
 import { HttpServerRequest } from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Match from "effect/Match"
 import * as Option from "effect/Option"
+import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import ApexDO, {
   APEX,
@@ -18,7 +21,13 @@ import ApexDO, {
   workDomainOf,
 } from "./apex.ts"
 import { cappedBody } from "./app.ts"
-import { freeWorkspaceRefusalMessage } from "./billing.ts"
+import {
+  type BillingConfig,
+  createNewWorkspaceCheckout,
+  freeWorkspaceRefusalLine,
+  freeWorkspaceRefusalMessage,
+  planSubtitle,
+} from "./billing.ts"
 import {
   basicOf,
   bearer,
@@ -49,7 +58,9 @@ import { deviceRoute } from "./device.ts"
 import WorkspaceDO from "./workspace.ts"
 import type { sessions } from "./session.ts"
 import {
+  checkoutPendingPage,
   claimPage,
+  createWorkspacePage,
   type Membership,
   type WorkspacePick,
   workspacePickPage,
@@ -59,8 +70,18 @@ import {
 } from "./settings.ts"
 import { PROVIDERS } from "./oidc.ts"
 import { TRIALS, TRIALS_PER_HOUR, trialName } from "./trials.ts"
-import { authMd, homeMd, llmsTxt, startMd, tellYourHuman, wwwFile } from "./welcome.ts"
-import { agentOfUserAgent, funnel, keepSource } from "./funnel.ts"
+import {
+  authMd,
+  canonicalPageRedirect,
+  homeMd,
+  llmsTxt,
+  robotsTxt,
+  sitemapXml,
+  startMd,
+  tellYourHuman,
+  wwwFile,
+} from "./welcome.ts"
+import { agentOfUserAgent, EVENT_BYTES, funnel, keepSource, MarketingEvent } from "./funnel.ts"
 import { agentOf, clientNameIn } from "./tool-calls.ts"
 
 type Answer = HttpServerResponse.HttpServerResponse
@@ -89,14 +110,20 @@ type BaseDeps = {
   readonly workspaceNamed: (name: WorkspaceName) => Effect.Effect<Workspace>
   /** A workspace's own host, from a request to this one (same scheme and port). */
   readonly workspaceOrigin: (url: URL, workspace: Workspace) => string
-  readonly billingEnabled: boolean
+  readonly billingConfig: BillingConfig
 }
 
 /** The base host's sign-in pages: email and code, and signing out (no links an admin made: those are a workspace's). */
 const SIGN_IN = /^\/(signin(\/code)?|_signin\/(google|sso)(\/callback|\/other)?|signout)$/
 
 const OAUTH =
-  /^\/(_oauth\/(authorize|token|register|revoke|device|device_authorization)|\.well-known\/oauth-(protected-resource(\/mcp)?|authorization-server))$/
+  /^\/(_oauth\/(authorize|token|register|revoke|device|device_authorization)|\.well-known\/oauth-(protected-resource(\/mcp(\/directory)?)?|authorization-server))$/
+
+/** Plain-text token for OpenAI ChatGPT/Codex plugin domain verification (`/.well-known/openai-apps-challenge`). */
+const OPENAI_APPS_CHALLENGE = Config.String("OPENBELT_OPENAI_APPS_CHALLENGE").pipe(
+  Config.withDefault(""),
+  Config.map((value) => value.trim()),
+)
 
 /** A token or code this host gave out: the workspace it was made in (its id), then that workspace's own (`acme~pra_...`). */
 const WORKSPACE_TOKEN = /^([a-z0-9][a-z0-9-]{0,62})~(pr[acr]_[A-Za-z0-9_-]+)$/
@@ -148,7 +175,10 @@ const refusedHere = (title: string, message: string, trace: string, status: numb
   htmlOf(refusedPage(title, message, trace), { status, headers: WORKSPACE_PAGE })
 
 const go = (location: string) =>
-  HttpServerResponse.redirect(location, { status: 303, headers: { "cache-control": "no-store" } })
+  HttpServerResponse.redirect(location, {
+    status: 303,
+    headers: { "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" },
+  })
 
 /** An agent's sign-in link on this host (/_oauth/authorize) as the request it makes, or none when it's malformed. */
 export const authorizeRequestOf = (url: URL) =>
@@ -211,6 +241,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
   const workspaces = yield* WorkspaceDO
   const apex = (yield* ApexDO).getByName(APEX)
   const trials = (yield* TRIALS) === "on"
+  const openaiAppsChallenge = yield* OPENAI_APPS_CHALLENGE.pipe(Effect.orDie)
   const providerNames = (yield* PROVIDERS.pipe(Effect.orDie)).map((p) => p.name)
 
   /**
@@ -283,12 +314,14 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         ? all
         : { open: all.open.filter((o) => o.workspace.name === named), colleagues: [] }
 
-    const freeLimit = deps.billingEnabled
+    const freeLimit = deps.billingConfig.enabled
       ? (all.open.find(
           (o) =>
             o.standing.status === "active" && o.standing.admin && o.standing.plan === "personal",
         )?.workspace ?? null)
       : null
+
+    const proCheckoutReady = deps.billingConfig.enabled && deps.billingConfig.pricePro !== ""
 
     return htmlOf(
       workspacePickPage({
@@ -297,6 +330,9 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         workspaces: choices.open.map((o) => ({
           ...o,
           origin: deps.workspaceOrigin(url, o.workspace),
+          subtitle: deps.billingConfig.enabled
+            ? planSubtitle(o.standing.plan, o.standing.people)
+            : null,
         })),
         colleagues: choices.colleagues,
         name:
@@ -311,6 +347,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
             : {
                 workspace: freeLimit.name,
                 billingUrl: `${deps.workspaceOrigin(url, freeLimit)}/admin/billing`,
+                createProUrl: proCheckoutReady ? "/start/new" : null,
               },
       }),
       { status: problem === null ? 200 : 400, headers: WORKSPACE_PAGE },
@@ -482,13 +519,26 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
       if (
         named !== null &&
         !(yield* choicesOf(viewer.email)).open.some((o) => o.workspace.name === named)
-      )
+      ) {
+        yield* Runtime.aboutRequest({ person: viewer.email, workspace: named })
+        yield* Effect.logWarning(
+          `oauth: authorize refused: ${viewer.email} is not in ${named}`,
+        ).pipe(
+          Effect.annotateLogs({
+            trace,
+            workspace: named,
+            person: viewer.email,
+            reason: "not_member",
+          }),
+        )
+
         return refusedHere(
           "Can't sign in this agent",
           `Its address names the workspace ${named}, and ${viewer.email} isn't in it. Ask an admin of ${named} to invite you, or give the agent the address of a workspace you're in.`,
           trace,
           403,
         )
+      }
 
       yield* funnel("authorize", url, trace, {
         email: viewer.email,
@@ -671,7 +721,8 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
       return withOAuthCors(HttpServerResponse.empty({ status: 204 }))
 
     if (path.startsWith("/.well-known/")) {
-      const metadata = metadataOf(origin, "every workspace")
+      const mcpPath = path.endsWith("/mcp/directory") ? "/mcp/directory" : "/mcp"
+      const metadata = metadataOf(origin, "every workspace", mcpPath)
       const hint = workspaceHintOf(url.toString())
 
       return oauthJson(
@@ -683,7 +734,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
               resource:
                 hint === undefined
                   ? metadata.resource.resource
-                  : `${origin}/mcp?workspace=${encodeURIComponent(hint)}`,
+                  : `${origin}${mcpPath}?workspace=${encodeURIComponent(hint)}`,
               resource_name: "OpenBelt",
               resource_documentation: `${origin}/auth.md`,
             },
@@ -829,9 +880,10 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     })
   })
 
-  /** /mcp here: a token this host gave out goes to its workspace's MCP; anything else is told to sign in (and how). */
+  /** /mcp and /mcp/directory here: a token this host gave out goes to its workspace's MCP; anything else is told to sign in (and how). */
   const mcp = Effect.fn("base.mcp")(function* (url: URL, trace: string) {
     const request = yield* HttpServerRequest
+    const mcpPath = url.pathname === "/mcp/directory" ? "/mcp/directory" : "/mcp"
     const presented = bearer(request.headers["authorization"])
     const named = presented === undefined ? undefined : workspaceToken(presented)
     const workspace = named === undefined ? undefined : yield* deps.workspaceNamed(named.label)
@@ -849,7 +901,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
       return HttpServerResponse.setHeader(
         json({ error: why, code: "unauthorized", trace }, 401),
         "www-authenticate",
-        challengeHeader(url.origin, why, hint),
+        challengeHeader(url.origin, why, hint, mcpPath),
       )
     }
 
@@ -884,7 +936,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         401,
       ),
       "www-authenticate",
-      challengeHeader(url.origin, why, hint),
+      challengeHeader(url.origin, why, hint, mcpPath),
     )
   })
 
@@ -928,8 +980,12 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
 
       if (selected !== undefined) {
         if (selected.standing.status === "active")
-          return go(
-            `${deps.workspaceOrigin(url, selected.workspace)}/?open=${encodeURIComponent(yield* deps.session.formToken(viewer.email, url.host))}`,
+          return remember(
+            go(
+              `${deps.workspaceOrigin(url, selected.workspace)}/?open=${encodeURIComponent(yield* deps.session.formToken(viewer.email, url.host))}`,
+            ),
+            viewer,
+            selected.workspace,
           )
       }
     }
@@ -981,6 +1037,162 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     )
   })
 
+  /** Create a new workspace (/start/new): starts a Pro Stripe Checkout when the person already uses their free workspace. */
+  const startNew = Effect.fn("base.startNew")(function* (url: URL, trace: string) {
+    const request = yield* HttpServerRequest
+    const { viewer, session } = yield* deps.viewerOf(false, url.host)
+
+    if (viewer === null)
+      return go(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
+
+    const all = yield* choicesOf(viewer.email)
+
+    const freeLimit = deps.billingConfig.enabled
+      ? (all.open.find(
+          (o) =>
+            o.standing.status === "active" && o.standing.admin && o.standing.plan === "personal",
+        )?.workspace ?? null)
+      : null
+
+    const renderCreate = Effect.fnUntraced(function* (
+      name: string,
+      problem: string | null,
+      status = 200,
+    ) {
+      return htmlOf(
+        createWorkspacePage({
+          formToken: yield* deps.session.formToken(viewer.email, url.host),
+          name,
+          backHref: "/start?switch=1",
+          problem,
+          freeWorkspace:
+            freeLimit === null
+              ? null
+              : { name: freeLimit.name, origin: deps.workspaceOrigin(url, freeLimit) },
+        }),
+        { status, headers: WORKSPACE_PAGE },
+      )
+    })
+
+    if (request.method === "GET" || request.method === "HEAD") {
+      const requestedName = url.searchParams.get("name")?.trim() ?? ""
+
+      const suggested =
+        requestedName !== ""
+          ? slugOf(requestedName)
+          : yield* freeName(workspaceNameFor(viewer.email))
+
+      const problem =
+        url.searchParams.get("checkout") === "cancel"
+          ? "Checkout was canceled. No workspace was created."
+          : null
+
+      return yield* renderCreate(suggested, problem, 200)
+    }
+
+    if (request.method !== "POST") return HttpServerResponse.text("Not found.\n", { status: 405 })
+
+    const fields = yield* formOf(url, viewer)
+
+    if (fields === undefined)
+      return refusedHere(
+        "Refused",
+        "This choice didn't come from OpenBelt's own page, so nothing happened. Start again from the OpenBelt page.",
+        trace,
+        403,
+      )
+
+    const typed = fields["name"] ?? ""
+    const slug = slugOf(typed)
+    const name = Option.getOrUndefined(decodeName(slug))
+
+    if (name === undefined)
+      return yield* renderCreate(
+        typed,
+        workspaceNameProblem(typed, slug) ?? `"${typed}" can't be a workspace name`,
+        400,
+      )
+
+    if (freeLimit === null) {
+      const decided = yield* decide(viewer, { choice: "create", name }, url, trace)
+
+      if (decided.kind === "again")
+        return yield* renderCreate(decided.name ?? name, decided.problem, 400)
+
+      if (decided.kind === "workspace") {
+        if (session !== null) yield* apex.browserVisit(session, decided.workspace.id)
+
+        return remember(
+          go(`${deps.workspaceOrigin(url, decided.workspace)}/_signin/carry`),
+          viewer,
+          decided.workspace,
+        )
+      }
+
+      return go("/start?switch=1")
+    }
+
+    const available = yield* apex.isNameAvailable(name)
+
+    if (!available)
+      return yield* renderCreate(yield* freeName(name), `${name} is taken: pick another name.`, 400)
+
+    const id = idOfNewWorkspace(name)
+
+    const checkout = yield* Effect.result(
+      createNewWorkspaceCheckout(deps.billingConfig, id, name, viewer, url.origin),
+    )
+
+    if (Result.isFailure(checkout))
+      return yield* renderCreate(name, checkout.failure.said ?? checkout.failure.message, 400)
+
+    yield* Effect.logInfo(
+      `base host: ${viewer.email} started Pro checkout for new workspace ${name} (${checkout.success.id})`,
+    ).pipe(
+      Effect.annotateLogs({
+        trace,
+        workspace: id,
+        person: viewer.email,
+        event: "billing_checkout",
+        plan: "pro",
+      }),
+    )
+
+    return go(checkout.success.url)
+  })
+
+  /** Return URL after Stripe Checkout for a new Pro workspace: waits briefly for the webhook, then enters the workspace. */
+  const startCheckout = Effect.fn("base.startCheckout")(function* (url: URL, trace: string) {
+    const { viewer, session } = yield* deps.viewerOf(false, url.host)
+
+    if (viewer === null)
+      return go(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
+
+    const rawName = url.searchParams.get("workspace") ?? ""
+    const name = Option.getOrUndefined(decodeName(rawName))
+
+    if (name === undefined)
+      return refusedHere("No such workspace", "Check the checkout return link.", trace, 400)
+
+    const workspace = yield* deps.workspaceNamed(name)
+
+    if (yield* deps.workspaceExists(workspace)) {
+      const standing = yield* workspaces.getByName(workspace.id).standing(viewer.email)
+
+      if (standing.status === "active") {
+        if (session !== null) yield* apex.browserVisit(session, workspace.id)
+
+        return remember(
+          go(`${deps.workspaceOrigin(url, workspace)}/_signin/carry`),
+          viewer,
+          workspace,
+        )
+      }
+    }
+
+    return htmlOf(checkoutPendingPage(name), { headers: WORKSPACE_PAGE })
+  })
+
   /**
    * GET /remix?from=<app>--<workspace>, from a public app's bar: sign in first, then the remix page (gateway.ts) on the host of
    * the person's workspace: the one this browser last used, or their only one. With several and none used last, or none yet, they pick or
@@ -1010,8 +1222,12 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     if (selected === undefined || selected.standing.status !== "active") return go("/start")
 
     // The workspace's own page: a browser not signed in on that host yet is sent through its sign-in, which this session answers.
-    return go(
-      `${deps.workspaceOrigin(url, selected.workspace)}/remix?${new URLSearchParams({ from: url.searchParams.get("from") ?? "" }).toString()}`,
+    return remember(
+      go(
+        `${deps.workspaceOrigin(url, selected.workspace)}/remix?${new URLSearchParams({ from: url.searchParams.get("from") ?? "" }).toString()}`,
+      ),
+      viewer,
+      selected.workspace,
     )
   })
 
@@ -1029,6 +1245,8 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     if (viewer === null)
       return go(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
 
+    yield* Runtime.aboutRequest({ person: viewer.email })
+
     const workspace = name === undefined ? undefined : yield* deps.workspaceNamed(name)
 
     if (workspace === undefined || !(yield* deps.workspaceExists(workspace)))
@@ -1038,6 +1256,8 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         trace,
         404,
       )
+
+    yield* Runtime.aboutRequest({ workspace: workspace.id, "workspace.name": workspace.name })
 
     const there = deps.workspaceOrigin(url, workspace)
 
@@ -1055,7 +1275,18 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     if (picture !== null)
       yield* workspaces.getByName(workspace.id).adoptPicture(viewer.email, picture)
 
-    if (ticket === null)
+    if (ticket === null) {
+      yield* Effect.logWarning(
+        `sign-in: carry refused: ${viewer.email} is not in ${workspace.name}`,
+      ).pipe(
+        Effect.annotateLogs({
+          trace,
+          workspace: workspace.id,
+          person: viewer.email,
+          reason: "not_member",
+        }),
+      )
+
       return htmlOf(
         outcomePage({
           ok: false,
@@ -1065,6 +1296,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         }),
         { status: 403, headers: WORKSPACE_PAGE },
       )
+    }
 
     return remember(
       go(
@@ -1144,21 +1376,35 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
 
     if (viewer === null) return go(`/signin?next=${encodeURIComponent(url.pathname)}`)
 
+    yield* Runtime.aboutRequest({
+      person: viewer.email,
+      workspace: workspace.id,
+      "workspace.name": workspace.name,
+    })
+
     if (request.method !== "POST") {
-      if (deps.billingEnabled) {
+      if (deps.billingConfig.enabled) {
         const blocking = yield* apex.freeWorkspaceOf(viewer.email, workspace.id)
 
         if (blocking !== null) {
           const billingUrl = `${deps.workspaceOrigin(url, blocking)}/admin/billing`
 
-          return htmlOf(
-            refusedPage(
-              "Workspace limit reached",
-              freeWorkspaceRefusalMessage(blocking.name, billingUrl),
+          yield* Effect.logWarning(
+            `trial: claim refused for ${viewer.email} on ${workspace.name}: already owns free workspace ${blocking.name}`,
+          ).pipe(
+            Effect.annotateLogs({
               trace,
-              undefined,
-              { href: billingUrl, text: `Upgrade ${blocking.name} to Pro` },
-            ),
+              workspace: workspace.id,
+              person: viewer.email,
+              reason: "workspace_limit",
+            }),
+          )
+
+          return htmlOf(
+            refusedPage("Workspace limit reached", freeWorkspaceRefusalLine(blocking.name), trace, {
+              href: billingUrl,
+              text: `Upgrade ${blocking.name} to Pro`,
+            }),
             { status: 403, headers: WORKSPACE_PAGE },
           )
         }
@@ -1182,7 +1428,7 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         403,
       )
 
-    if (deps.billingEnabled) {
+    if (deps.billingConfig.enabled) {
       const allowed = yield* apex.claimTrial(workspace.id, viewer)
 
       if (allowed.kind === "limit") {
@@ -1191,9 +1437,8 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         return htmlOf(
           refusedPage(
             "Workspace limit reached",
-            freeWorkspaceRefusalMessage(allowed.workspace.name, billingUrl),
+            freeWorkspaceRefusalLine(allowed.workspace.name),
             trace,
-            undefined,
             { href: billingUrl, text: `Upgrade ${allowed.workspace.name} to Pro` },
           ),
           { status: 403, headers: WORKSPACE_PAGE },
@@ -1241,6 +1486,40 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     )
   })
 
+  /** A first-party marketing action beacon from the marketing page (copy_prompt, copy_cli, cta_click, pricing_seen): same-origin only, always 204. */
+  const marketingEvent = Effect.fn("base.marketingEvent")(function* (url: URL, trace: string) {
+    const request = yield* HttpServerRequest
+    const from = request.headers["origin"]
+
+    if (from === undefined || !sameHost(from, url.origin))
+      return HttpServerResponse.empty({ status: 204, headers: { "cache-control": "no-store" } })
+
+    const body = yield* cappedBody(request, EVENT_BYTES)
+
+    const parsed =
+      body.kind === "read"
+        ? Schema.decodeUnknownOption(Schema.fromJsonString(MarketingEvent))(
+            new TextDecoder().decode(body.bytes),
+          )
+        : Option.none()
+
+    if (Option.isNone(parsed))
+      return HttpServerResponse.empty({ status: 204, headers: { "cache-control": "no-store" } })
+
+    const viewer = (yield* deps.viewerOf(false, url.host)).viewer
+
+    yield* funnel(
+      parsed.value.event,
+      url,
+      trace,
+      parsed.value.place === undefined
+        ? { viewer: viewer?.email }
+        : { viewer: viewer?.email, detail: parsed.value.place },
+    )
+
+    return HttpServerResponse.empty({ status: 204, headers: { "cache-control": "no-store" } })
+  })
+
   /** Everything the base host answers (the gateway sends the operator's routes, the CLI and the SDK elsewhere). */
   const route = Effect.fn("base.route")(function* (url: URL, trace: string) {
     const request = yield* HttpServerRequest
@@ -1248,7 +1527,17 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     const origin = url.origin
     const reading = request.method === "GET" || request.method === "HEAD"
 
-    if (path === "/mcp") return yield* mcp(url, trace)
+    if (path === "/_event" && request.method === "POST") return yield* marketingEvent(url, trace)
+
+    if (path === "/mcp" || path === "/mcp/directory") return yield* mcp(url, trace)
+
+    if (path === "/.well-known/openai-apps-challenge" && reading)
+      return openaiAppsChallenge === ""
+        ? HttpServerResponse.text("Not found.\n", { status: 404 })
+        : HttpServerResponse.text(openaiAppsChallenge, {
+            contentType: "text/plain; charset=utf-8",
+            headers: { "cache-control": "no-store" },
+          })
 
     if (OAUTH.test(path)) return yield* oauth(url, path, trace)
 
@@ -1260,6 +1549,10 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
       })
 
     if (path === "/start") return yield* start(url, trace)
+
+    if (path === "/start/new") return yield* startNew(url, trace)
+
+    if (path === "/start/checkout" && reading) return yield* startCheckout(url, trace)
 
     if (path === "/remix" && request.method === "GET") return yield* remix(url)
 
@@ -1284,6 +1577,23 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
         headers: { "cache-control": "no-cache" },
       })
 
+    if (path === "/robots.txt")
+      return HttpServerResponse.text(robotsTxt(origin), {
+        contentType: "text/plain; charset=utf-8",
+        headers: { "cache-control": "no-cache" },
+      })
+
+    if (path === "/sitemap.xml")
+      return HttpServerResponse.text(sitemapXml(origin), {
+        contentType: "application/xml; charset=utf-8",
+        headers: { "cache-control": "no-cache" },
+      })
+
+    const canonical = canonicalPageRedirect(path)
+
+    if (canonical !== null)
+      return HttpServerResponse.redirect(`${canonical}${url.search}`, { status: 308 })
+
     if (path === "/" && wantsMarkdown(request.headers["accept"]))
       return markdown(homeMd(origin, trials))
 
@@ -1293,9 +1603,9 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     if (file === null)
       return (request.headers["accept"] ?? "").includes("text/html")
         ? htmlOf(
-            refusedPage("Not found", `There's no page at ${path}.`, trace, undefined, {
+            refusedPage("Not found", `There's no page at ${path}.`, trace, {
               href: "/",
-              text: "Go to OpenBelt",
+              text: "Go home",
             }),
             { status: 404, headers: WORKSPACE_PAGE },
           )
@@ -1317,8 +1627,14 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
     // A file can be asked for in part: a video player (and a link preview playing og.mp4) reads it by ranges.
     const range = byteRange(request.headers["range"], file.bytes.length)
 
+    const cacheControl = file.type.startsWith("text/html")
+      ? "no-cache"
+      : file.type.startsWith("text/css") || file.type.startsWith("text/javascript")
+        ? "public, max-age=300, stale-while-revalidate=86400"
+        : "public, max-age=3600, stale-while-revalidate=86400"
+
     const headers = {
-      "cache-control": "no-cache",
+      "cache-control": cacheControl,
       "accept-ranges": "bytes",
       etag: `"${createHash("sha256").update(file.bytes).digest("hex")}"`,
     }

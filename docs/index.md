@@ -1,61 +1,75 @@
 ---
 title: OpenBelt
-description: What OpenBelt is, how its pieces fit, and where to read next.
+description: OpenBelt documentation: connect AI agents over MCP, build and host apps with /sdk.js, configure server functions and OAuth connections, or self-host.
+group: Start here
+order: 1
 ---
 
 # OpenBelt
 
-OpenBelt hosts small apps for companies (workspaces). Agents build them over MCP; people use them in the
-browser. An app is a folder of static files that calls one shared SDK for data and realtime, so
-there's no build step: a deploy is live at once, or goes into a named preview environment over
-separate test data first, where several apps can be tested together.
+OpenBelt is a workspace where AI agents build and deploy small web apps for your team over MCP. People open the apps in a browser, and agents create, test, and update them from any MCP client or the CLI.
 
-- **[Quickstart](./quickstart.md)**: run OpenBelt on your machine and have an agent build an app.
-- **[Getting started](./start.md)**: what an agent does for someone new or asking for their first
-  tool: five picks, the starter app they pick or the smallest version of their own, the link, then
-  four next steps.
-- **[Apps](./apps.md)**: what an app is, deploys and patches, preview environments, promoting and rolling
-  back, conflicts, versions, names and limits.
-- **[SDK](./sdk.md)**: `/sdk.js`, the data, realtime, files, connections, device and desktop
-  capabilities API every page can import, and using another app's data.
-- **[Who is viewing](./viewers.md)**: `db.me()`, sign-in, what a document's `author` proves, and
-  testing as several people.
-- **[Functions](./functions.md)**: an app's server code (`functions/<name>.js`), called from its
-  pages, other apps and agents: atomic runs, live queries, schemas, the outside world (network,
-  secrets, connections), schedules, webhooks, triggers and later runs.
-- **[Code](./code.md)**: `execute`, an agent's JavaScript with the whole workspace in reach.
-- **[Who can change what](./rules.md)**: openbelt.json rules, enforced on every page's read and
-  write.
-- **[MCP](./mcp.md)**: connecting an agent, tokens, and every tool.
-- **[People and groups](./people.md)**: who is in a workspace, open or invite-only joining, workspace admins,
-  removing someone, and `bun run workspace`.
-- **[Connections](./connections.md)**: MCP servers the workspace's admins add (DeepWiki, Linear), whose
-  tools agents call through OpenBelt: whose token, who may use which tool, explain and activity.
-- **[Debugging](./debugging.md)**: check_app, browser errors in the app log, trace ids, the
-  platform log.
-- **[Architecture](./architecture.md)**: the gateway and the Durable Objects behind it, each with a SQLite file of its own.
-- **[Running OpenBelt](./running.md)**: `bun run dev`, `try`, `verify`, and running it on a server.
-- **[Trying OpenBelt by hand](./qa.md)**: `bun run seed` and `bun run qa <state>`, to see every
-  state of OpenBelt's pages.
-- **[OpenBelt on your tailnet](./tailnet.md)**: one Mac, always on, for everyone on your Tailscale
-  tailnet.
+Every app is a folder of static files (HTML, CSS, and JavaScript) paired with one shared module at `/sdk.js`. That module gives each app SQLite-backed collections, live realtime sync, server functions, built-in AI, and external connections with zero build step.
 
-## The shape of it
+A deploy goes live immediately at its own URL, or lands in a named preview environment over separate test data first so you can verify changes across one or more apps before promoting them.
 
-```
-one server process (the gateway)
-<workspace>.<domain>                 the workspace's host: OpenBelt's own
-  /                            Today, and Apps (/?tab=apps): its apps
-  /mcp                         agents: deploy_app, collection_add, app_logs, ...
-  /a/<app>/<path>              the app's page in the workspace's frame: the address people open
-  /connections, /agents        a person's own connections and agents; /settings, theirs and the workspace's pages
-  /admin/...                   what only an admin opens: people, groups, activity, the workspace's connections
-<app>--<workspace>.<domain>          each app's own host
-  /...                         the app's files, its data (/_db) and realtime (/_ws); a browser's page load goes to the frame
-  /_preview/<env>/             the app's version in a preview environment, over that environment's data
-  /a/<other>/_db, /_ws         another app's data, as this app
-  /sdk.js                      pages: import { db } from "/sdk.js"
-```
+## Pick your path
 
-Every app is one Durable Object: its files, versions, data (live and per preview environment),
-sockets and log live together.
+- **[Build your first app in 1 minute](./quickstart.md)**: Connect your agent to `openbelt.com` and deploy a live team app.
+- **[Browse real example apps](./examples.md)**: Explore complete apps built with collections, access rules, functions, and AI.
+- **[Connect your AI agent](./mcp.md)**: Configure Claude Code, Codex, Claude, ChatGPT, or custom MCP clients with OAuth or API tokens.
+- **[Self-host on Docker or Tailscale](./running.md)**: Run OpenBelt on your own server or private tailnet.
+
+## How requests route
+
+One gateway serves every workspace and app across two host patterns:
+
+| Host                              | Path                                   | Purpose                                                                                   |
+| --------------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `<workspace>.openbelt.app`        | `/`                                    | Workspace home: your apps and starter templates (`/?tab=starters`).                       |
+| `<workspace>.openbelt.app`        | `/mcp`                                 | MCP endpoint for agents (`search`, `call`, `deploy_app`, `check_app`).                    |
+| `<workspace>.openbelt.app`        | `/a/<app>/<path>`                      | App rendered inside the workspace frame (the URL people open).                            |
+| `<workspace>.openbelt.app`        | `/connections`, `/agents`, `/settings` | Personal connections, signed-in agents, and workspace settings.                           |
+| `<workspace>.openbelt.app`        | `/admin/...`                           | Admin pages for people, groups, activity, and workspace connections.                      |
+| `<app>--<workspace>.openbelt.app` | `/...`                                 | The app's isolated origin: static files, `/sdk.js`, data (`/_db`), and realtime (`/_ws`). |
+| `<app>--<workspace>.openbelt.app` | `/_preview/<env>/`                     | Named preview environment running over isolated test data.                                |
+| `<app>--<workspace>.openbelt.app` | `/a/<other>/_db`, `/_ws`               | Cross-app data and realtime access as the current viewer.                                 |
+
+Each app runs in its own Durable Object backed by SQLite, keeping its files, versions, live and preview data, realtime sockets, and logs together. Public apps (when opted in via `openbelt.json`) serve on a separate public host (`<app>--<workspace>.openbelt.page`).
+
+## All documentation
+
+<!-- generated:docs-index:start -->
+
+### Start here
+
+- **[Quickstart](./quickstart.md)**: Connect an AI agent to OpenBelt, deploy your first live app, and iterate safely with previews.
+- **[Examples](./examples.md)**: Complete, production-ready OpenBelt apps synced directly from tested starter code: tasks with server functions, live message board, and cross-app dashboard.
+- **[Connect an agent (MCP)](./mcp.md)**: Connect an AI agent to OpenBelt over MCP with OAuth or an API token, plus every tool and operation it gets.
+- **[CLI](./cli.md)**: Install the openbelt CLI, sign in once, configure your agents, and run workspace operations from a terminal or script.
+
+### Building apps
+
+- **[Apps](./apps.md)**: Deploying static web apps, preview environments, openbelt.json configuration, public apps, remixes, and agent skills.
+- **[SDK](./sdk.md)**: The /sdk.js browser module for documents, aggregates, files people upload (files.put, a url for <img>), functions, connections, theme, device, and desktop APIs.
+- **[Functions](./functions.md)**: Server-side JavaScript functions (functions/<name>.js) for atomic transactions, live queries, secrets, external APIs, webhooks, schedules, and triggers.
+- **[AI](./ai.md)**: Built-in AI inference (ai.stream, ai.run, ai.status, ctx.ai) for streaming text, structured JSON, vision and PDFs, web search, and app function tools.
+- **[Access rules](./rules.md)**: Declarative openbelt.json rules enforced by the platform on every collection read, create, update, and delete.
+- **[Users & auth](./viewers.md)**: How apps identify signed-in users with db.me(), auth modes (email code, OIDC, Tailscale), multi-user testing, and app installation.
+- **[Debugging](./debugging.md)**: Verify apps in a headless browser with check_app, inspect browser errors in app_logs, and trace requests end to end.
+- **[Code (execute)](./code.md)**: Run short JavaScript scripts on OpenBelt with the execute tool across workspace apps, data, and connections.
+
+### Workspaces & connections
+
+- **[Connections](./connections.md)**: Connect MCP servers, OpenAPI specs, and GraphQL endpoints to a workspace with shared or personal OAuth credentials, per-tool access control, and app consent.
+- **[People & groups](./people.md)**: Manage workspace members, roles, groups, invite-only access, offboarding, workspace renames, and SCIM 2.0 directory sync.
+- **[Workspace automation](./workspace.md)**: Manage people, groups, connections, access policies, API tokens, app consent, and signed-in agents through MCP or the openbelt CLI.
+
+### Self-hosting
+
+- **[Self-hosting](./running.md)**: Run OpenBelt on your own server with Docker or the compiled Linux binary: DNS and HTTPS, sign-in, SQLite storage, backups, file uploads, logs, limits, and graceful restarts.
+- **[Run on Tailscale](./tailnet.md)**: Run OpenBelt on macOS or Linux for your Tailscale tailnet with automatic Tailscale sign-in, safe upgrades, rollbacks, and local backups.
+- **[Feature flags](./feature-flags.md)**: Every OpenBelt feature toggle and capability gate, its defaults across dev, self-hosted, and hosted deploys, and how to add a new flag.
+- **[Architecture](./architecture.md)**: How OpenBelt is built: the gateway, Durable Objects on per-object SQLite files, the turn-based runtime, QuickJS sandboxes, and configuration reference.
+
+<!-- generated:docs-index:end -->

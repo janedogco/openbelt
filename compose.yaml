@@ -23,6 +23,15 @@ services:
       OPENBELT_ADMIN_TOKEN: ${OPENBELT_ADMIN_TOKEN:-}
       OPENBELT_SECRETS_KEY: ${OPENBELT_SECRETS_KEY:-}
       OPENBELT_SIGNIN: ${OPENBELT_SIGNIN:-tailscale}
+      # Outbound email via Cloudflare Email Sending (docs/feature-flags.md): sign-in codes from OPENBELT_MAIL_FROM, app email from OPENBELT_APP_MAIL_FROM.
+      OPENBELT_MAIL_TOKEN: ${OPENBELT_MAIL_TOKEN:-}
+      OPENBELT_MAIL_ACCOUNT: ${OPENBELT_MAIL_ACCOUNT:-}
+      OPENBELT_MAIL_FROM: ${OPENBELT_MAIL_FROM:-}
+      OPENBELT_APP_MAIL_FROM: ${OPENBELT_APP_MAIL_FROM:-}
+      # Sign in with ChatGPT (/_ai/connect): on by default for local/self-hosted instances; set off to disable.
+      OPENBELT_AI_CHATGPT: ${OPENBELT_AI_CHATGPT:-on}
+      # Built-in Studio builder (/build, /_studio/*): off by default, "on", or comma-separated workspace allowlist.
+      OPENBELT_STUDIO: ${OPENBELT_STUDIO:-off}
       # Continue with Google or a company's own OpenID Connect provider on the sign-in page (OPENBELT_SIGNIN=email): docs/viewers.md.
       OPENBELT_GOOGLE_CLIENT_ID: ${OPENBELT_GOOGLE_CLIENT_ID:-}
       OPENBELT_GOOGLE_CLIENT_SECRET: ${OPENBELT_GOOGLE_CLIENT_SECRET:-}
@@ -30,6 +39,8 @@ services:
       OPENBELT_SSO_CLIENT_ID: ${OPENBELT_SSO_CLIENT_ID:-}
       OPENBELT_SSO_CLIENT_SECRET: ${OPENBELT_SSO_CLIENT_SECRET:-}
       OPENBELT_SSO_NAME: ${OPENBELT_SSO_NAME:-}
+      # External provider catalog feed (docs/connections.md): unset or "off", built-in catalog only.
+      OPENBELT_CATALOG_URL: ${OPENBELT_CATALOG_URL:-}
       # OpenBelt's own OAuth apps for connections, one per family with no self-registration: docs/connections.md.
       OPENBELT_CONNECT_GITHUB_CLIENT_ID: ${OPENBELT_CONNECT_GITHUB_CLIENT_ID:-}
       OPENBELT_CONNECT_GITHUB_CLIENT_SECRET: ${OPENBELT_CONNECT_GITHUB_CLIENT_SECRET:-}
@@ -37,6 +48,8 @@ services:
       OPENBELT_CONNECT_GOOGLE_CLIENT_SECRET: ${OPENBELT_CONNECT_GOOGLE_CLIENT_SECRET:-}
       OPENBELT_CONNECT_ASANA_CLIENT_ID: ${OPENBELT_CONNECT_ASANA_CLIENT_ID:-}
       OPENBELT_CONNECT_ASANA_CLIENT_SECRET: ${OPENBELT_CONNECT_ASANA_CLIENT_SECRET:-}
+      OPENBELT_CONNECT_LINKEDIN_CLIENT_ID: ${OPENBELT_CONNECT_LINKEDIN_CLIENT_ID:-}
+      OPENBELT_CONNECT_LINKEDIN_CLIENT_SECRET: ${OPENBELT_CONNECT_LINKEDIN_CLIENT_SECRET:-}
       # Platform processes under the container's supervisor, on one port: "auto" is one per 2 CPUs, at most 4 (docs/running.md).
       OPENBELT_PROCESSES: ${OPENBELT_PROCESSES:-auto}
       OPENBELT_SANDBOX_IDLE_MB: ${OPENBELT_SANDBOX_IDLE_MB:-128}

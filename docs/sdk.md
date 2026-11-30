@@ -1,13 +1,13 @@
 ---
 title: SDK
-description: The /sdk.js module every page can import: mutable JSON documents in collections (add, get, set, update, delete), paging, maintained counts and integer totals (db.aggregate), watch() and subscribe() for live changes, other apps' data and links, files people upload (files.put, a url for <img>), the workspace's connections (tools.call), preview environments, who is viewing, the person's theme, device APIs, desktop capabilities (floating, tray, shortcuts, capture, clipboard), errors and limits.
+description: The /sdk.js browser module for documents, aggregates, files people upload (files.put, a url for <img>), functions, connections, theme, device, and desktop APIs.
+group: Building apps
+order: 2
 ---
 
 # SDK
 
-Every page on OpenBelt can import `/sdk.js` (from the root, so the same line works in a page in
-any folder). It works on the app the page belongs to (the first segment of the page's path), with no
-keys or setup:
+Import `/sdk.js` from any page in your app to store live JSON documents, call server functions, invoke workspace connections, and access theme, device, and desktop APIs. It binds to the current app automatically with no keys or setup:
 
 ```html
 <script type="module">
@@ -15,46 +15,32 @@ keys or setup:
 
   const cards = db.collection("cards")
   const card = await cards.add({ title: "Ship login", column: "todo" }) // { id, data, seq, ... }
-  await cards.update(card.id, { column: "doing" }) // move it: merge fields in
+  await cards.update(card.id, { column: "doing" }) // shallow merge fields
   await cards.delete(card.id)
-  await db.collection("votes").set("ada", { place: "tacos" }) // your own id: one per person
-  cards.watch((docs, change) => render(docs)) // every card now, then again after each change
+  await db.collection("votes").set("ada", { place: "tacos" }) // custom id: one per person
+  cards.watch((docs, change) => render(docs)) // initial snapshot, then every change live
 </script>
 ```
 
 ## Documents
 
-- Documents are mutable: keep one document per thing (a card, a vote) and change it in place;
-  set(id) gives one-per-person. Don't add events and work out the latest state.
-- To show or total a whole collection (a feed, a scoreboard, a board), use watch(). It reads
-  every document (paging for you), then calls again after every add, update and delete, with no
-  gap between the read and the live changes. `watch(listener, { onError })` returns a stop
-  function. Render from `docs` on every call: when a write lands while the page is still
-  connecting, watch() reads again and calls once more with `change` null.
-- A document is `{ id, collection, data, author, authorName, updatedBy, agent, created, updated, seq }`.
-  `author` and `authorName` say who created it, `updatedBy` who wrote it last
-  ([Who is viewing](./viewers.md)), and `agent` the agent that made that write for them (missing
-  when a page or a person did). `seq` is the app-wide write that last changed it, so it rises
-  on every update. Lists are newest first by creation: an edited document keeps its place.
-- `get(id)` resolves to the document or null. A miss is a 200 with null, not a failed request, so
-  `check_app` doesn't list it (a plain HTTP GET of a missing id is still a 404). `set(id, data)`
-  creates or replaces it; ids are 1-100 letters, digits and `_ . : @ + -`. `update(id, patch)`
-  merges fields (shallow: a field holding an object is replaced whole, not merged). `update` and `delete` of a missing id are a 404.
-- `set(id, data, { ifSeq: doc.seq })`, `update(id, patch, { ifSeq })` and `delete(id, { ifSeq })`
-  are refused with a 409 if someone changed the document since you read it; the error's `seq` is
-  the current one. `{ ifSeq: 0 }` on set and update means "must not exist yet": it creates the
-  document. On an existing id the rules are checked before `ifSeq`, so it's a 403 denial when the
-  update rule refuses you, otherwise a 409 with the existing one's `seq` (two people creating the
-  same id: the second is refused). Without `ifSeq`, the last write wins.
-- `list({ limit, cursor })` is one page: `{ docs, cursor }`, `limit` 1-1000 (default 100). Pass the
-  cursor back for the next page; it's null at the end.
-- `subscribe(({ op, doc }) => ...)` is the raw feed of every change, by any page or agent: `op` is
-  "add", "update" or "delete" (`doc` then has the delete's `seq` and `data: null`: keep what you
-  need from a document before it goes). It
-  returns a stop function. After a reconnect it first replays what it missed.
-- Limits: documents up to 64 KB, collection names 1-40 lowercase letters, digits, `_` and `-`,
-  starting with a letter or digit. A
-  collection exists once something is written to it.
+Keep one mutable document per entity (a card, a vote) and update it in place rather than appending an event log. Collections are created on first write.
+
+| Method                                                 | Behavior                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `add(data)`                                            | Creates a document with a generated id and returns it.                                                                                                                                                                                                                                                                                                                             |
+| `get(id)`                                              | Resolves to the document or `null` (200 with `null`, not a failed request).                                                                                                                                                                                                                                                                                                        |
+| `set(id, data, { ifSeq? })`                            | Creates or replaces `id` (1-100 chars: letters, digits, `_ . : @ + -`).                                                                                                                                                                                                                                                                                                            |
+| `update(id, patch, { ifSeq? })`                        | Shallow-merges fields into `id` (nested objects replace whole). 404 if missing.                                                                                                                                                                                                                                                                                                    |
+| `delete(id, { ifSeq? })`                               | Deletes `id`. 404 if missing.                                                                                                                                                                                                                                                                                                                                                      |
+| `list({ limit?, cursor?, where?, orderBy?, search? })` | Returns `{ docs, cursor }` (`limit` 1-1000, default 100; `cursor` is `null` at end). `where` filters exact values (`{ status: "open" }`) or ranges (`eq`, `gt`, `gte`, `lt`, `lte`) and `orderBy` sorts (`"field"` or `"-field"`, up to 4) using declared `openbelt.json` `indexes`; `search` runs BM25 full-text search across declared `search` fields (read rules still apply). |
+| `watch(listener, { onError? })`                        | Reads all documents (paging automatically), then fires on every change with no gap. Returns a stop function.                                                                                                                                                                                                                                                                       |
+| `subscribe(({ op, doc }) => ...)`                      | Raw realtime feed (`"add"`, `"update"`, `"delete"` where `data` is `null`), replaying missed events on reconnect. Returns a stop function.                                                                                                                                                                                                                                         |
+
+- **Document shape:** `{ id, collection, data, author, authorName, updatedBy, agent, created, updated, seq }`. `author` and `authorName` identify the creator, `updatedBy` the last writer ([Users & auth](./viewers.md)), and `agent` the MCP agent if an agent wrote it. `seq` increases on every app write. Edited documents keep their creation order in lists.
+- **Rendering from `watch()`:** always render from `docs`. If a write lands while connecting, `watch()` reloads and invokes the listener again with `change === null`.
+- **Optimistic concurrency (`ifSeq`):** passing `{ ifSeq: doc.seq }` to `set`, `update`, or `delete` fails with 409 (`e.seq` holds the current seq) if the document changed since you read it. `{ ifSeq: 0 }` requires the id not to exist yet (create-only). Rules run before `ifSeq` (403 on rule denial, else 409). Without `ifSeq`, last write wins.
+- **Limits:** max 64 KB per document. Collection names are 1-40 lowercase letters, digits, `_`, and `-`, starting with a letter or digit.
 
 ## Importing documents over MCP
 
@@ -81,47 +67,27 @@ Do not wait to accumulate a batch for a person's interactive write.
 
 ## Using another app's data
 
-Apps in a workspace can read each other's data. Start with `search` for what you need: the
-apps that match, with their matching collections. `app_info` gives one app's collections in full:
-`about` (what a document holds, from its openbelt.json), `docs`, `lastWrite`, `writable`, `rules`
-and the newest document of each as a sample. An openbelt.json description is
-the contract; a sample is one document, not a promise about the rest. With no `about`, read the
-app with `app_files` before you rely on a field.
+Apps in the same workspace can read each other's collections. Discover apps with `search` and inspect schemas with `app_info` (`about`, `docs`, `lastWrite`, `writable`, `rules`, and a newest-doc sample). Treat `openbelt.json`'s `about` as the contract; if absent, read the app with `app_files` before relying on field names.
 
 ```js
 import { db } from "/sdk.js"
 
-const votes = db.app("lunch").collection("votes") // the same API as db.collection()
+const votes = db.app("lunch").collection("votes") // same API as db.collection()
 votes.watch((docs) => render(docs)) // get, list, subscribe, watch
 
 await db.apps() // [{ app, title, url, description, owner, env }]
 await db.app("lunch").collections() // [{ name, about, docs, lastWrite, writable, rules }]
+await db.schedules() // [{ function, cron, timezone, next, last: { at, ok, ms, error, trace } | null }]
 ```
 
-- Reads are open inside the workspace. A page's write (add, set, update, delete) to another app's
-  collection is refused with a 403 unless that app's openbelt.json lists it under `"writable"`,
-  and that app's rules judge it like its own pages' writes. `db.collections()` lists this app's.
-- In a preview environment, `db.app(other)` uses other's data there when other is in it, else its
-  live data, read-only (a page in an environment never changes live data). Link with
-  `appUrl(other, path)`, which stays in the environment when other is in it.
-- In `check_app`, `db.app(other)` works only when other is in the check's preview with the checked
-  app; otherwise it's refused (403 `not_allowed`). See
-  [Debugging](./debugging.md#check-your-work).
-- After a reconnect, another app's `subscribe` and `watch` replay what they missed, like your own.
-  Another app going live doesn't reload your page.
-- Which app a call comes from is the host it's sent to: each app is on its own host, and
-  `db.app("lunch")` calls `/a/lunch/_db/...` on your app's host, so it's your app's. A page can't
-  send a call as another app: a request to another app's host from your page (a `fetch`, a form,
-  a WebSocket) is refused with a 403 (another origin), and headers a page sets don't count. Scripts
-  (curl) aren't pages: a request to an app's host is that app's.
-- Over MCP, `collection_add`, `collection_update` and `collection_delete` work on any app: check
-  with its owner before you write to someone else's.
+- **Permissions:** reads are open inside the workspace. Writes to another app fail with 403 (`not_writable`) unless its `openbelt.json` lists the collection in `writable`, and its `rules` still apply. `db.collections()` lists the current app's collections.
+- **Previews and checks:** in a preview, `db.app(other)` targets `other`'s preview data if `other` is deployed there, else its live data read-only. Link with `appUrl(other, path)`. In `check_app`, `db.app(other)` works only when `other` is in the same preview (else 403 `not_allowed`; [Debugging](./debugging.md#check-your-work)).
+- **Realtime and origin isolation:** `subscribe` and `watch` on another app replay missed events after reconnect; deploys to another app do not reload your page. `db.app("lunch")` routes through `/a/lunch/_db/...` on your app's host so OpenBelt knows which app originated the call. Direct cross-origin requests to another app's host fail with 403 (`cross_origin`).
+- **MCP writes:** `collection_add`, `collection_update`, and `collection_delete` work on any app; coordinate with the owner before modifying someone else's app.
 
 ## Files
 
-Pictures, PDFs, videos and other files people upload go to `files`, not into documents (a
-document is at most 64 KB). Keep the file's record in a document, and use its `url` wherever the
-file is shown:
+Store user-uploaded images, PDFs, audio, and video in `files` instead of documents (documents cap at 64 KB). Save the returned file record in a document and render from `file.url`:
 
 ```js
 import { db, files } from "/sdk.js"
@@ -135,71 +101,28 @@ db.collection("photos").watch((docs) => {
   grid.innerHTML = docs.map((d) => `<img src="${d.data.file.url}" alt="">`).join("")
 })
 
-await files.delete(file.id) // the bytes and the record; the workspace gets the room back
+await files.delete(file.id) // removes bytes and record, reclaiming workspace quota
 ```
 
-An agent adds files the same way without a page, in this order: deploy the app (files belong to an
-app, so it must exist), upload the files, then write the documents that name them (`collection_add`,
-each with the answer or its `url`, which is what an `<img>` or a link uses):
+Agents upload files in the same order: deploy the app first, upload the files, then write documents referencing them (`collection_add`):
 
-- `file_upload_url({ app, count })` gives one link that stores up to `count` files from your
-  computer (1 by default, 100 at most) in the next 10 minutes: POST each file's bytes to it with its
-  name, one request per file
-  (`for f in *.jpg; do curl -sS --data-binary @"$f" -H "x-openbelt-file-name: $f" '<upload>'; done`);
-  its type comes from the name (`photo.jpg`, `plan.pdf`) unless you send a Content-Type.
-  Never base64 a file into a tool call: a model copying it drops characters, and the file is stored
-  broken.
-- `file_from_url({ app, url })` copies a file at a public https URL.
-- Both answer what `files.put` gives, and the file is the agent's person's upload.
-- `file_delete({ app, id })` deletes a file your person uploaded, as `files.delete` does in a page;
-  take it out of the documents that name it too.
-- No shell to send a file from? A file only the person has goes in through the page: give it an
-  upload button (`files.put`) and ask them to use it.
-- A preview's files stay in the preview: `promote_app` makes its code live, not its data or files,
-  so upload the files again on live and write their documents there.
+- **`file_upload_url({ app, count })`:** returns a 10-minute upload URL for up to `count` files (default 1, max 100). POST raw bytes with `x-openbelt-file-name`: `for f in *.jpg; do curl -sS --data-binary @"$f" -H "x-openbelt-file-name: $f" '<upload>'; done`. Never base64 a file into a tool call.
+- **`file_from_url({ app, url })`:** copies a file from a public HTTPS URL.
+- **`file_delete({ app, id })`:** deletes a file your user uploaded; remove its references from documents too.
+- **No shell available:** render an `<input type="file">` with `files.put` so the user uploads directly.
+- **Previews:** preview files stay in the preview; `promote_app` promotes code only, so re-upload files on live.
 
-What the app shows or opens as content (photos, receipts, PDFs, screenshots to review, whether a
-person or you add them) goes in `files`: it comes back with its type, so a PDF opens in the browser.
-What makes the app itself (its logo, icons, fonts) is deployed with its files.
+Put content assets (photos, receipts, PDFs) in `files`, and static app chrome (logos, icons, fonts) in deployed app files.
 
-- `files.put(blob, { name, onProgress, signal })` streams a `File` or `Blob` (its `type` is the
-  file's type; a `File` keeps its name). `onProgress({ loaded, total })` is called as the bytes go
-  out, for a progress bar; `signal` (an `AbortController`'s) cancels it, rejecting with code
-  `aborted`. An upload that fails or is cancelled keeps nothing: sending it again sends it whole.
-  A dropped connection rejects with code `unreachable` (status 0); `busy` is retried for you,
-  anything else is yours to retry.
-- The `url` is `/a/<app>/_files/<id>`: it works on every app's host in the workspace, so another app's
-  page shows the file too, as whoever is viewing. Anyone in the workspace can view a file whose `url`
-  they have.
-- Only the person who uploaded a file deletes it: anyone else's `files.delete` is a 403 `denied`
-  with `rule` `"files.delete"`, like a rule's denial (not reported as a browser error). Show a delete button only on a person's own files (the document you keep
-  for it has them as `author`). Only the app's own pages upload and delete (another app's is a
-  403 `not_writable`).
-- Upload the file, then write a document that names it (its `file` object, or its `id` or `url`
-  in any field, or the file's `id` as the document's own: `set(file.id, ...)`). A file no document of its app names 24 hours after its upload is deleted, with
-  a line in `app_logs`: one whose page closed before the document was written, or whose document
-  was deleted without it. A copy of its `url` in another app's data doesn't keep it.
-- Files come back with their type, ranges (a `<video>` seeks) and a cache that never expires. Images,
-  video, audio, PDF and plain text open in the browser; any other type (HTML, SVG, a script, a zip)
-  downloads when its url is opened (an `<img>` still shows an SVG), and nothing a file holds ever runs
-  as the app.
-- Limits: 100 MB a file and 10 GB for the workspace's files together, unless whoever runs OpenBelt
-  set others (`uploads.fileLimit` and `uploads.workspaceLimit` in `app_info`, in bytes; a MB here is
-  1,048,576 bytes). Each refusal says what to do: `file_too_large` (413), `workspace_storage_full` (507, with
-  the workspace's use), `busy` (503: too many uploads at once; the SDK tries again by itself), and an
-  upload cut off midway (a closed tab) keeps nothing (400 `invalid`).
-- A preview environment's files are its own; `preview_reset` and its deletion delete them.
-- A function reads the app's files (`ctx.files.read`) and makes a link anyone opens without
-  signing in, until it expires (`ctx.files.url`), for a service that fetches the file itself:
-  [Functions](./functions.md#ctx-what-a-function-gets).
-- `app_info` lists an app's uploads (`uploads`: how many, their bytes, the workspace's use and limit,
-  the newest 20: all of them for the app's owner and admins, else only yours), and `app_logs` has a line for each upload, refusal, cut-off upload and delete.
+- **`files.put(blob, { name?, onProgress?, signal? })`:** streams a `File` or `Blob`, reports `{ loaded, total }` to `onProgress`, and cancels via `AbortSignal` (`aborted`). Dropped connections fail with `unreachable` (status 0); `busy` retries automatically. Partial/failed uploads keep nothing.
+- **URLs and access:** `url` is `/a/<app>/_files/<id>`, readable by anyone in the workspace from any app host. Only the uploader can delete a file (others get 403 `denied` with `rule: "files.delete"`, not reported as a browser error). Only the app's own pages can upload or delete (403 `not_writable` from other apps).
+- **24-hour garbage collection:** reference the file (`file`, `file.id`, or `file.url`, or use `file.id` as the doc id) in one of the app's documents within 24 hours, or OpenBelt deletes it (logged in `app_logs`). References in other apps do not retain it.
+- **Serving and limits:** supports HTTP Range requests and immutable caching. Images, audio, video, PDF, and plain text display inline; other types (HTML, SVG, scripts, zip) download as attachments (`<img>` still displays SVGs). Default limits: 100 MB per file, 10 GB per workspace (see `uploads.fileLimit` and `uploads.workspaceLimit` in `app_info`). Refusals: `file_too_large` (413), `workspace_storage_full` (507), `busy` (503, auto-retried), and `invalid` (400 on interrupted uploads).
+- **Functions and logs:** server functions read uploads via `ctx.files.read` and mint temporary public URLs via `ctx.files.url` ([Function context (ctx)](./functions.md#function-context-ctx)). `app_info` summarizes uploads; `app_logs` logs uploads, refusals, and deletes. Preview files clear on `preview_reset` or preview expiry.
 
-## Maintained counts and integer totals: db.aggregate
+## Aggregates: db.aggregate
 
-Declare dashboard totals in `openbelt.json`. OpenBelt backfills existing records on the first read
-and maintains the totals in the same transaction as every source write, including server functions,
-MCP writes and imports. Pages do not update a separate totals document.
+Declare dashboard totals in `openbelt.json`. OpenBelt backfills existing records on the first read and maintains totals in the same transaction as every write (pages, server functions, MCP writes, and imports).
 
 ```json
 {
@@ -217,54 +140,54 @@ const stop = db.aggregate("expense-total").watch(render, { onError: console.erro
 stop()
 ```
 
-`count` returns the number of source documents in `value`. `sumInteger` sums a top-level field;
-every visible source record must contain a safe integer there. Missing, fractional, nonnumeric
-and unsafe integer values refuse the sum. Counts still work. Store money as integer cents.
-`count` in either result is the number of visible source documents.
-
-The collection's read rule controls the result: `anyone`, `signedIn`, `nobody`, or
-`doc.author == me` (also `me == doc.author`). Owner totals include only the viewer's records.
-Other read expressions refuse the aggregate; read the source records for those queries.
-There are no aggregate writes or separate permissions to keep in sync.
-
-An app declares at most 16 aggregates. Names follow collection names. Fields are identifiers of
-1–64 letters, digits or underscores, beginning with a letter or underscore. Aggregates support
-counts and integer sums, without filters or grouping. This API is in the browser SDK, including
-`db.app(other).aggregate(name)` for another app; server functions keep using source collections.
-
-Large intermediate totals fall back to a source scan with integer arithmetic. If the final total
-exceeds JavaScript's safe integer range, `approximate` is true and `value` may be rounded.
-Deleting or correcting records restores an exact result when its value fits. The first read scans
-the collection and uses storage; later reads use maintained per-author totals unless that fallback
-is needed. More distinct authors and declared aggregates add storage and write work.
-
-Watches use the same reconnect and error handling as `db.query().watch`. Writes are coalesced for
-25 ms before a watched total is refreshed. Preview environments have separate totals over their
-own records. Removing or changing a declaration discards its old derived state; it never changes
-the source records.
+- **Operations:** `count` returns visible document count in `value`; `sumInteger` sums a top-level safe integer field (store money as integer cents; missing, fractional, nonnumeric, or unsafe integers fail the sum while `count` still works). Both include `count`.
+- **Read rules:** supports `anyone`, `signedIn`, `nobody`, and `doc.author == me` (or `me == doc.author`, scoping totals to the viewer's records). Other read rules refuse the aggregate.
+- **Limits and scope:** up to 16 aggregates per app (collection-style names; field identifiers 1-64 chars `[A-Za-z_][A-Za-z0-9_]*`), without filters or grouping. Available in the browser SDK including `db.app(other).aggregate(name)`; server functions read collections directly.
+- **Overflow and updates:** intermediate overflows fall back to integer source scans; totals beyond JS safe integers set `approximate: true`. Watches coalesce writes for 25 ms and follow `db.query().watch` reconnect behavior. Previews maintain separate totals; editing or removing a declaration discards derived state without touching source records.
 
 ## Functions: db.fn and db.query
 
 ```js
 const { counts } = await db.fn("vote", { option: "tacos" }) // this app's functions/vote.js
 await db.app("poll").fn("vote", { option: "tacos" }) // another app's function, as this app
-const stop = db.query("totals").watch((totals) => render(totals)) // a query, live
+const stop = db.query("totals").watch((totals) => render(totals)) // live query
 ```
 
-`db.fn(name, input, { key })` runs one of the app's functions for whoever is viewing and resolves
-to what it returns; a failure rejects with `code` `"function_failed"` (or `"bad_input"`). It
-rejects with `"invalid"` (400) when it's called with a `key` and nobody is signed in (signed out,
-every visitor would share the key), and (413) when its input is over 100 KB.
-`db.query(name, input)` runs a `"kind": "query"` function: await it, or
-`.watch(cb, { onError })` for each new result (it returns a stop function). Keys and writing
-them: [Functions](./functions.md).
+`db.fn(name, input, { key? })` invokes a server function as the current viewer (`function_failed` or `bad_input` on error; 400 `invalid` if `key` is passed while signed out; 413 past 100 KB input). `db.query(name, input)` runs a `"kind": "query"` function once or live via `.watch(cb, { onError })`. See [Functions](./functions.md).
+
+## Presence and broadcast: realtime
+
+For ephemeral live state that does not belong in documents (who is online, live cursors, typing indicators, reactions, transient room events), use `realtime`. It shares the app's `/_ws` WebSocket, stays in memory (never writes to SQLite), and evicts disconnected tabs immediately.
+
+```js
+import { realtime } from "/sdk.js"
+
+const room = realtime.presence("board:1", { x: 0, y: 0, editing: null }, (peers) => {
+  // peers: [{ id, email, name, state, self }]
+  renderCursors(peers.filter((p) => !p.self))
+})
+
+room.update({ x: 120, y: 80, editing: "card-4" })
+room.leave()
+
+const stop = realtime.broadcast("board:1", ({ room, event, payload, from }) => {
+  // from: { id, email, name }
+  if (event === "ping") showToast(`${from.name ?? "Someone"}: ${payload.text}`)
+})
+
+realtime.send("board:1", "ping", { text: "Ready!" })
+stop()
+```
+
+- **Server-stamped identity:** OpenBelt stamps `id`, `email`, and `name` from the viewer's session on the workspace host (`self` is `true` for the current tab). On the public host, `email` and `name` are `null` and `id` is an opaque per-connection id.
+- **Isolation and reconnects:** rooms are isolated per app, per dataset (live vs each preview), and between workspace and public hosts. When `/_ws` reconnects or a hidden tab wakes, the SDK automatically rejoins active presence and broadcast rooms with the latest state.
+- **Adaptive coalescing:** rooms with up to 12 viewers fan out presence updates immediately; larger rooms coalesce diffs every 33 ms. Leaves and disconnects evict immediately.
+- **Public host:** off by default. Set `"realtime": true` in `openbelt.json` `"public"` to allow signed-out visitors on the public host (1 KB payload cap).
+- **Limits and errors:** max 4 KB per message on workspace host (1 KB on public host), 20 messages/sec per connection (burst 40), 200 broadcasts/sec per room (burst 400), 64 active rooms/app, 8 rooms/connection, 200 viewers/room, room names 1-128 chars, event names 1-64 chars. Pass `{ onError }` to `realtime.presence` or `realtime.broadcast` to handle realtime error codes (`payload_too_large`, `rate_limited`, `room_rate_limited`, `room_cap`, `socket_room_cap`, `room_full`, `public_disabled`, `invalid`); errors never break `db` watches on the same socket.
 
 ## Connections: tools.call
 
-A page calls the workspace's connections (MCP servers like Linear or DeepWiki,
-[Connections](./connections.md)) with `tools`, for whoever is viewing it. OpenBelt holds every
-token and decides each call; the page never sees a token. List each tool the app's pages call in
-its openbelt.json `"tools"`, and whose credential it runs with:
+Call workspace MCP connections (such as Linear or DeepWiki; [Connections](./connections.md)) from pages with `tools`. OpenBelt holds all tokens and enforces policy; pages never see credentials. Declare every tool and its credential binding in `openbelt.json`:
 
 <!-- example: issues -->
 
@@ -278,12 +201,8 @@ its openbelt.json `"tools"`, and whose credential it runs with:
 }
 ```
 
-- `"viewer"`: the signed-in viewer's own token, at their level. The first time, they connect
-  theirs and allow the app on Connections (`<workspace host>/connections`), which lists
-  exactly the tools the app binds to `"viewer"`; a deploy that binds more asks them again. Each person
-  sees their own data: Carol's page shows Carol's issues.
-- `"workspace"`: the workspace's token (or none, for a server that takes none, like DeepWiki), at the
-  viewer's level. A level of `none` refuses it like any other call.
+- **`"viewer"`:** runs with the signed-in viewer's own token at their access level after they connect and approve the app on `https://<workspace>.openbelt.app/connections` (binding new `"viewer"` tools prompts again).
+- **`"workspace"`:** runs with the workspace's token (or no token for public servers like DeepWiki) at the viewer's level (`none` refuses).
 
 ```js
 import { tools } from "/sdk.js"
@@ -294,163 +213,19 @@ try {
 } catch (e) {
   if (e.code === "needs_token" || e.code === "needs_consent")
     show("Connect Linear to see your issues")
-  else show(e.message) // not_allowed, signed_out, ...: the message says why and what to do
+  else show(e.message) // not_allowed, signed_out, ...
 }
 
 await tools.list() // [{ tool, binding, usable, description, input, runsAs | code, message, fix, url }]
 ```
 
-- `tools.call(name, input)` resolves to the server's answer: `text` (its text content, joined),
-  `content`, `structuredContent` (null when it sent none), `runsAs` (`me`, `workspace` or `none`), `ms`
-  and `trace`. A tool that ran and failed rejects with code `tool_error` and the server's text.
-- `tools.call(name, input, { fields: ["name", "types.type.name"] })` keeps only those parts of a
-  JSON answer, by dot path through arrays, so a big answer (an API's 300 KB Pokémon) reaches the
-  page as the few hundred bytes it shows.
-- On `needs_token` and `needs_consent`, OpenBelt shows a small sheet of its own over the page,
-  dimmed behind it, naming every account the app still needs ("This app wants to use your GitHub and
-  Linear") with Review, linking to the app's review page, which comes back to the page once they
-  allow it; it shows once per page load; Not now, Esc or a click on the page closes it. `tools.call(name, input, { prompt: false })` skips the sheet; `e.url` is the
-  same link, for a button of your own.
-- `tools.list()` says, before any call, which tools the viewer can use and why not: render a
-  "connect yours" state instead of a failed call.
-- A refusal rejects with `code`, `message`, `fix` (what to do), `url` (their settings, when the
-  viewer fixes it there), `setting` (what refused it) and `trace`; it isn't reported as a browser
-  error. Every call is a line in the app's log with its trace, and in the workspace's activity.
-- Some servers take 10-60 seconds: show that something is on its way. `check_app` waits up to 30
-  seconds in a `wait` or `eval` step (`ms`).
-- Test people in `check_app` have no tokens of their own: a tool bound to `"viewer"` is refused
-  with `test_person` (expect it: `assert: "result.code == 'test_person'"`; the report lists it in
-  `refusedTools`, not `failedRequests`), and one bound to `"workspace"` runs. To see a `"viewer"`
-  tool's answer, call it yourself with `connection_call` (your own token, the same tool). Signed out (`check_app` on a live app without people, an app's picture),
-  only a tool that takes no token runs; `readonly: true` blocks every call (423).
-
-## Errors
-
-A failed call rejects with an `Error` that has `status`, `code` and `trace`; its message says what
-to change and ends with `(trace <id>)`. Branch on `e.code`, one word ("invalid", "denied",
-"missing", "conflict", ...), not on the message, whose wording changes. Bad names, ids and
-parameters are a 400. A write openbelt.json rules refuse is a 403 with code "denied", `rule`
-(`"rules.polls.update"`) and the rule in the message (for an `&&` chain, the clause that failed);
-it isn't reported as a browser error. When this OpenBelt can't read the app's openbelt.json (it was
-rolled back to an older version), every read and write is that 403, with `rule` `"openbelt.json"`:
-deploy the app again. A 409's `seq` is the document's current one.
-
-### Every code
-
-- `invalid` (400): a bad name, id, parameter or body.
-- `denied` (403): openbelt.json rules refused it.
-- `not_writable` (403): another app's collection that doesn't list it as writable.
-- `cross_origin` (403): a page called an app's data on another app's host; use `db.app(name)`.
-- `live_from_preview` (403): a page in a preview environment, or a test person, writing live data.
-- `missing` (404): no such document, app, environment or file. `method` (405).
-- files: `file_too_large` (413), `workspace_storage_full` (507), `disk_low` (507, the server's disk is
-  nearly full), `busy` (503, retried by the SDK), `storage` (502, the file store failed).
-- `conflict` (409): an `ifSeq` that no longer matches.
-- `rate_limited` (429): more requests (or changes) a minute came from this address than the
-  server takes; `retryAfter` (and the Retry-After header) says how many seconds to wait.
-- `storage_full` (507): the app's data, its workspace's, or the server's disk is at its limit; the
-  message says which. Nothing was written; reads and deletes still work, and deleting frees room.
-- `check_readonly` (423): `check_app` with `readonly: true` blocked the write (or a function that
-  tried to write, book a `later` or send anything but a GET or HEAD, or a connection tool that
-  isn't read-only; whatever only reads runs).
-- `bad_input` (400): a function's input doesn't fit its openbelt.json input schema; it didn't run.
-- `not_callable` (403): the function runs only on its webhook's deliveries or its data trigger,
-  or it's internal (openbelt.json `"internal": true`: only its app's own code runs it).
-- `function_failed` (500): `db.fn` ran the function and it threw, ran past its limits or returned
-  too much; the message is its error ([Functions](./functions.md)).
-- `busy` (503, from `db.fn`): the workspace's runs were busy, or the server was restarting, so the
-  function didn't start; call it again after the Retry-After header's seconds.
-- tools.call: `not_bound` (403, the app's openbelt.json doesn't list the tool), `needs_token` (403,
-  the viewer hasn't connected theirs: `url`), `needs_consent` (403, they haven't allowed this
-  app: `url`), `not_allowed` (403, a workspace setting: the tool, a disabled tool, their level, no workspace
-  token), `signed_out` (403), `test_person` (403), `not_member` (403), `upstream_failed` (502, the
-  server didn't answer), `tool_error` (the tool ran and failed).
-- ai: `unsupported_feature` (400, capability not supported by the active provider or config),
-  `quota_exceeded` (402, provider or subscription quota reached), `context_too_long` (400, prompt
-  or files exceed context window), `refused` (422, model refused), `invalid_output` (422, output
-  failed `schema` validation), `stream_interrupted` (502, upstream SSE ended before completion),
-  `provider_error` (502, upstream AI provider error).
-- `unreachable` (status 0): OpenBelt couldn't be reached. `aborted` (status 0): the call's
-  `signal` cancelled it (not reported as a browser error).
-
-## Sign-in
-
-`db.me()`: [Who is viewing](./viewers.md).
-
-## Examples
-
-watch() with an error handler. It subscribes first, then reads, so a write that lands during the
-read isn't missed or counted twice. Added documents come first; updated ones keep their place.
-
-```js
-const stop = db.collection("bugs").watch(
-  (docs, change) => render(docs), // change is null the first time, then { op, doc }
-  { onError: (error) => showError(error.message) }, // without it, the console hears
-)
-```
-
-Each person signs up for a slot once; a second sign-up by the same person is refused:
-
-```js
-try {
-  await signups.set(slot + ":" + me.email, { slot }, { ifSeq: 0 })
-} catch (e) {
-  if (e.status !== 409) throw e // 409: already signed up; e.seq is that document's seq
-}
-```
-
-Reading a collection a page at a time:
-
-```js
-let cursor = null
-do {
-  const page = await posts.list({ limit: 1000, cursor })
-  show(page.docs)
-  cursor = page.cursor
-} while (cursor !== null)
-```
-
-The cursor is opaque: pass it back as it came. A limit over 1000 is a 400, not a silent cap.
-
-## Realtime and preview environments
-
-The SDK keeps one WebSocket to the app (`/_ws` on its host), and one to each other app a page
-subscribes to or watches. When it drops, it reconnects within a second and first replays what it
-missed, in order: each changed document's latest version once (an `add` if it's new, else an
-`update`), and each delete. When a new version of the page's own app goes live, the page updates in
-place if only its linked stylesheets or the text of its `<title>`, `<style>` or elements with an `id`
-changed, keeping what was typed, its scripts' state and the scroll. Anything else (a script, an element
-added or moved, another file) reloads it, and so does a page whose viewer was removed from the workspace
-(it then shows why: [People and groups](./people.md)). Give text an agent may edit an `id` to keep it in place.
-It also reloads, once, when it reconnects after OpenBelt itself was updated with a new `/sdk.js`.
-When a viewer turns **Auto-update** off for this app in its sidebar (saved per account), deploys hold off instead of updating automatically and show an **Update available** toast with **Later** and **Reload**; forced reloads (access revoked, preview reset, data compacted) still happen right away.
-A tab hidden for 5 minutes closes its sockets, so an app nobody is looking at can sleep; shown
-again, it reconnects and replays what it missed the same way. Live updates pause while it's hidden:
-code that has to act on a change with nobody looking belongs in a trigger or a schedule, not a page.
-
-Under `/_preview/<env>/` every call uses that environment's data, and the socket hears only
-its changes. Nothing in the page has to change; it can tell where it is:
-
-```js
-import { env, appUrl } from "/sdk.js"
-
-env // "triage" in the triage environment, null on the live app
-link.href = appUrl("home") // "https://home.acme.../_preview/triage/" if home is in triage, else "https://home.acme.../"
-```
-
-There the SDK first asks which apps are in the environment (one request as the module loads), so
-`appUrl()` answers at once. The page updates in place or reloads, as above, when its app gets a new
-version in the environment, and reloads when the environment's data is reset (`preview_reset`) or deleted. See
-[Apps](./apps.md#preview-environments).
-
-On the public host (`<app>--<workspace>.<public host>`) the same page works for anyone, with what its
-openbelt.json `public` lists: `db.me()` is `null`, `appUrl("home")` is `"https://home--acme.<public host>/"`
-(a 404 unless home is public too), and `db.app()`, `files` and `tools.call` are refused. See
-[Apps](./apps.md#public-apps-anyone-opens-them-on-the-public-host).
+- **Results and filtering:** `tools.call` returns `{ text, content, structuredContent, runsAs, ms, trace }` (tool errors reject with `code: "tool_error"`). Pass `{ fields: ["name", "types.type.name"] }` to project only needed JSON paths through arrays.
+- **Consent sheet:** on `needs_token` or `needs_consent`, OpenBelt displays a review sheet linking to the consent page (once per load). Pass `{ prompt: false }` to handle `e.url` yourself. Use `tools.list()` beforehand to render connect prompts cleanly.
+- **Refusals and checks:** refusals reject with `{ code, message, fix, url, setting, trace }` (not logged as browser errors) and appear in app logs and workspace activity. External servers can take 10-60 seconds, so show loading states (`check_app` waits up to 30 seconds in `wait`/`eval`). In `check_app`, test people have no personal tokens, so `"viewer"` tools refuse with `test_person` (logged in `refusedTools`, not `failedRequests`; verify with `assert: "result.code == 'test_person'"` or call directly with `connection_call`). Signed-out pages run only tokenless tools; `readonly: true` blocks every call (423).
 
 ## Theme
 
-The person's OpenBelt theme, `"light"` or `"dark"` (with System, the device's, as it changes):
+Read and watch the viewer's OpenBelt theme (`"light"` or `"dark"`):
 
 ```js
 import { theme } from "/sdk.js"
@@ -459,46 +234,28 @@ theme.current // "dark"
 const stop = theme.watch((t) => chart.setTheme(t)) // now, then on each change
 ```
 
-OpenBelt also puts it on the page's root before it paints, `<html data-theme="dark">`, unless the
-page has its own `data-theme`: CSS can use `:root[data-theme="dark"]` with no script. See
-[Apps](./apps.md#in-the-frame).
+OpenBelt also writes `<html data-theme="dark">` or `"light"` before paint (unless your page sets `data-theme`), so CSS can style `:root[data-theme="dark"]` with no script ([Apps](./apps.md#in-the-frame)).
 
 ## Device
 
-The device's location, camera and microphone, share sheet, and keeping the screen on. Use `device`, not
-the browser's own calls: in the workspace's app frame the browser gives an app none of them
-([Who is viewing](./viewers.md)), and `device` works there and everywhere else.
+Use `device` instead of raw browser APIs for geolocation, camera/mic, share sheet, and wake lock: inside the workspace frame, browsers block raw permission APIs ([Users & auth](./viewers.md)), while `device` works everywhere.
 
 ```js
 import { device } from "/sdk.js"
 
 const here = await device.location() // { latitude, longitude, accuracy, altitude, heading, speed, timestamp }
-video.srcObject = await device.media({ video: { facingMode: "environment" } }) // a MediaStream
-await device.share({ title: "Lunch", url: location.href }) // from a tap: the device's share sheet
-const awake = await device.wakeLock() // the screen stays on while the app shows, again after you come back; awake.release()
+video.srcObject = await device.media({ video: { facingMode: "environment" } }) // MediaStream
+await device.share({ title: "Lunch", url: location.href }) // requires a user tap
+const awake = await device.wakeLock() // stays on while visible; call awake.release() to stop
 ```
 
-- The first time an app asks for location, the camera or the microphone, OpenBelt asks the person,
-  naming the app: "Let Lunch use your location?". Allow is kept for that app on that device; Not
-  now fails the call with `NotAllowedError` and holds until the page is left. Each app asks for
-  itself: allowing one allows no other. The browser may ask once more, naming the workspace.
-- `device.media(constraints)` takes `getUserMedia`'s `{ video, audio }`. Stop every track when done
-  (`stream.getTracks().forEach((t) => t.stop())`): that turns the camera off. Leaving the page does too.
-- `device.share` needs a tap just before it, as `navigator.share` does. Share and the screen lock ask no
-  one.
-- A failure rejects with the browser's error names: `NotAllowedError` (the person said no),
-  `NotFoundError` (no camera, no location fix), `TimeoutError`, `NotSupportedError` (the page is in a
-  frame OpenBelt doesn't run).
-- To take a photo or pick one, a plain `<input type="file" accept="image/*">` needs no permission at
-  all: phones offer the camera and the library. Upload it with `files.put`.
+- **Per-app prompts:** location, camera, and microphone ask once per app per device (`NotAllowedError` if declined until reload; `device.share` and `device.wakeLock` need no prompt).
+- **Cleanup and errors:** stop camera/mic tracks when done (`stream.getTracks().forEach((t) => t.stop())`). Rejections use standard DOM error names: `NotAllowedError`, `NotFoundError`, `TimeoutError`, `NotSupportedError`.
+- **Photos without prompts:** a plain `<input type="file" accept="image/*">` offers the camera and photo library on phones with no permission prompt. Upload it with `files.put`.
 
 ## Desktop
 
-Progressive desktop capabilities when someone installs the app through OpenBelt Desktop (transparent
-floating windows, click-through overlays, menu bar HTML popovers that stay alive in the background,
-start at login, global shortcuts, native notifications, screen/region capture and system clipboard).
-In a regular browser or browser PWA, `desktop.available` is `false` and every call resolves with
-`{ ok: false, error: "BROWSER_MODE" }` instead of throwing.
+Progressive desktop APIs when installed through OpenBelt Desktop (floating windows, click-through overlays, background-alive menu-bar popovers, start at login, global shortcuts, native notifications, capture, and clipboard). In regular browsers or browser PWAs, `desktop.available` is `false` and calls resolve `{ ok: false, error: "BROWSER_MODE" }` without throwing.
 
 ```js
 import { desktop } from "/sdk.js"
@@ -511,120 +268,138 @@ if (desktop.available) {
   await desktop.setTray({
     title: "18:42",
     tooltip: "Focus Timer",
+    dot: "amber", // "green" | "amber" | "red" | "blue" | "purple" | "#rrggbb" | null
     menu: [{ id: "wave", label: "Wave" }], // menu is for "tray": true apps (ignored by "menuBar")
   })
+  await desktop.setBadge(3) // 0 or "" clears
   await desktop.popover.show()
   await desktop.popover.resize({ width: 340, height: 380 })
   await desktop.openWindow("/")
   const stopTray = desktop.onTrayAction((actionId) => handleAction(actionId))
   const stopKey = desktop.onShortcut("Alt+Shift+J", () => toggleMood())
-  await desktop.notify({ title: "Jolly Pet", body: "Build passed" })
+  const stopNotify = desktop.onNotifyAction((ev) => handleNotify(ev)) // click, action, reply, close
+  await desktop.notify({
+    id: "build-42",
+    title: "Jolly Pet",
+    body: "Build passed",
+    path: "/?focus=build-42",
+    actions: [{ id: "open", label: "Open" }], // macOS action buttons
+    replyPlaceholder: "Reply…", // macOS inline reply
+  })
+  const sys = await desktop.system.state() // { idleSeconds, idleState, onBattery, locked, platform }
+  const stopSys = desktop.system.onEvent((ev) => handlePower(ev)) // suspend, resume, lock, unlock, on-battery, on-ac
   const shot = await desktop.capture.region()
   const clip = await desktop.clipboard.read()
   await desktop.clipboard.write({ text: "Copied from OpenBelt" })
 }
 ```
 
-- Declare what the app needs in `openbelt.json` under `"desktop"` (`floating`, `tray`, `menuBar`,
-  `startAtLogin`, `shortcuts`, `notify`, `capture`, `clipboard`, `width`, `height`). OpenBelt
-  Desktop shows a native permission sheet pinned to the app's live `x-openbelt-version` hash.
-- When a new version deploys, desktop calls return `{ ok: false, error: "VERSION_CHANGED_REPROMPT_REQUIRED", grantedVersion, liveVersion }`
-  until the person approves the update (via `await desktop.requestPermissions()` or the OpenBelt
-  Desktop menu bar item **Approve update…**).
-- `desktop.capabilities()` returns the array of currently granted capability strings for this app's
-  live version (`"desktop.floating"`, `"desktop.tray"`, `"desktop.menubar"`, `"desktop.startAtLogin"`,
-  `"desktop.shortcut"`, `"desktop.notify"`, `"desktop.capture"`, `"desktop.clipboard"`). People can
-  revoke individual capabilities or switch the app to sandbox mode from the OpenBelt Desktop tray
-  menu without removing the app.
-- **Menu-bar HTML popover & background-alive apps:** declare `"menuBar": { "path": "/menubar.html", "width": 340, "height": 380, "tooltip": "Focus Timer" }`
-  (do not also set `"tray": true`: `"menuBar"` replaces `"tray"`, and setting both is refused on deploy).
-  - OpenBelt Desktop creates the app's own menu-bar icon, loads `/menubar.html` once in a hidden
-    pre-warmed frameless popover window as soon as the app is installed (and at login if
-    `"startAtLogin": true`), anchors it under the menu bar on left-click, and adds a right-click
-    host menu (Open window, Start at login, Permissions, Quit).
-  - **Always-alive background page:** `/menubar.html` stays loaded and unthrottled even when both
-    the main window and the popover are closed, until the person quits the app. Put background
-    timers, `db` watches, `desktop.setTray({ title, tooltip })`, and `desktop.onShortcut(...)`
-    (calling `desktop.popover.show()` to wake the popover) inside `/menubar.html` so they keep
-    working after `index.html` closes. Share live state between `index.html` and `menubar.html`
-    via OpenBelt `db` (`/sdk.js`) or same-origin `BroadcastChannel` (`index.html` and `menubar.html`
-    run in separate browser contexts on the same origin).
-  - `desktop.popover.show()`, `desktop.popover.hide()`, and `desktop.popover.resize({ width, height })`
-    (200-800 x 140-900) control the popover; `desktop.openWindow(path?)` opens or focuses the main
-    window (`index.html`, or an in-app path like `"/settings.html"`).
-  - `desktop.setTray({ title, tooltip })` updates the menu-bar text (rendered beside the icon on
-    macOS; ignored on Linux/Windows where `tooltip` shows on hover) and tooltip live from either
-    `menubar.html` or `index.html`.
-- **Start at login:** declare `"startAtLogin": true` in `openbelt.json` so OpenBelt Desktop
-  restores the app hidden in the menu bar when the computer logs in (people can toggle it per app
-  from the OpenBelt Desktop menu bar).
-- `desktop.setAlwaysOnTop(enabled)`, `desktop.setClickThrough(enabled)` and `desktop.setBounds({ x, y, width, height })`
-  require `"floating": true`.
-- `desktop.setTray({ title, tooltip, menu })` and `desktop.onTrayAction(fn)` with a native OS
-  dropdown `menu` (up to 12 `{ id, label }` items) require `"tray": true`; `onTrayAction` returns
-  an unsubscribe function.
-- `desktop.onShortcut(accelerator, fn)` requires `"shortcuts"` in `openbelt.json` to list that exact
-  accelerator string, and returns an unsubscribe function. Calling an unlisted shortcut returns
-  `{ ok: false, error: "SHORTCUT_NOT_DECLARED" }`.
-- `desktop.notify({ title, body })` requires `"notify": true`.
-- `desktop.capture` requires `"capture": true`:
-  - `sources({ types, thumbnailSize, fetchWindowIcons })` lists screens and windows with thumbnails.
-  - `screen({ sourceId, displayId, bounds, hideSelf, maxWidth, maxHeight })` captures a display or
-    window (`{ ok, dataUrl, width, height, bounds, displayId, sourceId, sourceName }`).
-  - `region({ bounds, displayId, hideSelf })` opens a native crosshair selector (or crops
-    `bounds` directly when supplied).
-  - `prepareStream({ sourceId, audio })` pre-selects a source for the next 15 seconds so
-    `navigator.mediaDevices.getDisplayMedia()` starts without an OS picker prompt.
-- `desktop.clipboard` requires `"clipboard": true`: `read({ includeImage })` returns
-  `{ ok, formats, text, html, imageDataUrl, imageSize }` even when triggered from a global shortcut
-  without window focus; `write({ text, html, imageDataUrl })` writes text, HTML or PNG images.
-- Window helpers: `desktop.getDisplay()` (requires `"floating"` or `"capture"`) returns the current
-  display's `bounds`, `workArea`, `scaleFactor` and `windowBounds`; `desktop.show()` and
-  `desktop.hide()` show/focus or hide the window when any desktop capability is granted. OpenBelt
-  Desktop saves each app's window position and size and clamps it onto active displays when reopened.
-- Calling a capability not declared in `openbelt.json`, declined in the sheet or later revoked
-  returns `{ ok: false, error: "CAPABILITY_NOT_GRANTED" }`. Calling from an ungranted origin returns
-  `{ ok: false, error: "PERMISSION_DENIED" }`.
+- **Permissions and version pinning:** declare capabilities in `openbelt.json` under `"desktop"` (`floating`, `tray`, `menuBar`, `startAtLogin`, `shortcuts`, `notify`, `capture`, `clipboard`, `width`, `height`, `titleBar`). OpenBelt Desktop pins grants to `x-openbelt-version`; after a new deploy, calls return `{ ok: false, error: "VERSION_CHANGED_REPROMPT_REQUIRED", grantedVersion, liveVersion }` until approved via `desktop.requestPermissions()` or **Approve update…**. `desktop.capabilities()` returns granted strings (`"desktop.floating"`, `"desktop.tray"`, `"desktop.menubar"`, `"desktop.startAtLogin"`, `"desktop.shortcut"`, `"desktop.notify"`, `"desktop.capture"`, `"desktop.clipboard"`). Missing/revoked grants return `"CAPABILITY_NOT_GRANTED"`; wrong origins return `"PERMISSION_DENIED"`.
+- **Title bar (macOS):** non-floating windows default to `"titleBar": "default"` (seamless 34px draggable bar matching top page background). Set `"titleBar": "hidden"` for full-bleed traffic lights (`env(titlebar-area-*)` and `-webkit-app-region: drag`).
+- **Menu-bar popover & background page:** `"menuBar": { "path": "/menubar.html", "width": 340, "height": 380, "tooltip": "Focus Timer" }` (mutually exclusive with `"tray": true`) pre-warms `/menubar.html` in a hidden frameless popover that stays alive and unthrottled even when windows close. Put background timers, `db` watches, `desktop.setTray({ title, tooltip, dot })`, and `desktop.onShortcut` in `/menubar.html`, sharing state with `index.html` via `db` or `BroadcastChannel`. Control with `desktop.popover.show()`, `hide()`, `resize({ width, height })` (200-800 x 140-900), and `desktop.openWindow(path?)`.
+- **Floating transparent windows and overlays (`"floating": true`):** OpenBelt Desktop opens a frameless, transparent, shadowless, always-on-top window (visible across macOS spaces and full-screen apps). Set `html, body { background: transparent; }` when `desktop.available` is `true` so the page does not paint an opaque rectangle inside the frameless window, and keep a normal fallback background when `desktop.available` is `false` for browsers. Compact windows (default `260x260`, or explicit `width`/`height` under `800x500`, resizable down to `40x32` with `desktop.setBounds`) drag via CSS `-webkit-app-region: drag` (`no-drag` on buttons/inputs) or move via `desktop.setBounds({ x, y, width, height })` + `desktop.getDisplay()`. Setting `width >= 800` and `height >= 500` creates a full-screen `workArea` overlay: call `await desktop.setClickThrough(true)` on load and toggle `false` on `pointerenter` / `true` on `pointerleave` of interactive elements (mouse move events still forward while click-through is on). `desktop.setAlwaysOnTop(enabled)`, `desktop.setClickThrough(enabled)`, and `desktop.setBounds(...)` require `"floating": true`.
+- **Start at login, tray, badge, shortcuts:** `"startAtLogin": true` restores hidden in the menu bar at login. `"tray": true` enables OS dropdown `menu` (up to 12 `{ id, label }` items) and `onTrayAction`. `setBadge(countOrText)` requires `notify`, `tray`, `menuBar`, or `floating` (pair with `setTray({ dot })` on Linux compositors without a dock). `onShortcut(accelerator, fn)` requires the exact accelerator in `openbelt.json` `"shortcuts"` (else `"SHORTCUT_NOT_DECLARED"`).
+- **Notifications, capture, clipboard, system:** `notify({ id, title, body, silent, urgency, path, actions, replyPlaceholder })` requires `"notify": true` and emits clicks/actions/replies to `onNotifyAction`. `desktop.capture` (`"capture": true`) provides `sources(...)`, `screen(...)`, `region(...)`, `pickRegion(...)` (live transparent region selector returning `{ displayId, sourceId, bounds, scaleFactor }` without screenshotting), `showRecordingFrame({ displayId, bounds, elapsedText })` / `hideRecordingFrame()` / `onRecordingFrameAction(fn)` (capture-excluded dashed border and floating stop bar), and `prepareStream(...)` (15-second pre-selection for `getDisplayMedia`). `desktop.clipboard` (`"clipboard": true`) provides `read({ includeImage })` (works from global shortcuts without focus), `write({ text, html, imageDataUrl })`, and `writeFile({ filename, data })` (writes a binary file up to 128 MB to the OS pasteboard so video/audio/document files paste into native apps). `desktop.startDrag({ filename, data, iconDataUrl })` (`"clipboard"` or `"capture"`) initiates a native OS file drag out of the window. `desktop.getDisplay()` (`"floating"` or `"capture"`) returns `display`, `displays`, `cursor`, and `windowBounds`. `desktop.show({ focus })`, `desktop.hide({ restoreFocus })`, `desktop.system.state({ idleThresholdSeconds })`, and `desktop.system.onEvent(fn)` work with any granted capability (Wayland compositors without idle protocol may report `idleSeconds: 0`). Window bounds persist and clamp to active displays.
+
+## Errors
+
+Failed calls reject with an `Error` having `status`, `code`, and `trace` (message ends with `(trace <id>)`). Always branch on `e.code`, never on message text. Rule denials (403 `denied`) include `rule` (and the failing clause for `&&` chains) and are not logged as browser errors. Unreadable `openbelt.json` after a server rollback returns 403 `denied` with `rule: "openbelt.json"`. Conflicts (409) include the current `seq`.
+
+### Every code
+
+| Code                                                                                                                             | Status                | Meaning                                                                                                                                                                                  |
+| -------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid`                                                                                                                        | 400                   | Bad name, id, parameter, or body.                                                                                                                                                        |
+| `bad_input`                                                                                                                      | 400                   | Function input failed its `openbelt.json` input schema (function did not run).                                                                                                           |
+| `unauthorized`                                                                                                                   | 401                   | Missing or expired sign-in.                                                                                                                                                              |
+| `denied`                                                                                                                         | 403                   | `openbelt.json` rules refused the read or write.                                                                                                                                         |
+| `not_writable`                                                                                                                   | 403                   | Target app's `openbelt.json` does not list this collection in `writable`.                                                                                                                |
+| `cross_origin`                                                                                                                   | 403                   | Page called another app's host directly; use `db.app(name)`.                                                                                                                             |
+| `live_from_preview`                                                                                                              | 403                   | Preview page or test person attempted to write live data.                                                                                                                                |
+| `not_callable`                                                                                                                   | 403                   | Function is internal, webhook-only, or trigger-only.                                                                                                                                     |
+| `not_admin`, `not_member`, `private`, `uploads_off`                                                                              | 403                   | Workspace admin required, non-member, private app, or file uploads disabled.                                                                                                             |
+| `not_bound`, `needs_token`, `needs_consent`, `not_allowed`, `signed_out`, `test_person`                                          | 403                   | `tools.call` / AI refusal (unbound tool, missing credential or consent with `url`, policy block, signed out, or test person).                                                            |
+| `missing`, `method`                                                                                                              | 404 / 405             | no such document, app, environment or file. Or unsupported HTTP method (`method`).                                                                                                       |
+| `conflict`                                                                                                                       | 409                   | `ifSeq` did not match the document's current `seq`.                                                                                                                                      |
+| `file_too_large`, `workspace_storage_full`, `disk_low`, `busy`, `storage`                                                        | 413 / 507 / 503 / 502 | File upload limits or storage errors (`disk_low`: server disk nearly full; `busy`: retried by SDK; `storage`: file store failed).                                                        |
+| `check_readonly`                                                                                                                 | 423                   | `check_app` with `readonly: true` blocked a write, `later`, non-GET/HEAD fetch, or mutating tool.                                                                                        |
+| `rate_limited`                                                                                                                   | 429                   | Rate limit exceeded; wait `retryAfter` seconds (`Retry-After` header).                                                                                                                   |
+| `function_failed`, `internal`                                                                                                    | 500                   | Function threw or hit limits (`function_failed`; [Functions](./functions.md)), or unexpected server error (`internal`).                                                                  |
+| `upstream_failed`, `tool_error`                                                                                                  | 502 / tool            | External connection server did not answer (`upstream_failed`) or the tool returned an error (`tool_error`).                                                                              |
+| `busy`, `unavailable`                                                                                                            | 503                   | Concurrency queue full or server restarting (`busy` on `db.fn`, retry after `Retry-After`), or upstream temporarily unavailable.                                                         |
+| `storage_full`                                                                                                                   | 507                   | App, workspace, or server storage cap reached; deletes still work to free room.                                                                                                          |
+| `unsupported_feature`, `quota_exceeded`, `context_too_long`, `refused`, `invalid_output`, `stream_interrupted`, `provider_error` | 400 / 402 / 422 / 502 | AI errors: unsupported capability (400), quota reached (402), prompt too long (400), model refusal (422), schema mismatch (422), dropped stream (502), or upstream provider error (502). |
+| `payload_too_large`, `room_rate_limited`, `room_cap`, `socket_room_cap`, `room_full`, `public_disabled`                          | ws                    | Realtime errors: message over 4 KB (1 KB public), >200 broadcasts/sec in a room, >64 rooms/app, >8 rooms/socket, >200 viewers/room, or public host without `"realtime": true`.           |
+| `blocked_content_type`, `response_too_large`, `too_many_headers`, `unsafe_redirect`                                              | 502                   | HTTP route (`/_http/*`) errors: active HTML/script Content-Type blocked, response body >2 MB, >32 response headers, or non-relative `Location` redirect.                                 |
+| `unreachable`, `aborted`                                                                                                         | 0                     | Network failure (`unreachable`), or caller's `AbortSignal` cancelled the request (`aborted`, not logged as browser error).                                                               |
+
+## Sign-in
+
+See `db.me()` in [Users & auth](./viewers.md).
+
+## Examples
+
+Watch a collection with error handling (subscribes before reading so concurrent writes are never missed or duplicated):
+
+```js
+const stop = db.collection("bugs").watch(
+  (docs, change) => render(docs), // change is null on initial load, then { op, doc }
+  { onError: (error) => showError(error.message) },
+)
+```
+
+Create-once signup per slot with `ifSeq: 0`:
+
+```js
+try {
+  await signups.set(slot + ":" + me.email, { slot }, { ifSeq: 0 })
+} catch (e) {
+  if (e.status !== 409) throw e // already signed up; e.seq is the existing document's seq
+}
+```
+
+Page through a whole collection:
+
+```js
+let cursor = null
+do {
+  const page = await posts.list({ limit: 1000, cursor })
+  show(page.docs)
+  cursor = page.cursor
+} while (cursor !== null)
+```
+
+Cursors are opaque; pass them back verbatim. `limit` over 1000 returns 400.
+
+## Realtime and preview environments
+
+The SDK maintains one WebSocket (`/_ws`) to the app and one to each watched cross-app target. On disconnect, it reconnects within a second and replays missed document changes in order.
+
+- **Hot updates vs reload:** when a new version deploys, OpenBelt patches changed stylesheets, `<title>`, `<style>`, and elements with an `id` in place (preserving input, script state, and scroll). Script or structural changes reload the page (give agent-edited text elements an `id` to keep updates seamless). Turning **Auto-update** off in the app side panel holds deploys behind an **Update available** toast with **Later** and **Reload** (forced reloads for revoked access, preview reset, or compaction still apply immediately).
+- **Hidden tabs:** tabs hidden for 5 minutes close their sockets so idle apps sleep, then reconnect and replay when visible again. Background reactions belong in triggers or schedules, not pages.
+- **Previews:** under `/_preview/<env>/`, SDK calls and sockets target preview data automatically:
+
+```js
+import { env, appUrl } from "/sdk.js"
+
+env // "triage" in the triage preview, null on live
+link.href = appUrl("home") // "https://home--acme.openbelt.app/_preview/triage/" if home is in triage, else "https://home--acme.openbelt.app/"
+```
+
+- **Public host:** on `<app>--<workspace>.<public host>`, `db.me()` is `null`, `appUrl("home")` points to the public host, and `db.app()`, `files`, and `tools.call` are refused ([Public apps](./apps.md#public-apps-anyone-opens-them-on-the-public-host)).
 
 ## Under the hood
 
-The SDK is plain HTTP and WebSocket on the app's host (`<app>--<workspace>.<domain>`), so anything can
-use it. Another app's routes are the same under `/a/<other>/` on your app's host:
+`/sdk.js` wraps standard HTTP and WebSocket endpoints on the app host (`<app>--<workspace>.<domain>`, and `/a/<other>/...` for cross-app calls, or `/_preview/<env>/...` in previews):
 
-- `/_db`: `GET` lists the collections (`[{ name, about, docs, lastWrite, writable, rules }]`).
-- `/_db/<collection>`: `GET` lists (`?limit=&cursor=`), `POST` with a JSON body adds.
-- `/_changes?collection=<name>&since=<cursor>&wait=<seconds>`: `GET` what changed in a collection
-  after `since` (left out: from now), `{ changes: [{ op, doc }], cursor, reset? }`, holding the request
-  up to `wait` seconds (at most 50) until something does. The rules judge each document as the viewer,
-  so it shows only what `read` lets them see; a delete has `data` null. For a script or an agent with a
-  token, not a page: a page watches with `subscribe` and `watch`.
-- `/_db/<collection>/<id>`: `GET` reads, `PUT` sets, `PATCH` merges, `DELETE` deletes;
-  `PUT`, `PATCH` and `DELETE` take `?ifSeq=<seq>`. A `GET` for a missing document is a 404;
-  `get(id)` sends `x-openbelt-missing: null`, which turns it into a 200 with the body `null` (and the
-  same header back), so neither the browser, `check_app` nor the error reporter counts it.
-- Errors are JSON: `{ "error", "code", "trace" }`, plus `"seq"` on a 409 and `"rule"` and `"hint"`
-  on a 403 from the rules. Unknown parameters are a 400 that names the ones the route takes.
-- The same routes under `/_preview/<env>/` (and `/a/<other>/_preview/<env>/`) use that
-  environment's data (or, for an app that isn't in it, its live data, read-only).
-- The host is the app a request is from: a write to another app's collection that isn't writable
-  is a 403 `not_writable`, and one from a page of another origin (its `Origin`, or
-  `Sec-Fetch-Site`, which the browser sets) is a 403 `cross_origin`. A page in an environment
-  writing live data is a 403 `live_from_preview` (told by its `Referer`). Writes carry the viewer ([Who is viewing](./viewers.md)) as `author` and `updatedBy`, and the rules
-  judge reads and writes as that viewer.
-- `/_files`: `POST` with the file as the body (`Content-Type` its type, `Content-Length` its size,
-  `x-openbelt-file-name` its name, URL-encoded) stores it: `{ id, url, name, type, size, sha256 }`.
-  `/_files/<id>`: `GET` and `HEAD` (with `Range`) read it, `DELETE` deletes it. Another app's are
-  under `/a/<other>/_files/<id>`, read-only.
-- `/_apps` lists the workspace's apps (`?env=<name>`: with URLs inside that environment for the apps
-  in it, and `env` set on those); `/_me` (`?env=<env>` in a preview environment) is
-  `{ "email", "name" }` or `null` ([Who is viewing](./viewers.md)).
-- `/_ws?since=<seq>` replays changes after `seq` (or sends `{"type": "reload"}` when the
-  data was reset since), then sends `{"type": "hello", "seq": ...}`, then live
-  `{"type": "change", "op": "add" | "update" | "delete", "doc": ...}` and
-  `{"type": "reload", "version": ...}` messages. A new version's message also has `from` (the version
-  it replaced), `changed` (the paths that differ) and `pages` (each changed HTML file's text, before and
-  after, up to 64 KB in all, or `null`), which the SDK patches the page with.
+| Endpoint                             | Methods & behavior                                                                                                                                                                                                                                                                  |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/_db`                               | `GET` lists collections (`[{ name, about, docs, lastWrite, writable, rules }]`).                                                                                                                                                                                                    |
+| `/_db/<collection>`                  | `GET` lists (`?limit=&cursor=&where=&orderBy=&search=`, with `where` as JSON); `POST` adds a document.                                                                                                                                                                              |
+| `/_db/<collection>/<id>`             | `GET`, `PUT`, `PATCH`, `DELETE` (`?ifSeq=`). Sending `x-openbelt-missing: null` on `GET` turns 404 into 200 `null`.                                                                                                                                                                 |
+| `/_changes?collection=&since=&wait=` | Long-polling feed (up to 50s) returning `{ changes: [{ op, doc }], cursor, reset? }` filtered by read rules (for scripts/agents; pages use `watch`/`subscribe`).                                                                                                                    |
+| `/_files`, `/_files/<id>`            | `POST` uploads (`Content-Type`, `Content-Length`, URL-encoded `x-openbelt-file-name`); `GET`/`HEAD` (Range-capable) reads; `DELETE` removes. `/a/<other>/_files/<id>` is read-only.                                                                                                 |
+| `/_apps`, `/_me`                     | `GET /_apps` (`?env=`) lists workspace apps; `GET /_me` (`?env=`) returns `{ email, name }` or `null`.                                                                                                                                                                              |
+| `/_ws?since=<seq>`                   | Replays missed changes (or `reload` after reset), emits `hello`, then streams `change` and `reload` messages (carrying changed HTML/CSS payloads up to 64 KB for in-place patching). Ephemeral `presence_*` and `broadcast*` frames share the same socket without touching storage. |
 
-Signed-in browser requests share a per-person/workspace request allowance with that person's agents.
-A 429 includes `Retry-After`; wait before retrying. Other people behind the same office address
-have separate allowances, with a higher shared emergency ceiling for floods.
+Error bodies are JSON `{ error, code, trace }` (plus `seq` on 409, and `rule`/`hint` on 403 rule denials). Origin checks use `Origin`, `Sec-Fetch-Site`, and `Referer` (`cross_origin`, `live_from_preview`, `not_writable`). Signed-in browser requests share a per-person/workspace rate-limit allowance with that person's agents (`429` with `Retry-After`); other users behind the same office IP have separate allowances under a higher shared flood ceiling.

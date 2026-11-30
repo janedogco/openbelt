@@ -13,11 +13,11 @@ RUN rustup toolchain install 1.91.1 --profile minimal --no-self-update $(for t i
 WORKDIR /cli
 # The dependencies first, against an empty main, so a change to the CLI's own code rebuilds only that (a layer of its own,
 # cached by CI's buildx cache while Cargo.toml and Cargo.lock stay the same).
-COPY cli/Cargo.toml cli/Cargo.lock ./
+COPY apps/cli/Cargo.toml apps/cli/Cargo.lock ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs \
   && for t in $TARGETS; do cargo zigbuild --release --locked --quiet --target $t; done \
   && rm -rf src
-COPY cli/src src
+COPY apps/cli/src src
 RUN touch src/main.rs && mkdir dist \
   && for t in $TARGETS; do \
        cargo zigbuild --release --locked --quiet --target $t \
@@ -25,8 +25,8 @@ RUN touch src/main.rs && mkdir dist \
        && cp target/$t/release/openbelt$ext dist/openbelt-$t$ext; \
      done
 
-# The CLI's builds alone, for the compiled server's archive (scripts/compile/build.ts):
-#   docker buildx build --target cli-dist --output cli/dist .
+# The CLI's builds alone, for the compiled server's archive (scripts/ops/compile/build.ts):
+#   docker buildx build --target cli-dist --output apps/cli/dist .
 FROM scratch AS cli-dist
 COPY --from=cli /cli/dist /
 
@@ -43,22 +43,24 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY package.json bun.lock ./
-COPY packages/platform/package.json packages/platform/package.json
+COPY packages/model/package.json packages/model/package.json
+COPY packages/runtime/package.json packages/runtime/package.json
+COPY packages/client/package.json packages/client/package.json
+COPY apps/platform/package.json apps/platform/package.json
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN bun install --frozen-lockfile --production --ignore-scripts \
-  && bun packages/platform/node_modules/playwright-core/cli.js install --with-deps --no-shell chromium
+  && bun apps/platform/node_modules/playwright-core/cli.js install --with-deps --no-shell chromium
 
 COPY packages packages
+COPY apps/platform apps/platform
 COPY docs docs
 COPY brand brand
-# The marketing pages the base host serves under email sign-in (welcome.ts).
-COPY www www
 COPY VISION.md ./
-COPY --from=cli /cli/dist cli/dist
+COPY --from=cli /cli/dist apps/cli/dist
 
 ENV OPENBELT_DATA=/data \
     OPENBELT_PORT=1337
 
 EXPOSE 1337
 
-CMD ["bun", "packages/platform/src/server.ts"]
+CMD ["bun", "apps/platform/src/entry/server.ts"]

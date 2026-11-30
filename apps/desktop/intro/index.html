@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; font-src 'self'; connect-src 'self'"
+    />
+    <title>OpenBelt Desktop Intro</title>
+    <style>
+      @font-face {
+        font-family: Geist;
+        src: url("fonts/geist.woff2") format("woff2");
+        font-weight: 100 900;
+        font-display: block;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      body {
+        font-family: Geist, system-ui, sans-serif;
+        color: #fff;
+        -webkit-font-smoothing: antialiased;
+      }
+      #root {
+        position: fixed;
+        inset: 0;
+        overflow: hidden;
+        opacity: 1;
+        transition: opacity 0.24s ease-out;
+      }
+      #root.leaving {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #gl {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+        pointer-events: none;
+      }
+      #card {
+        position: fixed;
+        left: 50%;
+        top: 50%;
+        width: 0;
+        height: 0;
+        transform: scale(var(--s, 1));
+        pointer-events: none;
+      }
+      #card > * {
+        position: absolute;
+        opacity: 0;
+        will-change: transform, opacity;
+      }
+      #line {
+        left: -400px;
+        width: 800px;
+        top: 4px;
+        text-align: center;
+        font-size: 34px;
+        line-height: 41px;
+        font-weight: 560;
+        letter-spacing: -0.025em;
+        text-shadow: 0 2px 30px rgba(0, 0, 0, 0.6);
+        white-space: nowrap;
+      }
+      #go {
+        left: -82px;
+        top: 75px;
+        pointer-events: none;
+        height: 48px;
+        width: 164px;
+        border: 0;
+        border-radius: 999px;
+        background: #fff;
+        color: #0a0a0f;
+        font:
+          560 16px/1 Geist,
+          system-ui,
+          sans-serif;
+        letter-spacing: -0.01em;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
+        transition:
+          background 0.15s,
+          scale 0.12s;
+      }
+      #go:hover {
+        background: #e9e7e1;
+      }
+      #go:active {
+        scale: 0.96;
+        background: #d9d6ce;
+      }
+      #go:focus {
+        outline: none;
+      }
+      #go:focus-visible {
+        outline: 2px solid rgba(255, 255, 255, 0.9);
+        outline-offset: 3px;
+      }
+      #go[data-loading] {
+        pointer-events: none;
+        background: #e9e7e1;
+      }
+      #go[data-loading] .label {
+        opacity: 0.55;
+      }
+      #go .spin {
+        display: none;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        border: 2px solid rgba(10, 10, 15, 0.2);
+        border-top-color: #0a0a0f;
+        animation: spin 0.7s linear infinite;
+      }
+      #go[data-loading] .spin {
+        display: block;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      #ctl {
+        position: fixed;
+        right: 20px;
+        bottom: 20px;
+        display: flex;
+        gap: 8px;
+        opacity: 0;
+        transition: opacity 0.4s;
+      }
+      #ctl.on {
+        opacity: 1;
+      }
+      #ctl button {
+        height: 36px;
+        padding: 0 14px;
+        border: 0;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.14);
+        color: #fff;
+        font:
+          520 13px/1 Geist,
+          system-ui,
+          sans-serif;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        cursor: pointer;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        transition:
+          background 0.15s,
+          scale 0.1s;
+      }
+      #ctl button:hover {
+        background: rgba(255, 255, 255, 0.24);
+      }
+      #ctl button:focus {
+        outline: none;
+      }
+      #ctl button:focus-visible {
+        outline: 2px solid rgba(255, 255, 255, 0.9);
+        outline-offset: 2px;
+      }
+      #ctl button:active {
+        scale: 0.95;
+        background: rgba(255, 255, 255, 0.32);
+      }
+      #ctl svg {
+        width: 15px;
+        height: 15px;
+      }
+      #fps {
+        position: fixed;
+        left: 12px;
+        bottom: 10px;
+        font:
+          500 11px/1 ui-monospace,
+          monospace;
+        color: rgba(255, 255, 255, 0.5);
+        display: none;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <canvas id="gl"></canvas>
+      <div id="card" aria-label="OpenBelt">
+        <div id="line">Any agent. Your tools.</div>
+        <button id="go" type="button">
+          <span class="spin"></span><span class="label">Get started</span>
+        </button>
+      </div>
+      <div id="ctl">
+        <button id="sound" type="button" aria-label="Toggle sound">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M11 5 6 9H3v6h3l5 4V5Z" fill="currentColor" />
+            <path class="w" d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" />
+            <path class="x" d="m16 9 6 6m0-6-6 6" style="display: none" /></svg
+          ><span>Sound on</span>
+        </button>
+      </div>
+      <div id="fps"></div>
+    </div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

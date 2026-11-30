@@ -1,0 +1,1850 @@
+// packages/client/src/sdk/env.js
+var workspaceHost = __WORKSPACE_HOST__;
+var appSeparator = "--";
+var own = location.host.endsWith(appSeparator + workspaceHost) ? location.host.slice(0, -workspaceHost.length - appSeparator.length) : null;
+var [, under, named] = location.pathname.split("/");
+var SDK_VERSION = "__SDK_VERSION__";
+var env = under === "_preview" && named ? decodeURIComponent(named) : null;
+var previewPath = env === null ? "" : "/_preview/" + encodeURIComponent(env);
+var workspaceOrigin = location.protocol + "//" + workspaceHost;
+var brokered = (() => {
+  if (window.top === window)
+    return false;
+  try {
+    return parent.location.origin !== location.origin;
+  } catch {
+    return true;
+  }
+})();
+var theme = {
+  get current() {
+    return globalThis.__openbeltTheme?.() ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  },
+  watch(listener) {
+    const changed = () => listener(theme.current);
+    addEventListener("openbelt:theme", changed);
+    changed();
+    return () => removeEventListener("openbelt:theme", changed);
+  }
+};
+
+// packages/client/src/sdk/updates.js
+var autoUpdateEnabled = () => globalThis.__openbelt?.autoUpdate !== false;
+var pendingUpdate = null;
+var dismissedUpdate = null;
+var updateToast = null;
+var closeUpdateToast = () => {
+  if (!updateToast)
+    return;
+  updateToast.close();
+  updateToast = null;
+};
+var showUpdateToast = (version, message) => {
+  pendingUpdate = { version, message };
+  if (dismissedUpdate === version)
+    return;
+  if (!document.body) {
+    addEventListener("DOMContentLoaded", () => {
+      if (pendingUpdate)
+        showUpdateToast(pendingUpdate.version, pendingUpdate.message);
+    }, { once: true });
+    return;
+  }
+  if (updateToast)
+    return;
+  const host = document.createElement("openbelt-update");
+  const root = host.attachShadow({ mode: "open" });
+  const syncTheme = () => {
+    host.dataset.theme = theme.current;
+  };
+  const style = document.createElement("style");
+  style.textContent = __SHEET_CSS__;
+  const toast = document.createElement("aside");
+  toast.className = "toast toast-status";
+  toast.setAttribute("role", "status");
+  toast.innerHTML = __UPDATE_ICON__;
+  const title = document.createElement("span");
+  title.className = "toast-title";
+  title.textContent = "Update available";
+  const actions = document.createElement("div");
+  actions.className = "toast-actions";
+  const later = document.createElement("button");
+  later.type = "button";
+  later.className = "btn btn-ghost";
+  later.textContent = "Later";
+  const reload = document.createElement("button");
+  reload.type = "button";
+  reload.className = "btn btn-primary";
+  reload.textContent = "Reload";
+  const close = () => {
+    removeEventListener("openbelt:theme", syncTheme);
+    host.remove();
+    if (updateToast && updateToast.host === host)
+      updateToast = null;
+  };
+  later.addEventListener("click", () => {
+    dismissedUpdate = pendingUpdate ? pendingUpdate.version : version;
+    close();
+  });
+  reload.addEventListener("click", () => {
+    reload.disabled = true;
+    later.disabled = true;
+    reload.setAttribute("aria-busy", "true");
+    location.reload();
+  });
+  actions.append(reload, later);
+  toast.append(title, actions);
+  root.append(style, toast);
+  syncTheme();
+  addEventListener("openbelt:theme", syncTheme);
+  document.body.append(host);
+  updateToast = { host, close };
+};
+addEventListener("openbelt:autoUpdate", (event) => {
+  const detail = event.detail;
+  if (!detail || pendingUpdate === null)
+    return;
+  const next = pendingUpdate;
+  pendingUpdate = null;
+  dismissedUpdate = null;
+  closeUpdateToast();
+  if (next.message)
+    deployed(next.message);
+  else
+    location.reload();
+});
+var reloadForNewSdk = async () => {
+  const health = await fetch("/_health", { cache: "no-store" }).then((r) => r.ok ? r.json() : null, () => null);
+  const served = health?.sdk;
+  if (served === undefined || served === SDK_VERSION)
+    return;
+  if (!autoUpdateEnabled()) {
+    showUpdateToast("sdk:" + served, null);
+    return;
+  }
+  try {
+    if (sessionStorage.getItem("openbelt-sdk-reload") === served)
+      return;
+    sessionStorage.setItem("openbelt-sdk-reload", served);
+  } catch {
+    return;
+  }
+  location.reload();
+};
+var fileOf = (url) => decodeURIComponent(new URL(url, location.href).pathname.slice(previewPath.length + 1));
+var pageFile = () => {
+  const file = fileOf(location.href);
+  return file === "" || file.endsWith("/") ? file + "index.html" : file;
+};
+var parsed = (html) => new DOMParser().parseFromString(html, "text/html").documentElement;
+var textOnly = (element) => [...element.childNodes].every((node) => node.nodeType === Node.TEXT_NODE);
+var patchable = (before, after, patches) => {
+  if (before.nodeType !== after.nodeType)
+    return false;
+  if (before.nodeType === Node.COMMENT_NODE)
+    return true;
+  if (before.nodeType === Node.TEXT_NODE)
+    return before.data === after.data;
+  if (before.nodeType !== Node.ELEMENT_NODE)
+    return true;
+  const beforeEl = before;
+  const afterEl = after;
+  if (beforeEl.localName !== afterEl.localName || beforeEl.attributes.length !== afterEl.attributes.length)
+    return false;
+  for (const attribute of beforeEl.attributes)
+    if (afterEl.getAttribute(attribute.name) !== attribute.value)
+      return false;
+  if (beforeEl.textContent !== afterEl.textContent && textOnly(beforeEl) && textOnly(afterEl)) {
+    if (beforeEl.localName === "script")
+      return false;
+    const live = beforeEl.localName === "style" ? [...document.querySelectorAll("style")].find((style) => style.textContent === beforeEl.textContent) : beforeEl.localName === "title" ? document.querySelector("title") : beforeEl.id && document.getElementById(beforeEl.id);
+    if (!live || live.textContent !== beforeEl.textContent)
+      return false;
+    patches.push(() => {
+      live.textContent = afterEl.textContent;
+    });
+    return true;
+  }
+  if (beforeEl.childNodes.length !== afterEl.childNodes.length)
+    return false;
+  return [...beforeEl.childNodes].every((child, i) => {
+    const nextChild = afterEl.childNodes[i];
+    return nextChild !== undefined && patchable(child, nextChild, patches);
+  });
+};
+var patchedInPlace = async ({ version, from, changed, pages }) => {
+  const ownHandle = globalThis.__openbelt;
+  if (ownHandle?.version === undefined || ownHandle.version !== from || !Array.isArray(changed) || version === undefined)
+    return false;
+  const page = pageFile();
+  const sheets = [
+    ...document.querySelectorAll('link[rel="stylesheet"]')
+  ].filter((link) => new URL(link.href).origin === location.origin && changed.includes(fileOf(link.href)));
+  if (changed.some((path) => path !== page && !sheets.some((link) => fileOf(link.href) === path)))
+    return false;
+  const patches = [];
+  if (changed.includes(page)) {
+    const text = pages?.[page];
+    if (!text || !patchable(parsed(text.before), parsed(text.after), patches))
+      return false;
+  }
+  await Promise.all(sheets.map((link) => new Promise((resolve, reject) => {
+    const fresh = link.cloneNode();
+    const url = new URL(link.href);
+    url.search = "?v=" + encodeURIComponent(version);
+    fresh.href = url.href;
+    fresh.addEventListener("load", () => {
+      link.remove();
+      resolve(undefined);
+    });
+    fresh.addEventListener("error", reject);
+    link.after(fresh);
+  })));
+  for (const patch of patches)
+    patch();
+  ownHandle.version = version;
+  return true;
+};
+var deploys = Promise.resolve();
+var deployed = (message) => {
+  if (message.version != null && !autoUpdateEnabled()) {
+    showUpdateToast(message.version, message);
+    return;
+  }
+  deploys = deploys.then(() => patchedInPlace(message)).then((patched) => {
+    if (!patched)
+      location.reload();
+    return;
+  }, () => location.reload());
+};
+
+// packages/client/src/sdk/connection.js
+var connections = new Map;
+var notifyPresence = (entry) => {
+  const list = [...entry.peers.values()].map((peer) => ({
+    id: peer.id,
+    email: peer.email,
+    name: peer.name,
+    state: peer.state,
+    self: entry.selfId !== null && peer.id === entry.selfId
+  }));
+  for (const listener of Array.from(entry.listeners))
+    listener(list);
+};
+var connection = (base) => {
+  const existing = connections.get(base);
+  if (existing)
+    return existing;
+  let markReady = () => {};
+  let hiding;
+  const conn = {
+    listeners: new Map,
+    queries: new Map,
+    presenceRooms: new Map,
+    broadcastRooms: new Map,
+    pendingSends: [],
+    state: { kind: "parked" },
+    seq: null,
+    firstSeq: null,
+    ready: new Promise((resolve) => {
+      markReady = resolve;
+    }),
+    opened: false,
+    hiddenMs: null
+  };
+  connections.set(base, conn);
+  const connect = (carriedReplay) => {
+    if (conn.state.kind === "replaying" || conn.state.kind === "live" || conn.state.kind === "reloading")
+      return;
+    if (conn.state.kind === "backoff")
+      clearTimeout(conn.state.timer);
+    const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+    const since = conn.seq === null ? "?batch=1" : "?batch=1&since=" + conn.seq;
+    const socket = new WebSocket(scheme + "//" + location.host + base + "/_ws" + since);
+    conn.state = { kind: "replaying", socket, replayed: carriedReplay ?? new Set };
+    let heard = Date.now();
+    const beat = setInterval(() => {
+      if (socket.readyState !== WebSocket.OPEN)
+        return;
+      if (Date.now() - heard > 40000) {
+        socket.close(4000, "silent");
+        return;
+      }
+      socket.send("ping");
+    }, 15000);
+    const isCurrent = () => (conn.state.kind === "replaying" || conn.state.kind === "live") && conn.state.socket === socket;
+    socket.onmessage = (event) => {
+      if (!isCurrent())
+        return;
+      heard = Date.now();
+      if (event.data === "pong")
+        return;
+      const data = JSON.parse(String(event.data));
+      for (const message of data.type === "batch" ? data.messages : [data])
+        handle(message);
+    };
+    const handle = (message) => {
+      if (message.type === "hello") {
+        const seq = message.seq;
+        conn.firstSeq ??= seq;
+        conn.seq = Math.max(conn.seq ?? 0, seq);
+        conn.hiddenMs = message.hiddenMs ?? null;
+        conn.state = { kind: "live", socket };
+        markReady();
+        if (base === previewPath && conn.opened) {
+          reloadForNewSdk().catch(() => {});
+          if (typeof message.version === "string" && globalThis.__openbelt?.version && message.version !== globalThis.__openbelt.version && !autoUpdateEnabled()) {
+            showUpdateToast(message.version, null);
+          }
+        }
+        conn.opened = true;
+        for (const [sub, query] of conn.queries)
+          socket.send(JSON.stringify({
+            type: query.kind === "aggregate" ? "watch_aggregate" : "watch",
+            sub,
+            name: query.name,
+            input: query.input
+          }));
+        for (const [room, entry] of conn.presenceRooms) {
+          entry.selfId = null;
+          entry.peers.clear();
+          socket.send(JSON.stringify({ type: "presence_join", room, state: entry.state }));
+        }
+        for (const room of conn.broadcastRooms.keys()) {
+          socket.send(JSON.stringify({ type: "broadcast_join", room }));
+        }
+        for (const frame of conn.pendingSends.splice(0))
+          socket.send(frame);
+      }
+      if (message.type === "query")
+        conn.queries.get(String(message.sub))?.on(message);
+      if (message.type === "presence_sync") {
+        const room = String(message.room ?? "");
+        const entry = conn.presenceRooms.get(room);
+        if (entry) {
+          entry.selfId = typeof message.self === "string" ? message.self : null;
+          entry.peers.clear();
+          if (Array.isArray(message.peers)) {
+            for (const peer of message.peers) {
+              if (peer && typeof peer.id === "string") {
+                entry.peers.set(peer.id, {
+                  id: peer.id,
+                  email: typeof peer.email === "string" ? peer.email : null,
+                  name: typeof peer.name === "string" ? peer.name : null,
+                  state: peer.state ?? null
+                });
+              }
+            }
+          }
+          notifyPresence(entry);
+        }
+      }
+      if (message.type === "presence_diff") {
+        const room = String(message.room ?? "");
+        const entry = conn.presenceRooms.get(room);
+        if (entry) {
+          if (Array.isArray(message.upserts)) {
+            for (const peer of message.upserts) {
+              if (peer && typeof peer.id === "string") {
+                entry.peers.set(peer.id, {
+                  id: peer.id,
+                  email: typeof peer.email === "string" ? peer.email : null,
+                  name: typeof peer.name === "string" ? peer.name : null,
+                  state: peer.state ?? null
+                });
+              }
+            }
+          }
+          if (Array.isArray(message.leaves)) {
+            for (const id of message.leaves) {
+              if (typeof id === "string")
+                entry.peers.delete(id);
+            }
+          }
+          notifyPresence(entry);
+        }
+      }
+      if (message.type === "broadcast") {
+        const room = String(message.room ?? "");
+        const entry = conn.broadcastRooms.get(room);
+        if (entry) {
+          const rawFrom = message.from && typeof message.from === "object" ? message.from : {};
+          const eventMsg = {
+            room,
+            event: typeof message.event === "string" ? message.event : "message",
+            payload: message.payload ?? null,
+            from: {
+              id: typeof rawFrom.id === "string" ? rawFrom.id : "",
+              email: typeof rawFrom.email === "string" ? rawFrom.email : null,
+              name: typeof rawFrom.name === "string" ? rawFrom.name : null
+            }
+          };
+          for (const listener of Array.from(entry.listeners))
+            listener(eventMsg);
+        }
+      }
+      if (message.type === "realtime_error") {
+        const room = typeof message.room === "string" ? message.room : null;
+        const err = Object.assign(new Error(typeof message.message === "string" ? message.message : "realtime error: " + String(message.code ?? "invalid")), {
+          code: typeof message.code === "string" ? message.code : "invalid",
+          status: null,
+          trace: null
+        });
+        let handled = false;
+        if (room !== null) {
+          const pRoom = conn.presenceRooms.get(room);
+          if (pRoom && pRoom.errors.size > 0) {
+            handled = true;
+            for (const onError of Array.from(pRoom.errors))
+              onError(err);
+          }
+          const bRoom = conn.broadcastRooms.get(room);
+          if (bRoom && bRoom.errors.size > 0) {
+            handled = true;
+            for (const onError of Array.from(bRoom.errors))
+              onError(err);
+          }
+        }
+        if (!handled)
+          console.error("realtime error:", err);
+      }
+      if (message.type === "reload" && base === previewPath)
+        deployed(message);
+      if (message.type === "change") {
+        const doc = message.doc;
+        const op = String(message.op);
+        if (conn.state.kind === "replaying") {
+          if (conn.state.replayed.has(doc.seq))
+            return;
+          conn.state.replayed.add(doc.seq);
+        } else {
+          conn.seq = Math.max(conn.seq ?? 0, doc.seq);
+        }
+        for (const listener of conn.listeners.get(doc.collection) ?? []) {
+          listener({ op, doc });
+        }
+      }
+    };
+    socket.onclose = (event) => {
+      clearInterval(beat);
+      if (!isCurrent())
+        return;
+      const carried = conn.state.kind === "replaying" ? conn.state.replayed : undefined;
+      if (event.code === 4403) {
+        conn.state = { kind: "reloading" };
+        location.reload();
+        return;
+      }
+      const timer = setTimeout(() => connect(carried), 1000);
+      conn.state = carried === undefined ? { kind: "backoff", timer } : { kind: "backoff", timer, replayed: carried };
+    };
+  };
+  const park = () => {
+    const prev = conn.state;
+    if (prev.kind === "parked" || prev.kind === "reloading")
+      return;
+    const replayed = prev.kind === "replaying" ? prev.replayed : prev.kind === "backoff" ? prev.replayed : undefined;
+    conn.state = replayed === undefined ? { kind: "parked" } : { kind: "parked", replayed };
+    if (prev.kind === "backoff")
+      clearTimeout(prev.timer);
+    else
+      prev.socket.close(1000, "the tab is hidden");
+  };
+  document.addEventListener("visibilitychange", () => {
+    clearTimeout(hiding);
+    if (document.visibilityState === "hidden") {
+      if (conn.hiddenMs === null)
+        return;
+      hiding = setTimeout(park, conn.hiddenMs);
+      return;
+    }
+    if (conn.state.kind === "parked")
+      connect(conn.state.replayed);
+  });
+  connect();
+  return conn;
+};
+
+// packages/client/src/sdk/sheets.js
+var LABELS = __CONNECTION_LABELS__;
+var labelOf = (name) => LABELS[name] ?? name.charAt(0).toUpperCase() + name.slice(1);
+var sheetShown = new Set;
+var showSheet = async (error) => {
+  const connectionName = error.tool ? error.tool.split(".")[0] ?? "" : "";
+  if (!error.url || sheetShown.size > 0 || !document.body)
+    return;
+  sheetShown.add(connectionName || "__account__");
+  let titleText;
+  let buttonText = "Review";
+  if (connectionName === "ai" || connectionName === "chatgpt") {
+    titleText = "This app wants to use an AI provider";
+    buttonText = "Connect";
+  } else {
+    let listed = null;
+    try {
+      const res = await fetch(previewPath + "/_tools", { credentials: "same-origin" });
+      if (res.ok)
+        listed = await res.json();
+    } catch {}
+    const waiting = [];
+    for (const t of listed && listed.tools || []) {
+      if (t.code === "needs_token" || t.code === "needs_consent") {
+        const part = String(t.tool).split(".")[0];
+        if (part)
+          waiting.push(part);
+      }
+    }
+    const names = [...new Set([...connectionName ? [connectionName] : [], ...waiting])];
+    if (names.length === 0) {
+      titleText = "This app wants to connect an account";
+      buttonText = "Connect";
+    } else {
+      const labels = names.map(labelOf);
+      const accounts = labels.length === 1 ? labels[0] : labels.slice(0, -1).join(", ") + " and " + labels[labels.length - 1];
+      titleText = "This app wants to use your " + accounts;
+    }
+  }
+  const host = document.createElement("openbelt-sheet");
+  const root = host.attachShadow({ mode: "closed" });
+  const el = (tag, className, text) => {
+    const node = document.createElement(tag);
+    if (className)
+      node.className = className;
+    if (text)
+      node.textContent = text;
+    return node;
+  };
+  const style = el("style", "", __SHEET_CSS__);
+  const sheet = el("div", "toast");
+  const brand = el("div", "toast-brand");
+  const title = el("h2", "toast-title", titleText);
+  const scrim = el("div", "scrim");
+  const actions = el("div", "toast-actions");
+  const go = el("a", "btn btn-primary", buttonText);
+  const later = el("button", "btn btn-ghost", "Not now");
+  sheet.setAttribute("role", "dialog");
+  sheet.setAttribute("aria-modal", "true");
+  sheet.tabIndex = -1;
+  sheet.setAttribute("aria-label", title.textContent ?? "");
+  scrim.setAttribute("aria-hidden", "true");
+  brand.innerHTML = __OPENBELT_WORDMARK__;
+  go.href = error.url;
+  go.target = "_top";
+  go.rel = "noopener";
+  later.type = "button";
+  const close = () => {
+    host.remove();
+    removeEventListener("keydown", onKey, true);
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape")
+      close();
+  };
+  go.addEventListener("click", () => go.setAttribute("aria-busy", "true"));
+  later.addEventListener("click", close);
+  scrim.addEventListener("click", close);
+  addEventListener("keydown", onKey, true);
+  actions.append(go, later);
+  sheet.append(brand, title, actions);
+  root.append(style, scrim, sheet);
+  document.body.append(host);
+  requestAnimationFrame(() => scrim.classList.add("open"));
+  sheet.focus({ preventScroll: true });
+};
+
+// packages/client/src/sdk/transport.js
+var withReturn = (url) => url ? url + (url.includes("?") ? "&" : "?") + "return=" + encodeURIComponent(location.href) : null;
+var request = async (base, path, init = {}) => {
+  const method = init.method || "GET";
+  const label = method + " " + (base === previewPath ? "" : base) + path;
+  const fail = (error) => {
+    error.openbeltReported = true;
+    globalThis.__openbelt?.report(label + " failed: " + error.message, error.trace);
+    return error;
+  };
+  let response;
+  try {
+    for (let attempt = 0;; attempt++) {
+      response = await (init.send || fetch)(base + path, init);
+      if (response.status !== 503 || !response.headers.get("x-openbelt-busy") || attempt >= 3)
+        break;
+      const after = Number(response.headers.get("retry-after")) || 1;
+      await new Promise((resolve) => setTimeout(resolve, after * 1000 * (0.5 + Math.random()) * (attempt + 1)));
+    }
+  } catch (cause) {
+    const errCause = cause;
+    if (errCause && errCause.name === "AbortError") {
+      const error2 = new Error(label + " was cancelled (its signal aborted) (trace none)");
+      error2.status = 0;
+      error2.code = "aborted";
+      error2.trace = null;
+      throw error2;
+    }
+    const error = new Error("couldn't reach OpenBelt: " + (errCause?.message ?? String(cause)) + " (trace none)");
+    error.status = 0;
+    error.code = "unreachable";
+    error.trace = null;
+    throw fail(error);
+  }
+  const trace = response.headers.get("x-openbelt-trace");
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    const message = body && body.error || response.status + " " + response.statusText;
+    const rule = response.status === 403 && body && body.rule;
+    const hint = body && body.hint ? " (" + body.hint + ")" : "";
+    const error = new Error(message + hint + " (trace " + trace + ")");
+    error.status = response.status;
+    error.code = body && body.code || null;
+    error.trace = trace;
+    if (body && body.seq !== undefined)
+      error.seq = body.seq;
+    if (body && body.fix)
+      error.fix = body.fix;
+    if (body && body.url)
+      error.url = withReturn(body.url);
+    if (body && typeof body.tool === "string" && body.tool)
+      error.tool = body.tool;
+    if ((error.code === "needs_token" || error.code === "needs_consent") && error.url && path.startsWith("/_fn/")) {
+      const sheet = {
+        code: error.code,
+        url: error.url,
+        message: error.message
+      };
+      if (error.tool)
+        sheet.tool = error.tool;
+      showSheet(sheet).catch(() => {});
+    }
+    if (rule) {
+      error.rule = rule;
+      error.openbeltReported = true;
+      throw error;
+    }
+    throw fail(error);
+  }
+  return body;
+};
+var queryOf = (options) => {
+  const query = new URLSearchParams;
+  for (const [key, value] of Object.entries(options ?? {})) {
+    if (value === undefined || value === null)
+      continue;
+    if (key === "where" && typeof value === "object")
+      query.set(key, JSON.stringify(value));
+    else if (key === "orderBy" && Array.isArray(value))
+      query.set(key, value.join(","));
+    else
+      query.set(key, String(value));
+  }
+  return query.size > 0 ? "?" + query : "";
+};
+var json = (method, data) => ({
+  method,
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(data)
+});
+
+// packages/client/src/sdk/db.js
+var watchCount = 0;
+var applied = (docs, { op, doc }) => {
+  const i = docs.findIndex((d) => d.id === doc.id);
+  const existing = i === -1 ? undefined : docs[i];
+  if (existing !== undefined && existing.seq >= doc.seq)
+    return null;
+  if (op === "delete")
+    return i === -1 ? null : docs.toSpliced(i, 1);
+  return i === -1 ? [doc, ...docs] : docs.with(i, doc);
+};
+var liveValue = (base, name, input, kind) => {
+  let once = null;
+  const given = input === undefined ? null : JSON.parse(JSON.stringify(input));
+  const run = () => {
+    if (once !== null)
+      return once;
+    if (kind === "aggregate") {
+      once = request(base, "/_aggregates/" + encodeURIComponent(name));
+      return once;
+    }
+    const init = json("POST", given);
+    init.headers["x-openbelt-kind"] = "query";
+    once = request(base, "/_fn/" + encodeURIComponent(name), init);
+    return once;
+  };
+  return {
+    then: (ok, fail) => run().then(ok, fail),
+    catch: (fail) => run().catch(fail),
+    finally: (done) => run().finally(done),
+    watch(listener, options = {}) {
+      const onError = options.onError ?? ((error) => console.error(kind + "(" + JSON.stringify(name) + ").watch failed:", error));
+      const conn = connection(base);
+      const sub = "q" + ++watchCount;
+      let last = null;
+      conn.queries.set(sub, {
+        name,
+        kind,
+        input: given,
+        on(message) {
+          if (message.error !== undefined) {
+            const error = Object.assign(new Error(message.error), {
+              code: message.code ?? null,
+              status: null,
+              trace: null
+            });
+            globalThis.__openbelt?.report(kind + "(" + JSON.stringify(name) + ").watch failed: " + message.error, null);
+            last = null;
+            onError(error);
+            return;
+          }
+          const text = JSON.stringify(message.result);
+          if (text === last)
+            return;
+          last = text;
+          listener(message.result);
+        }
+      });
+      const openSocket = () => (conn.state.kind === "live" || conn.state.kind === "replaying") && conn.state.socket.readyState === 1 ? conn.state.socket : null;
+      openSocket()?.send(JSON.stringify({
+        type: kind === "aggregate" ? "watch_aggregate" : "watch",
+        sub,
+        name,
+        input: given
+      }));
+      return () => {
+        conn.queries.delete(sub);
+        openSocket()?.send(JSON.stringify({ type: "unwatch", sub }));
+      };
+    }
+  };
+};
+var appApi = (base) => ({
+  collection(name) {
+    const path = "/_db/" + name;
+    const one = (id) => path + "/" + encodeURIComponent(id);
+    const subscribe = (listener) => {
+      const { listeners } = connection(base);
+      listeners.set(name, [...listeners.get(name) ?? [], listener]);
+      return () => listeners.set(name, (listeners.get(name) ?? []).filter((l) => l !== listener));
+    };
+    const list = (options) => request(base, path + queryOf(options));
+    return {
+      add: (data) => request(base, path, json("POST", data)),
+      get: (id) => request(base, one(id), { headers: { "x-openbelt-missing": "null" } }),
+      set: (id, data, options) => request(base, one(id) + queryOf(options), json("PUT", data)),
+      update: (id, patch, options) => request(base, one(id) + queryOf(options), json("PATCH", patch)),
+      delete: (id, options) => request(base, one(id) + queryOf(options), { method: "DELETE" }),
+      list,
+      subscribe,
+      watch(listener, options = {}) {
+        const onError = options.onError ?? ((error) => console.error("watch(" + JSON.stringify(name) + ") failed:", error));
+        let watchState = { kind: "loading", early: [] };
+        const off = subscribe((change) => {
+          if (watchState.kind === "stopped")
+            return;
+          if (watchState.kind === "loading") {
+            watchState.early.push(change);
+            return;
+          }
+          const next = applied(watchState.docs, change);
+          if (next !== null) {
+            watchState = { kind: "live", docs: next };
+            listener(next, change);
+          }
+        });
+        const read = async () => {
+          let all = [];
+          let cursor = null;
+          let seq = null;
+          const send = (url, init) => fetch(url, init).then((response) => {
+            seq ??= Number(response.headers.get("x-openbelt-seq") ?? NaN);
+            return response;
+          });
+          do {
+            const page = await request(base, path + queryOf({ limit: 1000, cursor }), { send });
+            all = all.concat(page.docs);
+            cursor = page.cursor;
+          } while (cursor !== null && watchState.kind === "loading");
+          if (watchState.kind === "loading") {
+            for (const change of watchState.early)
+              all = applied(all, change) ?? all;
+            watchState.early = [];
+          }
+          return { all, seq };
+        };
+        const same = (a, b) => a.length === b.length && a.every((doc, i) => {
+          const other = b[i];
+          return other !== undefined && doc.id === other.id && doc.seq === other.seq;
+        });
+        const currentWatch = () => watchState;
+        const load = async () => {
+          const conn = connection(base);
+          const first = await read();
+          if (currentWatch().kind === "stopped")
+            return;
+          watchState = { kind: "live", docs: first.all };
+          listener(first.all, null);
+          await conn.ready;
+          const afterReady = currentWatch();
+          if (afterReady.kind !== "live" || first.seq !== null && conn.firstSeq !== null && first.seq >= conn.firstSeq)
+            return;
+          const shown = afterReady.docs;
+          watchState = { kind: "loading", early: [] };
+          const again = await read();
+          if (currentWatch().kind === "stopped")
+            return;
+          watchState = { kind: "live", docs: again.all };
+          if (!same(shown, again.all))
+            listener(again.all, null);
+        };
+        load().catch((error) => {
+          off();
+          if (watchState.kind !== "stopped")
+            onError(error);
+        });
+        return () => {
+          watchState = { kind: "stopped" };
+          off();
+        };
+      }
+    };
+  },
+  collections: () => request(base, "/_db"),
+  schedules: () => request(base, "/_schedules"),
+  fn: (name, input = null, options = {}) => {
+    const init = json("POST", input);
+    if (options.key !== undefined)
+      init.headers["x-openbelt-key"] = String(options.key);
+    return request(base, "/_fn/" + encodeURIComponent(name), init);
+  },
+  query: (name, input = null) => liveValue(base, name, input, "query"),
+  aggregate: (name) => liveValue(base, name, null, "aggregate")
+});
+var ownApi = appApi(previewPath);
+var viewer = null;
+var db = {
+  ...ownApi,
+  app(name) {
+    if (name === own)
+      return ownApi;
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(name)) {
+      throw new Error("db.app(" + JSON.stringify(name) + '): an app name is lowercase letters, digits and dashes, like "lunch"; db.apps() lists them');
+    }
+    return appApi("/a/" + name + previewPath);
+  },
+  apps: () => request("", "/_apps" + (env === null ? "" : "?env=" + encodeURIComponent(env))),
+  me(options = {}) {
+    if (viewer === null || options.refresh) {
+      viewer = fetch("/_me" + (env === null ? "" : "?env=" + encodeURIComponent(env)), {
+        cache: "no-store"
+      }).then((r) => r.ok ? r.json() : null);
+    }
+    return viewer;
+  }
+};
+
+// packages/client/src/sdk/ai.js
+var bytesToBase64 = (bytes) => {
+  let binary = "";
+  const chunk = 32768;
+  for (let i = 0;i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+};
+var encodeAiFile = async (f) => {
+  if (typeof f === "string")
+    return { id: f };
+  if (f && typeof f === "object" && "id" in f && typeof f.id === "string" && !(f instanceof Blob))
+    return { id: f.id };
+  if (f instanceof Blob) {
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    const namedBlob = f;
+    return {
+      name: typeof namedBlob.name === "string" && namedBlob.name ? namedBlob.name : "attachment",
+      type: f.type || "application/octet-stream",
+      data: bytesToBase64(bytes)
+    };
+  }
+  return f;
+};
+var normalizeAiMessages = async (req) => {
+  const raw = Array.isArray(req.messages) ? req.messages : [
+    {
+      role: "user",
+      content: req.prompt ?? "",
+      ...req.files ? { files: req.files } : {}
+    }
+  ];
+  const out = [];
+  for (const m of raw) {
+    if (m.role === "user" && Array.isArray(m.files) && m.files.length > 0) {
+      const encodedFiles = [];
+      for (const f of m.files)
+        encodedFiles.push(await encodeAiFile(f));
+      out.push({ role: "user", content: String(m.content ?? ""), files: encodedFiles });
+    } else if (m.role === "user") {
+      out.push({ role: "user", content: String(m.content ?? "") });
+    } else if (m.role === "assistant") {
+      out.push({
+        role: "assistant",
+        content: String(m.content ?? ""),
+        ...Array.isArray(m.calls) && m.calls.length > 0 ? { calls: m.calls } : {}
+      });
+    } else if (m.role === "tool") {
+      out.push({
+        role: "tool",
+        callId: String(m.callId ?? ""),
+        name: String(m.name ?? ""),
+        result: m.result ?? null,
+        ...m.isError ? { isError: true } : {}
+      });
+    }
+  }
+  return out;
+};
+var ai = {
+  async status() {
+    let response;
+    try {
+      response = await fetch(previewPath + "/_ai/status", {
+        cache: "no-store",
+        credentials: "same-origin"
+      });
+    } catch (cause) {
+      const errCause = cause;
+      return {
+        ready: false,
+        provider: null,
+        code: "unreachable",
+        message: "Could not reach OpenBelt: " + (errCause?.message || String(cause)),
+        fix: "Check the network and try again",
+        capabilities: {
+          vision: false,
+          pdf: false,
+          webSearch: false,
+          webSearchWithTools: false,
+          jsonSchema: false,
+          tools: false
+        },
+        tiers: { fast: "", balanced: "", deep: "" },
+        contextWindow: 128000
+      };
+    }
+    const body = await response.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return {
+        ready: false,
+        provider: null,
+        code: "provider_error",
+        message: response.status + " " + response.statusText,
+        capabilities: {
+          vision: false,
+          pdf: false,
+          webSearch: false,
+          webSearchWithTools: false,
+          jsonSchema: false,
+          tools: false
+        },
+        tiers: { fast: "", balanced: "", deep: "" },
+        contextWindow: 128000
+      };
+    }
+    return body.url ? { ...body, url: withReturn(body.url) } : body;
+  },
+  async* stream(req = {}) {
+    const signal = req.signal;
+    const maxSteps = Math.min(Math.max(req.maxSteps ?? 5, 1), 20);
+    const connectPrompt = req.connectPrompt !== false;
+    const onToolCall = typeof req.onToolCall === "function" ? req.onToolCall : null;
+    const allSources = [];
+    const seenSources = new Set;
+    const allCalls = [];
+    const newMessages = [];
+    let partialText = "";
+    const usage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 0,
+      costUsd: null
+    };
+    let sawNonZeroCost = false;
+    let sawSubscriptionCost = false;
+    const makeError = (code, message, extra = {}) => {
+      const url = extra.url ? withReturn(extra.url) : null;
+      if ((code === "needs_token" || code === "needs_consent") && url && connectPrompt) {
+        showSheet({ tool: "ai", code, url, message }).catch(() => {});
+      }
+      return {
+        type: "error",
+        code,
+        message,
+        fix: extra.fix ?? null,
+        url,
+        retryable: Boolean(extra.retryable),
+        partialText,
+        sources: [...allSources],
+        messages: [...newMessages],
+        usage: usage.totalTokens > 0 ? { ...usage } : undefined
+      };
+    };
+    let history;
+    try {
+      history = await normalizeAiMessages(req);
+    } catch (e) {
+      yield makeError("invalid", e instanceof Error ? e.message : String(e));
+      return;
+    }
+    let currentToolChoice = req.toolChoice;
+    for (let step = 0;step < maxSteps; step += 1) {
+      if (signal && signal.aborted) {
+        yield makeError("aborted", "Request was cancelled");
+        return;
+      }
+      yield { type: "step", index: step };
+      const body = {
+        messages: history,
+        ...req.system !== undefined ? { system: req.system } : {},
+        ...req.schema !== undefined ? { schema: req.schema } : {},
+        ...req.functions !== undefined ? { functions: req.functions } : {},
+        ...currentToolChoice !== undefined ? { toolChoice: currentToolChoice } : {},
+        ...req.webSearch !== undefined ? { webSearch: req.webSearch } : {},
+        ...req.tier !== undefined ? { tier: req.tier } : {},
+        ...req.model !== undefined ? { model: req.model } : {},
+        step
+      };
+      let response;
+      try {
+        response = await fetch(previewPath + "/_ai/step", {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "text/event-stream" },
+          body: JSON.stringify(body),
+          ...signal === undefined ? {} : { signal }
+        });
+      } catch (cause) {
+        const errCause = cause;
+        if (errCause && errCause.name === "AbortError" || signal && signal.aborted) {
+          yield makeError("aborted", "Request was cancelled");
+          return;
+        }
+        yield makeError("provider_error", "Could not reach OpenBelt AI: " + (errCause?.message || String(cause)), { retryable: true });
+        return;
+      }
+      if (!response.ok || !response.body) {
+        const errBody = await response.json().catch(() => null);
+        yield makeError(errBody && errBody.code || (response.status === 401 ? "needs_token" : "provider_error"), errBody && errBody.error || response.status + " " + response.statusText, {
+          fix: errBody && errBody.fix,
+          url: errBody && errBody.url,
+          retryable: response.status >= 500 || response.status === 429
+        });
+        return;
+      }
+      const reader = response.body.getReader();
+      const dec = new TextDecoder;
+      let buf = "";
+      let stepText = "";
+      let stepData;
+      let stepDone = false;
+      const stepToolCalls = [];
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done)
+            break;
+          buf += dec.decode(value, { stream: true });
+          let nl = buf.indexOf(`
+`);
+          while (nl !== -1) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (line.startsWith("data: ")) {
+              let ev;
+              try {
+                ev = JSON.parse(line.slice(6));
+              } catch {
+                ev = null;
+              }
+              if (ev && typeof ev === "object") {
+                if (ev.type === "delta" && typeof ev.text === "string") {
+                  stepText += ev.text;
+                  partialText += ev.text;
+                  yield { type: "delta", text: ev.text };
+                } else if (ev.type === "status") {
+                  yield {
+                    type: "status",
+                    stage: ev.stage,
+                    ...ev.detail ? { detail: ev.detail } : {}
+                  };
+                } else if (ev.type === "source" && typeof ev.url === "string") {
+                  if (!seenSources.has(ev.url)) {
+                    seenSources.add(ev.url);
+                    const src = { title: ev.title || ev.url, url: ev.url };
+                    allSources.push(src);
+                    yield { type: "source", ...src };
+                  }
+                } else if (ev.type === "tool_call") {
+                  stepToolCalls.push({
+                    id: ev.id,
+                    name: ev.name,
+                    input: ev.input ?? {},
+                    readOnly: Boolean(ev.readOnly)
+                  });
+                } else if (ev.type === "tool_call_raw_error") {
+                  stepToolCalls.push({
+                    id: ev.id,
+                    name: ev.name,
+                    input: {},
+                    readOnly: false,
+                    rawError: "Invalid tool arguments: not valid JSON (" + String(ev.raw || "") + ")"
+                  });
+                } else if (ev.type === "step_done") {
+                  stepDone = true;
+                  if ("data" in ev)
+                    stepData = ev.data;
+                  if (ev.usage) {
+                    usage.inputTokens += ev.usage.inputTokens || 0;
+                    usage.outputTokens += ev.usage.outputTokens || 0;
+                    usage.reasoningTokens += ev.usage.reasoningTokens || 0;
+                    usage.totalTokens += ev.usage.totalTokens || 0;
+                    if (ev.usage.costUsd === 0)
+                      sawSubscriptionCost = true;
+                    else if (typeof ev.usage.costUsd === "number")
+                      sawNonZeroCost = true;
+                    usage.costUsd = sawNonZeroCost ? null : sawSubscriptionCost ? 0 : null;
+                  }
+                } else if (ev.type === "error") {
+                  yield makeError(ev.code || "provider_error", ev.message || "AI request failed", {
+                    fix: ev.fix,
+                    url: ev.url,
+                    retryable: ev.retryable
+                  });
+                  return;
+                }
+              }
+            }
+            nl = buf.indexOf(`
+`);
+          }
+        }
+      } catch (cause) {
+        const errCause = cause;
+        if (errCause && errCause.name === "AbortError" || signal && signal.aborted) {
+          yield makeError("aborted", "Request was cancelled");
+          return;
+        }
+        yield makeError("stream_interrupted", errCause?.message || "Stream interrupted", {
+          retryable: true
+        });
+        return;
+      }
+      if (!stepDone) {
+        yield makeError("stream_interrupted", "The AI stream ended before completion", {
+          retryable: true
+        });
+        return;
+      }
+      const assistantMsg = {
+        role: "assistant",
+        content: stepText,
+        ...stepToolCalls.length > 0 ? { calls: stepToolCalls.map((c) => ({ id: c.id, name: c.name, input: c.input })) } : {}
+      };
+      if (stepToolCalls.length === 0) {
+        history.push(assistantMsg);
+        newMessages.push(assistantMsg);
+        yield {
+          type: "done",
+          text: stepText,
+          ...stepData !== undefined ? { data: stepData } : {},
+          sources: [...allSources],
+          calls: [...allCalls],
+          messages: [...newMessages],
+          usage: { ...usage }
+        };
+        return;
+      }
+      if (currentToolChoice !== undefined && currentToolChoice !== "auto") {
+        currentToolChoice = "auto";
+      }
+      const stepToolMessages = [];
+      for (const call of stepToolCalls) {
+        if (signal && signal.aborted) {
+          yield makeError("aborted", "Request was cancelled");
+          return;
+        }
+        yield {
+          type: "tool_call",
+          id: call.id,
+          name: call.name,
+          input: call.input,
+          readOnly: call.readOnly
+        };
+        let result;
+        let isError = false;
+        if (call.rawError) {
+          result = { error: call.rawError };
+          isError = true;
+        } else {
+          let effectiveInput = call.input;
+          let deniedReason = null;
+          if (onToolCall) {
+            try {
+              const decision = await onToolCall({ id: call.id, name: call.name, input: call.input, readOnly: call.readOnly }, { signal });
+              if (signal && signal.aborted) {
+                yield makeError("aborted", "Request was cancelled");
+                return;
+              }
+              if (decision === "deny") {
+                deniedReason = "User denied tool call";
+              } else if (decision && typeof decision === "object" && "deny" in decision) {
+                deniedReason = String(decision.deny || "User denied tool call");
+              } else if (decision && typeof decision === "object" && "run" in decision) {
+                effectiveInput = decision.run;
+              }
+            } catch (e) {
+              const errObj = e;
+              if (errObj && errObj.name === "AbortError" || signal && signal.aborted) {
+                yield makeError("aborted", "Request was cancelled");
+                return;
+              }
+              deniedReason = e instanceof Error ? e.message : String(e);
+            }
+          }
+          const allowedFunctions = new Set(Array.isArray(req.functions) ? req.functions : []);
+          if (!allowedFunctions.has(call.name)) {
+            result = {
+              error: `function "${call.name}" was not declared in ai request functions`,
+              code: "not_allowed"
+            };
+            isError = true;
+          } else if (deniedReason !== null) {
+            result = { denied: true, reason: deniedReason };
+            isError = true;
+          } else {
+            try {
+              result = await ownApi.fn(call.name, effectiveInput);
+            } catch (e) {
+              const errObj = e;
+              result = {
+                error: e instanceof Error ? e.message : String(e),
+                ...errObj?.code ? { code: errObj.code } : {}
+              };
+              isError = true;
+            }
+          }
+        }
+        allCalls.push({ id: call.id, name: call.name, input: call.input, result, isError });
+        yield { type: "tool_result", id: call.id, name: call.name, result, isError };
+        stepToolMessages.push({
+          role: "tool",
+          callId: call.id,
+          name: call.name,
+          result,
+          isError
+        });
+      }
+      history.push(assistantMsg, ...stepToolMessages);
+      newMessages.push(assistantMsg, ...stepToolMessages);
+    }
+    yield makeError("provider_error", "AI loop reached maxSteps (" + maxSteps + ") without finishing");
+  },
+  async run(req = {}) {
+    for await (const ev of ai.stream(req)) {
+      if (ev.type === "done" && "text" in ev && "sources" in ev && "calls" in ev && "messages" in ev && "usage" in ev) {
+        return {
+          text: ev.text,
+          ..."data" in ev && ev.data !== undefined ? { data: ev.data } : {},
+          sources: ev.sources,
+          calls: ev.calls,
+          messages: ev.messages,
+          usage: ev.usage
+        };
+      }
+      if (ev.type === "error" && "code" in ev) {
+        const err2 = new Error(ev.message);
+        err2.code = ev.code;
+        err2.fix = ev.fix;
+        err2.url = ev.url;
+        err2.retryable = ev.retryable;
+        err2.partialText = ev.partialText;
+        err2.sources = ev.sources;
+        err2.messages = ev.messages;
+        throw err2;
+      }
+    }
+    const err = new Error("AI stream ended without a terminal event");
+    err.code = "stream_interrupted";
+    err.retryable = true;
+    throw err;
+  }
+};
+
+// packages/client/src/sdk/desktop.js
+var desktopBridge = () => globalThis.openbeltDesktop ?? null;
+var browserUnavailable = () => Promise.resolve({ ok: false, error: "BROWSER_MODE" });
+var desktop = {
+  get available() {
+    return desktopBridge() !== null;
+  },
+  async capabilities() {
+    const bridge = desktopBridge();
+    return bridge ? await bridge.capabilities() : [];
+  },
+  setClickThrough(enabled) {
+    const bridge = desktopBridge();
+    return bridge ? bridge.setClickThrough(enabled) : browserUnavailable();
+  },
+  setAlwaysOnTop(enabled) {
+    const bridge = desktopBridge();
+    return bridge ? bridge.setAlwaysOnTop(enabled) : browserUnavailable();
+  },
+  setBounds(bounds) {
+    const bridge = desktopBridge();
+    return bridge ? bridge.setBounds(bounds) : browserUnavailable();
+  },
+  setTray(options) {
+    const bridge = desktopBridge();
+    return bridge ? bridge.setTray(options) : browserUnavailable();
+  },
+  setBadge(value) {
+    const bridge = desktopBridge();
+    return bridge && typeof bridge.setBadge === "function" ? bridge.setBadge(value) : browserUnavailable();
+  },
+  popover: {
+    show() {
+      const bridge = desktopBridge();
+      return bridge && bridge.popover && typeof bridge.popover.show === "function" ? bridge.popover.show() : browserUnavailable();
+    },
+    hide() {
+      const bridge = desktopBridge();
+      return bridge && bridge.popover && typeof bridge.popover.hide === "function" ? bridge.popover.hide() : browserUnavailable();
+    },
+    resize(size) {
+      const bridge = desktopBridge();
+      return bridge && bridge.popover && typeof bridge.popover.resize === "function" ? bridge.popover.resize(size) : browserUnavailable();
+    }
+  },
+  openWindow(path) {
+    const bridge = desktopBridge();
+    return bridge && typeof bridge.openWindow === "function" ? bridge.openWindow(path) : browserUnavailable();
+  },
+  onTrayAction(handler) {
+    const bridge = desktopBridge();
+    return bridge && typeof bridge.onTrayAction === "function" ? bridge.onTrayAction(handler) : () => {};
+  },
+  onShortcut(accelerator, handler) {
+    const bridge = desktopBridge();
+    return bridge && typeof bridge.onShortcut === "function" ? bridge.onShortcut(accelerator, handler) : () => {};
+  },
+  notify(options) {
+    const bridge = desktopBridge();
+    return bridge ? bridge.notify(options) : browserUnavailable();
+  },
+  onNotifyAction(handler) {
+    const bridge = desktopBridge();
+    return bridge && typeof bridge.onNotifyAction === "function" ? bridge.onNotifyAction(handler) : () => {};
+  },
+  capture: {
+    sources(options) {
+      const bridge = desktopBridge();
+      return bridge && bridge.capture && typeof bridge.capture.sources === "function" ? bridge.capture.sources(options) : browserUnavailable();
+    },
+    screen(options) {
+      const bridge = desktopBridge();
+      return bridge && bridge.capture && typeof bridge.capture.screen === "function" ? bridge.capture.screen(options) : browserUnavailable();
+    },
+    region(options) {
+      const bridge = desktopBridge();
+      return bridge && bridge.capture && typeof bridge.capture.region === "function" ? bridge.capture.region(options) : browserUnavailable();
+    },
+    pickRegion(options) {
+      const bridge = desktopBridge();
+      return bridge && bridge.capture && typeof bridge.capture.pickRegion === "function" ? bridge.capture.pickRegion(options) : browserUnavailable();
+    },
+    showRecordingFrame(options) {
+      const bridge = desktopBridge();
+      return bridge && bridge.capture && typeof bridge.capture.showRecordingFrame === "function" ? bridge.capture.showRecordingFrame(options) : browserUnavailable();
+    },
+    hideRecordingFrame() {
+      const bridge = desktopBridge();
+      return bridge && bridge.capture && typeof bridge.capture.hideRecordingFrame === "function" ? bridge.capture.hideRecordingFrame() : browserUnavailable();
+    },
+    onRecordingFrameAction(handler) {
+      const bridge = desktopBridge();
+      return bridge && bridge.capture && typeof bridge.capture.onRecordingFrameAction === "function" ? bridge.capture.onRecordingFrameAction(handler) : () => {};
+    },
+    prepareStream(options) {
+      const bridge = desktopBridge();
+      return bridge && bridge.capture && typeof bridge.capture.prepareStream === "function" ? bridge.capture.prepareStream(options) : browserUnavailable();
+    }
+  },
+  clipboard: {
+    read(options) {
+      const bridge = desktopBridge();
+      return bridge && bridge.clipboard && typeof bridge.clipboard.read === "function" ? bridge.clipboard.read(options) : browserUnavailable();
+    },
+    write(payload) {
+      const bridge = desktopBridge();
+      return bridge && bridge.clipboard && typeof bridge.clipboard.write === "function" ? bridge.clipboard.write(payload) : browserUnavailable();
+    },
+    writeFile(payload) {
+      const bridge = desktopBridge();
+      return bridge && bridge.clipboard && typeof bridge.clipboard.writeFile === "function" ? bridge.clipboard.writeFile(payload) : browserUnavailable();
+    }
+  },
+  startDrag(payload) {
+    const bridge = desktopBridge();
+    return bridge && typeof bridge.startDrag === "function" ? bridge.startDrag(payload) : browserUnavailable();
+  },
+  getDisplay() {
+    const bridge = desktopBridge();
+    return bridge && typeof bridge.getDisplay === "function" ? bridge.getDisplay() : browserUnavailable();
+  },
+  show(options) {
+    const bridge = desktopBridge();
+    return bridge && typeof bridge.show === "function" ? bridge.show(options) : browserUnavailable();
+  },
+  hide(options) {
+    const bridge = desktopBridge();
+    return bridge && typeof bridge.hide === "function" ? bridge.hide(options) : browserUnavailable();
+  },
+  system: {
+    state(options) {
+      const bridge = desktopBridge();
+      return bridge && bridge.system && typeof bridge.system.state === "function" ? bridge.system.state(options) : browserUnavailable();
+    },
+    onEvent(handler) {
+      const bridge = desktopBridge();
+      return bridge && bridge.system && typeof bridge.system.onEvent === "function" ? bridge.system.onEvent(handler) : () => {};
+    }
+  },
+  requestPermissions() {
+    const bridge = desktopBridge();
+    return bridge ? bridge.requestPermissions() : browserUnavailable();
+  }
+};
+
+// packages/client/src/sdk/device.js
+var deviceWaiting = new Map;
+var deviceCalls = 0;
+addEventListener("message", (e) => {
+  if (e.source === parent && e.origin === workspaceOrigin && e.data && e.data.openbelt === "device")
+    deviceWaiting.get(e.data.id)?.(e.data);
+});
+var broker = (op, fields = {}) => new Promise((resolve, reject) => {
+  const id = ++deviceCalls;
+  const unheard = setTimeout(() => {
+    deviceWaiting.delete(id);
+    reject(Object.assign(new Error("device." + op + ": this page is in a frame OpenBelt doesn't run; open the app in OpenBelt or in Fullscreen"), { name: "NotSupportedError" }));
+  }, 3000);
+  deviceWaiting.set(id, (m) => {
+    clearTimeout(unheard);
+    if (m.heard)
+      return;
+    deviceWaiting.delete(id);
+    if (m.ok)
+      resolve({ id, value: m.value });
+    else
+      reject(Object.assign(new Error(m.error?.message ?? "device error"), {
+        name: m.error?.name ?? "Error"
+      }));
+  });
+  parent.postMessage({ openbelt: "device", id, op, ...fields }, workspaceOrigin);
+});
+var positionOf = (p) => ({
+  latitude: p.coords.latitude,
+  longitude: p.coords.longitude,
+  accuracy: p.coords.accuracy,
+  altitude: p.coords.altitude,
+  altitudeAccuracy: p.coords.altitudeAccuracy,
+  heading: p.coords.heading,
+  speed: p.coords.speed,
+  timestamp: p.timestamp
+});
+var stopsTogether = (stream, media, link) => {
+  let live = stream.getTracks().length;
+  for (const track of stream.getTracks()) {
+    const stop = track.stop.bind(track);
+    let stopped = false;
+    track.stop = () => {
+      stop();
+      if (stopped)
+        return;
+      stopped = true;
+      if (--live > 0)
+        return;
+      link?.close();
+      broker("mediaStop", { media }).catch(() => {});
+    };
+  }
+  return stream;
+};
+var device = {
+  async location(options = {}) {
+    if (brokered)
+      return (await broker("location", { options })).value;
+    const pos = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, (e) => reject(Object.assign(new Error(e.message), {
+      name: ["", "NotAllowedError", "NotFoundError", "TimeoutError"][e.code] || "Error"
+    })), options));
+    return positionOf(pos);
+  },
+  async media(constraints = { video: true }) {
+    if (!brokered)
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    const { id, value: rawValue } = await broker("media", {
+      constraints: { video: constraints.video ?? false, audio: constraints.audio ?? false }
+    });
+    const value = rawValue;
+    if (value.tracks)
+      return stopsTogether(new MediaStream(value.tracks), id, null);
+    const pc = new RTCPeerConnection;
+    const tracks = [];
+    const arrived = new Promise((resolve) => {
+      pc.ontrack = (e) => {
+        tracks.push(e.track);
+        if (tracks.length === value.kinds)
+          resolve(undefined);
+      };
+    });
+    await pc.setRemoteDescription(value.offer);
+    await pc.setLocalDescription(await pc.createAnswer());
+    await new Promise((resolve) => {
+      if (pc.iceGatheringState === "complete") {
+        resolve(undefined);
+        return;
+      }
+      pc.addEventListener("icegatheringstatechange", () => {
+        if (pc.iceGatheringState === "complete")
+          resolve(undefined);
+      });
+      setTimeout(() => resolve(undefined), 3000);
+    });
+    const desc = pc.localDescription;
+    await broker("answer", {
+      media: id,
+      answer: { type: desc?.type, sdp: desc?.sdp }
+    });
+    await arrived;
+    return stopsTogether(new MediaStream(tracks), id, pc);
+  },
+  async share(data) {
+    if (brokered)
+      await broker("share", { data });
+    else
+      await navigator.share(data);
+  },
+  async wakeLock() {
+    if (!brokered) {
+      const lock = await navigator.wakeLock.request("screen");
+      return { release: () => lock.release() };
+    }
+    const { id } = await broker("wakeLock");
+    return { release: () => broker("wakeLockRelease", { lock: id }).then(() => {
+      return;
+    }) };
+  }
+};
+
+// packages/client/src/sdk/files.js
+var sendWithProgress = (onProgress) => (url, init) => new Promise((resolve, reject) => {
+  const xhr = new XMLHttpRequest;
+  const body = init.body;
+  xhr.open(init.method ?? "POST", url);
+  for (const [key, value] of Object.entries(init.headers || {}))
+    xhr.setRequestHeader(key, String(value));
+  xhr.upload.addEventListener("progress", (event) => onProgress({
+    loaded: event.loaded,
+    total: event.lengthComputable ? event.total : body.size
+  }));
+  xhr.addEventListener("load", () => {
+    const headers = new Headers;
+    for (const line of xhr.getAllResponseHeaders().trim().split(`
+`)) {
+      const at = line.indexOf(":");
+      if (at > 0)
+        headers.append(line.slice(0, at).trim(), line.slice(at + 1).trim());
+    }
+    resolve(new Response(xhr.status === 204 ? null : xhr.responseText, { status: xhr.status, headers }));
+  });
+  xhr.addEventListener("error", () => reject(new TypeError("the connection failed")));
+  xhr.addEventListener("abort", () => reject(new DOMException("the upload was cancelled", "AbortError")));
+  if (init.signal) {
+    if (init.signal.aborted) {
+      reject(new DOMException("the upload was cancelled", "AbortError"));
+      return;
+    }
+    init.signal.addEventListener("abort", () => xhr.abort(), { once: true });
+  }
+  xhr.send(body);
+});
+var files = {
+  async put(blob, { name, onProgress, signal } = {}) {
+    const fileName = name ?? blob.name;
+    const headers = { "content-type": blob.type || "application/octet-stream" };
+    if (fileName)
+      headers["x-openbelt-file-name"] = encodeURIComponent(fileName);
+    return await request(previewPath, "/_files", {
+      method: "POST",
+      body: blob,
+      headers,
+      signal,
+      send: onProgress ? sendWithProgress(onProgress) : undefined
+    });
+  },
+  async delete(id) {
+    await request(previewPath, "/_files/" + encodeURIComponent(id), { method: "DELETE" });
+  }
+};
+
+// packages/client/src/sdk/realtime.js
+var realtime = {
+  presence(room, initialState, onChange, options = {}) {
+    const conn = connection(previewPath);
+    const name = room;
+    let entry = conn.presenceRooms.get(name);
+    const isNew = entry === undefined;
+    if (!entry) {
+      entry = {
+        handles: 0,
+        state: initialState ?? null,
+        selfId: null,
+        peers: new Map,
+        listeners: new Set,
+        errors: new Set
+      };
+      conn.presenceRooms.set(name, entry);
+    } else {
+      entry.state = initialState ?? null;
+    }
+    entry.handles += 1;
+    if (typeof onChange === "function")
+      entry.listeners.add(onChange);
+    if (typeof options.onError === "function")
+      entry.errors.add(options.onError);
+    const liveSocket = () => conn.state.kind === "live" && conn.state.socket.readyState === 1 ? conn.state.socket : null;
+    if (isNew) {
+      liveSocket()?.send(JSON.stringify({ type: "presence_join", room: name, state: entry.state }));
+    } else {
+      liveSocket()?.send(JSON.stringify({ type: "presence_set", room: name, state: entry.state }));
+      if (entry.selfId !== null) {
+        const existing = entry.peers.get(entry.selfId);
+        if (existing)
+          entry.peers.set(entry.selfId, { ...existing, state: entry.state });
+        notifyPresence(entry);
+      }
+    }
+    let left = false;
+    return {
+      update(nextState) {
+        if (left)
+          return;
+        const current = conn.presenceRooms.get(name);
+        if (!current)
+          return;
+        current.state = nextState ?? null;
+        liveSocket()?.send(JSON.stringify({ type: "presence_set", room: name, state: current.state }));
+        if (current.selfId !== null) {
+          const existing = current.peers.get(current.selfId);
+          if (existing) {
+            current.peers.set(current.selfId, { ...existing, state: current.state });
+            notifyPresence(current);
+          }
+        }
+      },
+      leave() {
+        if (left)
+          return;
+        left = true;
+        const current = conn.presenceRooms.get(name);
+        if (!current)
+          return;
+        current.handles -= 1;
+        if (typeof onChange === "function")
+          current.listeners.delete(onChange);
+        if (typeof options.onError === "function")
+          current.errors.delete(options.onError);
+        if (current.handles <= 0) {
+          conn.presenceRooms.delete(name);
+          liveSocket()?.send(JSON.stringify({ type: "presence_leave", room: name }));
+        }
+      }
+    };
+  },
+  broadcast(room, onMsg, options = {}) {
+    const conn = connection(previewPath);
+    const name = room;
+    let entry = conn.broadcastRooms.get(name);
+    const isNew = entry === undefined;
+    if (!entry) {
+      entry = { listeners: new Set, errors: new Set };
+      conn.broadcastRooms.set(name, entry);
+    }
+    if (typeof onMsg === "function")
+      entry.listeners.add(onMsg);
+    if (typeof options.onError === "function")
+      entry.errors.add(options.onError);
+    const liveSocket = () => conn.state.kind === "live" && conn.state.socket.readyState === 1 ? conn.state.socket : null;
+    if (isNew) {
+      liveSocket()?.send(JSON.stringify({ type: "broadcast_join", room: name }));
+    }
+    let stopped = false;
+    return () => {
+      if (stopped)
+        return;
+      stopped = true;
+      const current = conn.broadcastRooms.get(name);
+      if (!current)
+        return;
+      if (typeof onMsg === "function")
+        current.listeners.delete(onMsg);
+      if (typeof options.onError === "function")
+        current.errors.delete(options.onError);
+      if (current.listeners.size === 0) {
+        conn.broadcastRooms.delete(name);
+        liveSocket()?.send(JSON.stringify({ type: "broadcast_leave", room: name }));
+      }
+    };
+  },
+  send(room, event, payload = null, options = {}) {
+    const conn = connection(previewPath);
+    const frame = JSON.stringify({
+      type: "broadcast",
+      room,
+      event,
+      payload: payload ?? null,
+      ...options.self ? { self: true } : {}
+    });
+    if (conn.state.kind === "live" && conn.state.socket.readyState === 1) {
+      conn.state.socket.send(frame);
+    } else if (conn.state.kind === "replaying" && conn.pendingSends.length < 32) {
+      conn.pendingSends.push(frame);
+    }
+  }
+};
+
+// packages/client/src/sdk/tools.js
+var tools = {
+  async call(name, input = {}, options = {}) {
+    const label = "tools.call(" + JSON.stringify(name) + ")";
+    const failed = (message, fields) => Object.assign(new Error(message), { tool: name, url: null, openbeltReported: true }, fields);
+    let response;
+    try {
+      response = await fetch(previewPath + "/_tools/call", json("POST", options.fields ? { tool: name, input, fields: options.fields } : { tool: name, input }));
+    } catch (cause) {
+      const errCause = cause;
+      const error = failed("couldn't reach OpenBelt: " + (errCause?.message ?? String(cause)) + " (trace none)", {
+        status: 0,
+        code: "unreachable",
+        fix: "Check the network and try again",
+        trace: null
+      });
+      globalThis.__openbelt?.report(label + " failed: " + error.message, null);
+      throw error;
+    }
+    const trace = response.headers.get("x-openbelt-trace");
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body === null) {
+      const error = failed((body && body.error || response.status + " " + response.statusText) + " (trace " + trace + ")", {
+        status: response.status,
+        code: body && body.code || null,
+        fix: body && body.fix || null,
+        url: withReturn(body && body.url),
+        setting: body && body.setting || null,
+        trace
+      });
+      if ((error.code === "needs_token" || error.code === "needs_consent") && options.prompt !== false)
+        showSheet(error).catch(() => {});
+      if (response.status >= 500)
+        globalThis.__openbelt?.report(label + " failed: " + error.message, trace);
+      throw error;
+    }
+    if (body.isError) {
+      throw failed(name + " failed: " + (body.text || "the tool reported an error") + " (trace " + trace + ")", {
+        status: 200,
+        code: "tool_error",
+        fix: "Check the input against the tool's input schema (tools.list() has it)",
+        trace,
+        result: body
+      });
+    }
+    return body;
+  },
+  async list() {
+    const body = await request(previewPath, "/_tools");
+    const out = [];
+    for (const t of body.tools) {
+      out.push(t.url ? { ...t, url: withReturn(t.url) } : t);
+    }
+    return out;
+  }
+};
+
+// packages/client/src/sdk/webmcp.js
+var runTool = (name, input) => ownApi.fn(name, input ?? null).catch((e) => ({ error: e.message, code: e.code, fix: e.fix }));
+var webmcpTools = () => request(previewPath, "/_webmcp").catch(() => []);
+var initWebMcp = () => {
+  if (brokered) {
+    addEventListener("message", (e) => {
+      if (e.source !== parent || e.origin !== workspaceOrigin || !e.data || e.data.openbelt !== "webmcp")
+        return;
+      const reply = (body) => parent.postMessage({ openbelt: "webmcp", ...body }, workspaceOrigin);
+      if (e.data.op === "list")
+        webmcpTools().then((toolList) => reply({ op: "tools", tools: toolList })).catch(() => {});
+      if (e.data.op === "call")
+        runTool(String(e.data.name), e.data.input).then((value) => reply({ op: "result", id: e.data.id, value })).catch(() => {});
+    });
+    parent.postMessage({ openbelt: "webmcp", op: "hello" }, workspaceOrigin);
+  } else {
+    const top = (() => {
+      try {
+        return window.top?.document ?? document;
+      } catch {
+        return document;
+      }
+    })();
+    const modelContext = top.modelContext ?? (top === document ? navigator.modelContext : undefined);
+    if (typeof modelContext?.registerTool === "function") {
+      const leaving = new AbortController;
+      addEventListener("pagehide", () => leaving.abort());
+      webmcpTools().then((list) => {
+        for (const t of list) {
+          const { readOnly, ...tool } = t;
+          try {
+            Promise.resolve(modelContext.registerTool?.({
+              ...tool,
+              ...readOnly ? { annotations: { readOnlyHint: true } } : {},
+              execute: (input) => runTool(t.name, input)
+            }, { signal: leaving.signal })).catch(() => {});
+          } catch {}
+        }
+        return;
+      }).catch(() => {});
+    }
+  }
+};
+
+// packages/client/src/sdk/index.js
+if (own !== null)
+  connection(previewPath);
+var inEnv = env === null ? new Set : await fetch("/_apps?env=" + encodeURIComponent(env)).then((r) => r.ok ? r.json() : []).then((apps) => {
+  const names = new Set;
+  for (const a of apps)
+    if (a.env !== null)
+      names.add(a.app);
+  return names;
+}).catch(() => new Set([own]));
+var appUrl = (name, path = "") => {
+  const page = path.replace(/^\//, "");
+  const origin = location.protocol + "//" + name + appSeparator + workspaceHost;
+  return origin + (name === own || inEnv.has(name) ? previewPath : "") + "/" + page;
+};
+initWebMcp();
+export {
+  ai,
+  appUrl,
+  db,
+  desktop,
+  device,
+  env,
+  files,
+  realtime,
+  theme,
+  tools
+};

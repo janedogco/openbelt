@@ -1,14 +1,18 @@
 ---
-title: Who can change what
-description: openbelt.json rules, which the platform enforces on every page's read and write: who may read, create, update and delete each collection, the vocabulary, the polls example, testing a denial, and what MCP writes do.
+title: Access rules
+description: Declarative openbelt.json rules enforced by the platform on every collection read, create, update, and delete.
+group: Building apps
+order: 5
 ---
 
-# Who can change what
+# Access rules
 
-Hiding a button in the page is not security: anyone in the workspace can call the routes the SDK uses.
-openbelt.json rules are: the platform checks every page's read and write against them (this app's
-pages, other apps', and anything else that calls the app's `/_db`). A poll only its author changes;
-one vote per person on a poll that exists, changed or taken back only while the poll is open:
+Declare access rules in `openbelt.json` to control who can read, create, update, and delete documents in each collection. OpenBelt enforces these rules on every request to `/_db` from your pages, other apps, and HTTP clients.
+
+> [!WARNING]
+> Hiding a button in the UI is not security: anyone in the workspace can call `/_db` directly. Enforce ownership and state checks in `openbelt.json` rules.
+
+In this poll app, only a poll's author can edit or delete it, and each signed-in user gets one vote per open poll:
 
 <!-- example: polls -->
 
@@ -40,68 +44,47 @@ await db.collection("votes").set(poll.id + ":" + me.email, { poll: poll.id, choi
 await db.collection("polls").update(poll.id, { closed: true }) // closing is an update: its author only
 ```
 
-- Keys: a collection, or a prefix like `"v_*"`. A collection with rules states all four ops
-  (read, create, update, delete; "anyone" for an open one): deploy refuses one left out, saying
-  what to add. A collection with no rules is open to anyone. `set(id)` is a create when the id is new, and an
-  update with `ifSeq: 0` is a create.
-- Each clause above closes a gap: without `votes.delete` anyone deletes anyone's vote; without the
-  poll check on update a voter moves their vote to another poll or changes it after closing.
-- Close a poll rather than delete it. Once a poll is deleted, anyone signed in can create a poll
-  with its id (and its old votes), and no rule can refuse that.
+- **All four ops required:** a collection listed under `rules` (by exact name or prefix like `"v_*"`) must state `read`, `create`, `update`, and `delete` (`"anyone"` for an open op). Deploy refuses partial rule blocks. A collection omitted from `rules` is open to anyone in the workspace.
+- **Create vs update:** `set(id)` runs the `create` rule when the id is new, and `update` with `ifSeq: 0` runs `create`.
+- **Every clause matters:** without `votes.delete`, anyone can delete someone else's vote; without the poll check on `votes.update`, a voter can move their vote to another poll or change it after closing.
+- Close a poll rather than delete it. Once a poll is deleted, anyone signed in can create a poll with its id (and its old votes), and no rule can refuse that.
 
-## The vocabulary
+## Rule syntax
 
-- Names: `anyone`, `nobody`, `signedIn`, `me` (the viewer's email, null when signed out), `id` (the
-  document's), `doc` (stored: `doc.author`, `doc.updatedBy`, `doc.id`, `doc.data.<field>`),
-  `newDoc` (after the write, for create and update), `get('coll', id)` (another document here, or
-  null; at most 2 distinct (collection, id) pairs per rule: the same get twice is one).
-  Operators: `== != && || ! + ( )`, and `'text'`, numbers, `true`, `false`, `null`. A missing
-  field is null.
-- `author` is the creator and never changes; `updatedBy` is the last writer. Both come from the
-  session; anything in `data` is whatever the page sent, so compare it with `me`.
-- Rules can't name the workspace's groups. For "only people in a group may do this", make the write a
-  function that checks `caller.groups` ([Functions](./functions.md)) and make the rule `"nobody"`.
-  On live, an agent's direct write that a `"nobody"` rule covers is refused too when one of the app's
-  functions writes that collection: call the function. With none (a collection only you fill, like
-  seed data), the write goes through.
+| Identifier         | Meaning                                                                                                                                      |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `anyone`, `nobody` | Always allow (`true`) or always refuse (`false`).                                                                                            |
+| `signedIn`         | `true` when a user is signed in; `false` when signed out.                                                                                    |
+| `me`               | The signed-in viewer's email, or `null` when signed out.                                                                                     |
+| `id`               | The target document's id.                                                                                                                    |
+| `doc`              | Existing stored document (`doc.author`, `doc.updatedBy`, `doc.id`, `doc.data.<field>`). Not available in `create`.                           |
+| `newDoc`           | Document after the write (`create` and `update`).                                                                                            |
+| `get('coll', id)`  | Reads another document in this app, or `null`. At most 2 distinct `(collection, id)` pairs per rule (repeating the same lookup counts once). |
 
-## More on the vocabulary
+- **Operators and literals:** `== != && || ! + ( )`, single-quoted strings (`'text'`), numbers, `true`, `false`, and `null`. A missing field evaluates to `null`.
+- **Trusted identity fields:** `author` is the creator and never changes; `updatedBy` is the last writer. Both come from the session. Anything under `data` comes from the client, so compare it against `me`.
+- **Group checks:** rules cannot inspect workspace groups. To gate writes by group, set the collection's write rule to `"nobody"` and perform the write in a [server function](./functions.md) that checks `caller.groups`. On live, an agent's direct write to a `"nobody"` collection is also refused when an app function writes that collection (call the function instead); with no such function (like seed-only data), owner and admin writes go through.
 
-- A collection's own name wins over a prefix key; of two prefixes, the longer.
-- `id` for `add()` is the new random id. `doc.data` reaches deeper (`doc.data.owner.email`). An
-  update's `newDoc.data` is the stored data with the patch merged in. `get()` reads the same data
-  (live, or the preview environment's).
-- `+` adds numbers and joins text, null if either side is. A rule allows when its value is true
-  as in JavaScript (`null`, `false`, `0` and `""` aren't). Any field of null is null:
-  `get('polls', x).data.closed != true` holds for a poll that doesn't exist. No loops, regular
-  expressions or other functions.
-- Signed-out writes are stored as "anonymous", which never equals `me`: start a rule with
-  `signedIn &&` when a signed-out viewer mustn't pass.
-- The id `<poll>:<email>` alone, without the rule that checks it, proves nothing: a page could
-  write any id. `"delete": "nobody"` on polls makes closing the only way.
-- Rules say who may write which document, not what's in it: `choice` can be any value. Check the
-  shape in the page.
+## More on rule syntax
+
+- An exact collection name beats a prefix key (`"v_*"`); between two prefixes, the longer wins.
+- `id` for `add()` is the generated random id. `doc.data` traverses nested objects (`doc.data.owner.email`). In `update`, `newDoc.data` is the stored document merged with the patch. `get()` reads the same environment (live or preview).
+- `+` adds numbers and concatenates strings (`null` if either side is `null`). A rule passes when its result is truthy in JavaScript (`null`, `false`, `0`, and `""` fail). Property access on `null` evaluates to `null`: `get('polls', x).data.closed != true` is true when the poll does not exist, so pair it with `!= null`. No loops, regexes, or extra functions exist.
+- Signed-out writes have author `"anonymous"`, which never equals `me`. Start rules with `signedIn &&` when signed-out visitors must be blocked.
+- An id convention like `<poll>:<email>` enforces nothing without a rule checking `id`. Setting `"delete": "nobody"` on `polls` makes closing the only way to end a poll.
+- Rules govern who can write which document, not field shapes. Use `collections.<name>.schema` in `openbelt.json` to validate document shapes.
 
 ## Denials
 
-- A refused write is a 403 and changes nothing:
-  `{ error: "denied by rules.polls.update: doc.author == me", code: "denied", hint }`, and the
-  SDK's error has `e.status`, `e.code` and `e.rule`; for an `&&` chain it names the clause that failed: "denied by rules.votes.update
-  (failed: get('polls', ...).data.closed != true)". It's logged as "rule denied ..." and isn't a
-  browser error. A read rule leaves documents out of lists, get (null) and watch.
-- Rules are checked before `ifSeq`: `set(id, data, { ifSeq: 0 })` on an existing id is a 403 when
-  the update rule refuses, a 409 otherwise.
-- A bad rule refuses the deploy (`doc.title` instead of `doc.data.title`, `=` instead of `==`).
-  Where nobody can sign in, a deploy whose rules use `me`, `signedIn`, `author` or `updatedBy`
-  warns that they refuse everyone. `app_info` shows each
-  collection's rules.
-- Test a denial: in a preview, `check_app` as another test person
-  ([Test as several people](./viewers.md#test-as-several-people)), eval the write through the SDK,
-  then `{ action: "expect", status: 403 }`.
+- A refused write returns HTTP 403 and changes nothing: `{ error: "denied by rules.polls.update: doc.author == me", code: "denied", hint }`. The SDK error exposes `e.status`, `e.code`, and `e.rule`. For an `&&` chain, the error names the failing clause: `denied by rules.votes.update (failed: get('polls', ...).data.closed != true)`. Denials are logged as `"rule denied ..."` and are not reported as browser errors.
+- A `read` rule filters denied documents out of `list`, `get` (`null`), and `watch`.
+- Rules run before `ifSeq`: `set(id, data, { ifSeq: 0 })` on an existing id returns 403 if `update` refuses, and 409 otherwise.
+- Deploy refuses invalid rules (`doc.title` instead of `doc.data.title`, `=` instead of `==`). When sign-in is off, deploy warns if rules reference `me`, `signedIn`, `author`, or `updatedBy`. `app_info` lists each collection's active rules.
+- Test denials in a preview environment with `check_app` and `people` ([Test as several people](./viewers.md#test-as-several-people)): run the SDK write in `eval`, then `{ action: "expect", status: 403 }`.
 
 ## Testing a denial
 
-One test person creates a poll and another, who isn't its author, tries to close it:
+Here `alice` creates a poll and `carol` (not the author) attempts to close it:
 
 <!-- example: polls-denial -->
 
@@ -127,34 +110,19 @@ One test person creates a poll and another, who isn't its author, tries to close
 }
 ```
 
-The `expect` passes when the write was refused (`answered 403 (rules.polls.update)`) and fails
-with `expected 403 from PATCH /_db/polls/<id>, got 200` when it went through. Write to a poll
-that exists: an update or delete of one that doesn't is a 404, before any rule.
+The `expect` step passes when the write is refused (`answered 403 (rules.polls.update)`) and fails with `expected 403 from PATCH /_db/polls/<id>, got 200` if it succeeds. Target a document that exists: updating or deleting a missing id returns 404 before rules run.
 
-Deploy also refuses `doc` in a create rule (use `newDoc`) and a third distinct `get()`. Rules take
-effect with their version: a preview environment uses the rules deployed there, so test a rule
-change in a preview before promoting it. A read rule can leave a page of a list with fewer than
-`limit` documents while `cursor` isn't null; when a change hides a document from a viewer, their
-page gets a delete for it, with `data` null.
+Deploy also refuses `doc` in a `create` rule (use `newDoc`) and a third distinct `get()`. Rules take effect with their version; test rule changes in a preview before promoting. A `read` rule can return fewer than `limit` documents on a page while `cursor` is still non-null. When an update hides a document from a viewer, their `watch` receives a `delete` event with `data: null`.
 
 ## MCP writes
 
-An agent gets what its person's page gets, unless that person owns the app or is a workspace admin:
+An agent gets the same access as its user's browser, unless that user owns the app or is a workspace admin:
 
-- **The app's owner, or a workspace admin.** Without `as`, `collection_add`, `collection_update`
-  and `collection_delete` write as the token's user and skip the rules: use them to seed and fix
-  data. `collection_list` reads every document.
-- **Any other member.** The rules judge the write with them as `me`, and a read rule leaves out of
-  `collection_list`, `collection_changes` and `execute` what it leaves out of their page. A denial
-  is the page's: `denied by rules.polls.update: doc.author == me (403)`. To change it anyway, ask
-  the app's owner (`app_info` names them).
-- With `as: "carol"` and `preview`, the write is that test person's, and the rules judge it as they
-  would her page's.
+- **App owner or workspace admin:** without `as`, `collection_add`, `collection_update`, and `collection_delete` write as the token's user and bypass rules (for seeding and data fixes). `collection_list` reads every document.
+- **Any other member:** rules evaluate with them as `me`, and `read` rules filter `collection_list`, `collection_changes`, and `execute`. A denial matches the browser's (`denied by rules.polls.update: doc.author == me (403)`). Ask the app's owner (`app_info` names them) to make changes outside the rules.
+- **Test people in previews:** passing `as: "carol"` with `preview` runs the write as that test person and evaluates rules as her page would.
 
-For moving data (merging duplicates, re-keying documents), the owner's or an admin's writes without
-`as` may pass `author` and `updatedBy` per document: it keeps who wrote it, so bob can still delete
-the vote you moved for him. They're refused together with `as`. A batch (`docs: [...]`, up to 500) is one
-transaction: if any document is refused, none is written and the refusal lists each one.
+For migrations (merging duplicates or re-keying documents), owner and admin writes without `as` may specify `author` and `updatedBy` per document so the original owner keeps control. Passing `author` or `updatedBy` with `as` is refused. A batch (`docs: [...]`, up to 500) is atomic: if any document is refused, nothing writes and the error lists each refusal.
 
 <!-- example: polls-move -->
 

@@ -1,6 +1,7 @@
 ---
 title: Getting started
 description: Someone new to OpenBelt, or asking for a first tool: offer five picks, add the starter app they pick or build what they describe, send the link and what to do next.
+web: false
 ---
 
 # Getting started

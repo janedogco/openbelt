@@ -27,7 +27,9 @@ pre-commit:
       glob: "*.{ts,tsx}"
       run: bun run typecheck
     - name: guard
-      run: bun scripts/guard.ts
+      run: bun run guard
+    - name: architecture
+      run: bun run arch
     - name: deadcode
       run: bun run deadcode
 

@@ -20,11 +20,8 @@ _Avoid_: template, sample app, demo app
 **Remix**: An app made from another app you can see, as your own: its files and the data you can read. To remix an app makes one. The remix says what it was remixed from, and that app lists its remixes.
 _Avoid_: fork, clone, duplicate, copy (as a name for it: a remix copies files, and what it makes is a remix)
 
-**Today**: The workspace's home page: the apps you opened last, the ones used most and the newest.
-_Avoid_: gallery, dashboard, main site
-
-**Apps**: The page that lists every app in the workspace you can open, with filters for yours and the starter apps.
-_Avoid_: gallery, app store
+**Apps**: The workspace's home page: New apps, Jump back in (what you opened last), and every app you can open, with filters for yours and the starter apps.
+_Avoid_: gallery, dashboard, main site, app store
 
 **Person**: Someone in a workspace. Their role is admin or member; the person who made an app is its owner.
 _Avoid_: user, account

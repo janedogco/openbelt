@@ -10,7 +10,32 @@ accepted. Report vulnerabilities privately ([SECURITY.md](SECURITY.md)).
 - How it's built: [docs/architecture.md](docs/architecture.md). What agents building apps read: `docs/`.
 - Domain words: [GLOSSARY.md](GLOSSARY.md). Use them; never use its _Avoid_ words.
 - Run it: `docker compose up -d` ([README.md](README.md#self-host)), or `bun install && bun run dev`.
-- Check a change: `bun run check` (format, lint, types, repository rules, dead code, secrets).
+- Check a change: `bun run check` (format, lint, types, architecture boundaries, dead code, secrets). Run `bun run arch` (`fallow architecture`) or `bunx fallow guard <file>` to inspect and verify layer boundaries.
+
+## Structure
+
+Layer-0 shared packages (`packages/`) and deployable apps (`apps/`) with strict downward boundaries (`.fallowrc.json`):
+
+```
+packages/model/src/       Layer 0: pure schemas, IDs, errors, hosts, config, rules
+packages/runtime/src/     Layer 0: Durable Objects on SQLite, turns, jobs, sockets, QuickJS sandbox, Chromium
+packages/client/src/      Layer 0: browser scripts (*.browser.js, sdk.browser.js) and Solid Studio client
+apps/platform/src/        6 strict server layers (no loose files at src/):
+  lib/                    Layer 1: stateless utilities (http, files, mail, outbound, rate, redaction, skills, timing, words)
+  activity/               Layer 2: domains (acyclic: check -> auth -> connections -> activity, ai -> connections; billing & people standalone)
+  ai/                              AI providers, streaming, classifier, SIWC
+  auth/                            email sign-in, OIDC, OAuth server, device sign-in, session, front door
+  billing/                         plans, usage billing, trial workspaces
+  check/                           check_app browser harness, steps, cards, reporter
+  connections/                     upstream MCP servers, APIs, OAuth signins/, access policy, provider catalog
+  people/                          workspace people, groups, admission, tokens, avatars, SCIM
+  objects/                Layer 3: Durable Objects (apex/, app/, workspace/, mcp/, studio/); never import web/, gateway/, entry/
+  web/                    Layer 4: SafeHtml views (ui/, public/, home/, studio/, frame/, pages/); never import gateway/, entry/
+  gateway/                Layer 5: stateless HTTP & WebSocket router
+  entry/                  Layer 6: server and compiled-binary entrypoints
+apps/desktop/             Electron desktop host, app shims and macOS packaging
+apps/cli/                 Rust `openbelt` CLI
+```
 
 The repository is public. Keep personal details, hostnames, IP addresses, tokens and real data out of
 commits, issues and screenshots.

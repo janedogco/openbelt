@@ -1,0 +1,21 @@
+{
+  "name": "@openbelt/client",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./inline": "./src/inline.ts",
+    "./*.browser.js": {
+      "types": "./src/text-asset.d.ts",
+      "default": "./src/*.browser.js"
+    },
+    "./*.bundle.txt": {
+      "types": "./src/text-asset.d.ts",
+      "default": "./src/*.bundle.txt"
+    }
+  },
+  "devDependencies": {
+    "@solidjs/web": "2.0.4",
+    "solid-js": "2.0.4"
+  }
+}

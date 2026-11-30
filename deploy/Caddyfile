@@ -12,7 +12,7 @@ https:// {
 	tls {$OPENBELT_TLS:} {
 		on_demand
 	}
-	# Requests wait while the platform restarts (an upgrade: docker compose up -d), as scripts/deploy/proxy.ts has it for a server.
+	# Requests wait while the platform restarts (an upgrade: docker compose up -d), as scripts/ops/deploy/proxy.ts has it for a server.
 	reverse_proxy openbelt:{$OPENBELT_PORT:1337} {
 		lb_try_duration 30s
 		lb_try_interval 100ms

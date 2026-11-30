@@ -1,14 +1,13 @@
 ---
 title: Functions
-description: An app's server code (functions/<name>.js, in openbelt.json "functions"): ctx, notifications (ctx.notify), all-or-nothing runs, live queries (db.query), input and output schemas, calling one (db.fn, its own tool, call_function, a browser agent through WebMCP, keys), secrets (set_secret), network and connections (uses), previews, schedules, webhooks, triggers, ctx.later, testing without waiting, function_runs, limits.
+description: Server-side JavaScript functions (functions/<name>.js) for atomic transactions, live queries, secrets, external APIs, webhooks, schedules, and triggers.
+group: Building apps
+order: 3
 ---
 
 # Functions
 
-A function is an app's own code that runs on OpenBelt, not in the browser: `functions/<name>.js`,
-listed in openbelt.json `"functions"`. Use one for what a page can't be trusted with (a capacity, a
-check of who is calling), for logic other apps and agents should call instead of copying, and for
-anything that needs a key, the network or nobody's page open.
+A server function is JavaScript that runs on OpenBelt (`functions/<name>.js`), declared under `"functions"` in `openbelt.json`. Use functions for atomic writes, caller/group authorization, shared logic across apps and agents, secrets, outbound HTTP, and background runs.
 
 ```json
 { "functions": { "rsvp": "RSVPs the caller to a meetup. input { event }; returns { spots }" } }
@@ -27,53 +26,38 @@ export default async ({ event }, { db, caller }) => {
 }
 ```
 
-Twenty people RSVPing for the last 8 spots at once get exactly 8: a run is all or nothing, so this
-plain read, check, write needs no locks.
+Twenty users RSVPing for the last 8 spots concurrently get exactly 8: every run commits atomically and retries on read conflicts, so plain read-check-write logic needs no locks.
 
-## Writing one: a file and a line in openbelt.json
+## Writing a function
 
-- The file is a JavaScript module (no TypeScript, no imports) whose default export is
-  `async (input, ctx) => result`. Names: 1-40 lowercase letters, digits, `_` and `-`.
-- Its openbelt.json entry is one line (what it does, its input, its result; up to 500 characters),
-  or `{ "description", "kind": "query", "internal": true, "input", "output" }`. Agents and other
-  apps read it before calling. `"internal": true` keeps it to the app's own code (below).
-- `input` is the caller's JSON (`null` when none); the return value goes back as JSON, a throw is
-  the caller's error with its message. Return the id of anything it creates.
-- A deploy loads every listed function; if one fails to load, nothing deploys. A listed file is
-  never served to browsers.
+- **Module format:** standard JS module (no TypeScript, no imports) with default export `async (input, ctx) => result`. Names: 1-40 lowercase letters, digits, `_`, and `-`.
+- **Declaration:** add a one-line description (up to 500 chars) or `{ description, kind?: "query", internal?: true, http?: true, input?, output? }` in `openbelt.json` `"functions"`. `"internal": true` restricts calls to this app's own functions; `"http": true` (or `{ "methods": ["GET", "POST"] }`) exposes a custom HTTP endpoint at `/_http/<name>` (below).
+- **I/O and errors:** `input` is the caller's JSON (`null` when omitted), the return value is serialized as JSON (return created ids), and throwing returns the error message to the caller.
+- **Deploy check:** deploy loads every listed function and aborts if any fails to load. Listed files are never served to browsers.
 
-## ctx: what a function gets
+## Function context (ctx)
 
-- `db`: the app's documents, with the SDK's calls (`collection(name)`: `list`, `get`, `add`,
-  `set`, `update`, `delete`; `collections()`). A failed call throws with the SDK's `status` and
-  `code`. In a preview, that environment's data. Rules don't judge a function: check `caller`.
-- `caller`: `{ email, name, groups }`, and `agent` when an agent called for them
-  (`"engine-architect"`; its writes carry it too), set by OpenBelt, so trust it
-  (`caller?.groups.includes("hosts")`; a `check_app` test person's groups are only what whoever
-  ran the check may give, [Viewers](./viewers.md)). `null` when nobody is signed in and for runs nobody called.
-- `via`: `"page"`, `"app:<name>"`, `"agent"`, `"schedule"`, `"webhook"`, `"data"` or `"later"`.
-  `env` (the preview, or `null`), `app`, `kind`, `run` (`{ id, attempt, key }`) and, on a
-  schedule's run, `schedule` (`{ scheduledFor, lastOkAt, manual }`).
-- `call(name, input)`, `later(name, input, options)`, `secrets`, `connections`: below. `fetch` is
-  the global one.
+- `db`: this app's collections (`collection(name)` with `list` including `{ where, orderBy, search, limit, cursor }` for declared indexes and search, `get`, `add`, `set`, `update`, `delete`; `collections()`), targeting preview data in a preview. Errors throw with SDK `status` and `code`. Rules do not guard functions: check `caller` explicitly.
+- `caller`: `{ email, name, groups }` (plus `agent` when invoked by an agent, propagated to writes), set by OpenBelt. `null` when signed out or for background runs. In `check_app`, test people get only groups the checker is allowed to grant ([Users & auth](./viewers.md)).
+- `via`: `"page"`, `"app:<name>"`, `"agent"`, `"http"`, `"schedule"`, `"webhook"`, `"data"`, or `"later"`. Also `env` (preview name or `null`), `app`, `kind`, `run` (`{ id, attempt, key }`), on scheduled runs `schedule` (`{ scheduledFor, lastOkAt, manual }`), and on HTTP routes `path` (the subpath after `/_http/<name>`, `""` when none) and `audience` (`"workspace"` or `"public"`).
+- `call(name, input)`, `later(name, input, options)`, `cache`, `NonRetryableError`, `secrets`, `connections`: see below. Global `fetch` is available for hosts in `openbelt.json` `"network"`.
+- `cache`: app-scoped stale-while-revalidate cache in SQLite (live and each preview keep their own; `preview_reset` clears a preview's). `await cache.get(key, { freshFor, staleFor, scope }, loader)` returns cached JSON while fresh (warm reads do no SQLite writes), serves stale immediately within `staleFor` while refreshing in the background (read-only guarded; failed refreshes keep the stale value), and coalesces concurrent cold misses so one `loader()` runs. `freshFor` and `staleFor` accept ms or `"500ms"`, `"30s"`, `"5m"`, `"1h"`, `"7d"` (up to 30 days). `scope` is `"app"` (default) or `"viewer"` (isolated per signed-in workspace viewer; refused for signed-out/public callers). `await cache.invalidate(keyOrPrefix, { prefix, scope })` removes one key or a prefix (`prefix: true` or trailing `"*"`), returning `{ invalidated }`; `scope` is `"app"`, `"viewer"`, or `"all"`. Queries cannot use `cache`. Max 256 KB per entry, 2 MB total per app (LRU evicted).
 - `files`: the app's own uploaded files ([Files](./sdk.md#files)), by id or by the object
   `files.put` gave. `await files.read(file)` is `{ id, name, type, size, bytes }` (`bytes` a
   `Uint8Array`, up to 10 MB: a fetch sends it whole). `await files.url(file, { expiresIn })` is
   `{ url, expires }`: a link anyone who has it opens without signing in, for a service that fetches
   the file itself (a social network posting a picture, say). `expiresIn` is ms or `"10m"`, `"2h"`,
-  `"7d"`: an hour by default, a week at most. Each is a `db` call; another app's file is `missing`,
-  and a query can't make a link.
-- `notify(to, { title, body, path })` sends a notification to the workspace's people (`to` is an
-  email or a list of up to 50) who allowed this app's notifications, on each device they allowed
-  one on ([Who is viewing](./viewers.md)). A tap opens this app at `path` (default `"/"`).
-  `title` is 1-120 characters, `body` up to 500. It returns `{ devices, reached, notOptedIn }`:
-  the devices the push services took it for, the people with at least one, and the people who
-  haven't allowed it. Each of those is asked the next time they open the app, once. Someone
-  outside the workspace is refused. Like a POST `fetch`, it goes out once: a run that notified doesn't re-run silently
-  (below). A query can't notify, and a preview sends only when `preview_side_effects` lets it.
+  `"7d"`: an hour by default, a week at most. `await files.fromUrl(url, { name, type })` streams a
+  file at a public https URL directly into the app's files (up to the file limit, bypassing the
+  1 MB fetch response cap) and returns `{ id, url, name, type, size, sha256 }` (in a preview
+  without `preview_side_effects`, it returns `{ previewed: true, ... }`). Reference the file in a
+  document or it is deleted after 24 hours. Each is a `db` call (`fromUrl` counts as an external
+  request); another app's file is `missing`, and a query can't make a link or call `fromUrl`.
+- `webhooks`: `await webhooks.url(fn, { key, expiresIn })` mints a signed, time-limited callback URL (`{ url, expires, key }`) for a function in `"webhooks"` without manual `webhook_secret` setup. Deliveries verify signature and expiry, pass `key` in input, and dedupe redeliveries. `expiresIn` defaults to `"1h"` (max `"7d"`). Preview URLs invoke only that preview; queries cannot mint them.
+- `notify(to, { title, body, path })`: sends push notifications to workspace members (`to`: email or up to 50 emails) who opted in ([Users & auth](./viewers.md)). Tap opens `path` (default `"/"`); `title` 1-120 chars, `body` up to 500. Returns `{ devices, reached, notOptedIn }` (non-opted-in users are prompted once on next open). Outside emails fail. Counts as an external effect (no silent retries); queries cannot notify; previews require `preview_side_effects`.
 
 ```js
-// functions/ready.js: tell the person who ordered that it's ready
+// functions/ready.js: notify the customer when an order is ready
 export default async ({ order }, { db, notify }) => {
   const { customer } = await db.collection("orders").get(order)
   return notify(customer, {
@@ -84,35 +68,32 @@ export default async ({ order }, { db, notify }) => {
 }
 ```
 
-Keep no state in module variables: the sandbox is reused and dropped at any time. An app's
-functions share their code's sandbox within an environment, each file its own module. Live and
-each preview have separate module state, as do different apps and workspaces. An idle sandbox
-can be evicted to make room for other apps or versions; the next call loads its code again.
-Neither eviction nor reuse is a place to keep a caller's private data.
-
-## A run is all or nothing
-
-A run's writes commit together when it returns; a throw or a limit writes nothing. If a document
-it read, or a collection it listed, changed before it commits, it runs again on the new data (up to
-6 attempts; `ctx.run.attempt` counts). A throw is judged the same way: a run that throws after
-what it read changed runs again, so the error a caller gets is about the data as it is. While a
-run runs again, new runs of the app wait for it (2 seconds at most), which lets it commit.
-
-- Listing a collection ties the run to all of it, and `db.collections()` to all of the app's data.
-  Get documents by id where you can, or keep a total in one document.
-- What a `call` read ties the caller too, unless that call committed (then it's done, like a
-  send): `const left = await call("left")`, then a write, is as safe as reading it yourself. What
-  the caller read before a `call` that changed it is the old value: read it again before writing it.
-- A `call` doesn't see the caller's uncommitted writes, so it may not read, list or write what
-  the caller wrote (it throws): write it after the `call` returns, or pass what it needs as input.
-- A fetch or write it didn't await still counts: the run waits for it before it commits.
-- A run that did something outside (a fetch other than GET or HEAD, a connection tool that isn't
-  read-only) can't re-run silently: it fails with kind `conflict`. Put the contended part in its
-  own function and `await call("rsvp", input)`: that commits by itself, then the caller sends,
-  once. If nothing but your code should run that part, mark it `"internal": true`.
+- `email.send({ to, subject, text, html, replyTo, inReplyTo, references, idempotencyKey })`: sends an email to active people in this workspace (`to`: one email or up to 20; outsiders are refused). Provide `text` (up to 128 KB), `html` (up to 256 KB, sanitized of scripts, inline event handlers, and `javascript:` links; plain text is derived if `text` is omitted), or both. Optional `replyTo` and RFC 5322 `inReplyTo` / `references` thread replies; OpenBelt adds `Message-ID`, `Auto-Submitted: auto-generated`, and `X-OpenBelt-App`. Pass `idempotencyKey` (1-200 chars) so retries within 24 hours replay `{ ...result, replayed: true }`. Returns `{ sent, messageId, delivered, queued, bounced }` (`logged: true` without `OPENBELT_MAIL_TOKEN`, or `error` on failure). Counts as an external request, enforces hourly limits (30 recipients/hour per app, 100/hour per workspace), fails on commit conflict without silent retry, is refused in queries and read-only `check_app`, and returns `{ sent: false, preview, previewed: true }` in previews unless `preview_side_effects` is enabled.
 
 ```js
-// functions/join.js: RSVP (atomic, may re-run), then email (once)
+// functions/digest.js: email an active member a daily summary
+export default async ({ to, summary }, { email }) =>
+  email.send({
+    to,
+    subject: "Daily standup summary",
+    text: summary,
+    idempotencyKey: `digest:${to}:${new Date().toISOString().slice(0, 10)}`,
+  })
+```
+
+Do not store state or private caller data in module-level variables: sandboxes are shared across an app's functions per environment and evicted at any time.
+
+## Transactions and retries
+
+All `db` writes in a run commit atomically on return; throws and limit errors write nothing. If any read document or listed collection changes before commit, the run retries automatically up to 6 attempts (`ctx.run.attempt`), even if it threw, so errors reflect current data. Competing runs wait up to 2 seconds while a retry commits. Reads (`get`, plain `list`, and `list` with `where` or `orderBy`) see uncommitted writes made earlier in the same run; full-text `search` and paginated `cursor` reads must run before writing to that collection.
+
+- **Reduce contention:** read by `get(id)` or keep counters in one document rather than listing a whole collection (`list` ties the run to the whole collection; `db.collections()` ties it to the whole app).
+- **Isolate independent work:** for multi-source syncs that finish within 30s, fan out with `Promise.allSettled` over `"internal": true` helpers via `ctx.call` so each source commits independently; for larger or slower syncs, have the scheduled function only enqueue `ctx.later` jobs (no inline work before queueing) so one failing source never blocks the rest.
+- **Nested `ctx.call`:** read-only sub-calls share read dependencies with the caller; committing sub-calls commit immediately (re-read modified data if needed). Sub-calls cannot see the caller's uncommitted writes and throw if they touch them: pass needed values as input or write after `call` returns. Unawaited fetches and writes are still awaited before commit.
+- **External effects and conflicts:** a run that sent a non-GET/HEAD `fetch`, a non-read-only connection tool, `ctx.ai.run`, or `ctx.notify` cannot retry silently and fails with kind `conflict` on DB contention. Split the atomic DB step into an `"internal": true` helper and `await call(...)` before calling the external API:
+
+```js
+// functions/join.js: atomic RSVP (may retry), then email (once)
 export default async (input, { call, caller, secrets }) => {
   const { spots } = await call("rsvp", input)
   await fetch("https://mail.example.com/send", {
@@ -124,27 +105,23 @@ export default async (input, { call, caller, secrets }) => {
 }
 ```
 
-## Queries: read-only, and live on pages
+## Live queries
 
-`"kind": "query"` makes a function read-only (no writes, fetches, `call` or `later`), and pages can
-watch it:
+Set `"kind": "query"` for read-only functions (no writes, fetches, `call`, `later`, `notify`, or `ai`) that pages can watch live:
 
 ```js
 const stop = db.query("attendees", { event }).watch((list) => render(list))
 const once = await db.query("attendees", { event })
-db.app("meetups").query("attendees", { event }).watch(render) // another app's
+db.app("meetups").query("attendees", { event }).watch(render) // another app's query
 ```
 
-- A change re-runs only the watched queries that read it; an unchanged result isn't sent again.
-- A query that reads the clock (`Date.now()`) also re-runs every minute, which keeps its app awake
-  while a page watches it. For an exact cutoff, pass the time as input.
-- `db.fn` runs either kind; `db.query` only queries.
+- Only watched queries whose read set changed re-run, and identical results are not resent.
+- Queries calling `Date.now()` re-run every minute (keeping the app awake while watched); pass cutoffs as input when possible.
+- `db.fn` runs both functions and queries; `db.query` runs queries only.
 
-## Contracts: input and output schemas
+## Input and output schemas
 
-`input` and `output` are JSON Schemas (`type`, `properties`, `required`, `items`, `enum`,
-`const`, `anyOf`, `minimum`, `maximum`, `minLength`, `maxLength`, `minItems`, `maxItems`,
-`additionalProperties`, `description`):
+Declare JSON Schemas (`type`, `properties`, `required`, `items`, `enum`, `const`, `anyOf`, `minimum`, `maximum`, `minLength`, `maxLength`, `minItems`, `maxItems`, `additionalProperties`, `description`) for strict validation:
 
 ```json
 {
@@ -162,43 +139,46 @@ db.app("meetups").query("attendees", { event }).watch(render) // another app's
 }
 ```
 
-- Input that doesn't fit is refused before the run (`bad_input`) with only the failing fields, not
-  the whole signature (`app_info` shows it); unknown keys are refused too, unless
-  `additionalProperties` allows them. A call with no input (`null`) counts as `{}` when the schema
-  takes an object with nothing required (unless the schema explicitly accepts `null`). Webhook and
-  trigger input isn't checked.
-- A result that doesn't fit fails the run (kind `output`) and keeps none of its writes.
-- Agents see it as a TypeScript signature (`app_info`; `search` gives its input schema).
-  Without one they see the shape OpenBelt observed (`/* observed */`): of its input, only the
-  keys the function read (of an array, its first 5 items; an object with over 24 keys counts as
-  all read). An agent's call whose input has keys the function never read still runs, and its
-  result's `note` names them, since a misspelt key changes nothing:
-  `"note": "receive never read input.subjekt, so it changed nothing. It reads input.subject."`
+- **Validation:** bad input fails before execution (`bad_input`, naming only failing fields; unknown keys are rejected unless `additionalProperties` allows them). Omitted input (`null`) coerces to `{}` when the schema expects an object with no required fields (unless `null` is allowed). Webhooks and triggers skip input validation. Bad output fails the run (`output`) and rolls back all writes.
+- **Discovery:** agents see typed signatures in `app_info` and input schemas in `search`. Without schemas, OpenBelt reports observed shapes (`/* observed */`, tracking keys the function reads) and adds a `note` when an agent passes unread keys (such as a typo).
 
-## Calling one: pages, other apps and agents
+## Calling functions
 
-- A page: `await db.fn("rsvp", { event })`; a failure rejects with `code` `"function_failed"` (or
-  `"bad_input"`). A page in a preview runs the functions there, never live ones
-  (`live_from_preview`).
-- Another app's page: `db.app("meetups").fn("rsvp", input)` (`via: "app:<yours>"`, same viewer).
-- An agent: `call_function({ app, function, input })` runs any app's, or `execute`
-  ([Code](./code.md)). `search({ query: "rsvp to a meetup" })` finds a function by what it does,
-  with its input schema and the exact call; `app_info` lists every function with its `call` (null
-  for a webhook's, a trigger's or an internal one). `preview` runs the version there, on its data.
-- A key makes a retry safe: `db.fn(name, input, { key })`, `call_function`'s `key`.
-  The same key from the same caller within 24 hours answers from the run that went ok
-  (`replayed: true`; another caller's key is theirs); the same key
-  with other input is refused. Signed out, a key is refused (400): nobody's is theirs alone.
-- An agent in the person's browser (WebMCP): a page that imports `/sdk.js` gives it each function
-  a page may call as a tool, named as the function, with its description and input schema (a
-  query is marked read-only). It runs as `db.fn` would, as whoever is viewing; a refusal comes back
-  as the tool's result, `{ error, code, fix }`. Internal, webhook and trigger functions aren't
-  tools, on the public host only those `"public".functions` lists are, and in a preview only
-  queries of apps not deployed there. `GET /_webmcp` lists them. Browsers without WebMCP skip it.
+| Caller                 | How to invoke                                                          | Notes                                                                                                                                                                         |
+| ---------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App page               | `await db.fn("rsvp", { event }, { key? })`                             | Rejects with `function_failed` or `bad_input`. Preview pages run preview functions only (`live_from_preview`).                                                                |
+| Another app's page     | `await db.app("meetups").fn("rsvp", input)`                            | Sets `via: "app:<yours>"`, same viewer.                                                                                                                                       |
+| Agent                  | `call_function({ app, function, input, key?, preview? })` or `execute` | Discover with `search` or `app_info` (`call` is `null` for webhook/trigger/internal functions; [Code](./code.md)).                                                            |
+| Browser agent (WebMCP) | Automatic via `/sdk.js` (`GET /_webmcp`)                               | Exposes callable functions as tools (queries marked read-only) running as the viewer. Skips internal/HTTP/webhook/trigger functions; on public host, only `public.functions`. |
 
-## Secrets, network and connections: the outside world
+- **Idempotency keys (`key`):** retries with the same `key` from the same signed-in caller within 24 hours replay the successful result (`replayed: true`). Reusing a key with different input or calling with a key while signed out returns 400.
 
-A function reaches only what openbelt.json grants, and OpenBelt makes, logs and counts each call:
+### HTTP endpoints: `/_http/<name>`
+
+Add `"http": true` (or `"http": { "methods": ["GET", "POST"] }`) to a function's `openbelt.json` entry to serve it at `/_http/<name>` (and `/_http/<name>/*`, or `/_preview/<env>/_http/<name>` in a preview) with standard Web `Request` and `Response`:
+
+```js
+// functions/calendar.js
+export default async (req, { db, path, audience }) => {
+  const events = (await db.collection("events").list({ limit: 100 })).docs
+  const lines = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    ...events.map((e) => `SUMMARY:${e.data.title}`),
+    "END:VCALENDAR",
+  ]
+  return new Response(lines.join("\r\n") + "\r\n", {
+    headers: { "content-type": "text/calendar; charset=utf-8" },
+  })
+}
+```
+
+- Use HTTP endpoints for non-JSON responses (iCal `.ics`, RSS/Atom XML, CSV, SVG badges, binary PNGs, raw `text/plain` webhook challenges) or REST subpaths (`ctx.path`). Cannot combine with `"kind": "query"`, `"internal": true`, schedules, webhooks, or triggers, and cannot be invoked via `db.fn` or `call_function`. List under `openbelt.json` `"public".functions` to expose on the public host.
+- **Response security boundary:** active HTML/script Content-Types (`text/html`, `application/xhtml+xml`, `text/javascript`, `application/javascript`, XSLT) are blocked (`502 blocked_content_type`; serve HTML/JS as static files). Safe data/media types (`text/calendar`, RSS/Atom/XML, CSV, plain text, JSON, SVG, PNG, JPEG, WebP, PDF) serve inline; unknown/binary types get `Content-Disposition: attachment`. Every response sets `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'`. `Set-Cookie`, `Refresh`, `X-OpenBelt-*`, `Access-Control-Allow-Credentials`, and workspace-host `Access-Control-*` headers are stripped (only `Access-Control-Allow-Origin: *` is allowed on public hosts); `Location` must be a same-origin `/` path (`unsafe_redirect`); ingress `Cookie`/`Authorization`/`X-OpenBelt-*` are stripped; mutating workspace requests enforce same-origin (`403 cross_origin`); secrets are scrubbed from body and headers. Request bodies cap at 256 KB, raw response bodies at 2 MB (`502 response_too_large`), and 32 headers (`too_many_headers`). `function_runs` records `{ status, contentType, bytes }` (`trigger: "http"`).
+
+## Secrets, network, and connections
+
+Functions only reach external hosts, secrets, and connections declared in `openbelt.json`:
 
 ```json
 {
@@ -209,93 +189,30 @@ A function reaches only what openbelt.json grants, and OpenBelt makes, logs and 
 }
 ```
 
-- `"network"`: the hosts `fetch` may reach (`"api.example.com"`), https and public only: never
-  OpenBelt's own hosts (the workspace's and its apps': reach their data through `db` and `call`), a
-  private or local address, or a name that points at one (`"localhost:4599"` works only under
-  `bun run dev` and verify). Headers that say who a request is from (`Tailscale-*`, `Cf-*`,
-  `X-Forwarded-*`, `X-OpenBelt-*`, `Host`) are dropped. `fetch` doesn't follow redirects, so a
-  secret never goes on to another host: a 3xx comes back as it is, with its `Location`, and
-  `app_logs` says where it points. Fetch that URL yourself, with its host in `"network"`.
-- `"secrets"`: each `"NAME": "what it's for"`, or `{ "for", "hosts": [...] }` to pin where it may
-  go. Deploy that first. An agent never holds the value: `set_secret({ app, name })` answers with
-  `url`, a page where the person types it (8 to 4000 characters, no whitespace at either end, no
-  U+FFFD: copied exactly as issued). On MCP `2026-07-28` clients that advertise URL elicitation,
-  `set_secret` opens that page through a URL elicitation round-trip and re-checks the secret once
-  the person finishes (falling back to returning `url` when cancelled or on older clients). Give them the link, tell them it keeps the key out of the
-  chat so you never see it, and wait until they say it is saved; never ask for the value, and
-  never put one in a file, page or code. A value sent to `set_secret` is refused. `set` in its
-  answer says whether the secret has a value; the same link later replaces or removes it, and
-  `value: null` removes it. The value goes only to the hosts openbelt.json
-  sent it to when it was set (or `set_secret`'s `hosts`); a later deploy that sends it further
-  stops it until it's set again. Only the app's owner or a workspace admin sets its secrets. `secrets.NAME` is a placeholder OpenBelt fills in on the way out, so
-  the function's code never holds the value. It's a token for this run only
-  (`{{secret:NAME:<nonce>}}`, the nonce new for each run): OpenBelt fills it only in this run's own
-  `fetch`, so text that looks like a placeholder and comes in as data (the input, a document, a
-  webhook's payload, a host's answer, `{{secret:NAME}}` written out) is sent as it is, never
-  filled, and `app_logs` says so. Wherever else a run's placeholder goes (a `db` write, a
-  `call`'s or `later`'s input, a connection call, the result, a log line), it becomes
-  `{{secret:NAME}}`, which nothing fills: build the request in the run that sends it. Read
-  `secrets.NAME` inside the run that sends the request, not once at the module's top or in a
-  client kept there (`client ??= new Api({ key: secrets.KEY })`): runs of a file share its module,
-  so a later run would send the first run's placeholder, and OpenBelt refuses that request
-  ("secrets.KEY was read in an earlier run"), as it does one holding another run's placeholder or
-  a placeholder in a header's name. An answer that has any of the app's secrets in it,
-  as sent, JSON-escaped or URL-encoded, any character of it (`\/`, `\u0041`, `%41`: whatever
-  one or two of `JSON.parse`, `decodeURIComponent` and form decoding, in any order, turn back into
-  it, so a host that echoes the JSON body it got inside a JSON string is caught; not `decodeURI`,
-  `unescape`'s `%uXXXX`, base64, a change of case or three encodings), in its body
-  (byte for byte, whatever it is), its status text or a header (a
-  connection tool's answer and error too), gets the placeholder back instead (an answer built to
-  be slow to check, which only one made from the secret is, is withheld: the request was still
-  sent, and the error says so). Each placeholder is filled in encoded for where it is, so the
-  host decodes it to the exact value: percent-encoded in a URL and wherever the code encoded it
-  (`encodeURIComponent`, `URLSearchParams`, `url.searchParams`), form-encoded in an
-  `application/x-www-form-urlencoded` body, JSON-escaped in a string of a JSON body
-  (`application/json`, `+json`; outside a string, or right after a `\`, it's refused), as it is
-  in a header or any other body. A body is JSON or a form by its `content-type` header: a string
-  body without one goes as `text/plain`, with the value as it is, so give a JSON or form body its
-  header (`headers: { "content-type": "application/json" }`; `URLSearchParams` and a `Blob` with
-  a type set it themselves). This run's placeholder in a form OpenBelt doesn't fill (encoded twice,
-  `\u`-escaped, upper-cased, right after a `%` in a form) is refused, not sent as it is. A
-  request to a host a secret isn't pinned to, or a connection call, that holds its value (as it
-  is, or in any of the encodings redaction reads) is refused, naming the secret; code that changes
-  it some other way first (base64, say) isn't caught, and neither is a value split across headers
-  or requests, or put in a `db` write. A fetch that fails gets a fixed message (no answer, a timeout, refused):
-  the runtime's own error, which could quote the request, is in `app_logs`, scrubbed. OpenBelt
-  sets `Accept-Encoding` itself (gzip, br, which it decodes first) and refuses an answer in any
-  other `Content-Encoding`. Pinning limits where a
-  secret goes, not what those hosts answer: one that stores what it's sent and hands it back
-  changed (base64, say) gets it into the function, so pin a secret only to its own API. Reading
-  an answer for secrets costs the app's own CPU, outside the run's limit: up to about 175 ms for
-  a 1 MB answer dense with escapes (`\u0041`, `%41`), so a `"network"` host that answers that
-  way often slows the app's other requests.
-  `await secrets.hmac("NAME", text)` is the hex HMAC-SHA256 of `text`; the code holds that
-  signature and could send it to any host in `"network"`, so it signs only while the secret was
-  set for every one of them (and isn't stopped), else it throws saying which host to drop or pin.
-- `"uses"`: the workspace's connections (the `connections` tool lists them), called as
-  `await connections.deepwiki.ask_wiki_question({ repoName, question })` (a name with a dash in
-  brackets: `connections["cmp-deepwiki"]`), as the caller at their level. On a connection with both the workspace's credential and the caller's own (`credential`
-  `both`), the workspace's runs unless the call says `{ as: "me" }` as its second argument
-  (`connections.github.get_me({}, { as: "me" })`), which gets the caller's own under the rules
-  below. A `later` or trigger run is judged as whoever started it (the run that booked the
-  `later`, the person whose write fired the trigger), though its `caller` is `null`; a
-  `call_function` with `as` gets what that trigger's run would (`"later"`, `"data"`: you, as the
-  one who started it; `"schedule"`, `"webhook"`: no person). A person's own token is used only
-  while they use the app themselves (its own page, their agent), and only once they
-  allowed the app on Connections (`"uses"` asks for every tool there): another app's page, a
-  `later` and a trigger run get the workspace's token only, and a connection that takes only people's
-  own tokens refuses them. A schedule's or webhook's run (no person) gets the workspace's
-  token at the stricter of everyone's level and the app owner's. Nobody signed in (on the page,
-  or the one that started it) gets only a connection that takes no token (`signed_out`). It
-  returns the tool's
-  answer itself (its structured content, else its text, a file's body sent as an embedded resource
-  included, parsed as JSON, else the text), not
-  `connection_call`'s `{ text }`.
-- In a preview environment, a fetch other than GET or HEAD and a connection tool that isn't
-  read-only aren't sent: the function gets `{ previewed: true, ... }`, which isn't a real
-  success, so check `previewed` before treating it as one. Only the person you work for
-  decides a preview may send for real (`preview_side_effects`, by a person who owns every app
-  in it, or a workspace admin), until another app joins it.
+### Network
+
+- `"network"` allowlists public HTTPS hosts (`"api.example.com"`). OpenBelt hosts, private/local IPs, and DNS names resolving to them are blocked (`"localhost:<port>"` works only in `bun run dev` and verify).
+- Identity/proxy headers (`Tailscale-*`, `Cf-*`, `X-Forwarded-*`, `X-OpenBelt-*`, `Host`) are stripped.
+- `fetch` does not follow redirects so secrets never leak across hosts: 3xx responses return as-is with `Location` (logged in `app_logs`); fetch the target yourself if its host is in `"network"`.
+
+### Secrets
+
+- Declare `"NAME": "purpose"` or `{ "for": "purpose", "hosts": [...] }` and deploy first.
+- **Never handle secret values in chat or code:** call `set_secret({ app, name })` (app owner or workspace admin only; sending a value is refused). On MCP `2026-07-28` clients supporting URL elicitation, `set_secret` opens the secure entry form and re-checks automatically; otherwise give the user the returned `url` (8-4000 chars, no leading/trailing whitespace, no U+FFFD) and wait until saved. `set_secret` with `value: null` removes it.
+- **Host pinning:** a secret only transmits to hosts allowed when it was set (or `set_secret`'s `hosts`); expanding allowed hosts in a later deploy pauses the secret until re-saved.
+- **Per-run placeholders:** `secrets.NAME` returns a single-run placeholder (`{{secret:NAME:<nonce>}}`) substituted only on outbound `fetch` from that run. Always read `secrets.NAME` inside the handler, never at module top-level (reused sandboxes reject stale placeholders). Any placeholder written to `db`, `call`, `later`, connections, results, or logs degrades to inert `{{secret:NAME}}`, and untrusted input containing placeholder text is never substituted.
+- **Context-aware encoding & redaction:** OpenBelt encodes substituted values to match context (percent-encoded in URLs/params, form-encoded in `application/x-www-form-urlencoded`, JSON-escaped in `application/json` strings; always set `content-type` for JSON/form bodies). Responses (bodies, status text, headers, connection outputs) echoing a secret raw, URL-encoded, form-encoded, or JSON-escaped (up to two layers) are redacted back to placeholders (note: scanning dense 1 MB escaped responses can add up to ~175 ms CPU outside the run limit; pin secrets only to their own API). OpenBelt controls `Accept-Encoding` (`gzip`, `br`) and rejects other encodings. Failed fetches return fixed messages with scrubbed runtime details in `app_logs`.
+- **HMAC signing:** `await secrets.hmac("NAME", text)` returns hex HMAC-SHA256 when the secret is active for every host in `"network"`.
+
+### Connections (uses)
+
+- Call declared connections via `await connections.deepwiki.ask_wiki_question({ ... })` (bracket notation for dashes: `connections["cmp-deepwiki"]`). Returns structured content or parsed JSON/text directly.
+- Runs as the caller at their policy level. On `"both"`-credential connections, defaults to the workspace credential; pass `{ as: "me" }` as the second argument to use the caller's own token (requires the user to invoke the app directly and grant consent on Connections).
+- `later` and trigger runs evaluate under the initiating user (using workspace tokens only); `schedule` and `webhook` runs use workspace tokens at the stricter of everyone's level and the app owner's. Signed-out runs can use only tokenless connections (`signed_out`).
+
+### Preview environments
+
+In previews, non-GET/HEAD fetches and non-read-only connection calls do not execute externally; they return `{ previewed: true, ... }`. Check `previewed` before treating a call as real. Only an owner of every app in the preview or a workspace admin can enable real side effects via `preview_side_effects` (resets if another app joins).
 
 ## Schedules, webhooks, triggers and later: runs nobody calls
 
@@ -307,37 +224,14 @@ A function reaches only what openbelt.json grants, and OpenBelt makes, logs and 
 }
 ```
 
-These runs have `caller: null`, and `via` says what started them. A webhook's, a trigger's or an
-internal function can't be called directly (a page, another app, `call_function`, `execute`: 403
-`not_callable`) and has no tool of its own: test it as below. A scheduled one can be, like a
-"refresh now" button; your own code's `call` and `later` reach any of them.
+Background runs execute with `caller: null` and their `via` set. Webhook, trigger, and internal functions cannot be called directly (403 `not_callable`); scheduled functions can (for "refresh now" buttons). Your own functions can reach any of them via `call` or `later`.
 
-- `schedules`: a 5-field cron (the shortest step a minute), an IANA `timezone` (any name `Intl.DateTimeFormat` takes, `"GMT"` too; default `"UTC"`)
-  and an optional `input`. Only the live version's schedules run; `app_info` shows `next` and
-  `last`. A schedule runs at about its time: up to a minute after it, at the same offset every time
-  (from the app and the function), so every app's `* * * * *` doesn't arrive in the same second.
-  A run missed while OpenBelt was down runs once. Daylight saving: a time the clocks skip in
-  spring runs that much later (`30 2 * * *` runs at 3:30), but several times in the skipped hour
-  run once, at 3:00; in the hour the clocks repeat in fall, a schedule whose minute or hour is `*`
-  runs in both passes, one at a fixed time once, in the first.
-- `webhooks`: `POST https://<app>--<workspace>.<host>/_hook/<function>`, checked before any code runs (a
-  bad signature is a 401). `verify` is `"hmac-sha256"` (`X-Signature: sha256=<hex>`; `header`,
-  `prefix`, `encoding` change it), `"github"`, `"stripe"`, `"token"` or `"none"`; `key` names a
-  header that dedupes redeliveries (empty or missing: no dedupe; over 200 characters: a 400): the
-  same key with the same raw body, whatever its other headers, answers 200 from the first run; with
-  another body it's refused. Signatures are over the body's bytes as sent. A delivery cut off
-  before its body ends is a 400 and runs nothing (its key stays free), so the sender's retry runs.
-  `webhook_secret` makes the secret and URL for the sender. The
-  function gets `{ body, headers, raw }`; its result is the 200 reply, a throw a 500. A delivery
-  that didn't start (the workspace's runs busy past their line, or the server restarting) is a 503
-  with `Retry-After`, so a sender that retries sends it again.
-  **Reply fast.** The sender waits for the run, and many stop waiting early: GitHub after 10
-  seconds, without sending it again. The run still finishes, but the sender records a failure, and
-  one that retries runs it twice. Keep a webhook's own run to a check and a write, and hand slow
-  work (an LLM, a slow API, many items) to a `later` run, which nobody waits on:
+- **`schedules`:** 5-field cron (1-minute minimum step), IANA `timezone` (default `"UTC"`), optional `input`. Only live schedules run (`app_info` and page `await db.schedules()` show `next` and `last: { at, ok, ms, error, trace }`). Runs fire at a deterministic per-app offset within the minute; downtime-missed runs fire once. DST spring-forward shifts skipped times forward (collapsing multiple skipped times to one run at the transition); fall-back repeats `*` schedules and runs fixed-time schedules once.
+- **`webhooks`:** `POST https://<app>--<workspace>.openbelt.app/_hook/<function>`. Signatures verify before execution (bad signature -> 401; truncated body -> 400). `verify`: `"hmac-sha256"` (`X-Signature: sha256=<hex>`, customizable via `header`, `prefix`, `encoding`), `"github"`, `"stripe"`, `"token"`, or `"none"`. Optional `key` header (max 200 chars) dedupes identical raw bodies with 200 (different body refused). Use `webhook_secret` to create the secret and URL. Handler receives `{ body, headers, raw }`; return value is the 200 reply, throw is 500, queue saturation is 503 with `Retry-After`.
+  **Reply fast:** external senders time out quickly (GitHub after 10s). Store the payload and enqueue slow work with `ctx.later`:
 
 ```js
-// functions/tickets.js: the webhook replies at once; functions/triage.js does the slow part
+// functions/tickets.js: ack immediately; functions/triage.js handles slow work
 export default async ({ body }, { db, later }) => {
   await db.collection("tickets").set(String(body.id), { ...body, state: "new" })
   await later("triage", { id: String(body.id) }, { in: "1s", key: String(body.id) })
@@ -345,17 +239,8 @@ export default async ({ body }, { db, later }) => {
 }
 ```
 
-- `triggers`: `on` is `"<op>:<collection>"` or a list, op `add`, `update`, `delete`, `set` (add or
-  update) or `write` (any). The run gets `{ op, collection, id, doc, before }` just after the write
-  commits. A trigger's writes don't trigger it again, however it ran (a write, by hand, a `call`
-  or a `later`); a chain stops at 4; a failure isn't retried. A run's writes trigger runs in its
-  call tree (Limits): past 100 runs the trigger doesn't run, and `app_logs` says so.
-- `ctx.later(name, input, { in, at, key })` books one run: `in` is ms or `"30s"`, `"10m"`, `"2h"`,
-  `"1d"`; `at` a Date or ISO time; from 1 second to 30 days ahead. It's booked only if the run commits. A `key` is
-  booked once while its run waits (again: `{ booked: false }`); once that run starts, the key is
-  free, so a run can book itself again with its own key. Mark a function only `later` runs
-  `"internal": true`, or anyone can run it early. To do something later unless something else
-  happened first, book it now and have the later run check:
+- **`triggers`:** `on` is `"<op>:<collection>"` or an array, where `op` is `add`, `update`, `delete`, `set` (add or update), or `write` (any). Receives `{ op, collection, id, doc, before }` right after commit. A trigger's own writes never re-trigger itself; chains stop at depth 4; failures do not retry; call-tree cap is 100 runs.
+- **`ctx.later(name, input, { in?, at?, key?, retries?, backoff? })`:** schedules a one-off run 1 second to 30 days ahead (`in`: ms or `"30s"`, `"10m"`, `"2h"`, `"1d"`; `at`: Date or ISO string), booked only if the run commits. `retries` (0-10, default 0) retries thrown errors with jittered `backoff` (`"exponential"`, `"linear"`, or `"constant"`, default `"exponential"`); throw `new NonRetryableError("...")` (global or `ctx.NonRetryableError`) to fail immediately without further retries. A `key` stays reserved while pending and across retries (`{ booked: false }` on duplicate), frees when done (a running `later` function can still re-book its own key), and can be cancelled with `await ctx.later.cancel(key)` (`{ cancelled, key }`). Inspect pending/retrying runs with `await ctx.later.list({ prefix?, fn?, limit? })`. Mark `later`-only functions `"internal": true`.
 
 ```js
 // functions/followup.js, booked with later("followup", { event }, { in: "1d", key: event })
@@ -366,53 +251,19 @@ export default async ({ event }, { db }) => {
 }
 ```
 
-## Testing without waiting
+## Testing functions
 
-- `call_function` with `as: "schedule" | "webhook" | "data" | "later"` runs it now as that trigger
-  would (`as: "data"` takes `{ collection, id }`), in a preview too, with the access its run gets
-  on connections: never your own token, and a schedule's or webhook's the workspace's only. It runs
-  webhook, trigger and internal functions too: making one internal doesn't stop you testing it.
-- `webhook_test({ app, function, body, sign: "good" | "bad" | "none" })` sends a delivery through
-  the real signature check.
-- Only the app's owner or a workspace admin does either (and `webhook_secret`), live or in a preview:
-  a preview's functions have the real secrets.
-- `call_function` with `inputs: [...]` (2-20) starts runs at the same moment, to test contention.
-  Pass JSON values directly, for example `inputs: [{ sku: "A100", qty: 1 }, { sku: "A100", qty: 1 }]`,
-  without stringifying objects.
-- `function_runs({ app, function?, failed?, trace? })` lists every run, whatever started it: its
-  trigger, caller, version, attempts, writes, outcome, error `kind` and message, logs and `trace`
-  (for `app_logs`). Look there first when a schedule, webhook, trigger or later did nothing.
-  `trace` gives one call's runs: the run and every run it started with `ctx.call`.
+- **Simulate triggers:** `call_function` with `as: "schedule" | "webhook" | "data" | "later"` (`as: "data"` takes `{ collection, id }`) runs webhook, trigger, and internal functions immediately in live or preview with realistic connection permissions.
+- **Test webhook signatures:** `webhook_test({ app, function, body, sign: "good" | "bad" | "none" })` tests real signature verification. Both `as` and `webhook_test` (and `webhook_secret`) require app owner or workspace admin (preview functions have real secrets).
+- **Test contention:** `call_function` with `inputs: [...]` (2-20 raw JSON objects, do not stringify) fires runs concurrently.
+- **Inspect history:** `function_runs({ app, function?, failed?, trace? })` lists runs with trigger, caller, version, attempts, writes, outcome, error `kind`, logs, and `trace` (pass `trace` to see a full `ctx.call` tree).
 
 ## Limits
 
-- Runs at once: 6 per workspace and 16 on the server (`OPENBELT_SANDBOX_TENANT_RUNS`,
-  `OPENBELT_SANDBOX_RUNS`); past that a run (a function's, a query's or `execute`'s) waits in line
-  for one to end. A function's 30 seconds start when it has its turn, not while it waits; it
-  waits at most 60 seconds (`OPENBELT_SANDBOX_LINE_MS`), and not at all while the server
-  restarts: then it's refused before it starts, error kind `busy` (a 503 with `Retry-After`;
-  `db.fn` rejects with code `busy`), and sending it again is safe. A run waiting on a `ctx.call` gives its
-  place to the run it called (which goes ahead of new runs), so runs that call runs don't wait on
-  each other; it keeps its memory meanwhile, so at most 8 of a workspace's runs (16 on the server)
-  wait on `ctx.call`s at once (`OPENBELT_SANDBOX_TENANT_PARKED`, `OPENBELT_SANDBOX_PARKED`). A
-  `ctx.call` past that throws at once, saying so: a wide tree of nested calls hits it before the
-  100 runs of its call tree.
-- Per attempt: 30 seconds of wall time (the sandbox is stopped then) and 10 seconds of CPU time
-  (a loop that never yields ends at 10, saying so), 200 `db` calls (`list` up to 1000 per call), 50 fetches, connection calls and
-  `ctx.call`s (10 seconds per fetch, a 10 MB body out and a 1 MB answer back), 50 console lines.
-- Per call tree (a run, whatever started it, and every run it `call`s or its writes trigger, theirs
-  too, together, attempts run again included): 100 runs, 2000 `db` calls, 200 fetches and
-  connection calls; `call`s nest 4 deep. Past one, that `call` (or `db` call or fetch) throws, and a
-  trigger doesn't run: call once with a list instead of once per item, write one document holding
-  a list, or spread the work over `later` runs.
-- Input up to 100 KB of JSON, result up to 256 KB.
-- In the sandbox (QuickJS, an interpreter): 128 MB of memory (an allocation loop ends within a
-  second, naming the heap limit); the language and the web's globals (`fetch`, `URL`,
-  `URLSearchParams`, `Request`, `Response`, `Headers`, `crypto` with digests and HMAC,
-  `TextEncoder`, `atob`, `Intl`, timers, `structuredClone`), no Node (`Buffer`, `process`,
-  `node:` modules), no files, no processes. Compute is about 10 times slower than V8: fine for
-  shaping data, not for heavy number crunching.
-- Per app: 50 functions, 10 schedules, 20 webhooks, 20 triggers, 20 secrets (8 to 4000 characters
-  each), 20 network hosts, 10
-  connections in `uses`, 1000 booked `later` runs (each preview its own; `preview_reset` unbooks
-  a preview's), the last 1000 runs kept.
+| Category           | Limit                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Concurrency        | 6 runs/workspace, 16/server (`OPENBELT_SANDBOX_TENANT_RUNS`, `OPENBELT_SANDBOX_RUNS`); queues up to 60s (`OPENBELT_SANDBOX_LINE_MS`) before 503 `busy` with `Retry-After`. Up to 8/workspace (16/server) parked waiting on `ctx.call` (`OPENBELT_SANDBOX_TENANT_PARKED`, `OPENBELT_SANDBOX_PARKED`).                                                                                                             |
+| Per attempt        | 30s wall time (starts after queueing), 10s CPU time, 200 `db` calls (`list` max 1000), 50 fetches/connection calls/`ctx.call`s (10s per fetch, 10 MB request body, 1 MB response body), 50 console lines.                                                                                                                                                                                                        |
+| Per call tree      | 100 total runs (including retries, `call`, and triggers), 2000 `db` calls, 200 fetches/connection calls, max `call` nesting depth 4. Batch items or fan out via `later` for large jobs.                                                                                                                                                                                                                          |
+| Payloads & runtime | 100 KB JSON input, 256 KB JSON result (HTTP endpoints: 256 KB request body, 2 MB raw response body, 32 headers). QuickJS interpreter with 128 MB heap (~10x slower than V8 for heavy compute). Web globals (`fetch`, `URL`, `URLSearchParams`, `Request`, `Response`, `Headers`, `crypto` digests/HMAC, `TextEncoder`, `atob`, `Intl`, timers, `structuredClone`); no Node APIs, filesystem, or child processes. |
+| Per app            | 50 functions, 10 schedules, 20 webhooks, 20 triggers, 20 secrets (8-4000 chars), 20 network hosts, 10 `uses` connections, 1000 pending `later` runs (separate per preview; cleared on `preview_reset`), 1000 retained run records.                                                                                                                                                                               |

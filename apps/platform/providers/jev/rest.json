@@ -1,0 +1,23 @@
+{
+  "id": "jev",
+  "name": "Jev",
+  "maker": "TypeSafe",
+  "about": "Fast structured decisions: yes/no, choices, scores, boxes",
+  "url": "https://api.typesafe.ai",
+  "docs": "https://docs.typesafe.ai/api/system-one",
+  "signIn": "token",
+  "credential": "workspace",
+  "tokenAt": "https://console.typesafe.ai/keys",
+  "level": "read",
+  "api": {
+    "kind": "openapi",
+    "spec": "https://api.typesafe.ai/openapi.json",
+    "fixes": [
+      { "tool": "models_v1_v1_models_get", "rename": "list_models" },
+      { "tool": "systemone_v1_systemone_post", "rename": "evaluate" },
+      { "tool": "evaluate", "readOnly": true }
+    ]
+  },
+  "probed": "2026-11-28",
+  "note": "API key from console.typesafe.ai/keys. Batch multiple questions into one evaluate call."
+}

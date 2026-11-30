@@ -1,12 +1,15 @@
 ---
-title: Code
-description: The execute tool: your JavaScript on OpenBelt with the workspace as workspace (every app's functions and data, the workspace's connections, workspace.search), to use several apps in one call, or to test contention (Promise.all) and a webhook end to end (fetch).
+title: Code (execute)
+description: Run short JavaScript scripts on OpenBelt with the execute tool across workspace apps, data, and connections.
+group: Building apps
+order: 8
 ---
 
-# Code
+# Code (execute)
 
-`execute({ code })` runs your JavaScript on OpenBelt as you, with the workspace in reach as `workspace`. Send a
-body that awaits and returns what you want back:
+`execute({ code })` runs a short JavaScript script on OpenBelt as you, with the entire workspace available on the `workspace` global. Use it to coordinate across multiple apps in one call, test concurrency with `Promise.all`, or test a webhook end to end with `fetch`.
+
+Send a function body that awaits and returns JSON:
 
 ```js
 const [found] = await workspace.search("rsvp to a meetup")
@@ -15,29 +18,30 @@ const { docs } = await workspace.apps.meetups.collection("rsvps").list({ limit: 
 return { found: found.path, done, rsvps: docs.length }
 ```
 
-## What workspace has
+## The workspace API
 
-- `workspace.search("words")` finds functions (with their signatures), collections and connection
-  tools; `workspace.describe("<path>")` says how to call one. Names can't be listed, only searched.
-- `workspace.apps.<app>.fn.<name>(input)`: a run, as `call_function` makes one.
-- `workspace.apps.<app>.collection(name)`: `list`, `get`, `add`, `set`, `update`, `delete`, as the
-  collection tools do.
-- `workspace.connections.<connection>.<tool>(input)`, as `connection_call` would. `workspace.me()`: you.
-- A name that isn't a JavaScript identifier (a dash, a leading digit) goes in brackets:
-  `workspace.apps["hourly-joke"].fn.create_joke(input)`, `workspace.connections["cmp-deepwiki"].ask_question(input)`.
-  `search` and `describe` print paths that way, and `describe` takes either form.
-- `fetch` reaches only the workspace's app hosts, as an outside sender would: to test a webhook end to
-  end, sign a body with `crypto.subtle` and POST it.
-- `Promise.all` runs calls at once, to test contention. `preview: "<env>"` uses the apps deployed
-  there, on its data.
+| Helper                                             | Behavior                                                                                                         |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `workspace.search("words")`                        | Finds functions (with signatures), collections, and connection tools. Names cannot be enumerated, only searched. |
+| `workspace.describe("<path>")`                     | Returns call instructions and schema for a discovered path.                                                      |
+| `workspace.apps.<app>.fn.<name>(input)`            | Runs an app function, matching `call_function`.                                                                  |
+| `workspace.apps.<app>.collection(name)`            | Exposes `list`, `get`, `add`, `set`, `update`, and `delete`, matching the collection tools.                      |
+| `workspace.connections.<connection>.<tool>(input)` | Calls a workspace connection tool, matching `connection_call`.                                                   |
+| `workspace.me()`                                   | Returns the signed-in user.                                                                                      |
 
-Code has no app, secrets or network of its own: what an app needs every time belongs in a
-[function](./functions.md).
-
-For imports and seed data, use `collection_add` batches instead of looping over `add` here.
-See [Importing documents over MCP](./sdk.md#importing-documents-over-mcp).
+- **Non-identifier names:** use bracket notation for names with dashes or leading digits, such as `workspace.apps["hourly-joke"].fn.create_joke(input)` or `workspace.connections["cmp-deepwiki"].ask_question(input)`. `search` and `describe` print paths that way, and `describe` accepts either form.
+- **Webhook testing (`fetch`):** `fetch` reaches only this workspace's app hosts, as an external sender would. Sign a payload with `crypto.subtle` and POST it to test a webhook end to end.
+- **Concurrency and previews:** use `Promise.all` to test race conditions and retries. Pass `preview: "<env>"` to `execute` to target apps and data deployed in that preview environment.
+- **No app state of its own:** `execute` has no secrets or external network access. Logic an app needs repeatedly belongs in a [server function](./functions.md).
+- **Bulk imports:** use `collection_add` batches instead of looping over `add` in `execute`. See [Importing documents over MCP](./sdk.md#importing-documents-over-mcp).
 
 ## Limits
 
-60 seconds, 300 `workspace` calls, 100 KB of code; a result over 24 KB of JSON comes back cut. An error
-has `kind` (syntax, runtime, timeout, limit, sandbox), `message` and the `line` of your code.
+| Constraint        | Limit                |
+| ----------------- | -------------------- |
+| Wall timeout      | 60 seconds           |
+| `workspace` calls | 300 per run          |
+| Code size         | 100 KB               |
+| Returned JSON     | Truncated past 24 KB |
+
+Errors return `{ kind, message, line }`, where `kind` is `syntax`, `runtime`, `timeout`, `limit`, or `sandbox`.

@@ -1,0 +1,14 @@
+{
+  "name": "@openbelt/model",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*.json": "./src/*.json",
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "effect": "4.0.5"
+  }
+}

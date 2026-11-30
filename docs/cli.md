@@ -1,126 +1,113 @@
 ---
 title: CLI
-description: The openbelt command: sign in once, set OpenBelt up in your agents, and use the workspace from a terminal or a script.
+description: Install the openbelt CLI, sign in once, configure your agents, and run workspace operations from a terminal or script.
+group: Start here
+order: 5
 ---
 
 # CLI
 
-`openbelt` is one small binary (about 2 MB, `cli/` in this repo). It does two jobs:
-
-- **Setup.** `openbelt install <workspace url>` signs you in (below; or `--token` with an API
-  token from `/agents`), then adds OpenBelt to the agents it finds on this machine: Claude
-  Code, Codex, OpenCode, Cursor, VS Code, Claude Desktop, Windsurf, Gemini CLI, Zed, Amp,
-  Antigravity, Cline, GitHub Copilot CLI and pi. Each gets an MCP server entry that starts
-  `openbelt mcp`, which passes MCP through with your sign-in, so no agent's config holds a token.
-  Edits keep comments, formatting, symlinks and user keys in existing entries, and leave a
-  different server named `openbelt` untouched. Run `install` again to add agents
-  (`-a codex cursor`, `-a '*'` for all, `-a none` to print the MCP entry only); `-y` skips the
-  picker. `openbelt uninstall` signs out, removes OpenBelt from every agent config, and cleans up
-  its local files and installed binary.
-- **Using the workspace.** Every other command is one of the workspace's MCP tools, such as
-  `openbelt search`, `openbelt app deploy <folder>`, `openbelt fn run <app>.<function> '<input>'`,
-  `openbelt data list <app>/<collection>` and `openbelt data update`. `openbelt` alone lists them;
-  `openbelt <command> --help` gives a command's flags, from the tool's input schema.
+`openbelt` is a single ~2 MB binary that does two things: it signs you in once and configures OpenBelt in your local AI agents, and it exposes every MCP tool in your workspace as a terminal command.
 
 ```sh
-curl -fsSL https://openbelt.com/install | sh        # the CLI, then openbelt install (it asks for your workspace)
+curl -fsSL https://openbelt.com/install | sh
 openbelt search expense claims
 openbelt fn run expenses.file '{"amount": 42, "what": "lunch"}' --key lunch-1108
 openbelt data list expenses/claims --limit 50 | jq '.docs[].data'
 openbelt app deploy ./standup
 ```
 
+## Install and update
+
+Install `openbelt` from `openbelt.com` (or directly from your workspace's host to pin to that workspace):
+
+```sh
+# Install and pick or create a workspace at sign-in
+curl -fsSL https://openbelt.com/install | sh
+
+# Or pin directly to one workspace
+curl -fsSL https://acme.openbelt.app/install | sh
+```
+
+The installer downloads the binary matching your platform to `~/.local/bin` (override with `OPENBELT_INSTALL_DIR` or `XDG_BIN_HOME`), verifies its SHA-256 checksum, and runs `openbelt install`.
+
+- **Pass flags to `openbelt install`:** Append `sh -s --` followed by flags such as `-y`, `-a codex`, or `--token <token>`. Use `curl -fsSL https://openbelt.com/install | sh -s -- --dry-run` to download and verify the binary without installing it.
+- **Windows:** Download the binary from `https://openbelt.com/_cli/openbelt-x86_64-pc-windows-gnu.exe`.
+- **Updates:** Run `openbelt update` to replace the binary with your signed-in workspace's current build (verified by SHA-256), `openbelt update --check` to check without replacing, or `openbelt --version` to print your 12-character build hash. Interactive terminals check for updates once a day unless `CI` or `OPENBELT_NO_UPDATE_CHECK=1` is set.
+
+## Sign in and configure agents
+
+`openbelt install [workspace url]` signs you in via OAuth device authorization (RFC 8628) and adds OpenBelt to the local agents it detects: Claude Code, Codex, OpenCode, Cursor, VS Code, Claude Desktop, Windsurf, Gemini CLI, Zed, Amp, Antigravity, Cline, GitHub Copilot CLI, and pi.
+
+Each configured agent starts `openbelt mcp`, which bridges MCP traffic using your CLI login so no token is ever written into an agent's config file. Existing config comments, formatting, symlinks, and custom keys are preserved, and an unrelated server named `openbelt` is left untouched.
+
+- **Browser and headless sign-in:** `openbelt login [workspace url]` (and `install`) prints a link and a short code such as `BCDF-GHJK` and opens your browser. Over SSH or with `--no-open`, open the link on another device (or visit `<workspace>/_oauth/device` and enter the code). The CLI waits up to 10 minutes for approval.
+- **Agent-driven non-interactive sign-in:** `openbelt install -y` (or running without a TTY) prints the verification code and exits immediately, saving the pending request in `pending.json`. Run `openbelt login --wait` to wait for approval and complete agent setup.
+- **API token sign-in:** Pass `--token <token>` (created at `<workspace>/agents`) to `install` or `login` to skip browser OAuth.
+- **Selecting agents:** Run `openbelt install` again anytime to add more agents, or pass `-a codex cursor`, `-a '*'` / `--all-agents`, or `-a none` (prints the MCP entry without modifying files).
+
+## Core commands
+
+Commands and `--help` output are loaded dynamically from your workspace's MCP tool schemas, so your available commands match your current role. Run `openbelt` alone to list all commands, or `openbelt <command> --help` for any command's flags.
+
+### Setup and account
+
+| Command                            | Purpose                                                                                            |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `openbelt install [workspace url]` | Sign in and configure OpenBelt in your local agents.                                               |
+| `openbelt login [workspace url]`   | Sign in again, finish `install -y` (`--wait`), or sign in with `--token`.                          |
+| `openbelt logout`                  | Sign out, revoke OAuth tokens, and clear the cached command list.                                  |
+| `openbelt open [app]`              | Open your workspace (or one app) in your browser (`--no-open` prints the URL only).                |
+| `openbelt status [--json]`         | Show workspace, signed-in user, CLI version, configured agents, and `PATH` status (works offline). |
+| `openbelt update [--check]`        | Update the binary to match your workspace's build.                                                 |
+| `openbelt uninstall`               | Sign out, remove OpenBelt from every configured agent, and delete local files and binary.          |
+| `openbelt call <tool> [json]`      | Invoke any MCP tool directly by name (such as `execute`, see [Code](./code.md)).                   |
+
+### Workspace operations
+
+| Group                    | Common commands                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Discovery**            | `openbelt search <query>`, `openbelt docs [page] [section]`, `openbelt skills [uri]`, `openbelt whoami`                                                                                                                                                                                                                                                                                                                                                   |
+| **Starters**             | `openbelt starter list`, `openbelt starter add <starter> [--app <name>]`                                                                                                                                                                                                                                                                                                                                                                                  |
+| **Apps**                 | `openbelt app list`, `openbelt app info <app>`, `openbelt app deploy [dir]`, `openbelt app pull <app> [dir]`, `openbelt app diff <app> <from> [to]`, `openbelt app promote <apps> <env>`, `openbelt app reset <env>`, `openbelt app side-effects <env>`, `openbelt app check <app>`, `openbelt app picture <app>`, `openbelt app secret <app> <name>`, `openbelt app logs <app>`, `openbelt app remix <app>`, `openbelt app delete <app> --confirm <app>` |
+| **Data**                 | `openbelt data list <app>/<collection> [--all]`, `openbelt data add <app>/<collection> <json>`, `openbelt data update <app>/<collection> [id] <json>`, `openbelt data delete <app>/<collection> [id]`, `openbelt data changes <app>/<collection> [--wait <sec> \| --follow]`                                                                                                                                                                              |
+| **Files**                | `openbelt file upload-url <app> [--count <n>]`, `openbelt file from-url <app> <url>`, `openbelt file delete <app> <id>`                                                                                                                                                                                                                                                                                                                                   |
+| **Functions**            | `openbelt fn run <app>.<function> [input]`, `openbelt fn runs <app> [function]`, `openbelt fn webhook-secret <app>.<function>`, `openbelt fn webhook-test <app>.<function> <body>`                                                                                                                                                                                                                                                                        |
+| **Connections & tokens** | `openbelt connection list [search]`, `openbelt connection info <name>`, `openbelt connection call <name>.<tool> [args]`, `openbelt token list`, `openbelt token create`, `openbelt token revoke <id>`                                                                                                                                                                                                                                                     |
+| **Feedback**             | `openbelt feedback <category> <summary...>` (`bug`, `not_possible`, `confusing`, or `other`)                                                                                                                                                                                                                                                                                                                                                              |
+
+> [!NOTE]
+> Personal connection settings and tokens are the default. Workspace admins can pass `--workspace` on commands that support both scopes (such as `openbelt token list --workspace` or `openbelt connection access --workspace`). `--workspace` requires admin permissions and never falls back to personal settings. Admin-only commands such as `people invite` and `connection add` need no scope flag.
+
 ## Arguments and output
 
-- Commands and help come from the tools your sign-in may use. Workspace admins get people,
-  groups, workspace settings and connection management; members get their own settings and app tools.
-  Each invocation reads the current tool list, so a role change applies to the next command.
-- Personal connection settings and tokens are the default. `--workspace` selects a separate
-  workspace operation where offered, such as `connection access` or `token list`. It requires an
-  admin and never falls back to changing your own settings. Commands only admins use, such as
-  `people invite` and `connection add`, need no scope flag.
-- Words in a command line are the tool's arguments: `<app>/<collection>` and `<app>.<function>`
-  are two in one word. Everything else is a `--flag`, named as in the tool's input schema
-  (`--kebab-case`, `--snake_case` and `--camelCase` all match; `--no-<flag>` turns a boolean off).
-- A value is text, a number, or JSON (`'{"a": 1}'`, `@file.json`, or `-` for stdin). A JSON array
-  to `data add` adds several documents; to `data update`, an array of `{ "id", "data" }` changes
-  them all in one call (up to 500, all or none), as a word or on stdin.
-- `data list --all` follows the cursor and prints every document as one list, so a whole
-  collection goes through `jq` and back:
-  `openbelt data list shop/orders --all | jq '[.docs[] | select(.data.status == "open") | {id, data: {status: "late"}}]' | openbelt data update shop/orders`.
-- `data changes <app>/<collection> --follow` prints each change as one JSON line as it happens,
-  until stopped (from now, or from `--since <cursor>`), so a shell loop reacts to a collection:
-  `openbelt data changes board/tasks --follow | while read -r change; do …; done`. Without
-  `--follow`, `--wait <seconds>` holds one call until something changes.
-- In a terminal, results print as YAML-like text; piped (or with `--json`), as JSON.
-- `--agent <name>` on any command (or `OPENBELT_AGENT`, which `openbelt mcp` reads too) names
-  the agent acting for you: what it writes carries `agent: "<name>"`, so several agents on one
-  sign-in stay apart. 1-40 lowercase letters, digits, `.`, `_` and `-`.
-- A result with an image (a check's screenshot, an app's picture) saves it to a file in the
-  temp folder (or the path given to `--output <path>`) and names its path: `screenshot` for
-  `app check --screenshot`, `image` for others.
-- Exit codes: 0 done, 1 OpenBelt refused (the message says why and what to run next), 2 a usage
-  mistake (it names the flags there are).
-- `app deploy <folder>` sends every file in the folder but dotfiles and `node_modules`, as the
-  app named after the folder (or `--app`). `app pull <app> [folder]` writes an app's files out.
-- A tool with no command of its own is reached with `openbelt call <tool> '<json>'`: `execute`
-  ([Code](./code.md)) has none, since a shell already chains commands.
+- **Compound positional arguments:** `<app>/<collection>` and `<app>.<function>` pass both names in one word. All other parameters are flags derived from the tool schema (`--kebab-case`, `--snake_case`, and `--camelCase` all match; `--no-<flag>` sets a boolean to `false`).
+- **JSON, files, and stdin:** Pass values as plain strings, numbers, inline JSON (`'{"a": 1}'`), `@file.json`, or `-` for stdin.
+- **Batch writes and paging:** Pass a JSON array to `data add` or an array of `{ "id", "data" }` objects to `data update` (up to 500 documents, atomic). Combine `data list --all` with `jq` to transform an entire collection in one pipeline:
+  ```sh
+  openbelt data list shop/orders --all \
+    | jq '[.docs[] | select(.data.status == "open") | {id, data: {status: "late"}}]' \
+    | openbelt data update shop/orders
+  ```
+- **Streaming collection changes:** `openbelt data changes board/tasks --follow` prints each change as one JSON line as it arrives (from now, or from `--since <cursor>`), ready for a shell loop. Without `--follow`, `--wait <seconds>` holds one call until a change arrives.
+- **Output format:** Results render as readable YAML-like text in a terminal, and as JSON when piped or when `--json` is set. Returned images (such as `app check --screenshot` or app pictures) are saved to a temporary file or to `--output <path>`, with the file path printed in the result.
+- **Agent attribution:** Pass `--agent <name>` on any command (or set `OPENBELT_AGENT`, which `openbelt mcp` also reads) to tag writes with `agent: "<name>"` so multiple agents sharing one login stay distinct (1 to 40 lowercase letters, digits, `.`, `_`, or `-`).
+- **Deploying and pulling folders:** `openbelt app deploy <folder>` uploads every file in the folder except dotfiles and `node_modules`, naming the app after the folder unless `--app` is given. `openbelt app pull <app> [dir]` writes an app's files to disk.
 
-## Getting it, and keeping it current
+### Exit codes
 
-The platform hands out the CLI it was built with, so it always matches the server, from its own
-address (`https://openbelt.com`, `OPENBELT_HOST`) and from each workspace's host:
+| Code | Meaning                                                                  |
+| ---- | ------------------------------------------------------------------------ |
+| `0`  | Command succeeded.                                                       |
+| `1`  | OpenBelt refused the request (stderr explains why and what to run next). |
+| `2`  | Invalid CLI usage or unknown flag (stderr lists valid flags).            |
 
-- `curl -fsSL https://openbelt.com/install | sh` puts `openbelt` in `~/.local/bin`
-  (`OPENBELT_INSTALL_DIR`, or `$XDG_BIN_HOME`, picks another folder), checks it against its sha256, and runs
-  `openbelt install`, which signs in to the OpenBelt the script came from without asking (under
-  email sign-in, signing in there picks or creates your workspace; from a workspace's host,
-  `curl -fsSL https://acme.openbelt.app/install | sh`, it's that workspace). The agents found on
-  this machine are listed first, already ticked; `-y` takes them (or only the agent running the
-  command) without asking, as an agent's shell needs. With `-y` (or with no terminal), a sign-in
-  only starts: `install` prints the code the page shows and ends at once, so the agent running it
-  can tell the person that code, then `openbelt login --wait` waits for them and sets up as
-  `install` does.
-  Arguments after `sh -s --` go on to `openbelt install` (a workspace, `--token`, `-y`, `-a codex`), except
-  `--dry-run`: `curl -fsSL https://openbelt.com/install | sh -s -- --dry-run` downloads and checks the CLI
-  and installs nothing. In a terminal the script draws OpenBelt's logo while it downloads; piped
-  or with `NO_COLOR` it prints plain lines. On Windows, download `/_cli/openbelt-x86_64-pc-windows-gnu.exe`.
-- `openbelt update` asks the workspace you're signed in to for its build (`/_cli/openbelt-<target>.sha256`)
-  and, when it differs from yours, downloads it, checks the sha256, and puts it in place of this
-  one. `--check` only says; `openbelt --version` prints this binary's 12-character build hash.
-  Once a day on an interactive terminal (skipped when `CI` or `OPENBELT_NO_UPDATE_CHECK=1` is set),
-  another command checks too and says on stderr when there's a newer one.
-- The image builds the CLI for macOS (Apple silicon and Intel), Linux (x86-64 and arm64, static)
-  and Windows (x86-64) in its own stage (the `Dockerfile`), cached apart from the platform: a
-  change elsewhere doesn't rebuild it, and a change to `cli/src` rebuilds only the CLI, not its
-  dependencies. A checkout serves its own machine's build after `bun run cli:dist`
-  (`OPENBELT_CLI_DIR`, default `cli/dist`).
+## Where credentials are stored
 
-## Signing in
+Your active login is stored in `~/.config/openbelt/credentials.json` (or `$XDG_CONFIG_HOME/openbelt/credentials.json`) with permissions restricted to your user account. It holds either your API token or OAuth tokens that refresh automatically.
 
-`openbelt login [workspace url]` (and `install`) prints a link and a short code, like `BCDF-GHJK`,
-and opens the link in your browser. Check that the page shows the same code, then Continue and
-Allow. The link works in any browser, so on a server or over SSH (where no browser opens, nor with
-`--no-open`) open it on your laptop or phone, or go to `<workspace>/_oauth/device` and type the code.
-The CLI waits up to 10 minutes and saves the sign-in once you allow it. `openbelt install -y`
-doesn't wait: it keeps the started sign-in in `pending.json` beside the credentials (yours alone)
-until `openbelt login --wait` finishes it. Under the hood this is
-OAuth's device sign-in (RFC 8628), described in [MCP](./mcp.md).
+- Pending non-interactive logins (`openbelt install -y`) live in `pending.json` next to `credentials.json` until `openbelt login --wait` finishes.
+- Cached workspace command metadata lives in `~/.cache/openbelt/tools.json` (or `$XDG_CACHE_HOME/openbelt/tools.json`) so `--help` and `status` work offline.
+- Run `openbelt logout` to revoke OAuth tokens and clear cached commands, or `openbelt uninstall` to remove all OpenBelt agent configs, local files, and the binary.
 
-## Where it keeps things
-
-The sign-in is `~/.config/openbelt/credentials.json` (or under `$XDG_CONFIG_HOME`), readable by you
-alone: an API token, or OAuth tokens it renews by itself. `openbelt logout` signs out and revokes
-them; `openbelt status [--json]` says which workspace you're in, as whom, your CLI build, and which
-agents have OpenBelt (and still works offline); `openbelt uninstall` removes OpenBelt from your
-agents and deletes its local files.
-
-## For OpenBelt's own code
-
-Commands come from each tool's `_meta["openbelt/cli"]` in `packages/platform/src/mcp.ts` (`cli(...)`):
-a usage line and a one-line summary. A new tool gets its command there; one with none is reached
-with `openbelt call <tool> '<json>'`. The server's hints name MCP calls (`function_runs({ app })`);
-the CLI says them as the commands that make them.
-
-The CLI lists every operation as a command (its session says it is `openbelt-cli`); an agent's
-`tools/list` gives only `search` and `call` ([MCP](./mcp.md)).
+To build the CLI binary from source, run `cargo build --release --manifest-path apps/cli/Cargo.toml` in the [OpenBelt repository](https://github.com/janedogco/openbelt).

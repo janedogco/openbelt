@@ -1,0 +1,398 @@
+import type { HoldingTurn } from "@openbelt/runtime"
+import * as Effect from "effect/Effect"
+import * as Option from "effect/Option"
+import * as Result from "effect/Result"
+import * as Schema from "effect/Schema"
+import { connectionsNamedIn, hostsFetchedIn, secretsNamedIn } from "./capabilities.ts"
+import { member } from "@openbelt/model/contracts"
+import { functionPath } from "./functions-protocol.ts"
+import type { VersionEntry } from "@openbelt/model"
+import {
+  aiEnabledOf,
+  aiWebSearchOf,
+  CONFIG_LIMITS,
+  contractOf,
+  AppConfig,
+  PublicBlock,
+  secretsOf,
+} from "@openbelt/model"
+import { publicProblems } from "../../lib/public.ts"
+
+export const CONFIG = "openbelt.json"
+
+export type Entry = { readonly hash: string; readonly size: number }
+
+export type Files = ReadonlyMap<string, Entry>
+
+export type Version = {
+  readonly version: string
+  readonly kind: VersionEntry["kind"]
+  readonly anchor: string | null
+  readonly deployedAt: string
+  readonly deployedBy: string
+  readonly promotedAt: string | null
+  readonly promotedBy: string | null
+  readonly files: Files
+}
+
+export const anchorOf = (v: Version) => (v.promotedAt === null ? v.anchor : v.version)
+
+export const differing = (a: Files, b: Files) => {
+  const paths = new Set([...a.keys(), ...b.keys()])
+  const out: Array<string> = []
+
+  for (const path of paths) if (a.get(path)?.hash !== b.get(path)?.hash) out.push(path)
+
+  return out.toSorted()
+}
+
+export const sha256 = (bytes: Uint8Array) =>
+  Effect.promise(() => crypto.subtle.digest("SHA-256", new Uint8Array(bytes))).pipe(
+    Effect.map((digest) => new Uint8Array(digest).toHex()),
+  )
+
+export const versionOf = (files: Files) =>
+  sha256(
+    new TextEncoder().encode(
+      JSON.stringify([...files.keys()].toSorted().map((path) => [path, files.get(path)?.hash])),
+    ),
+  ).pipe(Effect.map((hash) => hash.slice(0, 12)))
+
+export const fromBase64 = (text: string) => {
+  try {
+    return Uint8Array.fromBase64(text)
+  } catch {
+    return undefined
+  }
+}
+
+export const asText = (bytes: Uint8Array) => {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
+
+    return text.includes("\u0000") ? undefined : text
+  } catch {
+    return undefined
+  }
+}
+
+export const pathProblem = (path: string) => {
+  const parts = path.split("/")
+
+  if (path.startsWith("/") || parts.some((part) => part === "" || part === "." || part === "..")) {
+    return `"${path}": use a relative path inside the app, like "index.html" or "css/app.css"`
+  }
+
+  if (parts.some((part) => part.startsWith("_"))) {
+    return `"${path}": names starting with "_" are reserved by the platform (the app's /_db, /_ws, /_log, /_shot and /_preview routes)`
+  }
+
+  if (parts.length > 1 && parts[0] === "a") {
+    return `"${path}": the folder "a" is reserved by the platform: /a/<app>/ on an app's host is another app's data (db.app); put these files in another folder`
+  }
+
+  return undefined
+}
+
+const decodeConfig = Schema.decodeUnknownResult(Schema.fromJsonString(AppConfig))
+
+const CONFIG_EXAMPLE = `{"description": "one line about the app", "collections": {"expenses": "one doc per expense: {payer, cents, for: [names]}"}, "writable": ["expenses"]}`
+
+const MAX_CONFIG_DEPTH = 32
+
+const depthOf = (text: string) => {
+  let depth = 0
+  let deepest = 0
+  let inString = false
+
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+
+    if (inString) {
+      if (c === "\\") i += 1
+      else if (c === '"') inString = false
+    } else if (c === '"') inString = true
+    else if (c === "{" || c === "[") deepest = Math.max(deepest, ++depth)
+    else if (c === "}" || c === "]") depth -= 1
+  }
+
+  return deepest
+}
+
+const decodeObjectOf = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+)
+
+const decodePublic = Schema.decodeUnknownResult(PublicBlock)
+
+const PUBLIC_EXAMPLE = `"public": {"collections": {"scores": ["read", "create"]}, "functions": {"play": {"secrets": [], "uses": []}}}`
+
+/** openbelt.json "public" alone, so a mistake there is told in its own words rather than as the whole file's shape. */
+const publicBlockProblem = (text: string) => {
+  const object = decodeObjectOf(text)
+
+  if (Option.isNone(object) || !Object.hasOwn(object.value, "public")) return undefined
+
+  return Result.match(decodePublic(object.value["public"], { onExcessProperty: "error" }), {
+    onSuccess: () => undefined,
+    onFailure: (e) =>
+      `openbelt.json "public" isn't valid: ${e.message.replaceAll("Expected no excess property", "unknown key").replaceAll(/\s*\n\s*/g, " ")}. Its shape is ${PUBLIC_EXAMPLE}: each collection with the ops anyone may do there ("read", "create", "update", "delete"), each function with the secrets and connections ("uses") it may use when anyone calls it, [] for none. "public": {} makes only the app's files public (docs({ page: "apps", section: "Public apps" }))`,
+  })
+}
+
+const parseWhole = (text: string, publicProblem: string | undefined) =>
+  publicProblem !== undefined
+    ? Result.fail(publicProblem)
+    : depthOf(text) > MAX_CONFIG_DEPTH
+      ? Result.fail(
+          `openbelt.json nests ${depthOf(text)} levels deep, more than the ${MAX_CONFIG_DEPTH} it may: a function's input or output schema rarely needs more than a few. Flatten it, or describe the deep part as {"type": "object"}`,
+        )
+      : Result.mapError(
+          decodeConfig(text, { onExcessProperty: "error" }),
+          (e) =>
+            `openbelt.json isn't valid: ${e.message.replaceAll("Expected no excess property", "unknown key").replaceAll(/\s*\n\s*/g, " ")}. All of it is optional; its shape is ${CONFIG_EXAMPLE} (collections: what a document in each holds, a line or {"description": "...", "schema": {JSON Schema}} that every write there must fit (a JSON Schema here or in a function takes type, properties, required, additionalProperties, items, enum, const, anyOf, minimum, maximum, minLength, maxLength, minItems, maxItems and description, not pattern or format); writable: collections other apps' pages may write to; rules: who may read, create, update and delete in each collection, all four when it has any, e.g. "rules": {"polls": {"read": "anyone", "create": "signedIn", "update": "doc.author == me", "delete": "doc.author == me"}}, see docs({ page: "rules" }); tools: the connection tools its pages call with tools.call, and whose credential each runs with, e.g. "tools": {"linear.list_issues": "viewer", "deepwiki.ask_wiki_question": "workspace"}; functions: each server function, functions/<name>.js, with a line on what it does, its input and result, e.g. "functions": {"vote": "records the caller's vote. input: {option}; returns {counts}"}; schedules: functions the live version runs on a cron, e.g. "schedules": {"digest": {"cron": "0 9 * * 1-5", "timezone": "America/Denver"}}; webhooks: functions outside systems POST to, e.g. "webhooks": {"build": {"verify": "hmac-sha256"}}; triggers: functions run after a change to a collection, e.g. "triggers": {"notify": {"on": "add:members"}}; secrets: API keys its functions send, set with set_secret, e.g. "secrets": {"MAPS_API_KEY": "the maps service's key"} or {"MAPS_API_KEY": {"for": "the maps service's key", "hosts": ["api.example.com"]}}; network: the hosts its functions may fetch, e.g. "network": ["api.example.com", "localhost:4599"]; uses: the workspace's connections its functions call, e.g. "uses": {"deepwiki": "answers questions about a repo"}; card: what a link preview shows to someone not signed in, "private" (the default: the workspace only) or "public" (the app's own card: its name, description and a look at its page); color: its colour, behind its icon and on its link preview card, e.g. "color": "#2563eb"; icon: a Lucide icon for its tile, e.g. "icon": "scissors"; title: its human-readable display name shown on cards and in the header, separate from its URL slug, e.g. "title": "STL Studio"; category: its category on the Apps page, one of "productivity", "business", "finance", "communication", "data", "creative", "websites", "developer", "personal", "games"; tags: up to ${CONFIG_LIMITS.tags} short lowercase search tags, e.g. "tags": ["video", "3d"]; desktop: optional OpenBelt Desktop capabilities (floating, tray, menuBar, startAtLogin, shortcuts, notify, capture, clipboard, width, height, titleBar), e.g. "desktop": {"floating": true, "tray": true, "shortcuts": ["Alt+Shift+J"], "notify": true, "capture": true, "clipboard": true}; public: the app for anyone on the public host, with what they may reach, e.g. ${PUBLIC_EXAMPLE}; a function's entry can also be {"description": "...", "kind": "query", "internal": true, "http": true, "input": {JSON Schema}, "output": {JSON Schema}}, where internal: true lets only the app's own code run it and http: true (or {"methods": ["GET", "POST"]}) serves it at /_http/<name> with a Web Request and Response). Limits: title up to ${CONFIG_LIMITS.title} characters, description up to ${CONFIG_LIMITS.description} characters, each collection's line up to ${CONFIG_LIMITS.collection}, each function's up to ${CONFIG_LIMITS.function}; collection names are 1-40 lowercase letters, digits, "_" and "-".`,
+        )
+
+const parseConfig = (text: string) => parseWhole(text, publicBlockProblem(text))
+
+const KNOWN_KEYS = new Set(Object.keys(AppConfig.fields))
+
+const decodeObject = Schema.decodeUnknownResult(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+)
+
+const decodeKnown = Schema.decodeUnknownResult(AppConfig)
+
+export type StoredConfig =
+  | {
+      readonly kind: "read"
+      readonly config: AppConfig
+      readonly skipped: ReadonlyArray<string>
+    }
+  | { readonly kind: "unreadable"; readonly problem: string }
+
+export const readConfig = (text: string, version: string): StoredConfig => {
+  const unreadable = (why: string): StoredConfig => ({
+    kind: "unreadable",
+    problem: `the openbelt.json of version ${version} isn't one this OpenBelt can read (${why.replaceAll(/\s*\n\s*/g, " ")}), probably written by a later OpenBelt: until the app is deployed again, its rules refuse every page read and write, and its functions don't run. Deploy it again (deploy_app); this OpenBelt says what in openbelt.json it doesn't take`,
+  })
+
+  return Result.match(decodeObject(text), {
+    onFailure: (e) => unreadable(e.message),
+    onSuccess: (object) =>
+      Result.match(
+        decodeKnown(
+          Object.fromEntries(Object.entries(object).filter(([key]) => KNOWN_KEYS.has(key))),
+          { onExcessProperty: "error" },
+        ),
+        {
+          onFailure: (e) => unreadable(e.message),
+          onSuccess: (config): StoredConfig => ({
+            kind: "read",
+            config,
+            skipped: Object.keys(object).filter((key) => !KNOWN_KEYS.has(key)),
+          }),
+        },
+      ),
+  })
+}
+
+export const fromLaterOpenBelt = (stored: StoredConfig) =>
+  stored.kind === "unreadable" || stored.skipped.length > 0
+
+const desktopProblems = (
+  config: AppConfig,
+  files: ReadonlyMap<string, Entry>,
+): ReadonlyArray<string> => {
+  const menuPath = config.desktop?.menuBar?.path
+
+  if (menuPath === undefined || menuPath === "/") return []
+
+  const rel = menuPath.replace(/^\/+/, "")
+
+  if (files.has(rel)) return []
+
+  if (!rel.endsWith(".html") && files.has(`${rel}.html`)) {
+    return [
+      `openbelt.json desktop.menuBar.path "${menuPath}" does not match a file in this deploy: use "/${rel}.html"`,
+    ]
+  }
+
+  return [
+    `openbelt.json desktop.menuBar.path "${menuPath}" was not found in this deploy: add "${rel}" or point path at an existing HTML file`,
+  ]
+}
+
+export const settingsOf = (stored: StoredConfig): AppConfig =>
+  stored.kind === "read" ? stored.config : {}
+
+export const configProblem = (bytes: Uint8Array) =>
+  Result.match(parseConfig(asText(bytes) ?? ""), {
+    onSuccess: () => undefined,
+    onFailure: (problem) => problem,
+  })
+
+/**
+ * What `next` adds, against the live version's openbelt.json, to what leaves OpenBelt or who gets in: a host its functions
+ * fetch, a connection they call, a connection tool its pages call, a webhook anyone outside may call, what anyone on the public
+ * host reads or runs. A secret's hosts aren't here: widening them
+ * stops the secret until it's set again.
+ */
+export const reachAdded = (live: AppConfig, next: AppConfig): ReadonlyArray<string> => [
+  ...(next.network ?? [])
+    .filter((host) => !(live.network ?? []).includes(host))
+    .map((host) => `"network" host ${host}`),
+  ...Object.keys(next.uses ?? {})
+    .filter((used) => !Object.keys(live.uses ?? {}).includes(used))
+    .map((used) => `"uses" connection ${used}`),
+  ...Object.entries(next.tools ?? {})
+    .filter(([tool, binding]) => live.tools?.[tool] !== binding)
+    .map(([tool]) =>
+      Object.hasOwn(live.tools ?? {}, tool)
+        ? `"tools" binding for ${tool}`
+        : `"tools" tool ${tool}`,
+    ),
+  ...Object.entries(next.webhooks ?? {})
+    .filter(
+      ([hook, spec]) =>
+        !Object.hasOwn(live.webhooks ?? {}, hook) ||
+        JSON.stringify(live.webhooks?.[hook]) !== JSON.stringify(spec),
+    )
+    .map(([hook]) =>
+      Object.hasOwn(live.webhooks ?? {}, hook)
+        ? `"webhooks" verification for ${hook}`
+        : `"webhooks" entry ${hook}`,
+    ),
+  ...(next.public !== undefined && JSON.stringify(next.public) !== JSON.stringify(live.public)
+    ? [live.public === undefined ? 'a "public" block' : 'a changed "public" block']
+    : []),
+  ...(next.card === "public" && live.card !== "public" ? ['"card": "public"'] : []),
+  ...(!aiEnabledOf(live) && aiEnabledOf(next) ? ['"ai"'] : []),
+  ...(!aiWebSearchOf(live) && aiWebSearchOf(next) ? ['"ai" webSearch'] : []),
+]
+
+/** What an agent that may not add reach is told when the version it would make live does. */
+export const reachRefusal = (added: ReadonlyArray<string>, by: string) =>
+  `making this version live adds to what leaves OpenBelt or who gets in (${added.join(", ")}), and this agent's level stops short of that ("all"). Deploy it into a preview environment (preview: "<name>"), then ${by} makes it live on the app's panel (History), or raises this agent's level to "all" in Settings, Agents.`
+
+export const functionProblems = Effect.fnUntraced(function* (
+  files: Map<string, Entry>,
+  readBytes: (path: string) => Effect.Effect<Uint8Array | undefined, never, HoldingTurn>,
+  vet: (
+    functions: ReadonlyArray<{
+      readonly name: string
+      readonly hash: string
+      readonly code: string
+    }>,
+  ) => Effect.Effect<ReadonlyMap<string, string>, never, HoldingTurn>,
+) {
+  const configBytes = yield* readBytes(CONFIG)
+  const parsed = configBytes === undefined ? undefined : parseConfig(asText(configBytes) ?? "")
+
+  const config = parsed === undefined ? {} : Result.getOrElse(parsed, (): AppConfig => ({}))
+  const listed = Object.keys(config.functions ?? {})
+  const problems: Array<string> = [...publicProblems(config), ...desktopProblems(config, files)]
+  const loadable: Array<{ name: string; hash: string; code: string }> = []
+
+  for (const name of Object.keys(config.schedules ?? {})) {
+    if (!listed.includes(name))
+      problems.push(
+        `openbelt.json schedules "${name}", which isn't one of its functions (${listed.length === 0 ? "it lists none" : listed.join(", ")}): a schedule runs a function, so list it under "functions" with its functions/${name}.js, or take it out of "schedules"`,
+      )
+  }
+
+  for (const [key, what] of [
+    ["webhooks", "a webhook"],
+    ["triggers", "a trigger"],
+  ] as const) {
+    for (const name of Object.keys(config[key] ?? {})) {
+      if (!listed.includes(name))
+        problems.push(
+          `openbelt.json ${key} has "${name}", which isn't one of its functions (${listed.length === 0 ? "it lists none" : listed.join(", ")}): ${what} runs a function of the same name, so list it under "functions" with its functions/${name}.js, or take it out of "${key}"`,
+        )
+    }
+  }
+
+  const network = config.network ?? []
+  const declared = secretsOf(config)
+  const uses = Object.keys(config.uses ?? {})
+
+  for (const [secret, d] of declared) {
+    const outside = (d.hosts ?? []).filter((h) => !network.includes(h))
+
+    if (outside.length > 0)
+      problems.push(
+        `openbelt.json secrets "${secret}" may go to ${outside.join(", ")}, which "network" doesn't list: a secret only goes where a function may fetch, so add ${outside.map((h) => `"${h}"`).join(", ")} to "network"`,
+      )
+  }
+
+  for (const [key, what] of [
+    ["schedules", "a schedule"],
+    ["webhooks", "a webhook"],
+    ["triggers", "a trigger"],
+  ] as const) {
+    for (const name of Object.keys(config[key] ?? {})) {
+      const contract = contractOf(config, name)
+
+      if (contract?.kind === "query")
+        problems.push(
+          `openbelt.json ${key} has "${name}", which is a query: a query only reads, so ${what} running it changes nothing. Make it a plain function (drop "kind": "query"), or have ${what} run one that writes`,
+        )
+
+      if (contract?.http !== undefined)
+        problems.push(
+          `openbelt.json ${key} has "${name}", which is an HTTP route ("http": true): ${what} passes JSON input, not a Web Request. Make a separate function for ${what}`,
+        )
+    }
+  }
+
+  for (const name of listed) {
+    const path = functionPath(name)
+    const entry = files.get(path)
+    const bytes = yield* readBytes(path)
+    const code = bytes === undefined ? undefined : asText(bytes)
+
+    if (entry === undefined || code === undefined) {
+      problems.push(
+        `openbelt.json lists the function "${name}", but there's no ${path}: add it, a module like export default async (input, { db, caller }) => { ... }, or take "${name}" out of "functions"`,
+      )
+      continue
+    }
+
+    for (const secret of secretsNamedIn(code))
+      if (!declared.has(secret))
+        problems.push(
+          `${path} uses the secret ${secret}, which openbelt.json doesn't list: add "secrets": {"${secret}": "what it's for"}, deploy, then give the person the link set_secret returns, where they set its value (docs({ page: "functions", section: "Secrets" }))`,
+        )
+
+    for (const connection of connectionsNamedIn(code))
+      if (!uses.includes(connection))
+        problems.push(
+          `${path} calls ctx.connections${member(connection)}, which openbelt.json "uses" doesn't list: add "uses": {"${connection}": "why the app needs it"} (the connections tool lists the workspace's connections)`,
+        )
+
+    for (const host of hostsFetchedIn(code))
+      if (!network.includes(host))
+        problems.push(
+          `${path} fetches ${host}, which openbelt.json "network" doesn't list, so the fetch would be refused: add "network": [${[...network, host].map((h) => `"${h}"`).join(", ")}]`,
+        )
+
+    const write = /collection\(\s*["'`][^"'`]*["'`]\s*\)\s*\.\s*(add|set|update|delete)\s*\(/.exec(
+      code,
+    )
+
+    if (contractOf(config, name)?.kind === "query" && write !== null)
+      problems.push(
+        `${path} is a query but its code has ${write[0].replaceAll(/\s/g, "")}...: a query only reads this app's data. If "${name}" writes, sends or books, make it a plain function (drop "kind": "query" from its entry in openbelt.json "functions")`,
+      )
+
+    loadable.push({ name, hash: entry.hash, code })
+  }
+
+  for (const [name, problem] of yield* vet(loadable))
+    problems.push(
+      `${functionPath(name)} can't run: ${problem}. A function is a module whose default export is the function: export default async (input, { db, caller }) => { ... }`,
+    )
+
+  return problems
+})

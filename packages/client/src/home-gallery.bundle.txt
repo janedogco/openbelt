@@ -1,0 +1,626 @@
+(() => {
+  // packages/client/src/home-gallery/dialogs.js
+  var bindDialogs = (data, on) => {
+    on(document, "click", (e) => {
+      const target = e.target;
+      if (!(target instanceof Element))
+        return;
+      const add = target.closest("[data-starter]");
+      if (!add)
+        return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (add.getAttribute("aria-busy") === "true")
+        return;
+      const run = async () => {
+        const error = document.getElementById("starter-error");
+        add.setAttribute("aria-busy", "true");
+        if (error)
+          error.hidden = true;
+        try {
+          const response = await fetch("/_starters/" + encodeURIComponent(add.dataset.starter ?? ""), {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ form: data.form, app: add.dataset.as })
+          });
+          const said = await response.json().catch(() => ({}));
+          if (!response.ok)
+            throw new Error(said.error || "Couldn't add it. Try again.");
+          location.href = said.url;
+        } catch (failed) {
+          if (error) {
+            error.textContent = failed instanceof Error ? failed.message : String(failed);
+            error.hidden = false;
+          }
+          add.removeAttribute("aria-busy");
+        }
+      };
+      run().catch(() => {});
+    }, { capture: true });
+    const newApp = document.getElementById("new-app");
+    if (newApp) {
+      const what = document.getElementById("new-app-what");
+      const copy = document.getElementById("new-app-copy");
+      const preview = document.getElementById("new-app-preview");
+      const label = copy?.querySelector("span");
+      const buildNewPrompt = (raw) => {
+        const askedText = raw.trim().replace(/[.\s]+$/, "");
+        if (!askedText)
+          return "";
+        const startsWithVerb = /^(build|create|make|write|add|turn|design)\b/i.test(askedText);
+        const lead = startsWithVerb ? askedText : "Build " + askedText.charAt(0).toLowerCase() + askedText.slice(1);
+        const origin = (data.origin || location.origin).replace(/\/+$/, "");
+        return lead + " on OpenBelt (" + data.mcp + "). If you aren't connected yet, read " + origin + "/auth.md first.";
+      };
+      const syncNewApp = () => {
+        const prompt = buildNewPrompt(what?.value ?? "");
+        if (copy)
+          copy.disabled = prompt === "";
+        if (preview) {
+          preview.textContent = prompt || "Describe what you want above to generate your prompt.";
+        }
+      };
+      for (const opener of document.querySelectorAll('[data-open="new-app"]')) {
+        opener.addEventListener("click", () => {
+          syncNewApp();
+          newApp.showModal();
+          what?.focus();
+        });
+      }
+      newApp.addEventListener("click", (e) => {
+        const box = newApp.getBoundingClientRect();
+        const outside = e.target === newApp && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
+        if (outside || e.target instanceof Element && e.target.closest("[data-close]")) {
+          newApp.close();
+        }
+      });
+      if (what && copy && label) {
+        what.addEventListener("input", syncNewApp);
+        copy.addEventListener("click", () => {
+          const prompt = buildNewPrompt(what.value);
+          if (!prompt)
+            return;
+          copy.setAttribute("aria-busy", "true");
+          Promise.resolve(navigator.clipboard?.writeText(prompt)).then(() => {
+            label.textContent = "Copied. Paste it into your agent";
+            return;
+          }, () => {
+            label.textContent = "Couldn't copy";
+            return;
+          }).finally(() => {
+            copy.removeAttribute("aria-busy");
+            setTimeout(() => {
+              label.textContent = "Copy prompt";
+            }, 2400);
+          });
+        });
+      }
+      syncNewApp();
+    }
+    const changeApp = document.getElementById("change-app");
+    if (changeApp) {
+      const what = document.getElementById("change-app-what");
+      const copy = document.getElementById("change-app-copy");
+      const label = copy?.querySelector("span");
+      changeApp.addEventListener("click", (e) => {
+        const box = changeApp.getBoundingClientRect();
+        const outside = e.target === changeApp && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
+        if (outside || e.target instanceof Element && e.target.closest("[data-close]")) {
+          changeApp.close();
+        }
+      });
+      if (what && copy && label) {
+        what.addEventListener("input", () => {
+          copy.disabled = what.value.trim() === "";
+        });
+        copy.addEventListener("click", () => {
+          const askedText = what.value.trim().replace(/[.\s]+$/, "");
+          if (!askedText)
+            return;
+          const prompt = "Change the app " + data.changing + " in the " + data.workspace + " workspace on OpenBelt (" + data.mcp + "): " + askedText + ". Deploy it to a preview first and check it; I'll make it live from the app's panel.";
+          copy.setAttribute("aria-busy", "true");
+          Promise.resolve(navigator.clipboard?.writeText(prompt)).then(() => {
+            label.textContent = "Copied. Paste it into your agent";
+            return;
+          }, () => {
+            label.textContent = "Couldn't copy";
+            return;
+          }).finally(() => {
+            copy.removeAttribute("aria-busy");
+            setTimeout(() => {
+              label.textContent = "Copy prompt";
+            }, 2400);
+          });
+        });
+      }
+      history.replaceState(history.state, "", location.pathname);
+      changeApp.showModal();
+      what?.focus();
+    }
+    const starterSearch = document.getElementById("sq");
+    starterSearch?.addEventListener("input", () => {
+      const q = starterSearch.value.trim().toLowerCase();
+      let shown = 0;
+      for (const card of document.querySelectorAll("main [data-find]")) {
+        if (!(card instanceof HTMLElement))
+          continue;
+        card.hidden = q !== "" && !(card.dataset.find ?? "").includes(q);
+        if (!card.hidden)
+          shown++;
+      }
+      const none = document.getElementById("no-starters");
+      if (none)
+        none.hidden = shown > 0;
+    });
+    const dialog = document.getElementById("connect");
+    if (dialog) {
+      const step = (name) => {
+        for (const s of dialog.querySelectorAll("[data-step]")) {
+          if (s instanceof HTMLElement)
+            s.hidden = s.dataset.step !== name;
+        }
+      };
+      dialog.addEventListener("close", () => step("pick"));
+      for (const opener of document.querySelectorAll("[data-open=connect]")) {
+        opener.addEventListener("click", () => {
+          newApp?.close();
+          changeApp?.close();
+          step("pick");
+          dialog.showModal();
+        });
+      }
+      dialog.addEventListener("click", (e) => {
+        if (e.target === dialog || e.target instanceof Element && e.target.closest("[data-close]")) {
+          dialog.close();
+          return;
+        }
+        if (e.target instanceof Element && e.target.closest("[data-copy]")) {
+          document.getElementById("step-connect")?.classList.add("done");
+        }
+        const to = e.target instanceof Element ? e.target.closest("[data-step-to]") : null;
+        if (to instanceof HTMLElement)
+          step(to.dataset.stepTo ?? "");
+      });
+    }
+  };
+
+  // packages/client/src/home-gallery/menu.js
+  var bindAppMenu = (data, grid, load, on) => {
+    const confirmBox = document.getElementById("confirm-delete");
+    if (!confirmBox)
+      return;
+    const gone = confirmBox.querySelector("h2 + p") ?? null;
+    const goes = gone?.textContent ?? "";
+    const ask = (name, stays) => {
+      confirmBox.dataset.app = name;
+      const heading = confirmBox.querySelector("h2");
+      if (heading)
+        heading.textContent = "Delete " + name + "?";
+      if (gone)
+        gone.textContent = stays ? goes + " " + stays : goes;
+      const error = confirmBox.querySelector(".error");
+      if (error) {
+        error.hidden = true;
+        error.textContent = "";
+      }
+      confirmBox.showModal();
+      const keepBtn = confirmBox.querySelector("[data-keep]");
+      if (keepBtn instanceof HTMLElement)
+        keepBtn.focus();
+    };
+    on(document, "click", (e) => {
+      const target = e.target;
+      if (!(target instanceof Element))
+        return;
+      const remove = target.closest("[data-remove]");
+      if (!remove)
+        return;
+      e.preventDefault();
+      e.stopPropagation();
+      ask(remove.dataset.remove ?? "", remove.dataset.stays);
+    }, { capture: true });
+    confirmBox.addEventListener("click", (e) => {
+      const run = async () => {
+        const box = confirmBox.getBoundingClientRect();
+        const outside = e.target === confirmBox && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
+        if (outside || e.target instanceof Element && e.target.closest("[data-keep]")) {
+          confirmBox.close();
+          return;
+        }
+        const go = e.target instanceof Element ? e.target.closest("[data-confirm]") : null;
+        if (!go || go.getAttribute("aria-busy") === "true")
+          return;
+        const name = confirmBox.dataset.app ?? "";
+        const error = confirmBox.querySelector(".error");
+        go.setAttribute("aria-busy", "true");
+        if (error)
+          error.hidden = true;
+        try {
+          const response = await fetch("/a/" + encodeURIComponent(name) + "/_delete", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ form: data.form })
+          });
+          const said = await response.json().catch(() => ({}));
+          if (!response.ok || said.ok === false)
+            throw new Error(said.error || "Couldn't delete " + name + ". Try again.");
+          confirmBox.close();
+          const inSpotlight = Boolean(document.getElementById("spotlight")?.querySelector('.app[data-app="' + CSS.escape(name) + '"]'));
+          if (!grid || inSpotlight) {
+            location.reload();
+            return;
+          }
+          for (const el of document.querySelectorAll('.app[data-app="' + CSS.escape(name) + '"]')) {
+            el.remove();
+          }
+          window.openbeltRefreshSidebar?.().catch(() => {});
+          load(0).catch(() => {});
+        } catch (failed) {
+          if (error) {
+            error.textContent = failed instanceof Error ? failed.message : String(failed);
+            error.hidden = false;
+          }
+        } finally {
+          go.removeAttribute("aria-busy");
+        }
+      };
+      run().catch(() => {});
+    });
+  };
+
+  // packages/client/src/home-gallery/render.js
+  var entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
+  var esc = (t) => t.replace(/[&<>"]/g, (c) => entities[c] ?? c);
+  var mark = (text, q) => {
+    const i = q ? text.toLowerCase().indexOf(q) : -1;
+    return i < 0 ? esc(text) : esc(text.slice(0, i)) + "<mark>" + esc(text.slice(i, i + q.length)) + "</mark>" + esc(text.slice(i + q.length));
+  };
+  var createGallery = (data, state, grid) => {
+    const now = Date.now();
+    const categoryLabels = data.categoryLabels ?? {};
+    const ago = (iso) => {
+      if (!iso)
+        return "not live";
+      const m = Math.max(0, Math.round((now - Date.parse(iso)) / 60000));
+      return m < 1 ? "just now" : m < 60 ? m + "m" : m < 1440 ? Math.round(m / 60) + "h" : m < 10080 ? Math.round(m / 1440) + "d" : Math.round(m / 10080) + "w";
+    };
+    const dated = (root) => {
+      for (const el of root.querySelectorAll("[data-ago]")) {
+        if (!(el instanceof HTMLElement) || !el.dataset.ago)
+          continue;
+        const said = ago(el.dataset.ago);
+        const verb = el.dataset.long || "updated";
+        el.textContent = el.dataset.long === undefined ? said : said === "just now" ? verb + " just now" : verb + " " + said + " ago";
+      }
+    };
+    const marked = (root) => {
+      const q = state.q.trim().toLowerCase();
+      for (const el of root.querySelectorAll(".app")) {
+        for (const part of el.querySelectorAll(".name > span, .about")) {
+          part.innerHTML = mark(part.textContent ?? "", q);
+        }
+      }
+    };
+    const waits = (root) => {
+      for (const el of root.querySelectorAll(".picture[data-wait]")) {
+        if (!(el instanceof HTMLElement))
+          continue;
+        const waitApp = el.dataset.wait ?? "";
+        let tries = 0;
+        const look = () => {
+          fetch("/a/" + waitApp + "/_shot", { cache: "no-store" }).then((r) => {
+            if (r.ok) {
+              el.innerHTML = __SHOT_HTML__.replaceAll("APP", waitApp).replaceAll("NOW", String(Date.now()));
+              return;
+            }
+            if (++tries < 40)
+              setTimeout(look, 4000);
+            return;
+          }, () => {
+            return;
+          });
+        };
+        setTimeout(look, 4000);
+      }
+    };
+    const asked = () => {
+      const p = new URLSearchParams;
+      if (data.mine)
+        p.set("mine", "1");
+      if (state.category)
+        p.set("category", state.category);
+      if (state.q.trim())
+        p.set("q", state.q.trim());
+      if (state.sort !== "people")
+        p.set("sort", state.sort);
+      return p;
+    };
+    let asking = 0;
+    const busy = (active) => {
+      if (!grid)
+        return;
+      if (active)
+        grid.setAttribute("aria-busy", "true");
+      else
+        grid.removeAttribute("aria-busy");
+    };
+    const render = () => {
+      if (!grid)
+        return;
+      const searched = state.q.trim() !== "";
+      const categorized = Boolean(state.category);
+      const clearEl = document.getElementById("clear");
+      if (clearEl)
+        clearEl.hidden = !searched;
+      const spotlight = document.getElementById("spotlight");
+      const showSpotlight = Boolean(spotlight) && !data.mine && !searched && !categorized;
+      if (spotlight)
+        spotlight.hidden = !showSpotlight;
+      const newest = document.getElementById("newest");
+      if (newest)
+        newest.hidden = !showSpotlight;
+      const jump = document.getElementById("jump");
+      if (jump)
+        jump.hidden = !showSpotlight;
+      const sectionHead = document.getElementById("section-head");
+      const sectionTitle = document.getElementById("section-title");
+      const scopeLabel = document.getElementById("scope-label");
+      const catLabel = state.category ? categoryLabels[state.category] : undefined;
+      if (sectionTitle) {
+        sectionTitle.textContent = catLabel ?? (data.mine ? "Your apps" : "All apps");
+      }
+      if (scopeLabel) {
+        scopeLabel.textContent = catLabel ?? (data.mine ? "Yours" : "All apps");
+      }
+      for (const btn of document.querySelectorAll("[data-cat-pick]")) {
+        if (!(btn instanceof HTMLElement))
+          continue;
+        const pick = btn.dataset.catPick || null;
+        const active = !data.mine && pick === state.category;
+        if (btn.getAttribute("role") === "menuitemradio") {
+          btn.setAttribute("aria-checked", active ? "true" : "false");
+          btn.classList.toggle("is-active", active);
+        } else {
+          btn.setAttribute("aria-current", active ? "true" : "false");
+        }
+      }
+      const spotlightApps = new Set([...spotlight?.querySelectorAll(".app[data-app]") ?? []].map((el) => el.dataset.app ?? ""));
+      const dedup = showSpotlight && spotlightApps.size > 0 && state.total > spotlightApps.size;
+      let visibleInGrid = 0;
+      for (const el of grid.children) {
+        if (el instanceof HTMLElement) {
+          const hide = dedup && spotlightApps.has(el.dataset.app ?? "");
+          el.hidden = hide;
+          if (!hide)
+            visibleInGrid++;
+        }
+      }
+      const allShownInSpotlight = showSpotlight && spotlightApps.size > 0 && visibleInGrid === 0 && state.next === null;
+      grid.hidden = allShownInSpotlight;
+      if (sectionHead) {
+        sectionHead.hidden = !showSpotlight && !categorized || allShownInSpotlight;
+        sectionHead.classList.toggle("sh-desk", categorized);
+      }
+      const rail = document.querySelector(".starters-rail");
+      if (rail)
+        rail.hidden = searched || categorized;
+      const none = document.getElementById("none");
+      if (none) {
+        none.hidden = state.total > 0;
+        const noneQ = none.querySelector(".none-q");
+        const noneMine = none.querySelector(".none-mine");
+        if (noneQ)
+          noneQ.hidden = !searched && !categorized && Boolean(data.mine);
+        if (noneMine)
+          noneMine.hidden = searched || categorized || !data.mine;
+      }
+      const countEl = document.getElementById("count");
+      if (countEl)
+        countEl.textContent = String(state.total);
+      const moreEl = document.getElementById("more");
+      if (moreEl)
+        moreEl.hidden = state.next === null;
+    };
+    const load = (from) => {
+      const mine = ++asking;
+      busy(true);
+      const p = asked();
+      p.set("grid", "1");
+      if (from)
+        p.set("from", String(from));
+      return fetch("/?" + p, { cache: "no-store" }).then((r) => r.json()).then((page) => {
+        if (mine !== asking || !grid)
+          return;
+        if (page.total === 0 && !state.q && !state.category) {
+          location.reload();
+          return;
+        }
+        const got = document.createElement("template");
+        got.innerHTML = page.html;
+        dated(got.content);
+        marked(got.content);
+        waits(got.content);
+        if (from)
+          grid.append(got.content);
+        else
+          grid.replaceChildren(got.content);
+        state.total = page.total;
+        state.next = page.next;
+        const shown = asked().toString();
+        history.replaceState(history.state, "", shown ? "?" + shown : location.pathname);
+        busy(false);
+        render();
+        return;
+      }, () => {
+        if (mine === asking)
+          busy(false);
+        return;
+      });
+    };
+    const changed = () => {
+      load(0).catch(() => {});
+    };
+    const copyTimers = new WeakMap;
+    const copied = (button) => {
+      button.dataset.was ??= button.innerHTML;
+      button.innerHTML = __ICON_CHECK__ + ((button.textContent ?? "").trim() === "" ? "" : "Copied");
+      clearTimeout(copyTimers.get(button));
+      copyTimers.set(button, setTimeout(() => {
+        button.innerHTML = button.dataset.was ?? "";
+      }, 1400));
+    };
+    const reset = () => {
+      state.q = "";
+      state.category = null;
+      const q = document.getElementById("q");
+      if (q)
+        q.value = "";
+    };
+    return { dated, marked, waits, render, load, changed, copied, reset };
+  };
+
+  // packages/client/src/home-gallery/index.js
+  var life = window.openbeltPage?.signal;
+  var on = (target, type, listener, options) => target.addEventListener(type, listener, life ? { ...options, signal: life } : options);
+  var data = JSON.parse(document.getElementById("data")?.textContent ?? "{}");
+  var state = {
+    q: data.q ?? "",
+    sort: data.sort ?? "people",
+    category: data.category ?? null,
+    total: data.total ?? 0,
+    next: data.next ?? null
+  };
+  var grid = document.getElementById("grid");
+  var gallery = createGallery(data, state, grid);
+  var scopeBtn = document.getElementById("scope-btn");
+  var scopeMenu = document.getElementById("scope-menu");
+  var setScopeOpen = (open) => {
+    if (!scopeBtn || !scopeMenu)
+      return;
+    scopeMenu.hidden = !open;
+    scopeBtn.setAttribute("aria-expanded", String(open));
+  };
+  scopeBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setScopeOpen(Boolean(scopeMenu?.hidden));
+  });
+  on(document, "click", (e) => {
+    const target = e.target;
+    if (!(target instanceof Element))
+      return;
+    if (scopeMenu && !scopeMenu.hidden && !scopeMenu.contains(target) && !scopeBtn?.contains(target)) {
+      setScopeOpen(false);
+    }
+    const t = target.closest("[data-copy], [data-cat-pick], #clear, #clear-none, #more");
+    if (!t)
+      return;
+    if (t.dataset.catPick !== undefined) {
+      setScopeOpen(false);
+      const nextCat = t.dataset.catPick || null;
+      if (data.mine) {
+        location.href = nextCat ? "/?category=" + encodeURIComponent(nextCat) : "/";
+        return;
+      }
+      if (state.category === nextCat)
+        return;
+      state.category = nextCat;
+      gallery.render();
+      gallery.changed();
+      return;
+    }
+    if (t.dataset.copy) {
+      navigator.clipboard?.writeText(t.dataset.copy).catch(() => {});
+      gallery.copied(t);
+      return;
+    }
+    if (t.id === "more") {
+      if (state.next !== null)
+        gallery.load(state.next).catch(() => {});
+      return;
+    }
+    gallery.reset();
+    gallery.changed();
+  });
+  on(document, "touchstart", () => {}, { passive: true });
+  on(window, "resize", () => gallery.render());
+  {
+    history.scrollRestoration = "manual";
+    on(window, "pagehide", () => {
+      history.replaceState({ ...history.state, gallery: { y: scrollY, cards: grid?.children.length ?? 0 } }, "");
+    });
+    const navEntry = performance.getEntriesByType("navigation")[0];
+    const arrived = navEntry?.type;
+    const kept = history.state?.gallery;
+    const popped = window.openbeltPop === true;
+    window.openbeltPop = false;
+    if (kept && (arrived === "back_forward" || arrived === "reload" || popped)) {
+      const more = () => {
+        const had = grid?.children.length ?? 0;
+        return had < kept.cards && state.next !== null ? gallery.load(state.next).then(() => grid && grid.children.length > had ? more() : undefined) : Promise.resolve();
+      };
+      more().then(() => {
+        scrollTo(0, kept.y);
+        return;
+      }).catch(() => {});
+    }
+    const recheck = () => fetch("/_me", { cache: "no-store" }).then((r) => r.ok ? r.json() : null).then((who) => {
+      if ((who?.email ?? null) !== data.viewer)
+        location.reload();
+      return;
+    }, () => {
+      return;
+    });
+    on(window, "pageshow", (e) => {
+      if (e.persisted)
+        recheck().catch(() => {});
+    });
+    if (arrived === "back_forward")
+      recheck().catch(() => {});
+  }
+  on(document, "keydown", (e) => {
+    const event = e;
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const typed = Boolean(target?.matches("input, select, textarea"));
+    const box = document.querySelector("#q, #sq");
+    if (event.key === "/" && !typed && box) {
+      event.preventDefault();
+      box.focus();
+    }
+    if (event.key === "Escape") {
+      if (scopeMenu && !scopeMenu.hidden) {
+        setScopeOpen(false);
+        scopeBtn?.focus();
+        return;
+      }
+      if (typed)
+        target?.blur();
+      if (state.q) {
+        gallery.reset();
+        gallery.changed();
+      }
+    }
+  });
+  gallery.dated(document);
+  gallery.marked(document);
+  gallery.waits(document);
+  bindDialogs(data, on);
+  if (document.querySelector(".start")) {
+    const poll = () => {
+      if (life?.aborted)
+        return;
+      fetch("/?grid=1", { cache: "no-store" }).then((r) => r.json()).then((s) => {
+        if (s.total > 0)
+          location.reload();
+        else
+          setTimeout(poll, 3000);
+        return;
+      }, () => {
+        setTimeout(poll, 3000);
+        return;
+      });
+    };
+    setTimeout(poll, 3000);
+  }
+  bindAppMenu(data, grid, gallery.load, on);
+  gallery.render();
+})();

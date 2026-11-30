@@ -1,9 +1,13 @@
 {
   "files": [],
   "references": [
-    { "path": "packages/platform" },
-    { "path": "packages/platform/tsconfig.client.json" },
+    { "path": "packages/model" },
+    { "path": "packages/runtime" },
+    { "path": "packages/client" },
+    { "path": "packages/client/tsconfig.client.json" },
+    { "path": "packages/client/tsconfig.solid.json" },
+    { "path": "apps/platform" },
     { "path": "scripts" },
-    { "path": "desktop" }
+    { "path": "apps/desktop" }
   ]
 }

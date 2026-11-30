@@ -1,0 +1,359 @@
+/**
+ * @typedef {{
+ *   readonly viewer?: string | null
+ *   readonly form?: string | null
+ *   readonly q?: string
+ *   readonly sort?: string
+ *   readonly category?: string | null
+ *   readonly categoryLabels?: Record<string, string>
+ *   readonly total?: number
+ *   readonly next?: number | null
+ *   readonly tab?: string
+ *   readonly mine?: boolean
+ *   readonly workspace?: string
+ *   readonly origin?: string
+ *   readonly mcp?: string
+ *   readonly changing?: string | null
+ * }} HomeGalleryData
+ *
+ * @typedef {{
+ *   q: string
+ *   sort: string
+ *   category: string | null
+ *   total: number
+ *   next: number | null
+ * }} HomeGalleryState
+ *
+ * @typedef {(
+ *   target: EventTarget,
+ *   type: string,
+ *   listener: EventListenerOrEventListenerObject,
+ *   options?: AddEventListenerOptions,
+ * ) => void} PageListener
+ */
+
+/** @type {Record<string, string>} */
+const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }
+
+/** @param {string} t */
+const esc = (t) => t.replace(/[&<>"]/g, (c) => entities[c] ?? c)
+
+/**
+ * @param {string} text
+ * @param {string} q
+ */
+const mark = (text, q) => {
+  const i = q ? text.toLowerCase().indexOf(q) : -1
+
+  return i < 0
+    ? esc(text)
+    : esc(text.slice(0, i)) +
+        "<mark>" +
+        esc(text.slice(i, i + q.length)) +
+        "</mark>" +
+        esc(text.slice(i + q.length))
+}
+
+/**
+ * @param {HomeGalleryData} data
+ * @param {HomeGalleryState} state
+ * @param {HTMLElement | null} grid
+ */
+export const createGallery = (data, state, grid) => {
+  const now = Date.now()
+  /** @type {Record<string, string>} */
+  const categoryLabels = data.categoryLabels ?? {}
+
+  /** @param {string | undefined} iso */
+  const ago = (iso) => {
+    if (!iso) return "not live"
+
+    const m = Math.max(0, Math.round((now - Date.parse(iso)) / 60000))
+
+    return m < 1
+      ? "just now"
+      : m < 60
+        ? m + "m"
+        : m < 1440
+          ? Math.round(m / 60) + "h"
+          : m < 10080
+            ? Math.round(m / 1440) + "d"
+            : Math.round(m / 10080) + "w"
+  }
+
+  /** @param {ParentNode} root */
+  const dated = (root) => {
+    for (const el of root.querySelectorAll("[data-ago]")) {
+      if (!(el instanceof HTMLElement) || !el.dataset.ago) continue
+
+      const said = ago(el.dataset.ago)
+      const verb = el.dataset.long || "updated"
+
+      el.textContent =
+        el.dataset.long === undefined
+          ? said
+          : said === "just now"
+            ? verb + " just now"
+            : verb + " " + said + " ago"
+    }
+  }
+
+  /** @param {ParentNode} root */
+  const marked = (root) => {
+    const q = state.q.trim().toLowerCase()
+
+    for (const el of root.querySelectorAll(".app")) {
+      for (const part of el.querySelectorAll(".name > span, .about")) {
+        part.innerHTML = mark(part.textContent ?? "", q)
+      }
+    }
+  }
+
+  /** @param {ParentNode} root */
+  const waits = (root) => {
+    for (const el of root.querySelectorAll(".picture[data-wait]")) {
+      if (!(el instanceof HTMLElement)) continue
+
+      const waitApp = el.dataset.wait ?? ""
+      let tries = 0
+
+      const look = () => {
+        fetch("/a/" + waitApp + "/_shot", { cache: "no-store" }).then(
+          (r) => {
+            if (r.ok) {
+              el.innerHTML = __SHOT_HTML__
+                .replaceAll("APP", waitApp)
+                .replaceAll("NOW", String(Date.now()))
+
+              return undefined
+            }
+
+            if (++tries < 40) setTimeout(look, 4000)
+
+            return undefined
+          },
+          () => undefined,
+        )
+      }
+
+      setTimeout(look, 4000)
+    }
+  }
+
+  const asked = () => {
+    const p = new URLSearchParams()
+
+    if (data.mine) p.set("mine", "1")
+
+    if (state.category) p.set("category", state.category)
+
+    if (state.q.trim()) p.set("q", state.q.trim())
+
+    if (state.sort !== "people") p.set("sort", state.sort)
+
+    return p
+  }
+
+  // The server finds, sorts and pages (a workspace can have thousands of apps); each change asks it again, and only the newest answer shows.
+  let asking = 0
+
+  // The grid says it's busy (aria-busy) from a change until its answer shows: for assistive technology, and for checks to wait on.
+  /** @param {boolean} active */
+  const busy = (active) => {
+    if (!grid) return
+
+    if (active) grid.setAttribute("aria-busy", "true")
+    else grid.removeAttribute("aria-busy")
+  }
+
+  const render = () => {
+    if (!grid) return
+
+    const searched = state.q.trim() !== ""
+    const categorized = Boolean(state.category)
+    const clearEl = document.getElementById("clear")
+
+    if (clearEl) clearEl.hidden = !searched
+
+    const spotlight = document.getElementById("spotlight")
+
+    const showSpotlight = Boolean(spotlight) && !data.mine && !searched && !categorized
+
+    if (spotlight) spotlight.hidden = !showSpotlight
+
+    const newest = document.getElementById("newest")
+
+    if (newest) newest.hidden = !showSpotlight
+
+    const jump = document.getElementById("jump")
+
+    if (jump) jump.hidden = !showSpotlight
+
+    const sectionHead = document.getElementById("section-head")
+    const sectionTitle = document.getElementById("section-title")
+    const scopeLabel = document.getElementById("scope-label")
+    const catLabel = state.category ? categoryLabels[state.category] : undefined
+
+    if (sectionTitle) {
+      sectionTitle.textContent = catLabel ?? (data.mine ? "Your apps" : "All apps")
+    }
+
+    if (scopeLabel) {
+      scopeLabel.textContent = catLabel ?? (data.mine ? "Yours" : "All apps")
+    }
+
+    for (const btn of document.querySelectorAll("[data-cat-pick]")) {
+      if (!(btn instanceof HTMLElement)) continue
+
+      const pick = btn.dataset.catPick || null
+      const active = !data.mine && pick === state.category
+
+      if (btn.getAttribute("role") === "menuitemradio") {
+        btn.setAttribute("aria-checked", active ? "true" : "false")
+        btn.classList.toggle("is-active", active)
+      } else {
+        btn.setAttribute("aria-current", active ? "true" : "false")
+      }
+    }
+
+    const spotlightApps = new Set(
+      [...(spotlight?.querySelectorAll(".app[data-app]") ?? [])].map(
+        (el) => /** @type {HTMLElement} */ (el).dataset.app ?? "",
+      ),
+    )
+
+    const dedup = showSpotlight && spotlightApps.size > 0 && state.total > spotlightApps.size
+    let visibleInGrid = 0
+
+    for (const el of grid.children) {
+      if (el instanceof HTMLElement) {
+        const hide = dedup && spotlightApps.has(el.dataset.app ?? "")
+
+        el.hidden = hide
+
+        if (!hide) visibleInGrid++
+      }
+    }
+
+    const allShownInSpotlight =
+      showSpotlight && spotlightApps.size > 0 && visibleInGrid === 0 && state.next === null
+
+    grid.hidden = allShownInSpotlight
+
+    if (sectionHead) {
+      sectionHead.hidden = (!showSpotlight && !categorized) || allShownInSpotlight
+      sectionHead.classList.toggle("sh-desk", categorized)
+    }
+
+    const rail = /** @type {HTMLElement | null} */ (document.querySelector(".starters-rail"))
+
+    if (rail) rail.hidden = searched || categorized
+
+    const none = document.getElementById("none")
+
+    if (none) {
+      none.hidden = state.total > 0
+
+      // With nothing searched or filtered, an empty Yours has nothing to clear.
+      const noneQ = /** @type {HTMLElement | null} */ (none.querySelector(".none-q"))
+      const noneMine = /** @type {HTMLElement | null} */ (none.querySelector(".none-mine"))
+
+      if (noneQ) noneQ.hidden = !searched && !categorized && Boolean(data.mine)
+
+      if (noneMine) noneMine.hidden = searched || categorized || !data.mine
+    }
+
+    const countEl = document.getElementById("count")
+
+    if (countEl) countEl.textContent = String(state.total)
+
+    const moreEl = document.getElementById("more")
+
+    if (moreEl) moreEl.hidden = state.next === null
+  }
+
+  /** @param {number} from */
+  const load = (from) => {
+    const mine = ++asking
+
+    busy(true)
+
+    const p = asked()
+
+    p.set("grid", "1")
+
+    if (from) p.set("from", String(from))
+
+    return fetch("/?" + p, { cache: "no-store" })
+      .then((r) => r.json())
+      .then(
+        (page) => {
+          if (mine !== asking || !grid) return undefined
+
+          // No apps left (the last one deleted) and no filter: the empty boxed (how to start, the starters) is the server's to draw.
+          if (page.total === 0 && !state.q && !state.category) {
+            location.reload()
+
+            return undefined
+          }
+
+          const got = document.createElement("template")
+
+          got.innerHTML = page.html
+          dated(got.content)
+          marked(got.content)
+          waits(got.content)
+
+          if (from) grid.append(got.content)
+          else grid.replaceChildren(got.content)
+
+          state.total = page.total
+          state.next = page.next
+
+          const shown = asked().toString()
+
+          history.replaceState(history.state, "", shown ? "?" + shown : location.pathname)
+          busy(false)
+          render()
+
+          return undefined
+        },
+        () => {
+          if (mine === asking) busy(false)
+
+          return undefined
+        },
+      )
+  }
+
+  const changed = () => {
+    load(0).catch(() => {})
+  }
+
+  /** @type {WeakMap<HTMLElement, ReturnType<typeof setTimeout>>} */
+  const copyTimers = new WeakMap()
+
+  /** @param {HTMLElement} button */
+  const copied = (button) => {
+    button.dataset.was ??= button.innerHTML
+    button.innerHTML = __ICON_CHECK__ + ((button.textContent ?? "").trim() === "" ? "" : "Copied")
+    clearTimeout(copyTimers.get(button))
+    copyTimers.set(
+      button,
+      setTimeout(() => {
+        button.innerHTML = button.dataset.was ?? ""
+      }, 1400),
+    )
+  }
+
+  const reset = () => {
+    state.q = ""
+    state.category = null
+
+    const q = /** @type {HTMLInputElement | null} */ (document.getElementById("q"))
+
+    if (q) q.value = ""
+  }
+
+  return { dated, marked, waits, render, load, changed, copied, reset }
+}

@@ -2,38 +2,311 @@
   "$schema": "./node_modules/fallow/schema.json",
   "minimumVersion": "3.31.0",
   "entry": [
-    "scripts/**/*.ts",
-    "packages/platform/src/server.ts",
-    "packages/platform/src/runtime/browser-lifeline.ts",
-    "packages/platform/src/binary.ts",
-    "packages/platform/src/client/sdk.browser.js",
+    "apps/platform/src/entry/server.ts",
+    "packages/runtime/src/browser-lifeline.ts",
+    "apps/platform/src/entry/binary.ts",
+    "packages/client/src/sdk/index.js",
+    "packages/client/src/studio/index.tsx",
+    "packages/client/src/frame-panel/index.js",
+    "packages/client/src/home-gallery/index.js",
+    "packages/client/src/palette/index.js",
     "brand/**/*.css",
-    "brand/film/*.js",
-    "www/**/*.{js,css}",
-    "desktop/src/main.cjs",
-    "desktop/src/preload.cjs",
-    "desktop/src/sheet-preload.cjs",
-    "desktop/src/intro-preload.cjs",
-    "desktop/src/capture-preload.cjs",
-    "desktop/intro/app.js",
-    "desktop/src/doctor.cjs",
-    "desktop/src/timing.cjs",
-    "desktop/build/package-mac.mjs"
+    "apps/desktop/src/main.cjs",
+    "apps/desktop/src/preload.cjs",
+    "apps/desktop/src/sheet-preload.cjs",
+    "apps/desktop/src/intro-preload.cjs",
+    "apps/desktop/src/capture-preload.cjs",
+    "apps/desktop/intro/app.js",
+    "apps/desktop/src/doctor.cjs",
+    "apps/desktop/src/timing.cjs",
+    "apps/desktop/build/package-mac.mjs"
+  ],
+  "supportEntry": [
+    "scripts/check/index.ts",
+    "scripts/check/prepare.ts",
+    "scripts/check/secrets.ts",
+    "scripts/dev/build-client.ts",
+    "scripts/dev/dev.ts",
+    "scripts/dev/tailnet/index.ts"
   ],
   "ignoreDependencies": ["agent-browser", "@oxlint/plugins", "lucide-static"],
   "rules": {
     "duplicate-exports": "off",
-    "package-cycle": "off",
+    "package-cycle": "error",
+    "circular-dependencies": "error",
+    "boundary-violation": "error",
     "require-suppression-reason": "error",
     "unused-exports": "off",
     "unused-types": "off",
     "unused-dev-dependencies": "off"
   },
+  "boundaries": {
+    "zones": [
+      { "name": "model", "patterns": ["packages/model/src/**"] },
+      { "name": "runtime", "patterns": ["packages/runtime/src/**"] },
+      { "name": "client", "patterns": ["packages/client/src/**"] },
+      { "name": "platform-lib", "patterns": ["apps/platform/src/lib/**"] },
+      { "name": "platform-activity", "patterns": ["apps/platform/src/activity/**"] },
+      { "name": "platform-ai", "patterns": ["apps/platform/src/ai/**"] },
+      { "name": "platform-auth", "patterns": ["apps/platform/src/auth/**"] },
+      { "name": "platform-billing", "patterns": ["apps/platform/src/billing/**"] },
+      { "name": "platform-check", "patterns": ["apps/platform/src/check/**"] },
+      { "name": "platform-connections", "patterns": ["apps/platform/src/connections/**"] },
+      { "name": "platform-people", "patterns": ["apps/platform/src/people/**"] },
+      { "name": "platform-objects-apex", "patterns": ["apps/platform/src/objects/apex/**"] },
+      { "name": "platform-objects-app", "patterns": ["apps/platform/src/objects/app/**"] },
+      {
+        "name": "platform-objects-workspace",
+        "patterns": ["apps/platform/src/objects/workspace/**"]
+      },
+      { "name": "platform-objects-mcp", "patterns": ["apps/platform/src/objects/mcp/**"] },
+      {
+        "name": "platform-objects-studio",
+        "patterns": ["apps/platform/src/objects/studio/**"]
+      },
+      { "name": "platform-web-ui", "patterns": ["apps/platform/src/web/ui/**"] },
+      { "name": "platform-web-public", "patterns": ["apps/platform/src/web/public/**"] },
+      { "name": "platform-web-home", "patterns": ["apps/platform/src/web/home/**"] },
+      { "name": "platform-web-studio", "patterns": ["apps/platform/src/web/studio/**"] },
+      { "name": "platform-web-frame", "patterns": ["apps/platform/src/web/frame/**"] },
+      { "name": "platform-web-pages", "patterns": ["apps/platform/src/web/pages/**"] },
+      { "name": "platform-gateway", "patterns": ["apps/platform/src/gateway/**"] },
+      { "name": "platform-entry", "patterns": ["apps/platform/src/entry/**"] },
+      { "name": "apps-desktop", "patterns": ["apps/desktop/src/**", "apps/desktop/intro/**"] }
+    ],
+    "rules": [
+      { "from": "model", "allow": [] },
+      { "from": "runtime", "allow": [] },
+      { "from": "client", "allow": [] },
+      { "from": "platform-lib", "allow": ["model", "runtime", "client"] },
+      { "from": "platform-activity", "allow": ["model", "runtime", "platform-lib"] },
+      { "from": "platform-billing", "allow": ["model", "runtime", "platform-lib"] },
+      { "from": "platform-people", "allow": ["model", "runtime", "platform-lib"] },
+      {
+        "from": "platform-connections",
+        "allow": ["model", "runtime", "platform-lib", "platform-activity"]
+      },
+      {
+        "from": "platform-ai",
+        "allow": ["model", "runtime", "platform-lib", "platform-connections"]
+      },
+      {
+        "from": "platform-auth",
+        "allow": ["model", "runtime", "platform-lib", "platform-connections"]
+      },
+      {
+        "from": "platform-check",
+        "allow": ["model", "runtime", "client", "platform-lib", "platform-auth"]
+      },
+      {
+        "from": "platform-objects-apex",
+        "allow": [
+          "model",
+          "runtime",
+          "platform-lib",
+          "platform-activity",
+          "platform-ai",
+          "platform-auth",
+          "platform-billing",
+          "platform-check",
+          "platform-connections",
+          "platform-people"
+        ]
+      },
+      {
+        "from": "platform-objects-app",
+        "allow": [
+          "model",
+          "runtime",
+          "platform-lib",
+          "platform-activity",
+          "platform-ai",
+          "platform-auth",
+          "platform-billing",
+          "platform-check",
+          "platform-connections",
+          "platform-people",
+          "platform-objects-workspace"
+        ]
+      },
+      {
+        "from": "platform-objects-workspace",
+        "allow": [
+          "model",
+          "runtime",
+          "platform-lib",
+          "platform-activity",
+          "platform-ai",
+          "platform-auth",
+          "platform-billing",
+          "platform-check",
+          "platform-connections",
+          "platform-people",
+          "platform-objects-apex",
+          "platform-objects-app"
+        ]
+      },
+      {
+        "from": "platform-objects-mcp",
+        "allow": [
+          "model",
+          "runtime",
+          "platform-lib",
+          "platform-activity",
+          "platform-ai",
+          "platform-auth",
+          "platform-billing",
+          "platform-check",
+          "platform-connections",
+          "platform-people",
+          "platform-objects-apex",
+          "platform-objects-app",
+          "platform-objects-workspace"
+        ]
+      },
+      {
+        "from": "platform-objects-studio",
+        "allow": [
+          "model",
+          "runtime",
+          "platform-lib",
+          "platform-activity",
+          "platform-ai",
+          "platform-auth",
+          "platform-billing",
+          "platform-check",
+          "platform-connections",
+          "platform-people",
+          "platform-objects-app",
+          "platform-objects-workspace",
+          "platform-objects-mcp"
+        ]
+      },
+      {
+        "from": "platform-web-ui",
+        "allow": ["model", "runtime", "client", "platform-lib", "platform-connections"],
+        "allowTypeOnly": ["platform-ai"]
+      },
+      {
+        "from": "platform-web-public",
+        "allow": [
+          "model",
+          "runtime",
+          "client",
+          "platform-lib",
+          "platform-auth",
+          "platform-objects-mcp",
+          "platform-web-ui"
+        ]
+      },
+      {
+        "from": "platform-web-home",
+        "allow": [
+          "model",
+          "runtime",
+          "client",
+          "platform-lib",
+          "platform-connections",
+          "platform-web-studio",
+          "platform-web-ui"
+        ],
+        "allowTypeOnly": ["platform-billing", "platform-objects-workspace"]
+      },
+      {
+        "from": "platform-web-studio",
+        "allow": [
+          "model",
+          "runtime",
+          "client",
+          "platform-lib",
+          "platform-web-home",
+          "platform-web-ui"
+        ]
+      },
+      {
+        "from": "platform-web-frame",
+        "allow": [
+          "model",
+          "runtime",
+          "client",
+          "platform-lib",
+          "platform-check",
+          "platform-connections",
+          "platform-web-home",
+          "platform-web-studio",
+          "platform-web-ui"
+        ],
+        "allowTypeOnly": ["platform-auth"]
+      },
+      {
+        "from": "platform-web-pages",
+        "allow": [
+          "model",
+          "runtime",
+          "client",
+          "platform-lib",
+          "platform-ai",
+          "platform-auth",
+          "platform-billing",
+          "platform-connections",
+          "platform-objects-workspace",
+          "platform-web-home",
+          "platform-web-public",
+          "platform-web-ui"
+        ],
+        "allowTypeOnly": ["platform-activity"]
+      },
+      {
+        "from": "platform-gateway",
+        "allow": [
+          "model",
+          "runtime",
+          "client",
+          "platform-lib",
+          "platform-activity",
+          "platform-ai",
+          "platform-auth",
+          "platform-billing",
+          "platform-check",
+          "platform-connections",
+          "platform-people",
+          "platform-objects-apex",
+          "platform-objects-app",
+          "platform-objects-workspace",
+          "platform-objects-mcp",
+          "platform-objects-studio",
+          "platform-web-ui",
+          "platform-web-public",
+          "platform-web-home",
+          "platform-web-studio",
+          "platform-web-frame",
+          "platform-web-pages"
+        ]
+      },
+      {
+        "from": "platform-entry",
+        "allow": ["model", "runtime", "platform-lib", "platform-gateway"]
+      },
+      { "from": "apps-desktop", "allow": [] }
+    ],
+    "coverage": {
+      "requireAllFiles": true,
+      "allowUnmatched": [
+        "scripts/**",
+        "tools/**",
+        "apps/desktop/build/**",
+        "brand/**",
+        "apps/cli/npm/**",
+        "apps/platform/providers/**",
+        "apps/platform/starters/**"
+      ]
+    }
+  },
   "ignorePatterns": [
     "tools/oxlint/anti-slop/**",
     ".references/**",
-    "packages/platform/starters/**",
-    "desktop/intro/vendor/**"
+    "apps/platform/starters/**",
+    "apps/desktop/intro/vendor/**"
   ],
   "ignoreBinaries": [
     "gitleaks",

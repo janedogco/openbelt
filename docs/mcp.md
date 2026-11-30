@@ -1,367 +1,280 @@
 ---
-title: MCP
-description: Connect an agent to OpenBelt over MCP, signed in with OAuth or with an API token, and every tool it gets.
+title: Connect an agent (MCP)
+description: Connect an AI agent to OpenBelt over MCP with OAuth or an API token, plus every tool and operation it gets.
+group: Start here
+order: 4
 ---
 
-# MCP
+# Connect an agent (MCP)
 
-Agents use OpenBelt through its MCP server at `<workspace origin>/mcp`
-(`https://acme.<your domain>:8445/mcp` from `bun run dev`, `http://acme.localhost:1337/mcp` on one machine), over Streamable HTTP. Protocol revisions from 2025-03-26 to 2026-07-28 work; pi and
-Claude Code connect as they are.
+Agents talk to OpenBelt over Streamable HTTP MCP at `https://openbelt.com/mcp` (which picks or creates your workspace at sign-in) or at a workspace's own address (`https://<workspace>.openbelt.app/mcp`). Protocol revisions from `2025-03-26` through `2026-07-28` are supported.
 
-Every MCP request needs `Authorization: Bearer <token>`: an access token the agent got by signing
-in (OAuth, below), or an API token you made. Either belongs to one person in one workspace
-([People and groups](./people.md)), and only that workspace accepts it. The agent's writes are that
-person's (`author` is their email), and `whoami` says who it is; nothing else tells the two apart.
+Every MCP request carries `Authorization: Bearer <token>`, either an OAuth access token from signing in or an API token you created. Every token belongs to one person in one workspace ([People and groups](./people.md)), writes are attributed to that person (`author` is their email), and `whoami` reports the active identity and permissions.
 
-An agent sees two tools. `search({ query })` finds the operations for a task, each with its input
-schema, and the workspace's apps and connections that match; `search({ query: "" })` lists every
-operation you may use. `call({ tool, args })` runs one: `call({ tool: "deploy_app", args: { app,
-files } })`. Every operation these pages name (`deploy_app`, `check_app`, `app_info`…) is run this
-way, with the arguments they show as `args`. The harness composes calls, in its own code mode if it
-has one; OpenBelt runs no second sandbox for it.
+## OAuth vs API tokens
 
-### Directory endpoint (`/mcp/directory`)
+Choose how your agent authenticates based on where it runs:
 
-Plugin and connector directories that disallow generic `search` + `call` dispatchers can connect to
-`<origin>/mcp/directory` instead of `/mcp`. It uses the same OAuth flow and permissions, lists a
-curated set of discrete first-party OpenBelt tools (`whoami`, `docs`, `starter_list`,
-`starter_add`, `app_list`, `app_info`, `app_files`, `app_logs`, `deploy_app`, `promote_app`,
-`check_app`, `collection_list`, `collection_add`, `collection_update`, `collection_delete`,
-`call_function`) with explicit `title`, `readOnlyHint`, `destructiveHint` and `openWorldHint`
-annotations, and refuses calls outside that set. On the base host, `OPENBELT_OPENAI_APPS_CHALLENGE`
-serves `/.well-known/openai-apps-challenge` as `text/plain` when set.
+| Method        | Best for                                                             | Setup                                                                                                                                  | Expiry and revocation                                                                              |
+| ------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| **OAuth**     | Interactive agents (Claude Code, Codex, Claude, ChatGPT, Cursor, pi) | Add `https://openbelt.com/mcp` (or run `curl -fsSL https://openbelt.com/install \| sh`) and approve in the browser.                    | Access tokens last 30 days unused and slide on activity. Sign out anytime in `<workspace>/agents`. |
+| **API token** | CI jobs, scripts, headless servers, or clients without OAuth         | Create a token at `<workspace>/agents` or with `openbelt token create`, and send `Authorization: Bearer <token>` to `<workspace>/mcp`. | No refresh needed; lasts until its optional expiry or until you revoke it.                         |
 
-Workspace management uses the same sign-in. `search` offers the operations that person may use:
-admins get workspace administration, members get their own connection settings and tokens. Each
-call checks the current role, so after a promotion or demotion, search again; a remembered admin
-operation cannot preserve access. Personal credentials and app consents always belong to the person
-signed in, including when that person is an admin. The `openbelt` CLI lists every operation as a
-command of its own.
+## Quick setup
 
-## Which to use
+- **CLI (configures installed local agents automatically):**
+  ```sh
+  curl -fsSL https://openbelt.com/install | sh
+  ```
+- **Claude Code:**
+  ```sh
+  claude mcp add --transport http openbelt https://openbelt.com/mcp
+  ```
+  Then run `/mcp`, choose `openbelt`, and select **Authenticate**.
+- **Codex:**
+  ```sh
+  codex mcp add openbelt --url https://openbelt.com/mcp
+  codex mcp login openbelt
+  ```
+- **Claude (claude.ai, desktop, mobile):** Open the [Add custom connector dialog](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=OpenBelt&connectorUrl=https%3A%2F%2Fopenbelt.com%2Fmcp), click **Continue**, **Add**, then **Connect**, and sign in.
+- **ChatGPT:** Open `https://chatgpt.com/plugins`, click **Add**, then **Add custom MCP server**, set **Name** to `OpenBelt` and **Server URL** to `https://openbelt.com/mcp`, confirm, click **Create as a plugin**, and **Connect OpenBelt**.
 
-- **An agent on your own machine (Claude Code, Codex, opencode, pi, a script)**: an API token in a
-  header is the sturdiest. Nothing to refresh, nothing a client can lose; it lasts until you revoke
-  it.
-- **A cloud client (claude.ai, ChatGPT), or someone who can't paste a token**: sign in with OAuth.
-  Local clients sign in fine too (all four above do); they're just one more moving part.
+An agent that is not connected yet can also read `https://openbelt.com/auth.md` (or `<workspace origin>/auth.md`) for machine-readable setup steps, or `https://openbelt.com/start.md` for the interactive first-app walkthrough ([Getting started](./start.md)).
 
 ## Signing in (OAuth)
 
-An MCP client that does OAuth needs only the address:
+Any MCP client that supports OAuth needs only the server URL:
 
 ```sh
-claude mcp add --transport http openbelt https://acme.<your domain>/mcp   # then /mcp, and sign in
+claude mcp add --transport http openbelt https://acme.openbelt.app/mcp
 ```
 
-Its first request gets a 401 whose `WWW-Authenticate` names
-`<workspace origin>/.well-known/oauth-protected-resource/mcp` (RFC 9728), which names the workspace host as
-the authorization server (`/.well-known/oauth-authorization-server`, RFC 8414). The client
-registers itself (`/_oauth/register`, RFC 7591), or uses the https URL of its Client ID Metadata
-Document as its `client_id` (Claude Code, Codex and opencode do), and opens
-`<workspace origin>/_oauth/authorize` in your browser. There, whoever the workspace's front door says you are
-(Tailscale; on `bun run dev`'s `http://acme.localhost:<port>`, you) sees which
-agent asks, which host it sends you back to, and Allow. Nobody signed in, or someone the workspace
-doesn't let in, gets a page saying why, and no code. You're asked once per agent: the same agent
-sending you back to the same place goes straight back next time, until you sign it out.
+Its first unauthenticated request receives a `401` whose `WWW-Authenticate` header points to `/.well-known/oauth-protected-resource/mcp` (RFC 9728) and the authorization server metadata at `/.well-known/oauth-authorization-server` (RFC 8414). The client registers via `/_oauth/register` (RFC 7591) or uses an HTTPS Client ID Metadata Document URL as its `client_id` (as Claude Code, Codex, and OpenCode do), then opens `/_oauth/authorize` in your browser.
 
-- Registering and metadata documents are open to anyone, so they are bounded: at most 5 redirect
-  URIs of 512 characters each, a metadata document read as it arrives and refused past 10 KB, and
-  at most 500 clients nobody has signed in with per workspace (the oldest go first, and any is deleted
-  after a day). A client that has signed in is never one of them.
-- PKCE with S256 is required; a client that sends no `code_challenge` or `code_verifier` is
-  refused. The answer carries `iss` (RFC 9207).
-- A client that knows who it signs in for adds `login_hint=<email>` to the authorize link: someone
-  signed out finds that email filled in the sign-in form, one click from a code (the code still goes
-  to that address, and the email can be changed).
-- Redirect URIs: https anywhere, an app's own scheme, or http to this machine. `localhost`,
-  `127.0.0.1` and `[::1]` are one machine, on any port: a client that registered
-  `http://localhost/callback` may come back on `http://127.0.0.1:53124/callback`.
-- A client with no browser of its own (a CLI on a server, over SSH) signs in with a device code
-  (RFC 8628): it registers with `grant_types` holding `urn:ietf:params:oauth:grant-type:device_code`
-  (no redirect URIs needed) and posts its `client_id` to `/_oauth/device_authorization`. You open
-  `/_oauth/device` on any device, check that the code it shows is the one in the terminal (or type it
-  in), and answer the same consent page as above; the client polls `/_oauth/token` with
-  `device_code` every `interval` seconds (`authorization_pending` until you answer, `slow_down` if it
-  asks sooner) and gets the same tokens. A code lasts 10 minutes and works once. On the base host the
-  same page asks which workspace. Settings lists such a sign-in as made with a code.
-- A sign-in is for the workspace it was made on: its tokens mean nothing on another workspace's host, and a
-  `resource` that names another workspace's `/mcp` is refused (with or without a trailing slash).
-- Signing out: Settings, Agents (`<workspace host>/agents`) lists the agents signed in as you
-  (its mark, its name, when it was last used). Each opens its own page (`/agents/<id>`): what it can
-  do (Change), the calls it made lately, how and when it signed in, and Sign out; a client signs itself
-  out at `/_oauth/revoke` (RFC 7009); removing a person signs out all of theirs. The next request
-  is a 401 that says why, and the agent's next sign-in asks you again.
-- What it can do and which apps: the consent page asks both (Everything and Every app unless you
-  pick less), and Change on the same page changes them; a sign-in that skips the consent page keeps
-  what its last one held. [Workspace](./workspace.md), "What an agent can do, and which apps".
-- Registered clients' names are their own word, so the consent page shows the host each one sends
-  you back to beside it.
+Key OAuth details:
 
-An agent that isn't connected yet reads `<workspace origin>/auth.md` (or the workspace host's home with
-`Accept: text/markdown`): the address to add, the commands for Claude Code, Codex and the CLI,
-and what to tell its human. The 401 for a request with no token says the same in its body, for an
-agent whose client doesn't do OAuth by itself: what to tell the person it works for, and where
-`/auth.md` is.
+- **PKCE required:** `S256` PKCE (`code_challenge` and `code_verifier`) is enforced on every grant, and responses include `iss` (RFC 9207).
+- **Consent and scope:** The consent screen shows the agent's name, its redirect host, what level of access it gets, and which apps it can touch (defaults to Everything and Every app unless you narrow it). You approve once per agent and redirect host; repeat logins keep the previous scope until you change it in Settings ([Manage a workspace](./workspace.md)).
+- **Redirect URIs:** Allowed for any HTTPS origin, custom app schemes, or loopback HTTP (`localhost`, `127.0.0.1`, `[::1]` on any port).
+- **Login hint:** Clients that know the user's email can pass `login_hint=<email>` to prefill the sign-in form.
+- **Registration bounds:** Unauthenticated dynamic registrations are capped at 5 redirect URIs (512 characters each), 10 KB for metadata documents, and 500 unused clients per workspace (pruned after 24 hours; signed-in clients are never pruned).
+- **Workspace isolation:** Grants are bound to one workspace. Tokens from one workspace are rejected on every other workspace host, and `resource` values naming another workspace are refused.
+- **Signing out:** Visit `<workspace origin>/agents` to inspect recent calls, edit an agent's access level, or sign it out (`/agents/<id>`). Clients can also revoke themselves at `/_oauth/revoke` (RFC 7009). Removing a person from a workspace signs out all of their agents immediately.
 
-The base host's home hands a person one prompt to paste into their agent: "Read
-`<base>/start.md`, then help me build a tool". `/start.md` is a first run for that agent:
-offer five picks (a message board, a journal, a task organizer, a drawing board, or their own),
-then connect if it isn't yet, then add the starter app they picked (`starter_add`) or build the
-smallest version of their own, and send the link with four numbered next steps. No other question
-comes before the link. The CLI install ends at once with the code the sign-in page shows, so the
-agent can tell the person, then waits with `openbelt login --wait`. The connect steps
-are in the page itself, the chat apps' among them, since they can't add a server themselves:
-Claude's is a link to claude.ai's Add custom connector dialog with the name and address filled in
-(`customize/connectors?modal=add-custom-connector&connectorName=…&connectorUrl=…`), ChatGPT's the
-steps at chatgpt.com/plugins; either way the person comes back to the same chat. ChatGPT opens the
-link a person pastes but not links it finds inside a page, so it can't follow one to `/auth.md`.
-A chat app's commands run in a cloud sandbox, so `/start.md` sends it past the CLI install. The
-pick and the build are the `docs` tool's start page ([Getting started](./start.md)), every section
-of it, which the MCP
-instructions point a connected agent to when someone asks for their first tool.
+### Device code flow (no browser or OAuth client)
 
-Claude Code and pi send a token over plain HTTP only to the host `localhost`, and `bun run dev`'s
-door doesn't answer that name, so locally give them the `https://acme.<your domain>:8445/mcp`
-address it prints. Codex, opencode and the MCP SDK take `http://acme.localhost:<port>/mcp` too.
+Scripts, shells, and CLIs over SSH can sign in with OAuth device authorization (RFC 8628):
+
+```sh
+# 1. Register once and save client_id
+curl -s -X POST https://openbelt.com/_oauth/register \
+  -H 'content-type: application/json' \
+  -d '{"client_name":"my-script","grant_types":["urn:ietf:params:oauth:grant-type:device_code"],"token_endpoint_auth_method":"none"}'
+
+# 2. Request a device code; open verification_uri_complete and confirm user_code
+curl -s -X POST https://openbelt.com/_oauth/device_authorization \
+  -d client_id=<client_id>
+
+# 3. Poll every interval seconds until access_token is returned
+curl -s -X POST https://openbelt.com/_oauth/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:device_code \
+  -d device_code=<device_code> \
+  -d client_id=<client_id>
+```
+
+Open `verification_uri_complete` (or `<origin>/_oauth/device`) on any phone or computer, verify the short code, pick a workspace if prompted, and approve. Codes expire after 10 minutes and work once. Polling returns `authorization_pending` until approved (or `slow_down` if polled faster than `interval`).
 
 ### One address for every workspace
 
-Under email sign-in (`OPENBELT_SIGNIN=email`), the base host (no workspace in its name: `https://<OPENBELT_HOST>`, or `OPENBELT_BASE_HOST` when it has a domain of its own,
-`http://localhost:1337`) is one MCP address for every workspace, for someone who doesn't know their workspace's
-host or has none yet:
+Under email sign-in (`OPENBELT_SIGNIN=email`), the base host (`https://openbelt.com/mcp`, or `https://<OPENBELT_BASE_HOST>/mcp` when self-hosted) acts as one MCP address for every workspace.
 
 ```sh
-claude mcp add --transport http openbelt https://<your domain>/mcp   # then /mcp, and sign in
+claude mcp add --transport http openbelt https://openbelt.com/mcp
 ```
 
-Its `/mcp` 401 and OAuth metadata name the base host. The person signs in there with an email
-code, or with Google when it's set up ([Email sign-in](./viewers.md#email-sign-in)), then a page asks
-which workspace the agent works in: one they're in, one they're invited to
-(picking it accepts the invite), or a new one named from their work domain (`ada@initech.com`:
-`initech`; personal mail: their own name), which they make there as its first admin, invite-only.
+When you sign in with an email code or Google ([Email sign-in](./viewers.md#email-sign-in)), OpenBelt routes you to your workspace:
 
-Signed out, the agent's link opens a sign-in page that names the agent the way the consent page
-does ("Connect paperbot to OpenBelt", and where it sends you back), so continuing there allows it.
-Then nothing more is asked when there is nothing to choose: someone in exactly one workspace goes
-straight back to the agent in it, and someone in none (and with no colleague's workspace to ask to
-join) gets one named for them, as its first admin. With an invite, a colleague's workspace or two of
-their own, the picker asks as before. An agent that knows the person's email (`login_hint`) and a
-person signed in to Google make this one tap.
-The code and tokens carry the workspace they were made in, by its id (`initech~pra_...`; a renamed workspace
-keeps it, [Renaming the workspace](./people.md#renaming-the-workspace)), so the base host's `/mcp`,
-`/_oauth/token` and `/_oauth/revoke` pass each to that workspace's own: the agent is that person in that
-workspace, as if it had signed in on the workspace's host, and Settings, Agents there lists it. Which workspaces to
-offer comes from the base host's index of who is in which workspace (each workspace sends its people as
-they're added), checked with each workspace when the page is made.
+- If you belong to one workspace with no pending invites, you go straight back to your agent.
+- If you belong to multiple workspaces or have an invite, a picker lets you choose (selecting an invite accepts it).
+- If you have no workspace yet, OpenBelt creates one for you as its first admin (invite-only), named from your work domain or personal name.
 
-To name the workspace in the address, add `?workspace=<name>`:
+Codes and tokens carry the workspace's permanent id (`acme~pra_...`), so workspace renames ([People and groups](./people.md)) do not break existing connections. The base host proxies `/mcp`, `/_oauth/token`, and `/_oauth/revoke` to that workspace's Durable Object.
+
+To pin the base address to a specific workspace, pass `?workspace=<name>`:
 
 ```sh
-claude mcp add --transport http openbelt-initech 'https://<your domain>/mcp?workspace=initech'
+claude mcp add --transport http openbelt-acme 'https://openbelt.com/mcp?workspace=acme'
 ```
 
-Its 401 and protected-resource metadata carry the name, so the client's sign-in asks for that
-resource, and the page offers that workspace alone (no Create). Any other pick is refused back to
-the agent, naming the one to pick, and someone who isn't in it is told so before any picker. A sign-in for
-another workspace used at that address is a 401 (`error="invalid_token"`) that says to sign in
-again, so a client set up for one workspace never works in another. Two workspaces from one client:
-add it twice, one name each. A workspace's own host (`https://initech.<host>/mcp`) is always that
-workspace and needs no name.
+The `401` challenge and protected-resource metadata include that workspace name, the picker skips workspace creation, and tokens belonging to any other workspace are refused with `401` (`error="invalid_token"`). To connect one client to two workspaces, add two entries with different `?workspace=<name>` values or use each workspace's own host (`https://<workspace>.openbelt.app/mcp`).
 
-### Grok Bot and other cloud clients
+### Cloud clients and proxies
 
-A cloud client (Grok Bot, Cursor's cloud agents, claude.ai, ChatGPT) runs on its maker's servers,
-so the workspace host has to be reachable from the internet: a deploy on a domain, not `bun run dev`
-or a tailnet-only OpenBelt. Only signing in goes through your browser. Behind a sign-in proxy,
-keep `/mcp`, the OAuth metadata, `/_oauth/token`, `/_oauth/register`,
-`/_oauth/device_authorization` and `/favicon.*` open, and let `/_oauth/authorize` and
-`/_oauth/device` ask the proxy who you are first.
+Cloud clients (Claude, ChatGPT, Cursor cloud agents, Grok Bot) call your MCP endpoint from their own servers, so self-hosted workspaces must be reachable from the internet (not a private tailnet-only instance). If you run a sign-in proxy in front of OpenBelt, leave `/mcp`, `/.well-known/*`, `/_oauth/token`, `/_oauth/register`, `/_oauth/device_authorization`, and `/favicon.*` open while authenticating `/_oauth/authorize` and `/_oauth/device`.
 
-In Grok Bot, ask in the chat: _"Add a custom MCP server called openbelt at
-https://acme.<your domain>/mcp"_ (with "custom server", or it looks in its marketplace), then
-Authorize on the card it shows and Allow on OpenBelt's page within about 15 minutes. Grok Bot signs
-in as Cursor (it's Cursor's client), so the consent page and Settings, Agents say Cursor and send
-you back to `www.cursor.com`. OpenBelt shows itself with its mark: `initialize`'s `serverInfo.icons` (to clients on
-2025-11-25 or later), and `/favicon.ico`. The server icon uses the Ink tile with a 54% mark;
-browser favicons use the same Ink style with a 62% mark for legibility at 16-32px.
+In Grok Bot, ask in chat: `Add a custom MCP server called openbelt at https://acme.openbelt.app/mcp`, then click **Authorize** on the card and **Allow** on OpenBelt within 15 minutes. Grok Bot uses Cursor's OAuth client, so the consent screen and `/agents` list it as Cursor (`www.cursor.com`).
 
-### Refreshing, and how OpenBelt forgives clients
+### Token refresh behavior
 
-What goes wrong with OAuth for MCP is how clients keep tokens: several processes share one login
-and refresh at once, a refreshed token's write gets lost and the old one comes back, some never
-refresh. Measured on OpenBelt (each client signed in, calls spaced past a 60 second token, two
-processes started together):
+Different MCP clients handle token refresh differently, especially when multiple local processes share one login:
 
-| Client                 | Refreshes                           | Two processes at once         |
-| ---------------------- | ----------------------------------- | ----------------------------- |
-| Codex 0.164            | before the token runs out           | one refresh, both use it      |
-| Claude Code 2.1        | at every start, often several times | one after the other, no clash |
-| pi 1.4                 | before the token runs out           | one refresh, both use it      |
-| opencode 2.2           | after a 401                         | both refresh the same token   |
-| MCP SDK 1.32 (scripts) | after a 401                         | up to the program             |
+| Client                 | When it refreshes | Two processes at once       |
+| ---------------------- | ----------------- | --------------------------- |
+| Codex 0.164            | Before expiry     | One refresh; both use it    |
+| Claude Code 2.1        | At every start    | Serialized; no clash        |
+| pi 1.4                 | Before expiry     | One refresh; both use it    |
+| OpenCode 2.2           | After a `401`     | Both refresh the same token |
+| MCP SDK 1.32 (scripts) | After a `401`     | Depends on caller           |
 
-On a refresh that fails (`invalid_grant`), each tries once and asks you to sign in again; none
-loops. So:
+OpenBelt handles all five patterns cleanly:
 
-- An access token lasts 30 days unused (`OPENBELT_OAUTH_ACCESS_TTL_SECONDS`), and slides while it's
-  used: an agent that never refreshes keeps working. Every request is checked against the sign-in,
-  so signing out still stops it at once.
-- Each refresh gives a new refresh token too, derived from the old one. The previous refresh token,
-  until its successor is used, gets that same successor again: refreshes of one token at once all
-  get one pair, and a second process or a lost write catches up. One older than that is refused
-  (`invalid_grant`) without signing anyone out: the copy with the newest token goes on.
-- Signed out on the spot: a refresh token presented by another client (it leaked), or a code used
-  twice.
+- **30-day sliding TTL:** Access tokens last 30 days unused (`OPENBELT_OAUTH_ACCESS_TTL_SECONDS`) and slide forward while used, so clients that never refresh keep working. Every call checks live grant state, so signing out revokes access immediately.
+- **Concurrent refresh grace:** Refreshing issues a rotated refresh token derived from the previous one. Until the new token is used, presenting the immediately preceding refresh token returns the same successor pair so racing processes or lost writes recover without forcing re-login. Anything older returns `invalid_grant` without revoking the newer copy.
+- **Leak protection:** A refresh token presented by a different client, or an authorization code used twice, revokes the grant on the spot.
 
 ## Tokens
 
-An API token suits any agent on your own machine, and anything that can't sign in (a script, a CI job), sent as
-`Authorization: Bearer <token>`.
+API tokens work for scripts, CI pipelines, and local agents that prefer a static header (`Authorization: Bearer <token>`). Send API tokens to the workspace's own host (`https://<workspace>.openbelt.app/mcp`), not the base host.
 
-Make one in your settings (Agents, `<workspace host>/agents`, signed in through the workspace's
-front door: it's shown once, with the `claude mcp add` command), or with a token, another for yourself
-(`bun run workspace tokens create --label laptop`, or `POST /_me/tokens/create`); a workspace admin lists and
-revokes anyone's. The platform's admin token
-makes one for any email, adding them to the workspace when they're new:
+Create an API token in any of three ways:
+
+1. **In the browser:** Open `https://<workspace>.openbelt.app/agents` and create a token. The token value is shown once alongside a ready-to-paste `claude mcp add` command.
+2. **From the CLI or MCP:** Run `openbelt token create --label laptop` (or `POST /_me/tokens/create`). Workspace admins can list and revoke any member's tokens (`openbelt token list --workspace`, `openbelt token revoke <id> --workspace`).
+3. **Platform admin API (self-hosted):** Use `OPENBELT_ADMIN_TOKEN` to mint a token for any email, adding that person to the workspace if they are new:
 
 ```sh
-curl -X POST http://acme.localhost:1337/_ops/tokens \
-  -H "Authorization: Bearer $OPENBELT_ADMIN_TOKEN" -d '{"email": "ada@acme.com", "days": 30}'
-# {"workspace": "acme", "user": "ada@acme.com", "person": "p_...", "id": "t_...", "token": "pr_...", "expires": "...", "mcp": "http://acme.localhost:1337/mcp"}
+curl -X POST https://acme.openbelt.app/_ops/tokens \
+  -H "Authorization: Bearer $OPENBELT_ADMIN_TOKEN" \
+  -H "content-type: application/json" \
+  -d '{"email": "ada@acme.com", "days": 30}'
 ```
 
-(`"user"` still works in place of `"email"`.) `bun run dev` prints one for you, and
-`bun run try:pi` wires one into pi. Only the token's hash is stored, so it's shown once. A
-refused token is a 401 that says why: not this workspace's, expired (when), or revoked (when, and by
-whom, such as the person being removed).
-
-Tokens made before people existed kept working: each one's user became a person (the email
-lowercased; a user that wasn't an email became `<user>@legacy.invalid`), and the apps they own
-name them.
+OpenBelt stores only a hash of each token, so its plaintext is returned once. Refused tokens receive a `401` naming the reason: wrong workspace, expired (with timestamp), or revoked (with timestamp and actor).
 
 ## Tools
 
-`tools/list` gives an agent `search` and `call`. Each operation below is run with
-`call({ tool, args })`; `search` gives its description and input schema (the text is in
-`packages/platform/src/mcp.ts`). A name that isn't an operation is refused with a pointer to
-`search`. The `docs` operation is the guide agents read first: sections of
-[Getting started](./start.md), [Apps](./apps.md), [SDK](./sdk.md), [Functions](./functions.md), [Code](./code.md), [Who can change what](./rules.md),
-[Who is viewing](./viewers.md), [Debugging](./debugging.md) and [Connections](./connections.md),
-as those pages have them. With no arguments it's an index (each page, a line on what it covers,
-its sections); `docs({ page })` is one page and `docs({ page, section })` one section.
+OpenBelt exposes two top-level MCP tools on `/mcp` so tool lists stay compact regardless of how many apps or connections a workspace has:
 
-- Finding operations and what the workspace has: `search({ query: "expense reports" })` lists the
-  operations that match (up to 6, each with its input schema) and the few apps (each with
-  up to 4 functions, matching first, then the ones its description names, with their input schema and the exact `call_function` call
-  (`more` names the `app_info` call that lists the rest),
-  and the collections and skills that match, and its owner) and connections that fit, a few KB however big the
-  workspace. Among apps that match as well, yours (you made it or ran its functions) and the ones more
-  people run come first, so in a workspace of thousands the app everyone files expenses with outranks
-  its look-alikes. It's also how an agent finds a function to run: there's no tool per function.
-- Listing or counting apps: `app_list` gives every app in the workspace, a page at a time (default 20, at
-  most 50): name, URL, description, owner and last update, with `total` and `nextOffset` (null on the
-  last page). `owner` (an email, or `"me"`) lists one person's apps, `sort` is `updated` (newest
-  first, the default), `created` or `name`. A page stays small however many apps there are.
-- Apps: `app_info`, `app_files` and `app_diff` read them; `deploy_app`,
-  `promote_app` and `preview_reset` change them and their preview environments, and `app_delete`
-  deletes one for good (`confirm` repeats its name; its owner or an admin). `starter_list` lists the
-  starter apps (tested apps with their first data and a skill: messages, journal, tasks, sketch, pulse, cut)
-  and `starter_add` adds one as yours, live at once; `remix_app` copies an app you can see as yours
-  ([Apps](./apps.md#remix-an-app-made-from-another-as-your-own)); `search` lists the ones that match and aren't added
-  yet under `starters`. `deploy_app` and
-  `app_info` return `public`: null, or a public app's URL for anyone and what it reaches there
-  ([Apps](./apps.md#public-apps-anyone-opens-them-on-the-public-host)).
-- Data: `collection_list`, `collection_add`, `collection_update` and `collection_delete`. On an
-  app you own, or as a workspace admin, they read everything and write past the rules. On anyone
-  else's app they do what your page there does: the collection's rules judge each read and write
-  ([Who can change what](./rules.md#mcp-writes)), and a private app is refused on every tool.
-  `collection_changes` follows a collection (a task queue, a channel): what changed since a cursor,
-  oldest first, and with `wait` (up to 50 seconds) it holds the call until something does. Leave `since`
-  out to start from now, and pass the `cursor` it returns next time. To miss nothing written while you
-  set up, take the cursor first (a call with no `since` and no `wait`), then do the setup, then follow
-  from it. Your own writes come back too: skip them by `updatedBy`, or by `agent` when several agents share one sign-in ([Who is viewing](./viewers.md)). Each document shows once, as it
-  is now; to act on every single write, use a trigger ([Functions](./functions.md#schedules-webhooks-triggers-and-later-runs-nobody-calls)).
-- Functions: `call_function` runs any app's live function (but a webhook's, a trigger's or an
-  internal one: `not_callable`); `function_runs` lists their runs, `set_secret`, `webhook_secret`, `webhook_test` and
-  `preview_side_effects` serve them ([Functions](./functions.md)).
-- Code: `execute` runs your JavaScript with the workspace in reach as `workspace` ([Code](./code.md)).
-- Skills: `skills` lists the workspace's skills (apps' skills and skills snapshotted from MCP
-  connections you have access to) and reads one ([Apps](./apps.md#skills),
-  [Connections](./connections.md#skills-from-connections)). The server also declares MCP's skills
-  extension (`io.modelcontextprotocol/skills`) and answers `skills/list`, `skills/get` and
-  `resources/read` of a `skill://` URI, for clients that load skills themselves.
-- Seeing it: `check_app` (a real browser), `app_picture` (the picture the home page shows on an app's
-  card, as an image, for a client that shows apps without a browser of its own) and `app_logs`.
-- Who you are: `whoami` (the token's person, role and groups, the workspace, how people join it, its
-  admins, and `agent`: what this sign-in or token may do (`level`), which apps (`apps`), and the
-  workspace's own MCP address (`mcp_url`) to give other agents).
-- Telling OpenBelt's team about a problem: `feedback_submit` (`category` bug, not_possible, confusing
-  or other, a one-line `summary`, the person's `goal`, the `details`, and the `tool` involved) keeps
-  the report with your last 20 tool calls as the workspace's activity records them, and returns its
-  id (`FB-12`). A workspace sends at most 20 a day. The guide names it, with its arguments, so an
-  agent reports without a search first; the CLI's command is `openbelt feedback`, and signed-in people
-  can send notes (with an optional image) from **Send feedback** at the foot of the workspace sidebar.
-- Connections, the MCP servers the workspace's admins added: `connections` (which you can use, and
-  why) and `connection_call` (call one's tool through OpenBelt). See [Connections](./connections.md).
+- `search({ query })`: Finds matching first-party operations (up to 6, with input schemas), matching workspace apps (with top functions, collections, skills, and exact `call_function` calls), unadded starter apps, and matching external connections. Pass `query: ""` to list every operation your current role can run.
+- `call({ tool, args })`: Runs any operation by name, such as `call({ tool: "deploy_app", args: { app, files } })`.
 
-Every result but `docs` (which is the guide's text) carries `trace`, the id to pass to `app_logs`,
-and every error ends with `(trace <id>)`: give it to whoever looks into it. The workspace's admins see
-each call in its activity ([Agents' tool calls](./running.md#agents-tool-calls)).
+Every call checks your current workspace role live. After a promotion or demotion, call `search` again; cached admin operation names do not bypass permission checks. Personal credentials and app consents always belong to the signed-in person, even for admins.
 
-A result is JSON, given once as text and once as `structuredContent`, as the MCP spec asks of a
-tool with an output schema. Clients show the model one of the two: Claude Code shows the text,
-Codex and opencode `structuredContent`, so neither can be dropped without hiding the result from
-some agent. Only a client that hands the model the whole result (pi's code mode) sees it twice;
-read `structuredContent` there. Results stay small instead: `app_files` takes `paths`, `around`
-and `lines`, a deploy's diff is cut at 4 KB (`app_diff` pages it), and tool descriptions are
-short. The server's instructions are short too (Codex repeats them in every tool its tool search
-returns); the full introduction opens `docs()`.
+> [!NOTE]
+> In `search` results, a connection's `matchedToolCount` counts matching tools for your query. When `schemasExpanded` is `false`, call `connections` (using the returned `inspect` call) to load its full tool schemas; an empty `tools` array does not mean the connection has no tools.
 
-Refusals come back as tool errors (`isError: true`) whose text says what to change (`check_app`'s
-also carry a report as `structuredContent`, with the reason in `errors`): a missing
-`index.html`, a name someone else owns (with a free one to use), an app that doesn't exist (with
-the tool that lists them), a deploy that conflicts with a newer one (with a diff of it).
+### Directory endpoint (`/mcp/directory`)
 
-In search results, a connection's `matchedToolCount` counts this query's matches.
-`schemasExpanded: false` means its tool schemas have not been loaded. Follow `inspect` to
-read the connection; an empty `tools` array does not establish that the connection has no tools.
+Connector directories that disallow generic `search` and `call` dispatchers can connect to `<origin>/mcp/directory`. It uses the same OAuth flow and workspace permissions, exposes a curated list of discrete first-party tools (`whoami`, `docs`, `starter_list`, `starter_add`, `app_list`, `app_info`, `app_files`, `app_logs`, `deploy_app`, `promote_app`, `check_app`, `collection_list`, `collection_add`, `collection_update`, `collection_delete`, `call_function`) with explicit `title`, `readOnlyHint`, `destructiveHint`, and `openWorldHint` annotations, and refuses calls outside that set. On a self-hosted base host, setting `OPENBELT_OPENAI_APPS_CHALLENGE` serves `/.well-known/openai-apps-challenge` as `text/plain`.
+
+### Built-in documentation (`docs`)
+
+<!-- generated:docs-pages:start -->
+
+The `docs` operation serves sections of [Getting started](./start.md), [Apps](./apps.md), [SDK](./sdk.md), [AI](./ai.md), [Functions](./functions.md), [Code (execute)](./code.md), [Access rules](./rules.md), [Users & auth](./viewers.md), [Debugging](./debugging.md), [Connections](./connections.md) and [Workspace automation](./workspace.md), as those pages have them.
+
+<!-- generated:docs-pages:end -->
+
+Call `docs({})` with no arguments for the full index, `docs({ page })` for one page, or `docs({ page, section })` for one section.
+
+### Starter apps
+
+Agents can inspect and install tested starter apps (each with example data and a built-in skill) using `starter_list` and `starter_add`:
+
+| Starter    | What it provides                                           |
+| ---------- | ---------------------------------------------------------- |
+| `messages` | Team message board with live posts and replies             |
+| `journal`  | Daily log written by people and agents                     |
+| `tasks`    | Shared task list that people and agents claim and complete |
+| `sketch`   | Collaborative drawing board                                |
+| `pulse`    | Lightweight status check-ins and team pulse updates        |
+| `cut`      | Short link and clip utility                                |
+
+`starter_add` deploys the starter immediately under your ownership; `remix_app` copies any visible app as your own ([Apps](./apps.md#remix-an-app-made-from-another-as-your-own)).
+
+### Operation groups
+
+- **Discovery and identity:** `search`, `docs`, `whoami` (person, role, groups, agent scope, workspace `mcp_url`), `app_list` (paged, filterable by `owner` and `sort`), and `skills` (also exposed via the MCP skills extension `io.modelcontextprotocol/skills` with `skills/list`, `skills/get`, and `skill://` resources).
+- **Apps and previews:** `app_info`, `app_files`, `app_diff`, `deploy_app`, `promote_app`, `preview_reset`, `preview_side_effects`, `remix_app`, and `app_delete` (requires `confirm` matching the app name; owner or admin). `deploy_app` and `app_info` include `public` when public access is enabled ([Apps](./apps.md#public-apps-anyone-opens-them-on-the-public-host)).
+- **Data:** `collection_list`, `collection_add`, `collection_update`, `collection_delete`, and `collection_changes`. On apps you own (or as a workspace admin), data tools bypass page rules; on other people's apps, collection rules apply ([Who can change what](./rules.md#mcp-writes)) and private apps are refused. Pass `wait` (up to 50 seconds, or 600 seconds with MCP Tasks) to `collection_changes` to tail a collection from a cursor; filter your own writes by `updatedBy` or `agent` ([Who is viewing](./viewers.md)), or use a trigger to catch every write ([Functions](./functions.md#schedules-webhooks-triggers-and-later-runs-nobody-calls)).
+- **Functions and code:** `call_function`, `function_runs`, `set_secret`, `webhook_secret`, `webhook_test` ([Functions](./functions.md)), and `execute` to run JavaScript against the workspace ([Code](./code.md)).
+- **Verification and logs:** `check_app` (real headless browser), `app_picture` (app card preview image), `app_logs`, and `feedback_submit` (attaches your last 20 workspace tool calls and returns an id such as `FB-12`; up to 20 per workspace per day).
+- **External connections:** `connections` and `connection_call` ([Connections](./connections.md)).
+
+### Every first-party operation
+
+<!-- generated:mcp-tools:start -->
+
+| Operation              | `/mcp/directory` | Summary                                                                                                                                                          |
+| ---------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app_delete`           | no               | Delete an app for good: every version, its data, files, functions' runs and logs, its preview environments and the connections allowed to it.                    |
+| `app_diff`             | no               | What changed between two of an app's versions, as a unified diff, 16 KB a page: e.g.                                                                             |
+| `app_files`            | yes              | A version's source files with their contents (default: the live version), and that version to pass to deploy_app as base_version.                                |
+| `app_info`             | yes              | An app's URL (and public: its public URL or null), owner, live version and files (unreadable: null, or why openbelt.json couldn't be read; pages and...          |
+| `app_list`             | yes              | Every app in the workspace, a page at a time: name, URL, description, owner and last update, with total (how many match) and nextOffset (null on the last page). |
+| `app_logs`             | yes              | An app's log, newest first: deploys, promotions, data writes (in an environment they say preview <env>), 404s, and errors from people's browsers (uncaught...    |
+| `call_function`        | yes              | Run an app's function as you (search finds one by what it does, with its input schema).                                                                          |
+| `check_app`            | yes              | Open an app's page in a real headless browser, run steps (a whole flow in one call), and report what a person would see: each step ok or FAILED with why, JS...  |
+| `collection_add`       | yes              | Add JSON documents to an app's collection, like db.collection(name).add(data): one (data) or up to 500 (docs: [{ data }, ...]) in one go, all or none.           |
+| `collection_changes`   | no               | What changed in an app's collection since a cursor, oldest first: to follow a collection (a task queue, a channel) without reading it all again.                 |
+| `collection_delete`    | yes              | Delete one document by id, or with all: true every document in the collection (to clear test data).                                                              |
+| `collection_list`      | yes              | Read an app's documents in one collection, newest first (or filtered/sorted/searched): the same data pages read with db.collection(name).list().                 |
+| `collection_update`    | yes              | Change documents by id, as pages do with update(id, patch): data's fields are merged in (shallow).                                                               |
+| `connection_call`      | no               | Call a tool of one of the workspace's connections, e.g.                                                                                                          |
+| `connections`          | no               | Search first: before building an app, connections({ search: "pokemon" }) (what it's about: its data or service) lists the few connections that match, with...    |
+| `deploy_app`           | yes              | Publish an app's files as a new version; the first deploy creates the app (its name is then yours).                                                              |
+| `docs`                 | yes              | How to build and deploy an app or manage workspace settings, a page at a time.                                                                                   |
+| `execute`              | no               | Run JavaScript on OpenBelt as you, with the workspace in reach as workspace: every app's functions (await workspace.apps.<app>.fn.<name>(input)), data...        |
+| `feedback_submit`      | no               | Tell OpenBelt's team about a problem you hit here: a bug, something OpenBelt can't do yet, or docs, a schema or a refusal that misled you.                       |
+| `file_delete`          | no               | Delete a file from an app's files: its bytes, its record and the room it took.                                                                                   |
+| `file_from_url`        | no               | Copy a file (a picture, PDF, audio, video) at a public https URL into an app's files (where pages' files.put puts them), up to the file limit (app_info...       |
+| `file_upload_url`      | no               | Upload files (pictures, PDFs, audio, video) from your computer to an app's files: returns a 10-minute link storing up to count files (default 1, max 100)...     |
+| `function_runs`        | no               | An app's function runs, newest first, whatever started them (page, app:<name>, agent, schedule, webhook, data, later): who, version, input, attempts...          |
+| `preview_reset`        | no               | Delete a preview environment's data on every app in it (or only app's), to start a test over.                                                                    |
+| `preview_side_effects` | no               | Whether a preview environment's functions send what changes things outside OpenBelt (a fetch other than GET or HEAD, a connection tool not marked read-only).    |
+| `promote_app`          | yes              | Make versions live.                                                                                                                                              |
+| `remix_app`            | no               | Remix an app: a new app in this workspace, the caller's own, made from another app and live at once.                                                             |
+| `set_secret`           | no               | Get the link where a person gives an app a secret its functions send (an API key).                                                                               |
+| `skills`               | no               | The workspace's skills (Agent Skills: a SKILL.md of instructions and the files it refers to).                                                                    |
+| `starter_add`          | yes              | Add a starter app (starter_list) to the workspace as yours: a tested app with its first data and a skill, live at once.                                          |
+| `starter_list`         | yes              | The starter apps you can add to the workspace: tested apps, each live in a second with its first data and a skill of its own.                                    |
+| `webhook_secret`       | no               | A webhook's URL and secret (openbelt.json "webhooks", once deployed), how a delivery is signed, and a curl that sends a signed test one (webhook_test does...    |
+| `webhook_test`         | no               | Send a webhook a test delivery exactly as an outside sender would, through the same signature checks and run (no shell needed): sign: "good" signs body with...  |
+| `whoami`               | yes              | Who this token is in the workspace: the person (id, email, name, role, status), their groups, the workspace, how people join it (open or invite), its...         |
+
+<!-- generated:mcp-tools:end -->
+
+### Results, traces, and refusals
+
+- **Trace IDs:** Every result except `docs` includes a `trace` field, and every error ends with `(trace <id>)`. Pass that `trace` to `app_logs` to inspect the call; workspace admins also see every call in workspace activity ([Running OpenBelt](./running.md)).
+- **Dual payload:** Results are returned both as JSON text and as `structuredContent` per the MCP specification so clients that read either field (such as Claude Code, Codex, OpenCode, or pi) see the full answer. Payloads stay compact: `app_files` supports `paths`, `around`, and `lines`, and `deploy_app` trims inline diffs at 4 KB (`app_diff` pages larger diffs).
+- **Actionable refusals:** Failed checks return `isError: true` with an explanation of what to fix, such as a missing `index.html`, an unavailable app name (with a suggestion), or a deploy conflict (with a diff). `check_app` failures also attach the structured browser report in `structuredContent`.
 
 ## Sessions
 
-MCP `2026-07-28` clients send every call without a session. Older `2025-*` clients open a session
-and OpenBelt keeps it across restarts so an evicted object resumes it transparently.
+MCP `2026-07-28` clients run sessionless and send every call directly without establishing a session.
 
-## Tasks
+Older `2025-*` clients open a session backed by a per-person Durable Object (`McpDO`). Each session's `initialize` request is persisted so an instance that sleeps after 10 minutes of idle time (`OPENBELT_ACTOR_SLEEP_SECONDS`) transparently resumes the session on the next call. Unknown sessions or sessions older than the newest 50 return HTTP `404` with JSON-RPC error code `-32001` prompting the client to send `initialize` again.
 
-OpenBelt advertises the MCP Tasks extension (`io.modelcontextprotocol/tasks`, SEP-2663) on
-`2026-07-28`. When a client includes `io.modelcontextprotocol/tasks` in its per-request
-`clientCapabilities`, long-running operations return a `CreateTaskResult` handle (`resultType: "task"`)
-and clients poll `tasks/get` or stop them cooperatively with `tasks/cancel`:
+Every request validates the bearer token independently, so a session ID alone grants no access and removing a person stops their sessions on the next call. Because OpenBelt's tool list is static, `subscriptions/listen` returns `-32601` (method not found).
 
-- `check_app` and `app_picture`: fast checks still return synchronously; checks past 1.5s queue
-  for browser slots up to 60s with live status updates instead of failing at 20s, and uncaptured
-  `app_picture` calls return the WebP once captured.
-- `connection_call`: slow connections upgrade to a Task, mirror upstream task progress, and
-  forward `tasks/cancel` upstream.
-- `collection_changes`: `wait` extends from 50s to 600s as a non-blocking background watch while
-  leaving `McpDO` free for other calls; if changes already exist, it returns synchronously.
-- `execute` and `call_function` (with `inputs`): fast runs stay synchronous; runs past 1.5s report
-  progress and `tasks/cancel` stops the QuickJS sandbox mid-run.
+## MCP Tasks
 
-Clients that do not declare `io.modelcontextprotocol/tasks` always receive synchronous results.
+On protocol version `2026-07-28`, OpenBelt advertises the MCP Tasks extension (`io.modelcontextprotocol/tasks`, SEP-2663). Clients that declare `io.modelcontextprotocol/tasks` in `clientCapabilities` receive a `CreateTaskResult` handle (`resultType: "task"`) for long-running operations and can poll `tasks/get` or cancel cooperatively with `tasks/cancel`:
 
-Each person gets their own MCP server instance (a Durable Object, by their id). It keeps
-2025-era sessions, and saves each one's `initialize` request: an idle instance sleeps
-after ten minutes (`OPENBELT_ACTOR_SLEEP_SECONDS`), which loses the sessions in memory,
-and the next request on a saved session starts it again under the id the client already has, once
-however many requests arrive together. So an agent can idle as long as it likes. A session that
-can't be started again (one this instance never issued, or one older than the person's newest 50)
-gets a 404, and the client starts a new session, as the MCP spec says (one from before people,
-when instances were by email, is moved over first). The 404's body is a JSON-RPC error (code
--32001) that names the session, says why, and says to send `initialize` again, and the platform
-log has the same line (`MCP session <id> can't be resumed: <why>`), with the trace.
-2026-07-28 clients are sessionless, and OpenBelt's tool list never changes, so it takes no
-subscriptions: `subscriptions/listen` is refused (-32601, method not found). Every request is checked against its token, so a session id
-alone grants nothing, and a removed person's session is refused on its next request.
+| Operation                                  | Behavior with MCP Tasks                                                                                                                                        |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `check_app`, `app_picture`                 | Fast checks return synchronously; runs past 1.5s queue for browser slots up to 60s with live progress updates instead of timing out at 20s.                    |
+| `connection_call`                          | Slow upstream calls upgrade to a Task, mirror upstream progress, and forward `tasks/cancel`.                                                                   |
+| `collection_changes`                       | Extends `wait` from 50s to 600s as a non-blocking background watch while keeping `McpDO` free for other calls; returns synchronously if changes already exist. |
+| `execute`, `call_function` (with `inputs`) | Fast runs return synchronously; runs past 1.5s report progress and `tasks/cancel` stops the QuickJS sandbox mid-run.                                           |
+
+Clients that do not advertise `io.modelcontextprotocol/tasks` always receive synchronous responses.
+
+## Events
+
+OpenBelt advertises MCP Events (`io.modelcontextprotocol/events`, webhook delivery profile) on `2026-07-28` (`server/discover` and `initialize`). Clients discover events with `events/list`, register a Standard Webhooks endpoint with `events/subscribe`, and stop deliveries with `events/unsubscribe`:
+
+- **`collection.changed`:** fires when a live document is added, updated, or deleted in a readable collection (`arguments`: `{ app, collection, ops?, where?, includeOwn? }`). Collection read rules and app visibility apply on every event; making an app private, deleting it, or removing a person revokes affected subscriptions immediately.
+- **Verification and signing:** `events/subscribe` rejects private, loopback, metadata, and non-HTTPS destinations (localhost allowed only with `OPENBELT_ALLOW_LOCAL_CONNECTIONS=1`), requires a Standard Webhooks `whsec_` secret (24 to 64 raw bytes), and sends a signed `{ type: "verification", subscriptionId, challenge }` POST that the receiver must echo back as `{ "challenge": "<challenge>" }`. Deliveries are signed with HMAC-SHA256 (`v1,<base64>`) in `webhook-signature` alongside `webhook-id`, `webhook-timestamp`, and `x-mcp-subscription-id`, and never follow redirects.
+- **Leases and retries:** subscriptions upsert deterministically per person, URL, event name, and arguments, returning `{ id, refreshBefore, expiresAt }`. Failed deliveries (`5xx`, `429`, timeouts) retry durably on `WorkspaceDO` with exponential backoff reusing `webhook-id`; `404` and `410` auto-deactivate the subscription.

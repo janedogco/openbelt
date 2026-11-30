@@ -1,6 +1,6 @@
 # OpenBelt vision
 
-The open-source app store for you and your agents. Your agents build small apps, OpenBelt hosts
+The open-source agentic app platform. Your agents build small apps, OpenBelt hosts
 them, and your company uses them. Shopify's Quick, for every company.
 
 OpenBelt is a hosted platform first: many companies (workspaces), each with up to tens of thousands of
@@ -38,7 +38,7 @@ docs, tool descriptions, errors, and every name in code (`deploy_app`, `AppDO`, 
 ## Not building
 
 - npm or a build step for apps.
-- A public marketplace. A workspace's app store is its own apps, never other workspaces'.
+- A public marketplace. A workspace's Apps page is its own apps, never other workspaces'.
 - Per-app backends as the default. Server functions come later as an opt-in, not the shape of an app.
 - Approvals (a call that pauses until a human says yes). Not a focus for the short term: they're
   annoying, so connection access stays `none`, `read` or `all`.

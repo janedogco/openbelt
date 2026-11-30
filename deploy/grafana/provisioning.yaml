@@ -1,5 +1,5 @@
 # Grafana's provider for OpenBelt's dashboards (deploy/grafana/dashboards/, built by bun run grafana build from
-# scripts/grafana/dashboards.ts). The server's front and compose's telemetry profile mount it into grafana/otel-lgtm. Grafana reads
+# scripts/ops/grafana/dashboards.ts). The server's front and compose's telemetry profile mount it into grafana/otel-lgtm. Grafana reads
 # the folder every 30 s; a dashboard changed in its UI can't be saved over the file: change it in code.
 apiVersion: 1
 

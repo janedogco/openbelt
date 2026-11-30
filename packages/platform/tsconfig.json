@@ -1,8 +1,0 @@
-{
-  "extends": "../../tsconfig.base.json",
-  "compilerOptions": {
-    "lib": ["ES2024", "ESNext.TypedArrays"],
-    "types": ["bun"]
-  },
-  "include": ["src/**/*.ts", "src/app-icons.json", "providers/*.ts", "providers/*.json"]
-}

@@ -1,6 +1,6 @@
 # Built here or by the image's own cli stage, never sent as context.
-cli/target
-cli/dist
+apps/cli/target
+apps/cli/dist
 **/node_modules
 .verify
 .dev

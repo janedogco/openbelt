@@ -4,6 +4,8 @@ const { errorFields } = require("./debug.cjs")
 
 const { startDeviceSync } = require("./devices.cjs")
 
+const { startStudioRunner } = require("./studio-runner.cjs")
+
 const { safeOrigin, workspaceOriginOf } = require("./util.cjs")
 
 const DEFAULT_WORKSPACE_URL = "https://openbelt.com/start"
@@ -81,6 +83,8 @@ function getLoginItemEnabled() {
  *   runInstallFlow: (origin: string, options?: import("./types.d.ts").RunInstallOptions) => Promise<import("./types.d.ts").InstallFlowResult>
  *   removeInstalledApp: (origin: string) => void
  *   cancelPermissionSheet: (origin: string) => boolean
+ *   openWorkspaceWindow: (url: string, options?: { focusExisting?: boolean }) => Promise<{ ok: boolean; url: string; origin?: string; error?: string }>
+ *   studioMgr: () => import("./types.d.ts").StudioAgentManager | null
  * }} deps
  */
 function createSessionManager(state, deps) {
@@ -379,11 +383,43 @@ function createSessionManager(state, deps) {
   }
 
   /**
+   * @param {string} workspaceOrigin
+   * @returns {import("./types.d.ts").StudioRunnerHandle | null}
+   */
+  function ensureStudioRunner(workspaceOrigin) {
+    const existing = state.studioRunners.get(workspaceOrigin)
+
+    if (existing) {
+      existing.wake()
+
+      return existing
+    }
+
+    const mgr = deps.studioMgr()
+
+    if (!mgr) return null
+
+    const runner = startStudioRunner({
+      workspaceUrl: workspaceOrigin,
+      device: state.hostDevice,
+      session: getWorkspaceSession(workspaceOrigin),
+      studioMgr: mgr,
+      log: state.log,
+    })
+
+    state.studioRunners.set(workspaceOrigin, runner)
+
+    return runner
+  }
+
+  /**
    * @param {string} workspaceUrl
    * @returns {import("./types.d.ts").DeviceSyncHandle}
    */
   function ensureWorkspaceSync(workspaceUrl) {
     const workspaceOrigin = new URL(workspaceUrl).origin
+    ensureStudioRunner(workspaceOrigin)
+
     const existing = state.deviceSyncs.get(workspaceOrigin)
 
     if (existing) return existing
@@ -396,7 +432,15 @@ function createSessionManager(state, deps) {
       install: (origin) => deps.runInstallFlow(origin, { fromSync: true }),
       remove: deps.removeInstalledApp,
       cancelPrompt: deps.cancelPermissionSheet,
-      log: state.log,
+      log: (event, fields) => {
+        const entry = state.log(event, fields)
+
+        if (event === "sync.signed_in") {
+          state.studioRunners.get(workspaceOrigin)?.wake()
+        }
+
+        return entry
+      },
     })
 
     state.deviceSyncs.set(workspaceOrigin, sync)
@@ -497,9 +541,10 @@ function createSessionManager(state, deps) {
 
   /**
    * @param {string} [source]
+   * @param {{ focusExisting?: boolean }} [options]
    * @returns {Promise<{ ok: boolean; url: string; skipped?: boolean }>}
    */
-  async function openWorkspace(source = "tray") {
+  async function openWorkspace(source = "tray", { focusExisting = false } = {}) {
     const url = resolveWorkspaceUrl()
 
     if (process.env.OPENBELT_DESKTOP_NO_EXTERNAL_OPEN === "1") {
@@ -511,9 +556,15 @@ function createSessionManager(state, deps) {
     state.log("workspace.open", { source, url })
 
     try {
-      await shell.openExternal(url)
+      const result = await deps.openWorkspaceWindow(url, { focusExisting })
 
-      return { ok: true, url }
+      if (!result.ok) {
+        state.log("workspace.open_failed", { source, url, error: result.error })
+
+        return { ok: false, url }
+      }
+
+      return { ok: true, url: result.url }
     } catch (err) {
       state.log("workspace.open_failed", { source, url, ...errorFields(err) })
 

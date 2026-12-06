@@ -1,5 +1,5 @@
 {
-  document.addEventListener("click", (e) => {
+  on(document, "click", (e) => {
     const target = e.target
 
     if (!(target instanceof Element)) return

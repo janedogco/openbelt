@@ -33,7 +33,7 @@ import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 
-export const DEPLOYS_PER_HOUR = positive("OPENBELT_DEPLOYS_PER_HOUR", 300)
+export const DEPLOYS_PER_HOUR = positive("OPENBELT_DEPLOYS_PER_HOUR", 1000)
 
 export const DEPLOYS_KEY = "deploys:recent"
 
@@ -82,8 +82,16 @@ export const decodeWorkspaceId = Schema.decodeUnknownSync(WorkspaceId)
 
 export const decodeWorkspaceName = Schema.decodeUnknownSync(WorkspaceName)
 
-export const cli = (...commands: ReadonlyArray<readonly [usage: string, summary: string]>) => ({
-  "openbelt/cli": commands.map(([usage, summary]) => ({ usage, summary })),
+export const cli = (
+  ...commands: ReadonlyArray<
+    readonly [usage: string, summary: string, options?: { readonly secretEndpoint?: string }]
+  >
+) => ({
+  "openbelt/cli": commands.map(([usage, summary, options]) =>
+    options?.secretEndpoint === undefined
+      ? { usage, summary }
+      : { usage, summary, secretEndpoint: options.secretEndpoint },
+  ),
 })
 
 /** How many workspaces one person may make with workspace_create in an hour (counted by ApexDO, with those made in the browser). */
@@ -253,6 +261,7 @@ export const testActor = (user: string, person: Writer): Actor => ({
   writer: person,
   rules: "apply",
   testFor: user,
+  groups: [],
 })
 
 export const testPeopleIn = (
@@ -344,6 +353,12 @@ export const howSigned = (
       return {
         signing: "Not signed: anyone may POST it (verify: none).",
         test: `curl -X POST '${base}' -H 'content-type: application/json' -d '{"test":true}'`,
+      }
+    case "callback":
+      return {
+        signing:
+          "Only signed links: a delivery is run only at a link the app's own function made with ctx.webhooks.url (expires and sig in its query), which it hands to the sender; any other POST is a 401 and nothing runs.",
+        test: "A function calls ctx.webhooks.url(fn, { key }) and gives the sender its url; curl -X POST '<that url>' -d '{\"test\":true}' runs it.",
       }
     case "token":
       return {
@@ -455,6 +470,69 @@ export const supportsUrlElicitation = (request: {
 }) =>
   request.protocolVersion === "2026-07-28" &&
   request.clientCapabilities.elicitation?.url !== undefined
+
+export const supportsUrlElicitation2025 = (request: {
+  readonly protocolVersion: string
+  readonly clientCapabilities: McpSchema.ClientCapabilities
+}) =>
+  request.protocolVersion === "2025-11-25" &&
+  request.clientCapabilities.elicitation?.url !== undefined
+
+const URL_ELICITATION_REQUIRED_CODE = -32042
+
+const URL_ELICITATION_META = "openbelt/urlElicitation"
+
+const UrlElicitationMeta = Schema.decodeUnknownOption(
+  Schema.Struct({
+    jsonrpc: Schema.Literal("2.0"),
+    id: Schema.Union([Schema.String, Schema.Number, Schema.Null]),
+    result: Schema.Struct({
+      _meta: Schema.Struct({
+        [URL_ELICITATION_META]: Schema.Struct({
+          mode: Schema.Literal("url"),
+          elicitationId: Schema.String,
+          url: Schema.String,
+          message: Schema.String,
+        }),
+      }),
+    }),
+  }),
+)
+
+/** Sentinel tool result that McpDO turns into a JSON-RPC -32042 URLElicitationRequiredError on MCP 2025-11-25. */
+export const urlElicitationErrorResult = (message: string, url: string) =>
+  new McpSchema.CallToolResult({
+    isError: true,
+    content: [{ type: "text", text: `${message} ${url}` }],
+    _meta: {
+      [URL_ELICITATION_META]: {
+        mode: "url",
+        elicitationId: crypto.randomUUID(),
+        url,
+        message,
+      },
+    },
+  })
+
+export const upgradeUrlElicitationError = (reply: Json): Json =>
+  Option.match(UrlElicitationMeta(reply), {
+    onNone: () => reply,
+    onSome: (parsed) => {
+      const elicitation = parsed.result["_meta"][URL_ELICITATION_META]
+
+      return {
+        jsonrpc: "2.0",
+        id: parsed.id,
+        error: {
+          code: URL_ELICITATION_REQUIRED_CODE,
+          message: elicitation.message,
+          data: {
+            elicitations: [elicitation],
+          },
+        },
+      }
+    },
+  })
 
 export const elicitActionOf = (
   request: {

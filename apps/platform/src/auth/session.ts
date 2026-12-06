@@ -58,11 +58,13 @@ const Session = Schema.Union([
     readonly: Schema.optionalKey(Schema.Boolean),
   }),
   // OpenBelt taking app `app`'s gallery picture (shots.ts): that app, and the apps that aren't private (gateway.ts onAppHost).
+  // `env` is set only when pre-shooting an unsaved Studio draft preview.
   Schema.Struct({
     kind: Schema.Literal("shot"),
     host: Schema.String,
     until: Schema.Number,
     app: AppName,
+    env: Schema.optionalKey(Schema.String),
   }),
   // Someone who signed in with an email code (OPENBELT_SIGNIN=email): `session` names the workspace's record of it (login.ts), which is
   // asked on every request, together with its originating base-host sign-in, so signing out ends the browser session across workspaces.

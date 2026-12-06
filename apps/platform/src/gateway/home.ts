@@ -16,6 +16,7 @@ import {
 import { publicNameOf, publicUrl } from "../lib/public.ts"
 import { refusedPage, remixPage } from "../web/pages/index.ts"
 import { STARTERS } from "../objects/workspace/starters.ts"
+import { hasStudioAi } from "./helpers.ts"
 import {
   cardOf,
   decodeWorkspaceName,
@@ -95,6 +96,7 @@ export const openGatewayHome = (ctx: GatewayContext) => {
   const {
     apex,
     workspaces,
+    aiConfig,
     billingConfig,
     studioEnabled,
     signingInAt,
@@ -358,7 +360,7 @@ export const openGatewayHome = (ctx: GatewayContext) => {
         Effect.map((made) =>
           json({
             app: name,
-            url: `${frameUrl(workspaceOrigin, name)}${made.needs.length === 0 ? "?remixed=" : `?remixed=${encodeURIComponent(made.needs.join(","))}`}`,
+            url: `${frameUrl(workspaceOrigin, name)}${made.needs.length === 0 ? "?_ob_remixed=" : `?_ob_remixed=${encodeURIComponent(made.needs.join(","))}`}`,
             ...made,
             trace,
           }),
@@ -455,12 +457,43 @@ export const openGatewayHome = (ctx: GatewayContext) => {
       )
     }
 
-    const found = yield* workspaces
-      .getByName(workspace.id)
-      .gallery(ask, HOME_SHELF, who.viewer?.email ?? null)
+    const viewerEmail = who.viewer?.email ?? null
+    const holder = workspaces.getByName(workspace.id)
+
+    if (asked.get("grid") === "1") {
+      const found = yield* holder.gallery(ask, HOME_SHELF, viewerEmail)
+      const next = from + found.apps.length < found.total ? from + found.apps.length : null
+
+      const card = (app: Listed) =>
+        cardOf(app, viewerEmail !== null && (found.admin || app.owner === viewerEmail))
+
+      const parts = galleryParts(found.apps.map(card), workspaceOrigin)
+
+      return HttpServerResponse.jsonUnsafe(
+        { html: parts.grid, total: found.total, next },
+        { headers: { "cache-control": "no-store" } },
+      )
+    }
+
+    const [found, form, wsList, archivedRows, aiInfo, runnerConnected] = yield* Effect.all(
+      [
+        holder.gallery(ask, HOME_SHELF, viewerEmail),
+        who.viewer === null ? Effect.succeed(null) : session.formToken(who.viewer.email, url.host),
+        workspacesForMenu(workspace, url, who.viewer),
+        tab === "archived" && who.viewer !== null
+          ? holder.studioArchivedFor(who.viewer.email)
+          : Effect.succeed([]),
+        allowStudio && who.viewer !== null
+          ? holder.aiConnectInfo(who.viewer)
+          : Effect.succeed({ ok: false as const }),
+        allowStudio && who.viewer !== null
+          ? holder.studioRunnerConnectedForEmail(who.viewer.email)
+          : Effect.succeed(false),
+      ],
+      { concurrency: 6 },
+    )
 
     const next = from + found.apps.length < found.total ? from + found.apps.length : null
-    const viewerEmail = who.viewer?.email ?? null
 
     // Its owner or a workspace admin may delete an app; the workspace checks again when asked.
     const card = (app: Listed) =>
@@ -473,25 +506,8 @@ export const openGatewayHome = (ctx: GatewayContext) => {
       return taken === undefined ? null : { card: card(taken.app), free: taken.free }
     }
 
-    if (asked.get("grid") === "1") {
-      const parts = galleryParts(found.apps.map(card), workspaceOrigin)
-
-      return HttpServerResponse.jsonUnsafe(
-        { html: parts.grid, total: found.total, next },
-        { headers: { "cache-control": "no-store" } },
-      )
-    }
-
-    const [form, wsList, archivedRows] = yield* Effect.all(
-      [
-        who.viewer === null ? Effect.succeed(null) : session.formToken(who.viewer.email, url.host),
-        workspacesForMenu(workspace, url, who.viewer),
-        tab === "archived" && who.viewer !== null
-          ? workspaces.getByName(workspace.id).studioArchivedFor(who.viewer.email)
-          : Effect.succeed([]),
-      ],
-      { concurrency: 3 },
-    )
+    const aiConnected =
+      allowStudio && who.viewer !== null && (hasStudioAi(aiInfo, aiConfig) || runnerConnected)
 
     return htmlOf(
       homePage({
@@ -522,6 +538,7 @@ export const openGatewayHome = (ctx: GatewayContext) => {
             : null,
         starter: asked.get("starter"),
         studioEnabled: allowStudio,
+        aiConnected,
         archived: archivedRows.map((item) => ({
           app: item.app,
           title: item.title,

@@ -89,7 +89,7 @@ queueMicrotask(() => {
       '<svg viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>'
 
     const discardSvg =
-      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>'
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>'
 
     /** @param {boolean} up */
     const chevSvg = (up) =>
@@ -248,7 +248,7 @@ queueMicrotask(() => {
         ) {
           location.href =
             action === "discard"
-              ? `${currentPath}?discarded=${encodeURIComponent(app)}`
+              ? `${currentPath}?_ob_discarded=${encodeURIComponent(app)}`
               : `/?archived=${encodeURIComponent(app)}`
         }
       } catch {
@@ -474,7 +474,7 @@ queueMicrotask(() => {
             stopped: false,
             unsaved: true,
             updatedAt: now,
-            url: item.url || `/a/${encodeURIComponent(app)}?edit=1`,
+            url: item.url || `/d/${encodeURIComponent(app)}`,
           }
         })
 
@@ -513,11 +513,11 @@ queueMicrotask(() => {
 
   const statusParams = new URLSearchParams(location.search)
   const archivedName = statusParams.get("archived")
-  const discardedName = statusParams.get("discarded")
+  const discardedName = statusParams.get("_ob_discarded")
 
   if (archivedName || discardedName) {
     statusParams.delete("archived")
-    statusParams.delete("discarded")
+    statusParams.delete("_ob_discarded")
     const qs = statusParams.toString()
 
     history.replaceState(
@@ -533,13 +533,10 @@ queueMicrotask(() => {
     toast.setAttribute("role", "status")
     toast.innerHTML = archivedName
       ? '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg><p class="toast-title"></p>'
-      : '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg><p class="toast-title"></p>'
+      : '<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg><p class="toast-title"></p>'
     const titleEl = toast.querySelector(".toast-title")
 
-    if (titleEl)
-      titleEl.textContent = archivedName
-        ? `${archivedName} archived`
-        : `${discardedName} draft discarded`
+    if (titleEl) titleEl.textContent = archivedName ? `${archivedName} archived` : "Draft discarded"
     document.body.appendChild(toast)
     setTimeout(() => toast.remove(), 4000)
   }

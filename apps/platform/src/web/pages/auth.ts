@@ -3,7 +3,9 @@ import componentsCss from "../../../../../brand/css/components.css" with { type:
 import logoCss from "../../../../../brand/css/logo.css" with { type: "text" }
 import tokensCss from "../../../../../brand/css/tokens.css" with { type: "text" }
 import accessScriptSource from "@openbelt/client/pages-auth-access.browser.js" with { type: "text" }
+import ferroScriptSource from "@openbelt/client/pages-auth-ferro.browser.js" with { type: "text" }
 import signInScriptSource from "@openbelt/client/pages-auth-signin.browser.js" with { type: "text" }
+import desktopSignInScriptSource from "@openbelt/client/pages-desktop-signin.browser.js" with { type: "text" }
 import { AGENT_MARK_CSS } from "../ui/agents.ts"
 import { AVATAR_CSS } from "../../lib/colors.ts"
 import { DIALS_CSS, DIALS_SCRIPT, dialsHtml } from "../ui/dials.ts"
@@ -102,6 +104,59 @@ export const outcomePage = (o: {
           <div class="mark${o.ok ? "" : " failed"}">${o.ok ? icon("check", "") : CROSS}</div>
           ${headingHtml("h1", o.title, sub(o.message), { cls: "lead" })}${o.action === undefined ? "" : html`<div class="actions"><a class="btn btn-primary" href="${o.action.href}">${o.action.label}</a></div>`}${FOOT_LOGO}
         </main>
+      </body>
+    </html>`)
+
+/** System-browser sign-in completion page: verifies OpenBelt Desktop on loopback and hands off a one-time connect ticket. */
+export const desktopSignInPage = (o: {
+  readonly workspace: string
+  readonly device: string
+  readonly form: string
+  readonly port: number
+  readonly next: string
+}) =>
+  renderHtml(html`<!doctype html>
+    <html lang="en" data-theme="system">
+      <head>
+        <script>
+          ${rawHtml(THEME_SCRIPT)}
+        </script>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="referrer" content="same-origin" />
+        <title>OpenBelt Desktop · ${o.workspace}</title>
+        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+        <style>
+          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(OUTCOME)}
+        </style>
+      </head>
+      <body>
+        <main
+          class="alone outcome"
+          id="desktop-signin"
+          data-device="${o.device}"
+          data-form="${o.form}"
+          data-port="${String(o.port)}"
+          data-next="${o.next}"
+        >
+          <div class="mark" id="ds-mark">${icon("check", "")}</div>
+          ${headingHtml(
+            "h1",
+            "Finishing sign-in…",
+            sub("Handing your session to OpenBelt Desktop."),
+            {
+              cls: "lead",
+            },
+          )}
+          <div class="actions">
+            <button class="btn btn-primary" type="button" id="ds-retry" hidden>Try again</button>
+            <a class="btn btn-secondary" href="${o.next}">Continue in browser</a>
+          </div>
+          ${FOOT_LOGO}
+        </main>
+        <script>
+          ${rawHtml(desktopSignInScriptSource)}
+        </script>
       </body>
     </html>`)
 
@@ -236,6 +291,27 @@ const SIGN_IN = `
 @media (max-width: 600px) { #signin { padding-top: calc(env(safe-area-inset-top) + clamp(56px, 15dvh, 112px)); } #signin::before { display: none; } }
 #signin .or { display: flex; align-items: center; gap: var(--openbelt-space-xs); margin: var(--openbelt-space-2xs) 0 0; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
 #signin .or::before, #signin .or::after { content: ""; flex: 1; border-top: 0.5px solid var(--openbelt-color-border-strong); }
+.signin-art { display: none; }
+.signin-ferro { position: relative; width: min(35vw, 440px); height: min(35vw, 440px); }
+.signin-ferro canvas { display: block; width: 100%; height: 100%; cursor: pointer; touch-action: none; }
+@media (min-width: 761px) {
+  body:has(.signin-split) { background: #000000; }
+  .signin-split { display: grid; grid-template-columns: 54% 46%; min-height: 100dvh; width: 100%; background: #000000; }
+  .signin-art { display: flex; align-items: center; justify-content: center; padding: clamp(36px, 4.5vw, 56px); }
+  .signin-pane { padding: clamp(44px, 5.8vw, 80px) clamp(44px, 5.8vw, 80px) clamp(44px, 5.8vw, 80px) 0; display: flex; }
+  .signin-pane > #signin { flex: 1; max-width: none; min-height: 0; margin: 0; padding: 32px 40px; border-radius: 24px; background: var(--openbelt-color-surface); box-shadow: none; --openbelt-color-subtle: color-mix(in srgb, var(--openbelt-color-surface) 86%, #ffffff 14%); --openbelt-color-border: color-mix(in srgb, var(--openbelt-color-surface) 80%, #ffffff 20%); --openbelt-color-border-strong: color-mix(in srgb, var(--openbelt-color-surface) 72%, #ffffff 28%); }
+  .signin-pane > #signin > * { width: 100%; max-width: 332px; margin-inline: auto; }
+  :root[data-theme="light"] body:has(.signin-split),
+  :root[data-theme="light"] .signin-split { background: #e3e6ec; }
+  :root[data-theme="light"] .signin-pane > #signin { background: var(--openbelt-color-neutral); box-shadow: none; --openbelt-color-subtle: #f1efe9; --openbelt-color-border: #e4e1d8; --openbelt-color-border-strong: #d1cdc1; }
+  :root[data-theme="light"] .signin-ferro { filter: drop-shadow(0 18px 30px rgba(12, 16, 24, 0.16)); }
+  @media (prefers-color-scheme: light) {
+    :root[data-theme="system"] body:has(.signin-split),
+    :root[data-theme="system"] .signin-split { background: #e3e6ec; }
+    :root[data-theme="system"] .signin-pane > #signin { background: var(--openbelt-color-neutral); box-shadow: none; --openbelt-color-subtle: #f1efe9; --openbelt-color-border: #e4e1d8; --openbelt-color-border-strong: #d1cdc1; }
+    :root[data-theme="system"] .signin-ferro { filter: drop-shadow(0 18px 30px rgba(12, 16, 24, 0.16)); }
+  }
+}
 `
 
 /** Google's "G", as its sign-in buttons show it. */
@@ -376,8 +452,19 @@ const signInBody = (v: SignInView): SafeHtml => {
         </button>
       </form>`
 
-  if (v.step === "code")
-    return html`${headingHtml("h1", "Check your email", sub(html`We sent a code to <strong>${v.email}</strong>.`), { cls: "lead" })}${problemOf(v.problem)}${v.inbox === null ? "" : openInbox(inboxLink(v.inbox))}
+  if (v.step === "code") {
+    const isFixed = v.fixed === true
+
+    return html`${headingHtml(
+        "h1",
+        isFixed ? "Enter your sign-in code" : "Check your email",
+        sub(
+          isFixed
+            ? html`Enter the 6-digit code for <strong>${v.email}</strong>.`
+            : html`We sent a code to <strong>${v.email}</strong>.`,
+        ),
+        { cls: "lead" },
+      )}${problemOf(v.problem)}${isFixed || v.inbox === null ? "" : openInbox(inboxLink(v.inbox))}
       <form method="post" action="/signin/code">
         ${hiddenOf({ email: v.email, next: v.next, attempt: v.attempt, ...allowOf(v) })}<label
           class="visually-hidden"
@@ -404,19 +491,30 @@ const signInBody = (v: SignInView): SafeHtml => {
           </div>
         </div>
         <p class="otp-status" role="status" aria-live="polite" hidden>${SPIN}Signing in…</p>
-        <noscript><button class="btn btn-primary" type="submit">Sign in</button></noscript>
+        ${
+          isFixed
+            ? html`<button class="btn btn-primary" type="submit">${SPIN}Sign in</button>`
+            : html`<noscript
+                ><button class="btn btn-primary" type="submit">Sign in</button></noscript
+              >`
+        }
       </form>
       <div class="again">
-        <form method="post" action="/signin">
-          ${hiddenOf({ email: v.email, next: v.next, attempt: v.attempt, ...allowOf(v) })}<button
-            class="btn btn-ghost"
-            type="submit"
-          >
-            Send another code
-          </button>
-        </form>
+        ${
+          isFixed
+            ? ""
+            : html`<form method="post" action="/signin">
+                ${hiddenOf({ email: v.email, next: v.next, attempt: v.attempt, ...allowOf(v) })}<button
+                  class="btn btn-ghost"
+                  type="submit"
+                >
+                  Send another code
+                </button>
+              </form>`
+        }
         <a class="btn btn-ghost" href="${anotherEmail(v.next, v.attempt)}">Use another email</a>
       </div>`
+  }
 
   if (v.step === "link")
     return html`${headingHtml("h1", "Sign in", sub(`Continue as ${v.email}.`), { cls: "lead" })}
@@ -530,9 +628,19 @@ export const signInPage = (v: SignInView) => {
         </style>
       </head>
       <body>
-        <main class="alone" id="signin">${headMark}${signInBody(v)}${FOOT_LOGO}</main>
+        <div class="signin-split">
+          <aside class="signin-art" aria-hidden="true">
+            <div class="signin-ferro"><canvas id="signin-ferro"></canvas></div>
+          </aside>
+          <div class="signin-pane">
+            <main class="alone" id="signin">${headMark}${signInBody(v)}${FOOT_LOGO}</main>
+          </div>
+        </div>
         <script>
           ${rawHtml(SIGN_IN_SCRIPT)}
+        </script>
+        <script>
+          ${rawHtml(ferroScriptSource)}
         </script>
       </body>
     </html>`)

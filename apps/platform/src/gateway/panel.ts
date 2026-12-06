@@ -1,4 +1,5 @@
-import AgentDO, { agentActorId, studioPreviewOf } from "../objects/studio/agent.ts"
+import AgentDO from "../objects/studio/agent.ts"
+import { agentActorId, studioPreviewOf } from "../lib/studio.ts"
 import { studioDockSlot } from "../web/studio/dock.ts"
 import { cappedBody } from "../objects/app/index.ts"
 import { appIconSvg } from "@openbelt/model/app-icons"
@@ -12,6 +13,7 @@ import {
   type AppRecord,
   AppView,
   isSlug,
+  type PanelMutableField,
   privateApp,
   PublicBlock,
   type StoredView,
@@ -35,28 +37,40 @@ import * as Schema from "effect/Schema"
  * A change from an app's panel: who can view it ({ view }), what visitors can use ({ public }), or from History an earlier
  * version run in the viewer's own preview environment ({ preview: <version> }) or made live ({ live: <version> }).
  */
+const PanelMutableFields = {
+  view: Schema.optionalKey(AppView),
+  public: Schema.optionalKey(PublicBlock),
+  preview: Schema.optionalKey(Schema.String),
+  live: Schema.optionalKey(Schema.String),
+  /** The viewer's own per-app auto-update preference (saved per account). */
+  autoUpdate: Schema.optionalKey(Schema.Boolean),
+  /** From its Devices page: the viewer's computer `id` should have this app, or not (Settings > Devices, for one app). */
+  device: Schema.optionalKey(Schema.Struct({ id: Schema.String, want: Schema.Boolean })),
+} satisfies Record<PanelMutableField, Schema.Struct.Fields[string]>
+
 const PanelChange = Schema.fromJsonString(
   Schema.Struct({
     form: Schema.String,
-    view: Schema.optionalKey(AppView),
-    public: Schema.optionalKey(PublicBlock),
     /** With view "public": make it public though a key was found written in its files (remix.ts secretsIn). */
     anyway: Schema.optionalKey(Schema.Boolean),
-    preview: Schema.optionalKey(Schema.String),
-    live: Schema.optionalKey(Schema.String),
     /** With live: the version the panel showed as live, so a change made since (by an agent, another tab) isn't undone. */
     from: Schema.optionalKey(Schema.String),
-    /** The viewer's own per-app auto-update preference (saved per account). */
-    autoUpdate: Schema.optionalKey(Schema.Boolean),
-    /** From its Devices page: the viewer's computer `id` should have this app, or not (Settings › Devices, for one app). */
-    device: Schema.optionalKey(Schema.Struct({ id: Schema.String, want: Schema.Boolean })),
+    ...PanelMutableFields,
   }),
 )
+
+const VisibilityResult = Schema.Struct({
+  appId: Schema.String,
+  version: Schema.optionalKey(Schema.NullOr(Schema.String)),
+})
+
+const ErrorBody = Schema.Struct({ error: Schema.String })
 
 export const openGatewayPanel = (ctx: GatewayContext) => {
   const {
     apps,
     workspaces,
+    runOperation,
     studioEnabled,
     publicHost,
     session,
@@ -95,15 +109,23 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
         headers: WORKSPACE_PAGE,
       })
 
-    const about = yield* holder.panelAbout(
-      panel.record.id,
-      panel.record.owner,
-      viewer?.email ?? null,
+    const appObj = apps.getByName(panel.record.id)
+
+    const [about, shown, facts, top, classifierEnabled] = yield* Effect.all(
+      [
+        holder.panelAbout(panel.record.id, panel.record.owner, viewer?.email ?? null),
+        appObj.panel(false),
+        appObj.storeFacts(panel.access === "manage"),
+        topOf(workspace, url, who),
+        holder.classifierEnabled(),
+      ],
+      { concurrency: 5 },
     )
 
-    const shown = yield* apps.getByName(panel.record.id).panel(false)
-
-    const facts = yield* apps.getByName(panel.record.id).storeFacts(panel.access === "manage")
+    const form =
+      viewer === null
+        ? null
+        : (top.sidebar?.form ?? (yield* session.formToken(viewer.email, url.host)))
 
     const app: Card =
       about.entry === null
@@ -127,15 +149,6 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
             people: 0,
           }
         : cardOf(about.entry, panel.access === "manage")
-
-    const [top, form, classifierEnabled] = yield* Effect.all(
-      [
-        topOf(workspace, url, who),
-        viewer === null ? Effect.succeed(null) : session.formToken(viewer.email, url.host),
-        holder.classifierEnabled(),
-      ],
-      { concurrency: 3 },
-    )
 
     return htmlOf(
       storePage({
@@ -175,16 +188,22 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
 
     const { record, access, view } = panel
     const holder = workspaces.getByName(workspace.id)
-    const about = yield* holder.panelAbout(record.id, record.owner)
-    const shown = yield* apps.getByName(record.id).panel(access === "manage")
-    const notes = new Map((yield* holder.environments(record.id)).map((e) => [e.env, e]))
-    const from = yield* holder.remixedFrom(record.id)
+    const appObj = apps.getByName(record.id)
 
-    const autoUpdate = viewer === null ? null : yield* holder.autoUpdate(viewer.email, record.id)
+    const [about, shown, envRows, from, autoUpdate, devices, made] = yield* Effect.all(
+      [
+        holder.panelAbout(record.id, record.owner),
+        appObj.panel(access === "manage"),
+        holder.environments(record.id),
+        holder.remixedFrom(record.id),
+        viewer === null ? Effect.succeed(null) : holder.autoUpdate(viewer.email, record.id),
+        viewer === null ? Effect.succeed([]) : holder.appDevices(viewer.email, record.name),
+        appObj.remixes(),
+      ],
+      { concurrency: 7 },
+    )
 
-    const devices = viewer === null ? [] : yield* holder.appDevices(viewer.email, record.name)
-
-    const made = yield* apps.getByName(record.id).remixes()
+    const notes = new Map(envRows.map((e) => [e.env, e]))
 
     // A remix is named only to someone who can open it: one in this workspace, or one that is public now.
     // A remix of this workspace whose app is gone (deleted, or its name is another app's now) is no remix any more: it is
@@ -393,17 +412,54 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
           403,
         )
 
+      if (change === null) {
+        const answer = yield* runOperation(
+          workspace,
+          viewer,
+          "app_visibility",
+          { app: name, view: view === "private" ? "private" : "workspace" },
+          trace,
+          url.origin,
+        )
+
+        if (answer.status >= 400) {
+          const err = Option.match(Schema.decodeUnknownOption(ErrorBody)(answer.body), {
+            onNone: () => "Unable to update app visibility.",
+            onSome: (errBody) => errBody.error,
+          })
+
+          return json({ error: err, code: "denied", trace }, answer.status)
+        }
+
+        const saved = Schema.decodeUnknownOption(VisibilityResult)(answer.body)
+
+        if (Option.isNone(saved))
+          return json({ error: `there's no app "${name}"`, code: "missing", trace }, 404)
+
+        return json({ version: saved.value.version ?? null, trace })
+      }
+
+      const there = yield* holder.panelOf(name, viewer)
+
+      if (there === null || there.access === "none")
+        return json({ error: `there's no app "${name}"`, code: "missing", trace }, 404)
+
+      if (there.access !== "manage")
+        return json(
+          {
+            error: `only the owner of "${name}" (${there.record.owner}) or a workspace admin may change who can view it`,
+            code: "denied",
+            trace,
+          },
+          403,
+        )
+
       // Public means anyone can remix it, code included: a key written in its files is shown first, and only "anyway" goes on.
       // Whatever makes it public is looked at so (the Public choice, or a "public" block sent for an app that isn't yet).
-      if (change !== null && change !== undefined && anyway !== true) {
-        const there = yield* holder.panelOf(name, viewer)
-
-        const secrets =
-          there === null ||
-          there.access !== "manage" ||
-          (yield* apps.getByName(there.record.id).published())
-            ? []
-            : yield* apps.getByName(there.record.id).secretsFound()
+      if (change !== undefined && anyway !== true) {
+        const secrets = (yield* apps.getByName(there.record.id).published())
+          ? []
+          : yield* apps.getByName(there.record.id).secretsFound()
 
         if (secrets.length > 0)
           return json(
@@ -418,20 +474,34 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
           )
       }
 
-      const found = yield* holder.setView(
-        name,
-        viewer,
-        view === "private" ? "private" : "workspace",
-      )
+      if (there.view === "private") {
+        const answer = yield* runOperation(
+          workspace,
+          viewer,
+          "app_visibility",
+          { app: name, view: "workspace" },
+          trace,
+          url.origin,
+        )
+
+        if (answer.status >= 400) {
+          const err = Option.match(Schema.decodeUnknownOption(ErrorBody)(answer.body), {
+            onNone: () => "Unable to update app visibility.",
+            onSome: (errBody) => errBody.error,
+          })
+
+          return json({ error: err, code: "denied", trace }, answer.status)
+        }
+      }
 
       const deployed =
         change === undefined
           ? null
-          : yield* apps.getByName(found.record.id).publish(change, viewer.email, trace)
+          : yield* apps.getByName(there.record.id).publish(change, viewer.email, trace)
 
       // A new live version, as deploy_app's: its picture and link preview cards are taken again.
       if (deployed !== null)
-        yield* apps.getByName(found.record.id).shootSoon(appUrl(url.origin, name))
+        yield* apps.getByName(there.record.id).shootSoon(appUrl(url.origin, name))
 
       return json({ version: deployed?.version ?? null, trace })
     }).pipe(
@@ -448,6 +518,7 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
     url: URL,
     path: string,
     framed: RegExpExecArray,
+    draft: boolean,
     trace: string,
   ) {
     const request = yield* HttpServerRequest
@@ -476,30 +547,16 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
 
     const panelAsked = framed[2] === "/_panel"
     const allowStudio = studioEnabled(workspace.name)
-    const initialEdit = allowStudio && url.searchParams.get("edit") === "1"
 
-    // ?remixed (and ?edit=1 when Studio is enabled) are the frame's own, so the app's page doesn't get them.
-    // Only those pairs are cut, from the query as it was written: any other query reaches the page exactly as it came.
+    // `_ob_*` pairs (`_ob_remixed`, `_ob_discarded`) are the frame's own, so the app's page doesn't get them.
+    // Every other pair reaches the page exactly as it came.
     const kept = url.search
       .slice(1)
       .split("&")
-      .filter((pair) => {
-        const sp = new URLSearchParams(`?${pair}`)
-
-        if (sp.has("remixed") || sp.has("discarded")) return false
-
-        if (initialEdit && sp.get("edit") === "1") return false
-
-        return true
-      })
+      .filter((pair) => !pair.startsWith("_ob_"))
       .join("&")
 
-    const search =
-      url.searchParams.has("remixed") || url.searchParams.has("discarded") || initialEdit
-        ? kept === ""
-          ? ""
-          : `?${kept}`
-        : url.search
+    const search = kept === "" ? "" : `?${kept}`
 
     const innerOrigin = appOrigin(workspaceOrigin, name)
     const inner = `${innerOrigin}${framed[2] ?? "/"}${search}`
@@ -589,14 +646,23 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
       }
 
       const access = panel?.access ?? "manage"
+      const canStudio = allowStudio && access === "manage" && viewerPersonId !== null
+
+      // /a/<app> is only the live version and /d/<app> is the viewer's draft in Studio: send each to the other when it
+      // has nothing to show (no live version yet, or no Studio for this viewer).
+      if (draft ? !canStudio : canStudio && !hasLive)
+        return HttpServerResponse.redirect(
+          `/${draft ? "a" : "d"}/${encodeURIComponent(name)}${framed[2] ?? ""}${url.search}`,
+          { status: 302 },
+        )
 
       const studio =
-        allowStudio && access === "manage" && viewerPersonId !== null
+        canStudio && viewerPersonId !== null
           ? {
               preview: draftPreview ?? studioPreviewOf(viewerPersonId, name),
               appOrigin: innerOrigin,
               draftOnly: !hasLive,
-              initialOpen: initialEdit || !hasLive,
+              initialOpen: draft,
             }
           : undefined
 

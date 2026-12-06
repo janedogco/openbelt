@@ -14,6 +14,7 @@ export {
   claimPage,
   consentPage,
   createWorkspacePage,
+  desktopSignInPage,
   devicePage,
   outcomePage,
   refusedPage,
@@ -35,7 +36,9 @@ export { deniedPage, viewAsBand, viewAsGroups } from "./layout.ts"
 
 export { personPage } from "./people.ts"
 
-export { remixPage, secretPage } from "./remix-secret.ts"
+export { connectionTokenPage, remixPage, secretPage } from "./remix-secret.ts"
+
+export { ownerSchedulePage } from "./owner-schedule.ts"
 
 export { requestPage, requestsPage } from "./requests.ts"
 

@@ -8,6 +8,8 @@ import * as Schema from "effect/Schema"
 import { slugOf, workspaceNameFor, workspaceNameProblem } from "../objects/apex/index.ts"
 import { createNewWorkspaceCheckout } from "../billing/index.ts"
 import { htmlOf, WORKSPACE_PAGE } from "../lib/http.ts"
+import { oidcCookie, PROVIDER_SLUGS } from "../auth/oidc.ts"
+import { OWNER_SCHEDULE_FRESH_SESSION_MS } from "../objects/workspace/owner-schedules.ts"
 import { WorkspaceId } from "@openbelt/model"
 import { idOfNewWorkspace } from "../objects/apex/workspace-names.ts"
 import { checkoutPendingPage, createWorkspacePage, outcomePage } from "../web/pages/index.ts"
@@ -334,9 +336,44 @@ export const openBaseStart = (shared: BaseShared) => {
     const name = Option.getOrUndefined(decodeName(asked))
     const attempt = url.searchParams.get("attempt") ?? ""
     const next = url.searchParams.get("next") ?? "/"
+    const reauth = url.searchParams.get("reauth") === "1"
+    const info = session === null ? null : yield* apex.loginSessionInfo(session)
 
-    if (viewer === null)
-      return go(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
+    const staleForReauth =
+      reauth && (info === null || Date.now() - info.created > OWNER_SCHEDULE_FRESH_SESSION_MS)
+
+    if (viewer === null || staleForReauth) {
+      const askedProvider = url.searchParams.get("provider") ?? ""
+      const provider = PROVIDER_SLUGS.find((p) => p === askedProvider)
+      const reauthPrefix = reauth ? "reauth=1&" : ""
+
+      if (provider !== undefined) {
+        const cleanSearch = new URLSearchParams(url.search)
+
+        cleanSearch.delete("provider")
+
+        const carryNext = `${url.pathname}${cleanSearch.size > 0 ? `?${cleanSearch.toString()}` : ""}`
+
+        const started = yield* apex.oidcStart({
+          provider,
+          origin: url.origin,
+          next: carryNext,
+          attempt: "",
+          allow: false,
+          hint: null,
+        })
+
+        if (started !== null)
+          return HttpServerResponse.redirect(started.location, {
+            status: 303,
+            headers: { "cache-control": "no-store", "set-cookie": oidcCookie(started.state) },
+          })
+
+        return go(`/signin?${reauthPrefix}next=${encodeURIComponent(carryNext)}`)
+      }
+
+      return go(`/signin?${reauthPrefix}next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
+    }
 
     yield* Runtime.aboutRequest({ person: viewer.email })
 
@@ -360,7 +397,7 @@ export const openBaseStart = (shared: BaseShared) => {
 
     const ticket = yield* workspaces
       .getByName(workspace.id)
-      .loginCarry(viewer.email, new URL(there).host, attempt, parent)
+      .loginCarry(viewer.email, new URL(there).host, attempt, parent, info?.created ?? 0)
 
     // Signed in with Google: adopt their account picture in the background so sign-in carry doesn't wait on an outbound image fetch.
     if (ticket !== null)

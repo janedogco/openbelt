@@ -61,3 +61,6 @@ export type WsFrame =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "draft"; readonly html: string | null }
   | { readonly type: "activity"; readonly activity: StudioActivity | null }
+
+/** A toast under Studio: its words and the icon beside them. */
+export type StudioToast = { readonly text: string; readonly icon: "check" | "trash" }

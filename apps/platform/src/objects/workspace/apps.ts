@@ -9,6 +9,7 @@ import {
   classifierAvailable,
   classifyApp as runClassifier,
 } from "../../ai/classifier.ts"
+import { standingOf } from "../../auth/door.ts"
 import type { DirectoryEntry, Listed, PageAsk } from "./directory.ts"
 import { type AgentApps, Refused, type StoredView, type Viewer } from "@openbelt/model"
 import type { RemixedFrom } from "../app/remix.ts"
@@ -213,6 +214,10 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
 
     yield* sql.exec("UPDATE apps SET view = ? WHERE name = ?", view, name)
 
+    if (view !== "private") {
+      yield* sql.exec("DELETE FROM owner_schedule_grants WHERE app_id = ?", found.record.id)
+    }
+
     if (view === "private") {
       const allowed = [found.record.owner, ...(yield* people.admins())]
 
@@ -235,15 +240,22 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
     viewer: Viewer,
     trace: string,
   ) {
-    const found = yield* panelOf(name, viewer)
+    const found = yield* standable(name)
+    const admitted = yield* people.admit(viewer)
+    const person = admitted.kind === "member" ? admitted.person : null
 
-    if (found === null || found.access === "none")
+    if (found === null || person === null)
       return yield* new Refused({ message: `there's no app "${name}"` })
 
-    if (found.access !== "manage")
+    const access = standingOf(person, found.owned)
+
+    if (access !== "manage" && person.role !== "admin") {
+      if (access === "none") return yield* new Refused({ message: `there's no app "${name}"` })
+
       return yield* new Refused({
         message: `only the owner of "${name}" (${found.record.owner}) or a workspace admin may delete it`,
       })
+    }
 
     const id = found.record.id
 
@@ -264,10 +276,12 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
       Effect.gen(function* () {
         yield* sql.exec("DELETE FROM apps WHERE id = ?", id)
         yield* sql.exec("DELETE FROM file_usage WHERE app_id = ?", id)
+        yield* sql.exec("DELETE FROM file_holds WHERE app_id = ?", id)
         yield* sql.exec("DELETE FROM data_usage WHERE app_id = ?", id)
         yield* sql.exec("DELETE FROM environment_apps WHERE app_id = ?", id)
         yield* sql.exec("DELETE FROM visits WHERE app = ?", id)
         yield* sql.exec("DELETE FROM app_consents WHERE app = ?", id)
+        yield* sql.exec("DELETE FROM owner_schedule_grants WHERE app_id = ?", id)
         yield* sql.exec("DELETE FROM app_asks WHERE app = ?", id)
         yield* sql.exec("DELETE FROM app_auto_update WHERE app_id = ?", id)
         yield* sql.exec("DELETE FROM app_pins WHERE app_id = ?", id)
@@ -346,10 +360,13 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
         : !checked && (yield* standable(name))?.view === "private")
 
     // Another member's app cannot act as a confused deputy to read or invoke a private app on behalf of its owner or an admin.
+    // Sealed apps (active owner-schedule grant) refuse all cross-app callers, even another app owned by the same person.
     if (record !== null && !hidden && caller !== undefined && caller !== name) {
-      const targetView = (yield* standable(name))?.view
+      const target = yield* standable(name)
 
-      if (targetView === "private") {
+      if (target?.sealed === true) {
+        hidden = true
+      } else if (target?.view === "private") {
         const callerRecord = yield* app(caller)
 
         if (callerRecord === null || callerRecord.owner !== record.owner) hidden = true

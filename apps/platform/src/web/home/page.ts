@@ -1,4 +1,5 @@
 import { AGENT_MARK_CSS, AGENTS } from "../ui/agents.ts"
+import { aiProviderSvg, STACK_PROVIDERS } from "../ui/ai-chips.ts"
 import { categoryInfo, categoryLabel } from "@openbelt/model/categories"
 import { renderClient } from "@openbelt/client/inline"
 import homeGallerySource from "@openbelt/client/home-gallery.bundle.txt" with { type: "text" }
@@ -11,13 +12,7 @@ import { card, galleryCards } from "./cards.ts"
 import { STORE_CSS, STYLE } from "./gallery-styles.ts"
 import { headingHtml, icon, pictures, sub } from "./icons.ts"
 import { MAIN_CSS } from "./shell-styles.ts"
-import {
-  MAIN_SCRIPT,
-  NAV_PREFETCH,
-  switcherPreconnect,
-  TAB_SWITCH,
-  workspaceShell,
-} from "./shell.ts"
+import { MAIN_SCRIPT, switcherPreconnect, TAB_SWITCH, workspaceShell } from "./shell.ts"
 import {
   start,
   STARTER_ERROR,
@@ -44,6 +39,13 @@ const SCRIPT = [
   }),
   "}",
 ].join("\n")
+
+const SORTS: ReadonlyArray<readonly [Home["gallery"]["sort"], string]> = [
+  ["people", "Most used"],
+  ["created", "Newest"],
+  ["updated", "Updated"],
+  ["name", "Name"],
+]
 
 const signedOut = (viewer: Home["viewer"]): SafeHtml =>
   viewer === null ? html`<p class="signed-out">Not signed in. Settings need a sign-in.</p>` : html``
@@ -72,16 +74,15 @@ const asksNotice = (asks: ReadonlyArray<string>): SafeHtml =>
         <a href="/admin/people#asks">Invite</a>
       </p>`
 
-/** New app without Studio: describe what you want, preview if desired, then copy as a prompt for your own agent. */
-const newAppDialog = (): SafeHtml =>
-  html`<dialog class="sheet overlay change-app" id="new-app" aria-labelledby="new-app-title">
-    <div class="sheet-head">
-      <h2 id="new-app-title">New app</h2>
-      <button type="button" class="btn btn-ghost btn-square" data-close aria-label="Close">
-        ${icon("x")}
-      </button>
-    </div>
-    <label class="field" for="new-app-what">What should your agent build?</label>
+const NEW_APP_AGENTS = AGENTS.filter((a) =>
+  ["claude-code", "codex", "cursor", "opencode", "pi"].includes(a.id),
+)
+
+/** New app sheet: copy a prompt for your own agent, or (when Studio is enabled without AI connected) pick between your own agent and connecting an API key. */
+const newAppDialog = (chooseAi = false): SafeHtml => {
+  const promptBody = html`<label class="field" for="new-app-what"
+      >What should your agent build?</label
+    >
     <textarea
       class="input"
       id="new-app-what"
@@ -94,9 +95,7 @@ const newAppDialog = (): SafeHtml =>
     </details>
     <div class="agents-line">
       <span class="marks"
-        >${AGENTS.filter((a) =>
-          ["claude-code", "codex", "cursor", "opencode", "pi"].includes(a.id),
-        ).map(
+        >${NEW_APP_AGENTS.map(
           (a) => html`<span class="agent-mark" title="${a.name}">${rawHtml(a.mark)}</span>`,
         )}</span
       ><span>Copy it, then paste it into Claude Code, Codex, Cursor or another agent.</span>
@@ -106,8 +105,100 @@ const newAppDialog = (): SafeHtml =>
       ><button type="button" class="btn btn-primary" id="new-app-copy" disabled>
         ${icon("copy")}<span>Copy prompt</span>
       </button>
+    </div>`
+
+  if (!chooseAi) {
+    return html`<dialog
+      class="sheet overlay change-app"
+      id="new-app"
+      aria-labelledby="new-app-title"
+    >
+      <div class="sheet-head">
+        <h2 id="new-app-title">New app</h2>
+        <button type="button" class="btn btn-ghost btn-square" data-close aria-label="Close">
+          ${icon("x")}
+        </button>
+      </div>
+      ${promptBody}
+    </dialog>`
+  }
+
+  return html`<dialog class="sheet overlay change-app" id="new-app" aria-labelledby="new-app-title">
+    <div data-pane="choose">
+      <div class="sheet-head">
+        <div class="sheet-head-stack">
+          ${headingHtml("h2", "New app", sub("How do you want to build?"), {
+            id: "new-app-title",
+            cls: "sheet-sub",
+          })}
+        </div>
+        <button type="button" class="btn btn-ghost btn-square" data-close aria-label="Close">
+          ${icon("x")}
+        </button>
+      </div>
+      <div class="new-app-choices">
+        <button
+          type="button"
+          class="new-app-choice"
+          id="new-app-use-agent"
+          data-new-app-pane="agent"
+        >
+          <span class="new-app-choice-body">
+            <span class="new-app-choice-head">
+              <b>I already use an agent</b>
+              <span>Claude Code, Codex, Cursor, OpenCode, or Pi</span>
+            </span>
+            <span class="new-app-icons" aria-hidden="true"
+              >${NEW_APP_AGENTS.map(
+                (a) => html`<span class="new-app-ic" title="${a.name}">${rawHtml(a.mark)}</span>`,
+              )}</span
+            >
+          </span>
+          ${icon("chevronRight")}
+        </button>
+        <a
+          class="new-app-choice"
+          id="new-app-connect-ai"
+          href="/_ai/connect?return=${encodeURIComponent("/build")}"
+        >
+          <span class="new-app-choice-body">
+            <span class="new-app-choice-head">
+              <b>I have an API key</b>
+              <span>OpenRouter, OpenAI, Anthropic, Gemini, or OpenCode Go</span>
+            </span>
+            <span class="new-app-icons" aria-hidden="true"
+              >${STACK_PROVIDERS.map(
+                (id) => html`<span class="new-app-ic">${aiProviderSvg(id)}</span>`,
+              )}</span
+            >
+          </span>
+          ${icon("chevronRight")}
+        </a>
+      </div>
+    </div>
+    <div data-pane="agent" hidden>
+      <div class="new-app-back-bar">
+        <button type="button" class="new-app-back" data-new-app-pane="choose">
+          ${icon("chevronLeft")}Back
+        </button>
+        <button type="button" class="btn btn-ghost btn-square" data-close aria-label="Close">
+          ${icon("x")}
+        </button>
+      </div>
+      <div class="sheet-head">
+        <div class="sheet-head-stack">
+          ${headingHtml(
+            "h2",
+            "Build with your agent",
+            sub("Uses your existing subscription, no API key needed."),
+            { cls: "sheet-sub" },
+          )}
+        </div>
+      </div>
+      ${promptBody}
     </div>
   </dialog>`
+}
 
 /** Change an app: say what should change, then copy it as a prompt for the agent you use (the prompt itself stays out of the way). */
 const changeDialog = (app: string): SafeHtml =>
@@ -179,6 +270,7 @@ export const homePage = ({
   starter,
   starters,
   studioEnabled = false,
+  aiConnected = false,
   archived = [],
   band,
   sidebar,
@@ -286,10 +378,13 @@ export const homePage = ({
           ${icon("bot")}Connect
         </button>`
 
+  const canBuildInBrowser = studioEnabled && aiConnected
+  const needsNewAppChoice = studioEnabled && !aiConnected
+
   const newAppBtn =
     viewer === null
       ? ""
-      : studioEnabled
+      : canBuildInBrowser
         ? html`<a class="btn btn-primary btn-new" href="/build">${icon("plus")}New app</a>`
         : html`<button type="button" class="btn btn-primary btn-new" data-open="new-app">
             ${icon("plus")}New app
@@ -298,7 +393,7 @@ export const homePage = ({
   const newAppCompactBtn =
     viewer === null
       ? ""
-      : studioEnabled
+      : canBuildInBrowser
         ? html`<a class="btn btn-primary btn-new btn-new-compact" href="/build"
             >${icon("plus")}New</a
           >`
@@ -402,7 +497,12 @@ export const homePage = ({
 
   const openStarter = tab === "starters" ? starters.find((s) => s.name === starter) : undefined
 
-  const newestCards = !mine && sidebar.counts.all > 5 ? gallery.newest.slice(0, 3) : []
+  // Up to the shelf the server sends (6), but at most half the workspace's apps, so All apps keeps the other half.
+  const newestCards =
+    !mine && sidebar.counts.all > 5
+      ? gallery.newest.slice(0, Math.floor(sidebar.counts.all / 2))
+      : []
+
   const newestNames = new Set(newestCards.map((a) => a.name))
   const recentCandidates = mine ? [] : gallery.jump.filter((j) => !newestNames.has(j.card.name))
   const recentItems = recentCandidates.length >= 4 ? recentCandidates : []
@@ -424,6 +524,50 @@ export const homePage = ({
 
   const sectionHeading =
     category !== null ? categoryLabel(category) : mine ? "Your apps" : "All apps"
+
+  const visibleInGrid =
+    hiddenSpotlight === undefined
+      ? cards.length
+      : cards.filter((app) => !hiddenSpotlight.has(app.name)).length
+
+  const canSort = visibleInGrid > 1 || gallery.next !== null
+  const showSectionTitle = showSpotlight || category !== null
+  const showSectionHead = !allShownInSpotlight && (showSectionTitle || canSort)
+  const sortLabel = SORTS.find(([value]) => value === sort)?.[1] ?? "Most used"
+
+  const sortControl = html`<div class="sort-wrap" id="sort-wrap" ${canSort ? "" : html` hidden`}>
+    <button
+      type="button"
+      class="sort-btn"
+      id="sort-btn"
+      aria-haspopup="menu"
+      aria-expanded="false"
+      aria-controls="sort-menu"
+      aria-label="Sort apps"
+    >
+      <span id="sort-label">${sortLabel}</span>${icon("chevronDown")}
+    </button>
+    <div
+      class="menu overlay sort-menu"
+      role="menu"
+      id="sort-menu"
+      aria-labelledby="sort-btn"
+      tabindex="-1"
+      hidden
+    >
+      ${SORTS.map(
+        ([value, label]) => html`<button
+          type="button"
+          class="menu-item${value === sort ? " is-active" : ""}"
+          role="menuitemradio"
+          aria-checked="${value === sort ? "true" : "false"}"
+          data-sort-pick="${value}"
+        >
+          <span class="sort-lbl">${label}</span>${icon("check", "icon ck")}
+        </button>`,
+      )}
+    </div>
+  </div>`
 
   const spotlight = !hasSpotlight
     ? ""
@@ -525,9 +669,12 @@ export const homePage = ({
                           <div
                             class="sh all-head${category !== null ? " sh-desk" : ""}"
                             id="section-head"
-                            ${(!showSpotlight && category === null) || allShownInSpotlight ? html` hidden` : ""}
+                            ${showSectionHead ? "" : html` hidden`}
                           >
-                            <h2 id="section-title">${sectionHeading}</h2>
+                            <h2 id="section-title" ${showSectionTitle ? "" : html` hidden`}>
+                              ${sectionHeading}
+                            </h2>
+                            ${sortControl}
                           </div>
                           <div class="grid" id="grid" ${allShownInSpotlight ? html` hidden` : ""}>
                             ${galleryCards(cards, workspaceOrigin, hiddenSpotlight)}
@@ -574,7 +721,16 @@ export const homePage = ({
                         ${chips(tab, mine, viewer, sidebar.counts, studioEnabled)}
                       </div>
                       ${spotlight}
-                      ${hasSpotlight ? html`<div class="sh all-head" id="section-head" ${!showSpotlight || allShownInSpotlight ? html` hidden` : ""}><h2 id="section-title">All apps</h2></div>` : ""}
+                      <div
+                        class="sh all-head"
+                        id="section-head"
+                        ${showSectionHead ? "" : html` hidden`}
+                      >
+                        <h2 id="section-title" ${showSectionTitle ? "" : html` hidden`}>
+                          ${sectionHeading}
+                        </h2>
+                        ${sortControl}
+                      </div>
                       <div class="grid" id="grid" ${allShownInSpotlight ? html` hidden` : ""}>
                         ${galleryCards(cards, workspaceOrigin, hiddenSpotlight)}
                       </div>
@@ -611,7 +767,7 @@ export const homePage = ({
                       }`
               }`
 
-  const dialogs = html`${CONFIRM_DELETE}${!studioEnabled && viewer !== null && !empty ? newAppDialog() : ""}${changing === null ? "" : changeDialog(changing)}${viewer === null && !empty ? "" : agentConnectDialog(workspaceOrigin, mcp)}`
+  const dialogs = html`${CONFIRM_DELETE}${viewer !== null && (needsNewAppChoice || (!studioEnabled && !empty)) ? newAppDialog(needsNewAppChoice) : ""}${changing === null ? "" : changeDialog(changing)}${viewer === null && !empty ? "" : agentConnectDialog(workspaceOrigin, mcp)}`
 
   return renderHtml(html`<!doctype html>
     <html lang="en" data-theme="system">
@@ -619,7 +775,7 @@ export const homePage = ({
         <script>
           ${rawHtml(THEME_SCRIPT)}
         </script>
-        ${switcherPreconnect(switcher)} ${NAV_PREFETCH}
+        ${switcherPreconnect(switcher)}
         <script>
           ${rawHtml(TAB_SWITCH)}
         </script>

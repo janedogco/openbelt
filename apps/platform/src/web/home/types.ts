@@ -84,6 +84,8 @@ export type Home = {
   readonly starters: ReadonlyArray<StarterCard>
   /** Whether built-in Studio (New app, Archived tab, In progress dock) is enabled for this workspace. */
   readonly studioEnabled?: boolean | undefined
+  /** Whether the signed-in viewer has an AI provider ready to enter /build directly. */
+  readonly aiConnected?: boolean | undefined
   /** Archived unsaved Studio drafts shown on Apps → Archived. */
   readonly archived?: ReadonlyArray<ArchivedDraft> | undefined
   /** Pinned apps, newest apps and nav counts for the workspace sidebar. */

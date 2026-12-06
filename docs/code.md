@@ -32,6 +32,7 @@ return { found: found.path, done, rsvps: docs.length }
 - **Non-identifier names:** use bracket notation for names with dashes or leading digits, such as `workspace.apps["hourly-joke"].fn.create_joke(input)` or `workspace.connections["cmp-deepwiki"].ask_question(input)`. `search` and `describe` print paths that way, and `describe` accepts either form.
 - **Webhook testing (`fetch`):** `fetch` reaches only this workspace's app hosts, as an external sender would. Sign a payload with `crypto.subtle` and POST it to test a webhook end to end.
 - **Concurrency and previews:** use `Promise.all` to test race conditions and retries. Pass `preview: "<env>"` to `execute` to target apps and data deployed in that preview environment.
+- **Read-only runs:** pass `readonly: true` to look into a live app's data without any chance of changing it. Each write is refused before it is sent, with status 423 and code `check_readonly`: `add`, `set`, `update` and `delete`, a write inside a function (the function still runs and reads), a connection tool not marked read-only, and a `fetch` other than GET or HEAD.
 - **No app state of its own:** `execute` has no secrets or external network access. Logic an app needs repeatedly belongs in a [server function](./functions.md).
 - **Bulk imports:** use `collection_add` batches instead of looping over `add` in `execute`. See [Importing documents over MCP](./sdk.md#importing-documents-over-mcp).
 

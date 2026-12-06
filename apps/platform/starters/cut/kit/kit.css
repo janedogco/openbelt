@@ -1,0 +1,964 @@
+/* Starter components: the pieces OpenBelt's brand kit (brand/css/components.css) lacks for apps that take
+   something in and give something back. Link brand/css/openbelt.css first; every colour, space and radius
+   here is one of its tokens. Solid fills, no borders. Behaviour that needs JavaScript is in kit.js. */
+
+/* ---- The page ---- */
+
+/* hidden means hidden, whatever display a component gives the element. */
+[hidden] { display: none !important; }
+
+/* The workbench: every starter's page. What the person gives and sets is on the left (.wb-in); what they get is on
+   the right (.wb-view) with what they do with it under it (.wb-act). Each side scrolls on its own.
+   Below 820px it is one column, and the actions are a bar fixed at the foot, in reach of a thumb. Give .wb a
+   data-view and a .wb-switch, and the phone shows one side at a time instead (kit.js views()).
+   <main class="wb" data-view="in">
+     <section class="wb-in">…</section>
+     <section class="wb-out">
+       <div class="wb-view">…</div>
+       <footer class="wb-act">
+         <div class="seg wb-switch" role="group" aria-label="View">
+           <button data-view-to="in" aria-pressed="true">Edit</button><button data-view-to="out">Preview</button></div>
+         <div class="status">…</div><span class="sp"></span><button class="btn btn-primary btn-lg">…</button>
+       </footer>
+     </section>
+   </main>
+   The columns are --wb-cols (half and half unless the app sets it). */
+.wb {
+  --wb-pad: var(--openbelt-space-lg);
+  display: grid;
+  grid-template-columns: var(--wb-cols, minmax(0, 1fr) minmax(0, 1fr));
+  height: 100vh;
+  height: 100dvh;
+}
+.wb-in { min-width: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column;
+  gap: var(--openbelt-space-lg); padding: var(--wb-pad); }
+.wb-in > * { flex-shrink: 0; }
+.wb-out { min-width: 0; min-height: 0; display: flex; flex-direction: column; margin: var(--openbelt-space-xs)
+  var(--openbelt-space-xs) var(--openbelt-space-xs) 0; border-radius: var(--openbelt-radius-lg);
+  clip-path: var(--openbelt-squircle-lg); background: var(--openbelt-color-surface); }
+.wb-view { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: var(--wb-pad); }
+.wb-act { flex: none; display: flex; align-items: center; gap: var(--openbelt-space-xs);
+  padding: var(--openbelt-space-sm) var(--wb-pad) var(--wb-pad); }
+.wb-act .sp { flex: 1; }
+.wb-act .status { min-width: 0; }
+.wb-switch { display: none; }
+
+@media (max-width: 820px) {
+  .wb { --wb-pad: var(--openbelt-space-md); display: flex; flex-direction: column; height: auto; min-height: 100dvh; }
+  .wb-out { display: contents; }
+  .wb-view { flex: 1; overflow: visible; padding-bottom: calc(var(--wb-bar, 72px) + var(--openbelt-space-lg));
+    border-radius: var(--openbelt-radius-lg) var(--openbelt-radius-lg) 0 0; background: var(--openbelt-color-surface); }
+  .wb[data-view] .wb-in { padding-bottom: calc(var(--wb-bar, 72px) + var(--openbelt-space-lg)); }
+  .wb[data-view] .wb-view { min-height: 100dvh; border-radius: 0; }
+  .wb[data-view="in"] .wb-view, .wb[data-view="out"] .wb-in { display: none; }
+  /* The bar is set off by its fill, a step past both the page and the result's surface. */
+  .wb-act { position: fixed; z-index: 20; left: 0; right: 0; bottom: 0; flex-wrap: wrap;
+    padding: 10px var(--wb-pad) calc(10px + env(safe-area-inset-bottom)); background: var(--openbelt-color-subtle); }
+  .wb-switch { display: inline-flex; }
+  /* A status line takes its own row above the buttons, and only when it is a warning, an error or work under way. */
+  .wb-act .status { order: -1; flex-basis: 100%; }
+  .wb-act .status:not(.warn, .err, .run) { display: none; }
+  .wb-act .status.run .progress { max-width: none; }
+  /* Secondary actions show their icon only; give each an aria-label. */
+  .wb-act .btn-secondary:has(> .icon) { width: var(--openbelt-control-height); padding: 0; }
+  .wb-act .btn-secondary:has(> .icon) > span { display: none; }
+  .wb-act .btn-primary { padding: 0 var(--openbelt-space-md); }
+}
+
+/* A small app (a generator: one short result from a few options) leaves out data-view and the switch, so on a phone its
+   two sides stack. With .wb-out-first the result comes first, above what is set, so it shows as the page opens and a
+   change to an option below shows at once. With no switch in the bar, its buttons share its width and keep their words.
+   <main class="wb wb-out-first">…</main> */
+@media (max-width: 820px) {
+  .wb-out-first > .wb-out > .wb-view { order: -1; flex: none; margin: var(--openbelt-space-xs) var(--openbelt-space-xs) 0;
+    padding-bottom: var(--wb-pad); border-radius: var(--openbelt-radius-lg); clip-path: var(--openbelt-squircle-lg); }
+  .wb-out-first > .wb-in { flex: 1; padding-bottom: calc(var(--wb-bar, 72px) + var(--openbelt-space-lg)); }
+  .wb:not([data-view]) .wb-act > .sp { display: none; }
+  .wb:not([data-view]) .wb-act > .btn { flex: 1; }
+  .wb:not([data-view]) .wb-act .btn-secondary:has(> .icon) { width: auto; padding: 0 var(--openbelt-space-md); }
+  .wb:not([data-view]) .wb-act .btn-secondary:has(> .icon) > span { display: inline; }
+}
+
+/* While a phone's keyboard is up, the bar steps aside so it never covers the field being typed in. A slider, a colour, a
+   checkbox and a date bring up no keyboard, so they leave it. */
+@media (max-width: 820px) and (hover: none) {
+  .wb:has(.wb-in :is(input:not([type="file"], [type="date"], [type="range"], [type="color"], [type="checkbox"], [type="radio"]), textarea, [contenteditable="true"]):focus) .wb-act { display: none; }
+  .wb-fill:has(.wb-in [contenteditable="true"]:focus) .wb-in { padding-bottom: var(--wb-pad); }
+}
+
+/* A workbench for a text tool (.wb.wb-fill): each side is one screen high and what it holds scrolls inside it (a
+   text pane, a tree, a table), instead of the page scrolling. On a wide screen the side's .code-pane, or the
+   result's .wb-pane, takes the height the rest leaves; on a phone each side is the height of what is visible
+   (kit.js views() keeps --wb-vh to it, so a keyboard never covers the end of the text being typed).
+   <main class="wb wb-fill" data-view="in">
+     <section class="wb-in"><div class="wb-head">…</div><div class="code-pane"></div><div class="opts">…</div></section>
+     <section class="wb-out"><div class="wb-view"><div class="wb-head">…</div><div class="wb-pane">…</div></div>…</section>
+   </main> */
+.wb-fill .wb-in { overflow: hidden; gap: var(--openbelt-space-sm); }
+.wb-fill .wb-in > .code-pane { flex: 1 1 0; min-height: 120px; }
+.wb-fill .wb-view { display: flex; flex-direction: column; gap: var(--openbelt-space-sm); overflow: hidden; }
+.wb-fill .wb-view > * { flex-shrink: 0; }
+.wb-fill .wb-view > .wb-pane { flex: 1 1 0; min-height: 0; position: relative; }
+@media (max-width: 820px) {
+  .wb-fill { min-height: var(--wb-vh, 100dvh); }
+  .wb-fill[data-view] .wb-in, .wb-fill[data-view] .wb-view { height: var(--wb-vh, 100dvh); min-height: 0; }
+}
+
+/* A result that is one picture, fitted to the panel (an image tool: frame a screenshot, crop, resize, a meme). The
+   .wb-view holds an optional .wb-head (tools for drawing on the picture) and a .stage that takes the height left;
+   kit.js stage() keeps the canvas in it as big as fits and sharp. Where the picture is see-through, a checkerboard
+   shows behind it. On a phone the preview is exactly the screen above the keyboard, with the bar's room under it, so
+   the picture fits and a finger drawing on it never scrolls the page.
+   <div class="wb-view"><div class="wb-head">…</div><div class="stage"><canvas></canvas></div></div> */
+.wb-view:has(> .stage) { display: flex; flex-direction: column; gap: var(--openbelt-space-sm); overflow: hidden; }
+.wb-view:has(> .stage) > * { flex-shrink: 0; }
+.wb-view > .stage { flex: 1 1 0; min-height: 0; }
+.stage { position: relative; display: grid; place-items: center; overflow: hidden; }
+.stage > canvas { display: block; touch-action: none; -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none; background: repeating-conic-gradient(var(--checker, light-dark(#e6e4df, #2c2a26)) 0 25%,
+  transparent 0 50%) 0 0 / 16px 16px, light-dark(#f6f5f2, #1f1d1a); }
+@media (max-width: 820px) {
+  .wb[data-view] .wb-view:has(> .stage) { height: var(--wb-vh, 100dvh); min-height: 0; }
+}
+
+/* A row at the top of a side: what the pane under it shows (a .seg of views) or takes (Paste, Open), then short facts
+   about it at the end, quiet.
+   <div class="wb-head"><div class="seg" role="group">…</div><span class="facts">12 KB · 48 keys</span></div> */
+.wb-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--openbelt-space-xs); min-width: 0; }
+.wb-head .facts { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); font-variant-numeric: tabular-nums; }
+
+/* ---- Forms ---- */
+
+/* Fields side by side, as many to a row as fit at --min wide each, a label over each control. The fields of a
+   row share its width, so a field left alone on a row takes all of it: never a hole beside it.
+   <div class="fields" style="--min: 160px"><label class="field">Number<input class="input"></label>…</div> */
+.fields { display: flex; flex-wrap: wrap; gap: var(--openbelt-space-sm); }
+.fields > * { flex: 1 1 var(--min, 160px); }
+.field > .input, .field > .select { width: 100%; }
+.field > .select > .input { width: 100%; }
+
+/* Inputs are 16px everywhere, so iOS never zooms into one. */
+.input { font-size: 16px; }
+.input.num { text-align: right; font-variant-numeric: tabular-nums; }
+.input[aria-invalid="true"] { border-color: var(--openbelt-color-error); }
+.input[aria-invalid="true"]:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--openbelt-color-error) 22%, transparent); }
+input[type="date"].input { min-width: 0; -webkit-appearance: none; appearance: none; }
+input[type="date"].input::-webkit-date-and-time-value { text-align: left; }
+input[type="date"].input::-webkit-calendar-picker-indicator { opacity: 0.55; cursor: pointer; }
+
+/* Text over several lines: <textarea class="input" rows="3"></textarea>. It grows with what is typed where the
+   browser can (field-sizing), and can be dragged taller everywhere. */
+textarea.input { display: block; width: 100%; height: auto; min-height: calc(3lh + 18px); max-height: 360px;
+  padding: 8px 10px; line-height: 1.45; resize: vertical; field-sizing: content; }
+
+/* A select that reads as the page's heading (what kind of thing the page makes): the chosen option's name and a
+   chevron, as wide as the name, with the native select laid over it so a tap opens the system's own picker.
+   The app keeps the <b> in step with the select's value.
+   <label class="select-title"><b>Invoice</b><svg class="icon">…</svg><select aria-label="…">…</select></label> */
+.select-title { position: relative; display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 44px;
+  padding: 0 10px; margin-left: -10px; border-radius: var(--openbelt-radius-sm); cursor: pointer;
+  transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
+.select-title > b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--openbelt-type-h4);
+  letter-spacing: var(--openbelt-tracking-h4); }
+.select-title > select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font-size: 16px; }
+.select-title:hover { background: color-mix(in srgb, var(--openbelt-color-primary) 8%, transparent); }
+.select-title:active { background: color-mix(in srgb, var(--openbelt-color-primary) 12%, transparent); }
+.select-title:has(select:focus-visible) { outline: 2px solid var(--openbelt-color-primary); outline-offset: 2px; }
+
+/* ---- Rows the person edits ---- */
+
+/* One row per item (line items, guests, tasks): a grip to drag it by, its cells, a button to remove it. The app
+   sets the cells' columns in --rows-cols. Each cell is a label, its name visible only where the head row is not.
+   Below 520px of the rows' own width (600px for .rows.rows-wide, rows with five or more cells) the head row goes, each
+   row is a filled card, and the app lays the cells out again under the same @container width with
+   grid-template-areas (naming the grip and remove button's areas too). kit.js rows() adds the keys (Enter and
+   Tab add the next row, Alt+Up/Down move one) and dragging by the grip.
+   <div class="rows" style="--rows-cols: minmax(0, 1fr) 72px 104px">
+     <div class="rows-head" aria-hidden="true"><span>Description</span><span class="num">Qty</span>…</div>
+     <div class="row">
+       <button class="btn btn-ghost btn-square row-grip" aria-label="Move line 1">…</button>
+       <label class="cell"><span>Description</span><input class="input"></label>…
+       <button class="btn btn-ghost btn-square row-del" aria-label="Remove line 1">…</button>
+     </div>
+   </div>
+   <div class="rows-foot"><button class="btn btn-secondary">Add item</button><span class="sp"></span>…</div> */
+.rows { container-type: inline-size; display: grid; gap: var(--openbelt-space-2xs); }
+.rows-head, .row { display: grid; grid-template-columns: 28px var(--rows-cols) var(--openbelt-control-height);
+  gap: 6px; align-items: center; }
+.rows-head { padding-bottom: 2px; color: var(--openbelt-color-muted); font: var(--openbelt-type-label); }
+.rows-head > :first-child { grid-column: 2; }
+.rows .num { text-align: right; font-variant-numeric: tabular-nums; }
+.row { position: relative; min-width: 0; border-radius: var(--openbelt-radius-md); }
+.row .cell { min-width: 0; display: grid; gap: 2px; }
+.row .cell > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.row .cell > .input { width: 100%; }
+.row .cell > output { display: block; padding: 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-grip { width: 28px; color: var(--openbelt-color-muted); cursor: grab; touch-action: none; }
+.row-grip:active { cursor: grabbing; }
+.row-del { color: var(--openbelt-color-muted); }
+.row-del:hover { color: var(--openbelt-color-error); }
+.row.is-dragging, .file.is-dragging { z-index: 2; background: var(--openbelt-color-neutral);
+  box-shadow: 0 0 0 1px var(--openbelt-color-border), 0 12px 32px rgb(0 0 0 / 0.24); }
+.rows.is-sorting .row:not(.is-dragging), .files.is-sorting .file:not(.is-dragging) {
+  transition: transform var(--openbelt-duration) var(--openbelt-ease); }
+.rows-foot { display: flex; align-items: center; gap: var(--openbelt-space-sm); margin-top: var(--openbelt-space-xs); }
+.rows-foot .sp { flex: 1; }
+
+@container (max-width: 520px) {
+  .rows > .rows-head { display: none; }
+  .rows > .row { padding: 8px 4px 10px 0; row-gap: 8px; background: var(--openbelt-color-surface); align-items: end; }
+  .rows > .row .cell > span { position: static; width: auto; height: auto; clip-path: none;
+    color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+  .rows > .row .cell > output { line-height: var(--openbelt-control-height); }
+  .rows > .row > :is(.row-grip, .row-del) { align-self: start; }
+}
+@container (max-width: 600px) {
+  .rows-wide > .rows-head { display: none; }
+  .rows-wide > .row { padding: 8px 4px 10px 0; row-gap: 8px; background: var(--openbelt-color-surface); align-items: end; }
+  .rows-wide > .row .cell > span { position: static; width: auto; height: auto; clip-path: none;
+    color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+  .rows-wide > .row .cell > output { line-height: var(--openbelt-control-height); }
+  .rows-wide > .row > :is(.row-grip, .row-del) { align-self: start; }
+}
+
+/* ---- Files ---- */
+
+/* Somewhere to give a file: a filled row that opens the file picker when tapped and takes a file dropped on it
+   (kit.js picker()). Once given, the app shows the file as a .file row instead. For several files, give the input
+   `multiple` and keep the .pick above the .files list; kit.js dropzone() takes a drop anywhere on the page too.
+   <label class="pick"><input type="file" accept="image/png,image/jpeg" class="visually-hidden">
+   <svg class="icon">…</svg><span>Add logo</span></label> */
+.pick { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 0 var(--openbelt-space-md);
+  border-radius: var(--openbelt-radius-md); clip-path: var(--openbelt-squircle-md); background: var(--openbelt-color-surface);
+  color: var(--openbelt-color-muted); font: var(--openbelt-type-label); cursor: pointer;
+  transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease),
+    transform 80ms var(--openbelt-ease); }
+.pick:hover, .pick.is-over { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
+.pick:active { transform: scale(0.99); }
+.pick.is-over { outline: 2px dashed var(--openbelt-color-border-strong); outline-offset: -2px; }
+.pick:has(input:focus-visible) { outline: 2px solid var(--openbelt-color-primary); outline-offset: 2px; }
+
+/* Files the person gave: one row each, with its actions at the end. A picture's row shows the picture:
+   <span class="thumb pic"><img src="…" alt=""></span>. Where their order matters, each row starts with a grip and
+   kit.js rows(list, { move }) moves them (drag the grip, or arrows on it, or Alt+Up/Down in the row). A row's
+   problem is a .status.err in its .nm, in place of what it says about the file, its words straight in it (no span):
+   <span class="status err"><svg class="icon">…</svg>This PDF is empty.</span>
+   <div class="files">
+     <div class="file">
+       <button class="btn btn-ghost btn-square row-grip" aria-label="Move report.pdf">…</button>
+       <span class="thumb"></span><span class="nm"><b>report.pdf</b><span>3 pages · 120 KB</span></span>
+       <span class="acts"><button class="btn btn-ghost btn-square" aria-label="Remove report.pdf">…</button></span>
+     </div>
+   </div> */
+.files { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.file:has(> .row-grip) { gap: 8px; padding-left: 2px; }
+.file { min-width: 0; display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 10px;
+  border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface); }
+.file .thumb { flex: none; width: 30px; height: 38px; border-radius: 4px; background:
+  linear-gradient(var(--openbelt-color-border-strong) 0 0) 6px 9px / 14px 2px no-repeat,
+  linear-gradient(var(--openbelt-color-border-strong) 0 0) 6px 15px / 18px 2px no-repeat,
+  linear-gradient(var(--openbelt-color-border-strong) 0 0) 6px 21px / 11px 2px no-repeat,
+  var(--openbelt-color-neutral); }
+.file .thumb.pic { width: 64px; height: 40px; display: grid; place-items: center; padding: 4px; background: #fff; }
+.file .thumb.pic img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.file .nm { flex: 1; min-width: 0; }
+.file .nm b { display: block; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file .nm span { color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+.file .nm .status { margin-top: 1px; }
+.file .nm .status:is(.warn, .err) { color: var(--openbelt-color-primary); }
+.file .acts { display: flex; gap: 2px; }
+
+/* Files dragged over the page (kit.js dropzone()): a sheet over everything saying what a drop does. It never takes the
+   pointer, so the drop lands on what is under it. */
+.drop-over { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; pointer-events: none;
+  outline: 2px dashed var(--openbelt-color-border-strong); outline-offset: calc(-1 * var(--openbelt-space-sm));
+  background: color-mix(in srgb, var(--openbelt-color-backdrop) 72%, transparent); }
+.drop-over > span { display: flex; align-items: center; gap: 10px; padding: 14px 20px; border-radius: var(--openbelt-radius-lg);
+  background: var(--openbelt-color-action); color: var(--openbelt-color-on-action); font: var(--openbelt-type-label); font-size: 15px; }
+
+/* The pages of a document as thumbnails, in reading order. Every cell has one shape, so pages of any size line up
+   and nothing moves while they draw: each .paper is the page's own shape (--ar, its width over its height) fitted
+   inside its cell and standing on its foot, by its caption, white like paper in both themes, with the picture of the
+   page in it once drawn.
+   <ol class="thumbs"><li><span class="cell"><span class="paper" style="--ar: 0.77"><img alt=""></span></span>
+   <span class="cap"><b>1</b>…</span></li>…</ol> */
+.thumbs { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--openbelt-space-md) var(--openbelt-space-sm);
+  grid-template-columns: repeat(auto-fill, minmax(var(--thumb, 132px), 1fr)); }
+.thumbs > li { min-width: 0; display: grid; gap: 6px; }
+.thumbs .cell { display: grid; place-items: end center; aspect-ratio: 3 / 4; container-type: size; }
+.thumbs .paper { position: relative; display: block; width: min(100cqw, 100cqh * var(--ar, 0.7727)); aspect-ratio: var(--ar, 0.7727);
+  overflow: hidden; border-radius: 2px; background: #fff; box-shadow: 0 0 0 1px var(--openbelt-color-border); }
+.thumbs .paper > img { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0;
+  transition: opacity var(--openbelt-duration) var(--openbelt-ease); }
+.thumbs .paper > img.is-drawn { opacity: 1; }
+.thumbs .cap { display: flex; justify-content: center; gap: 6px; min-width: 0; color: var(--openbelt-color-muted);
+  font: var(--openbelt-type-body-sm); font-variant-numeric: tabular-nums; }
+.thumbs .cap > b { color: var(--openbelt-color-primary); font-weight: 550; }
+.thumbs .cap > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- Options and results ---- */
+
+/* Options: rows in one block, the label on the left and its control on the right. */
+.opts { display: grid; gap: 2px; border-radius: var(--openbelt-radius-md); overflow: hidden; }
+.opt { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 48px;
+  padding: 6px 14px; background: var(--openbelt-color-surface); }
+.opt > span { font: var(--openbelt-type-label); }
+.opt .val { display: flex; align-items: center; gap: 10px; color: var(--openbelt-color-muted);
+  font-variant-numeric: tabular-nums; }
+.opt .input { width: 132px; background: var(--openbelt-color-neutral); }
+.opt .input.num { text-align: right; }
+.opt .select > .input { width: auto; }
+
+/* A slider: <input class="range" type="range">. */
+.range { appearance: none; -webkit-appearance: none; width: 150px; height: 4px; border-radius: 99px;
+  background: var(--openbelt-color-border-strong); outline: 0; }
+.range::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--openbelt-color-primary); cursor: grab; transition: transform var(--openbelt-duration) var(--openbelt-ease); }
+.range::-moz-range-thumb { width: 20px; height: 20px; border: 0; border-radius: 50%; background: var(--openbelt-color-primary); cursor: grab; }
+.range::-webkit-slider-thumb:hover { transform: scale(1.12); }
+.range:active::-webkit-slider-thumb { transform: scale(0.94); cursor: grabbing; }
+/* A slider as an option (kit.js slider()): the track filled up to the thumb, and the value said beside it.
+   <label class="opt"><span>Padding</span><span class="val"><input class="range" type="range" min="0" max="200">
+   <output>80</output></span></label> */
+.range { background: linear-gradient(var(--openbelt-color-primary) 0 0) 0 / var(--fill, 0%) 100% no-repeat,
+  var(--openbelt-color-border-strong); }
+.range:focus-visible { outline: 2px solid var(--openbelt-color-primary); outline-offset: 6px; }
+.opt .val > output { min-width: 3ch; text-align: right; color: var(--openbelt-color-muted); }
+/* A slider whose number can be typed too: an <input class="input num" inputmode="numeric"> in place of the output. */
+.opt .val > .range + .input.num { width: 64px; padding: 0 8px; color: var(--openbelt-color-primary); }
+@media (max-width: 820px), (pointer: coarse) {
+  /* A thumb a finger can take, on a track that fills what the row leaves. */
+  .opt:has(> .val > .range) .val { flex: 1; min-width: 0; justify-content: flex-end; }
+  .opt .val > .range { flex: 1; min-width: 0; max-width: 220px; }
+  .range::-webkit-slider-thumb { width: 26px; height: 26px; }
+  .range::-moz-range-thumb { width: 26px; height: 26px; }
+}
+
+/* Colours to choose from (a background, the ink of a mark): round buttons filled with their colour (--c, any CSS
+   background, a gradient too), the chosen one ringed. kit.js choose() wires them like a .seg. A colour input ends the
+   row for any other colour (.swatch-any, a rainbow until it holds a colour of its own, in --c). A colour input alone,
+   on an option row, is a .color.
+   <div class="swatches" role="group" aria-label="Background">
+     <button type="button" data-value="ocean" style="--c: linear-gradient(135deg, #5b8def, #8ed1f0)" aria-label="Ocean"></button>…
+     <label class="swatch-any"><input type="color" class="visually-hidden" aria-label="Other colour"></label>
+   </div>
+   <input type="color" class="color" aria-label="Colour"> */
+.swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+.swatches > button, .swatch-any { position: relative; flex: none; width: 36px; height: 36px; padding: 0; border: 0;
+  border-radius: 50%; corner-shape: round; background: var(--c, var(--openbelt-color-subtle)); cursor: pointer;
+  box-shadow: inset 0 0 0 1px light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.16)); transition: transform 80ms var(--openbelt-ease), box-shadow var(--openbelt-duration) var(--openbelt-ease); }
+.swatches > button:hover, .swatch-any:hover { transform: scale(1.06); }
+.swatches > button:active, .swatch-any:active { transform: scale(0.94); }
+.swatches > button[aria-pressed="true"], .swatch-any.is-on { box-shadow: inset 0 0 0 1px light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.16)),
+  0 0 0 2px var(--openbelt-color-neutral), 0 0 0 4px var(--openbelt-color-primary); }
+.swatches > button:focus-visible, .swatch-any:has(input:focus-visible) { outline: 2px solid var(--openbelt-color-primary); outline-offset: 5px; }
+.swatches > button > .icon { position: absolute; inset: 0; margin: auto; color: var(--openbelt-color-muted); }
+.swatch-any { display: block; background: var(--c, conic-gradient(#f87171, #fbbf24, #4ade80, #60a5fa, #c084fc, #f87171)); }
+.color { flex: none; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; corner-shape: round; background: none; cursor: pointer;
+  -webkit-appearance: none; appearance: none; transition: transform 80ms var(--openbelt-ease); }
+.color::-webkit-color-swatch-wrapper { padding: 0; }
+.color::-webkit-color-swatch { border: 0; border-radius: 50%; corner-shape: round; box-shadow: inset 0 0 0 1px light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.16)); }
+.color::-moz-color-swatch { border: 0; border-radius: 50%; }
+.color:hover { transform: scale(1.06); }
+.color:active { transform: scale(0.94); }
+.color:focus-visible { outline: 2px solid var(--openbelt-color-primary); outline-offset: 3px; }
+
+/* The result: one big value, then the numbers that explain it. */
+.big { font: var(--openbelt-type-h1); letter-spacing: var(--openbelt-tracking-h1); font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere; }
+.big.mono { font-family: var(--openbelt-font-mono); font-size: clamp(19px, 5.4vw, 26px); letter-spacing: 0; line-height: 1.3; }
+.kvs { display: grid; gap: 6px; }
+.kv { display: flex; justify-content: space-between; gap: 16px; color: var(--openbelt-color-muted); }
+.kv b { color: var(--openbelt-color-primary); font-weight: 550; font-variant-numeric: tabular-nums; }
+
+/* Text out and text in. */
+.out { margin: 0; font: var(--openbelt-type-mono-md); white-space: pre; overflow: auto; }
+.ta { display: block; width: 100%; min-height: 200px; padding: 0; border: 0; outline: 0; resize: none; background: transparent;
+  color: inherit; font: var(--openbelt-type-mono-md); font-size: 16px; }
+
+/* A text pane (kit/code.js code()): line numbers, the text in the brand's mono, colours from .tk-*. One the person
+   types in is a filled box with a focus ring like a field's, and 16px text on a phone so iOS doesn't zoom; one that
+   shows a result sits straight on the result's fill. <div class="code-pane"></div> */
+.code-pane { position: relative; min-width: 0; min-height: 0; overflow: hidden; font-size: 13px; line-height: 1.6; }
+.code-pane > .cm-editor { height: 100%; }
+.code-pane[data-editable="true"] { border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-surface);
+  transition: box-shadow var(--openbelt-duration) var(--openbelt-ease); }
+.code-pane[data-editable="true"]:has(.cm-focused) { box-shadow: 0 0 0 1px var(--openbelt-color-primary),
+  0 0 0 4px color-mix(in srgb, var(--openbelt-color-primary) 14%, transparent); }
+.code-pane[data-editable="false"] .cm-content:focus-visible { outline: none; }
+.code-pane[data-editable="false"]:has(.cm-content:focus-visible) { outline: 2px solid var(--openbelt-color-primary); outline-offset: -2px;
+  border-radius: var(--openbelt-radius-sm); }
+@media (max-width: 820px), (pointer: coarse) {
+  .code-pane[data-editable="true"] { font-size: 16px; }
+}
+
+/* The colours of code, from the brand's art colours (readable on the page and on a fill, in both themes). The text
+   panes use them, and so can anything else that shows code's parts (a tree's keys and values, a table's cells). */
+.tk-key { color: var(--openbelt-color-art-blue); }
+.tk-str { color: var(--openbelt-color-art-teal); }
+.tk-num { color: var(--openbelt-color-art-coral); }
+.tk-lit { color: var(--openbelt-color-art-violet); }
+.tk-punc, .tk-com { color: var(--openbelt-color-muted); }
+.tk-com { font-style: italic; }
+.tk-err { color: var(--openbelt-color-error); }
+
+/* A long list drawn only where it is on screen (kit.js virtual()): rows of one height, placed by the script. */
+.virtual { position: relative; min-width: 100%; }
+.virtual > div { position: absolute; top: 0; left: 0; right: 0; }
+
+/* One line on the state of the result: an icon, then the words. Never colour alone. .warn and .err colour the
+   icon; the words stay readable. */
+.status { display: flex; align-items: center; gap: 6px; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
+.status > .icon { flex: none; }
+.status.ok .icon { color: var(--openbelt-color-success); }
+.status.warn { color: var(--openbelt-color-primary); }
+.status.warn .icon { color: var(--openbelt-color-warning); }
+.status.err { color: var(--openbelt-color-primary); }
+.status.err .icon { color: var(--openbelt-color-error); }
+/* Work under way, in the status line (.status.run, shown in a phone's bar too), as long as it lasts:
+   <div class="status run"><span>Merging</span><progress class="progress" max="1" value="0.4"></progress></div> */
+.progress { flex: 1 1 auto; min-width: 48px; max-width: 160px; height: 4px; border: 0; border-radius: var(--openbelt-radius-full);
+  overflow: hidden; appearance: none; -webkit-appearance: none; background: var(--openbelt-color-border-strong); }
+.progress::-webkit-progress-bar { background: transparent; }
+.progress::-webkit-progress-value { border-radius: inherit; background: var(--openbelt-color-primary);
+  transition: width var(--openbelt-duration) linear; }
+.progress::-moz-progress-bar { border-radius: inherit; background: var(--openbelt-color-primary); }
+.status.run { color: var(--openbelt-color-primary); font-variant-numeric: tabular-nums; }
+
+/* How good something is, on a bar (a password's strength, a score): the browser's own <meter>, red under `low`, green from
+   `high` (with `optimum` at the top), amber between. Say the level in words beside it too, never the colour alone.
+   <meter class="meter" min="0" max="128" low="50" high="70" optimum="128" value="94"></meter> */
+.meter { display: block; width: 100%; height: 6px; border: 0; border-radius: var(--openbelt-radius-full); overflow: hidden;
+  appearance: none; -webkit-appearance: none; background: var(--openbelt-color-border-strong); }
+.meter::-webkit-meter-bar { height: 6px; border: 0; border-radius: inherit; background: var(--openbelt-color-border-strong); }
+.meter::-webkit-meter-optimum-value, .meter::-webkit-meter-suboptimum-value, .meter::-webkit-meter-even-less-good-value {
+  height: 6px; border-radius: inherit; transition: width var(--openbelt-duration) var(--openbelt-ease), background-color var(--openbelt-duration) var(--openbelt-ease); }
+.meter::-webkit-meter-optimum-value { background: var(--openbelt-color-success); }
+.meter::-webkit-meter-suboptimum-value { background: var(--openbelt-color-warning); }
+.meter::-webkit-meter-even-less-good-value { background: var(--openbelt-color-error); }
+.meter::-moz-meter-bar { border-radius: inherit; background: var(--openbelt-color-error); }
+.meter:-moz-meter-optimum::-moz-meter-bar { background: var(--openbelt-color-success); }
+.meter:-moz-meter-sub-optimum::-moz-meter-bar { background: var(--openbelt-color-warning); }
+/* What to do about it, in the line itself: words that are buttons (Line 4, column 12 to go there; Fix), in the
+   sentence, so it wraps as one.
+   <div class="status err"><svg class="icon">…</svg><span><button type="button">Line 4</button> Trailing comma.
+   <button type="button">Fix</button></span></div> */
+.status > span { min-width: 0; }
+.status button { padding: 6px 1px; margin: -6px 0; border-radius: 4px; color: var(--openbelt-color-primary);
+  font: inherit; font-weight: 550; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
+  text-decoration-color: var(--openbelt-color-border-strong); white-space: nowrap;
+  transition: text-decoration-color var(--openbelt-duration) var(--openbelt-ease), opacity 80ms var(--openbelt-ease); }
+.status button:hover { text-decoration-color: currentColor; }
+.status button:active { opacity: 0.6; }
+/* kit.js nudge(): a press ran into what the status line says. */
+.status.is-nudged { animation: kit-nudge 360ms var(--openbelt-ease); }
+@keyframes kit-nudge { 20%, 60% { transform: translateX(-4px); } 40%, 80% { transform: translateX(4px); } }
+
+/* ---- Buttons and what floats ---- */
+
+/* Buttons: pressed and busy states on top of the brand kit's hover. A busy button swaps its icon for a spinner. */
+.btn { transition: transform 80ms var(--openbelt-ease), background-color var(--openbelt-duration) var(--openbelt-ease); }
+.btn:active { transform: scale(0.97); }
+.btn.is-busy { pointer-events: none; opacity: 0.75; }
+.btn.is-busy > .icon { display: none; }
+.btn.is-busy::before { content: ""; width: 14px; height: 14px; border-radius: 50%; corner-shape: round; border: 2px solid currentColor;
+  border-right-color: transparent; animation: kit-spin 0.7s linear infinite; }
+@keyframes kit-spin { to { transform: rotate(360deg); } }
+/* kit.js done(): the button says what it just did (Copied), its icon a check, for a moment. */
+.btn.is-done > .icon { animation: kit-pop 240ms var(--openbelt-ease); }
+@keyframes kit-pop { from { transform: scale(0.6); opacity: 0; } }
+
+/* Toasts (kit.js toast()) sit just above the action bar, never over its buttons. */
+body:has(.wb-act) > .toast { bottom: calc(var(--wb-bar, 72px) + var(--openbelt-space-sm)); }
+
+/* The confirm dialog (kit.js confirm()) is the brand's .confirm; its buttons answer a press like every other. */
+.confirm .btn:active { transform: scale(0.97); }
+
+/* ==== Full apps ====
+   The pieces an app with its own data and a tool's page needs (an editor: Cut), on top of everything above. The
+   starters above don't use them. */
+
+/* ---- Buttons, fields and bars, for dense tools ---- */
+
+/* A small button, for a toolbar or a row of options in a dense panel: 28px (with .btn-square, an icon tile); a
+   finger's 40px on a phone or a touch screen. <button class="btn btn-ghost btn-square btn-sm" aria-label="…">…</button> */
+.btn.btn-sm { height: 28px; padding: 0 10px; gap: 6px; font-size: 12px; }
+.btn.btn-sm.btn-square { width: 28px; padding: 0; }
+@media (max-width: 820px), (pointer: coarse) {
+  .btn.btn-sm { height: 40px; font-size: 13px; }
+  .btn.btn-sm.btn-square { width: 40px; }
+}
+/* A ghost button that is on (Loop, Snapping, a layer's lock): the sidebar's soft fill, as everywhere a choice is on. */
+.btn-ghost[aria-pressed="true"] { background: var(--openbelt-color-sidebar-selected); color: var(--openbelt-color-primary); }
+.btn-ghost:disabled:hover { background: transparent; color: var(--openbelt-color-muted); }
+/* A round play button, the one filled button in a row of transport controls. */
+.btn.btn-play { width: 40px; height: 40px; padding: 0; border-radius: 50%; corner-shape: round; mask: none;
+  background: var(--openbelt-color-primary); color: var(--openbelt-color-on-primary); }
+.btn.btn-play:hover { background: color-mix(in srgb, var(--openbelt-color-primary) 86%, var(--openbelt-color-on-primary)); }
+.btn.btn-play > .icon { width: 18px; height: 18px; }
+
+/* A small field for a dense panel (13px, 28px high); 16px and a finger's height on a phone, so iOS never zooms.
+   <input class="input input-sm"> and <span class="select"><select class="input input-sm">…</select>…</span> */
+.input.input-sm { height: 28px; padding: 0 8px; font-size: 13px; }
+.select:has(> .input-sm) > select { padding-right: 26px; }
+.select:has(> .input-sm) > .icon { right: 7px; width: 14px; height: 14px; top: calc(50% - 7px); }
+@media (max-width: 820px), (pointer: coarse) {
+  .input.input-sm { height: var(--openbelt-control-height); font-size: 16px; }
+}
+/* A field that reads as text until it is pointed at or typed in (a name in a header). */
+.input.input-bare { background: transparent; }
+.input.input-bare:hover { background: color-mix(in srgb, var(--openbelt-color-primary) 6%, transparent); }
+.input.input-bare:focus-visible { background: color-mix(in srgb, var(--openbelt-color-primary) 8%, transparent); }
+
+/* Thin scrollbars for panes that scroll inside a tool's page. */
+.ed-panel-body, .tl-scroll, .ed .sheet { scrollbar-width: thin; scrollbar-color: var(--openbelt-color-border-strong) transparent; }
+
+/* A progress bar the whole width of what holds it, and one whose end isn't known yet (no value). */
+.progress.full { width: 100%; max-width: none; }
+.progress:indeterminate { background: linear-gradient(90deg, transparent 0 35%, var(--openbelt-color-primary) 35% 65%, transparent 65%)
+  0 0 / 260% 100% no-repeat, var(--openbelt-color-border-strong); animation: kit-indeterminate 1.3s ease-in-out infinite; }
+.progress:indeterminate::-webkit-progress-bar { background: transparent; }
+@keyframes kit-indeterminate { from { background-position: 160% 0, 0 0; } to { background-position: -60% 0, 0 0; } }
+
+/* Waiting for a page or a list: a spinner, centred in what holds it (.loader-page: the whole page). */
+.loader { width: 24px; height: 24px; margin: auto; border: 2.5px solid var(--openbelt-color-border-strong);
+  border-top-color: var(--openbelt-color-primary); border-radius: 50%; corner-shape: round; animation: kit-spin 0.8s linear infinite; }
+.loader-page { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; align-content: center;
+  gap: var(--openbelt-space-sm); padding: var(--openbelt-space-lg); color: var(--openbelt-color-muted); text-align: center; }
+
+/* ---- Dialogs and menus ---- */
+
+/* A dialog with a title and a close button (kit.js sheet()): the brand's .sheet, its head a row, its actions a row at
+   the foot, the primary last. .sheet-wide for one that needs the room (a grid of choices).
+   <dialog class="sheet overlay"><div class="sheet-head"><h2>Export</h2><button class="btn btn-ghost btn-square" aria-label="Close">…</button></div>
+   …<div class="sheet-foot"><span class="status">…</span><span class="sp"></span><button class="btn btn-primary btn-lg">…</button></div></dialog> */
+.sheet-head { display: flex; align-items: center; gap: var(--openbelt-space-xs); margin: calc(-1 * var(--openbelt-space-xs))
+  calc(-1 * var(--openbelt-space-xs)) var(--openbelt-space-sm) 0; }
+.sheet-head > h2 { flex: 1; min-width: 0; font: var(--openbelt-type-h5); letter-spacing: var(--openbelt-tracking-h5); overflow-wrap: anywhere; }
+.sheet-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--openbelt-space-xs);
+  margin-top: var(--openbelt-space-lg); }
+.sheet-foot > .sp { flex: 1; }
+.sheet-foot > .status { min-width: 0; }
+.sheet.sheet-wide { width: min(720px, calc(100% - 2 * var(--openbelt-space-md))); }
+dialog.sheet[open] { animation: kit-sheet-in 160ms var(--openbelt-ease); }
+dialog.sheet::backdrop { animation: kit-fade-in 160ms var(--openbelt-ease); }
+@keyframes kit-sheet-in { from { opacity: 0; translate: 0 8px; } }
+@keyframes kit-fade-in { from { opacity: 0; } }
+@media (max-width: 820px) {
+  .sheet.sheet-wide { width: 100%; }
+  dialog.sheet[open] { animation-name: kit-sheet-up; }
+  @keyframes kit-sheet-up { from { translate: 0 40px; opacity: 0.6; } }
+  .sheet-foot > .btn { flex: 1; }
+  .sheet-foot > .sp { display: none; }
+  .sheet-foot > .status { flex-basis: 100%; }
+}
+
+/* A menu that floats where it was asked for (kit.js menu()): the brand's .menu, over everything, with each item's key
+   at its end and the items that remove something in the error colour. Arrow keys move through it; Escape closes it. */
+.menu.is-floating { position: fixed; z-index: 60; max-height: calc(100dvh - 16px); overflow-y: auto;
+  animation: kit-menu-in 120ms var(--openbelt-ease); }
+@keyframes kit-menu-in { from { opacity: 0; scale: 0.97; } }
+.menu-item > .menu-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menu-item > .kbd { flex: none; margin-left: var(--openbelt-space-sm); background: transparent; padding: 0; }
+.menu-item > .menu-pad { flex: none; width: 16px; }
+.menu-item:disabled { opacity: 0.4; cursor: default; background: transparent; }
+.menu-item.is-danger, .menu-item.is-danger > .icon { color: var(--openbelt-color-error); }
+
+/* A phone's bar of places at the foot (the brand's .tabbar) holding buttons instead of links: what to open, or what to
+   do with what is chosen. The open one is aria-pressed. */
+.tabbar > button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  min-height: 48px; padding: 0; border: 0; background: transparent; color: var(--openbelt-color-muted);
+  font: var(--openbelt-type-body-sm); font-weight: 550; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  transition: color var(--openbelt-duration) var(--openbelt-ease), background-color var(--openbelt-duration) var(--openbelt-ease); }
+.tabbar > button:hover, .tabbar > button[aria-pressed="true"] { color: var(--openbelt-color-primary); }
+.tabbar > button:active { background: var(--openbelt-color-subtle); }
+.tabbar > button:disabled { opacity: 0.4; }
+
+/* ---- A full app's start page ---- */
+
+/* What to start from, then what the person has made: a centred column that the page scrolls.
+   <main class="home"><label class="pick pick-big">…</label>…<div class="home-head"><h2>Projects</h2><span class="sp"></span>
+   <button class="btn btn-secondary">…</button><button class="btn btn-primary">…</button></div><div class="gal">…</div></main> */
+.home { display: grid; gap: var(--openbelt-space-sm); max-width: 1200px; margin: 0 auto;
+  padding: var(--openbelt-space-lg) var(--openbelt-space-lg) var(--openbelt-space-3xl); }
+.home-head { display: flex; align-items: center; gap: var(--openbelt-space-xs); min-height: var(--openbelt-control-height);
+  margin-top: var(--openbelt-space-xl); }
+.home-head > h2 { font: var(--openbelt-type-h5); letter-spacing: var(--openbelt-tracking-h5); }
+.home-head > .sp { flex: 1; }
+@media (max-width: 820px) {
+  .home { padding: var(--openbelt-space-md) var(--openbelt-space-md) var(--openbelt-space-2xl); }
+  .home-head { margin-top: var(--openbelt-space-lg); }
+}
+
+/* A big place to give files, the first thing on a page: an icon, what to drop, a line under it. kit.js picker() wires it.
+   <label class="pick pick-big"><input type="file" multiple class="visually-hidden"><svg class="icon">…</svg>
+   <b>Drop a video to start editing</b><span>or click to choose files</span></label> */
+.pick.pick-big { display: grid; justify-items: center; align-content: center; gap: var(--openbelt-space-2xs); min-height: 200px;
+  padding: var(--openbelt-space-xl) var(--openbelt-space-md); border-radius: var(--openbelt-radius-lg); clip-path: var(--openbelt-squircle-lg);
+  text-align: center; font: var(--openbelt-type-body-md); }
+.pick.pick-big > .icon { width: 28px; height: 28px; margin-bottom: var(--openbelt-space-xs); color: var(--openbelt-color-primary); }
+.pick.pick-big > b { color: var(--openbelt-color-primary); font: var(--openbelt-type-h5); letter-spacing: var(--openbelt-tracking-h5); }
+.pick.pick-big:active { transform: scale(0.995); }
+@media (max-width: 820px) {
+  .pick.pick-big { min-height: 160px; padding: var(--openbelt-space-lg) var(--openbelt-space-md); }
+}
+
+/* Things the person has, as pictures in a grid (projects, media files): each a .gal-item with its picture (.gal-thumb,
+   16:10, .fit to show all of it) and a badge in its corner (a length), then its name (.gal-name), or a .gal-meta with a
+   line under the name and a menu button. .is-marked puts a dot on the picture (in use); .is-picked rings it; a
+   progress.progress sits along its foot while it uploads; .gal-add is a button on it, shown on hover (always on touch).
+   <div class="gal" style="--min: 220px"><div class="gal-item" tabindex="0"><div class="gal-thumb"><img alt=""><span class="gal-badge">0:21</span></div>
+   <div class="gal-meta"><span><b>Untitled</b><small>1920×1080 · just now</small></span><button class="btn btn-ghost btn-square btn-sm">…</button></div></div></div> */
+.gal { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--min, 220px), 1fr)); gap: var(--gap, var(--openbelt-space-md)); }
+.gal-item { position: relative; min-width: 0; border-radius: var(--openbelt-radius-md); cursor: pointer; outline: none;
+  -webkit-tap-highlight-color: transparent; }
+.gal-thumb { position: relative; display: grid; place-items: center; aspect-ratio: 16 / 10; overflow: hidden;
+  border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-subtle); color: var(--openbelt-color-muted);
+  transition: box-shadow var(--openbelt-duration) var(--openbelt-ease), transform 80ms var(--openbelt-ease); }
+.gal-thumb > img { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.gal-thumb.fit > img { object-fit: contain; }
+.gal-thumb > .icon { width: 24px; height: 24px; }
+.gal-item:hover .gal-thumb { box-shadow: 0 0 0 2px var(--openbelt-color-border-strong); }
+.gal-item:focus-visible .gal-thumb, .gal-item.is-picked .gal-thumb { box-shadow: 0 0 0 2px var(--openbelt-color-primary); }
+.gal-item:active .gal-thumb { transform: scale(0.985); }
+.gal-item.is-error .gal-thumb { box-shadow: 0 0 0 2px var(--openbelt-color-error); }
+.gal-item.is-marked .gal-thumb::before { content: ""; position: absolute; z-index: 1; left: 6px; top: 6px; width: 8px; height: 8px;
+  border-radius: 50%; corner-shape: round; background: #fff; box-shadow: 0 0 0 1.5px rgb(0 0 0 / 0.55); }
+/* On a picture, so the same in both themes. */
+.gal-badge { position: absolute; right: 6px; bottom: 6px; padding: 1px 6px; border-radius: 5px; background: rgb(0 0 0 / 0.68);
+  color: #fff; font: 550 11px/1.5 var(--openbelt-font-body); font-variant-numeric: tabular-nums; }
+.gal-item > .gal-thumb > progress.progress { position: absolute; left: 6px; right: 6px; bottom: 6px; width: auto; max-width: none;
+  background: rgb(0 0 0 / 0.55); }
+.gal-add { position: absolute; z-index: 1; right: 6px; top: 6px; opacity: 0; transition: opacity var(--openbelt-duration) var(--openbelt-ease),
+  transform 80ms var(--openbelt-ease), background-color var(--openbelt-duration) var(--openbelt-ease); }
+.gal-item:hover .gal-add, .gal-item:focus-within .gal-add { opacity: 1; }
+@media (hover: none) { .gal-add { opacity: 1; } }
+.btn.gal-add { width: 28px; height: 28px; }
+@media (pointer: coarse) { .btn.gal-add { width: 36px; height: 36px; } }
+.gal-name { margin-top: 6px; overflow: hidden; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm);
+  text-overflow: ellipsis; white-space: nowrap; }
+.gal-meta { display: flex; align-items: center; gap: 6px; padding: var(--openbelt-space-xs) 0 0 2px; }
+.gal-meta > span { flex: 1; min-width: 0; display: grid; }
+.gal-meta b { overflow: hidden; font: var(--openbelt-type-label); font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.gal-meta small { overflow: hidden; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); text-overflow: ellipsis;
+  white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* Tiles to press, in a grid of --cols (presets, shapes, sizes, formats): each a filled button showing what it makes, its
+   name under it (or beside it, in a .tool-grid.rows); the chosen one, aria-pressed, ringed. A tile busy making it
+   (.is-busy) spins. <div class="tool-grid" style="--cols: 4"><button type="button"><span class="art">…</span><small>Circle</small></button>…</div> */
+.tool-grid { display: grid; grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); gap: var(--openbelt-space-xs); }
+.tool-grid > button { position: relative; display: grid; justify-items: center; align-content: center; gap: 6px; min-width: 0;
+  min-height: 44px; padding: 10px 6px 8px; border: 0; border-radius: var(--openbelt-radius-md); clip-path: var(--openbelt-squircle-md);
+  background: color-mix(in srgb, var(--openbelt-color-primary) 6%, transparent); color: var(--openbelt-color-primary);
+  font: var(--openbelt-type-body-sm); text-align: center; cursor: pointer;
+  transition: background-color var(--openbelt-duration) var(--openbelt-ease), transform 80ms var(--openbelt-ease), box-shadow var(--openbelt-duration) var(--openbelt-ease); }
+/* A finger leaves no hover behind it on a phone. */
+@media (hover: hover) {
+  .tool-grid > button:hover { background: color-mix(in srgb, var(--openbelt-color-primary) 11%, transparent); }
+}
+.tool-grid > button:active { transform: scale(0.97); }
+.tool-grid > button[aria-pressed="true"] { clip-path: none; box-shadow: inset 0 0 0 2px var(--openbelt-color-primary);
+  background: color-mix(in srgb, var(--openbelt-color-primary) 9%, transparent); }
+.tool-grid > button:focus-visible { clip-path: none; }
+.tool-grid > button > b { min-width: 0; max-width: 100%; overflow: hidden; font: var(--openbelt-type-label); text-overflow: ellipsis; white-space: nowrap; }
+.tool-grid > button > small { min-width: 0; max-width: 100%; overflow: hidden; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm);
+  text-overflow: ellipsis; white-space: nowrap; }
+.tool-grid > button.is-busy { pointer-events: none; opacity: 0.75; }
+.tool-grid > button.is-busy::after { content: ""; position: absolute; right: 10px; top: calc(50% - 7px); width: 14px; height: 14px;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; corner-shape: round; animation: kit-spin 0.7s linear infinite; }
+/* Beside, not under: the art on the left, the name and a line under it on the right. */
+.tool-grid.rows > button { grid-template-columns: auto minmax(0, 1fr); justify-items: start; align-items: center; column-gap: 12px;
+  row-gap: 0; padding: 12px 14px; text-align: left; }
+.tool-grid.rows > button > .art { grid-row: span 2; }
+.tool-grid.rows > button > :is(b, small) { grid-column: 2; }
+.tool-grid.rows > button:not(:has(> .art)) { grid-template-columns: minmax(0, 1fr); }
+.tool-grid.rows > button:not(:has(> .art)) > :is(b, small) { grid-column: 1; }
+
+/* ---- An editor's page ---- */
+
+/* An editor (an app that makes one thing over time: a video, a drawing, slides): its own tool header (back, the name, the
+   save state, then undo, redo and the primary), a stage between two side panels, and a dock along the foot (a timeline)
+   that the line above it resizes (kit.js split()). Below 820px: the header, the stage, the dock, and a .tabbar at the
+   foot; a side panel opens as a sheet over the dock (.ed-panel.is-open, its .ed-sheet-head saying what it is, with Close).
+   <div class="ed">
+     <header class="ed-head"><button class="btn btn-ghost btn-square">…back</button><input class="input input-bare ed-title">
+       <span class="ed-save">Saved</span><span class="sp"></span>…<button class="btn btn-primary">Export</button></header>
+     <div class="ed-main">
+       <aside class="ed-panel"><div class="ed-sheet-head"><h2>Media</h2><button class="btn btn-ghost btn-square ed-sheet-close" aria-label="Close">…</button></div>
+         <div class="ed-panel-head">…</div><div class="ed-panel-body">…</div></aside>
+       <div class="ed-center"><div class="stage">…</div><div class="transport">…</div></div>
+       <aside class="ed-panel">…</aside>
+     </div>
+     <div class="ed-split" role="separator" aria-orientation="horizontal" tabindex="0"></div>
+     <section class="ed-dock">…</section>
+     <nav class="tabbar">…</nav>
+   </div>
+   The sizes: --ed-left and --ed-right (the panels), --ed-dock (the dock's height). */
+.ed { --ed-left: 284px; --ed-right: 312px; --ed-dock: 300px; --ed-gap: var(--openbelt-space-xs);
+  position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr) var(--ed-gap) var(--ed-dock);
+  height: 100vh; height: 100dvh; overflow: hidden; }
+.ed-head { display: flex; align-items: center; gap: var(--openbelt-space-2xs); min-width: 0; min-height: 52px;
+  padding: 0 var(--ed-gap) 0 var(--openbelt-space-xs); }
+.ed-head > .sp { flex: 1; }
+.ed-head > .btn-primary { margin-left: var(--openbelt-space-xs); }
+.ed-title.input { min-width: 6ch; width: 280px; max-width: 34vw; height: 32px; padding: 0 8px; font: var(--openbelt-type-label);
+  font-size: 15px; font-weight: 600; text-overflow: ellipsis; }
+.ed-save { margin: 0 var(--openbelt-space-xs); color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); white-space: nowrap; }
+.ed-save.status.err { color: var(--openbelt-color-primary); }
+.ed-main { display: grid; grid-template-columns: var(--ed-left) minmax(0, 1fr) var(--ed-right); gap: var(--ed-gap);
+  min-height: 0; padding: 0 var(--ed-gap); }
+.ed-panel, .ed-center, .ed-dock { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+  border-radius: var(--openbelt-radius-md); clip-path: var(--openbelt-squircle-md); background: var(--openbelt-color-surface); }
+.ed-panel-head { flex: none; padding: var(--openbelt-space-xs) var(--openbelt-space-xs) 0; }
+.ed-panel-head > .seg { display: flex; width: 100%; }
+.ed-panel-head > .seg > button { gap: 6px; padding: 0 8px; }
+.ed-panel-body { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.ed-sheet-head { display: none; }
+/* The stage sits a step down from its panel: black behind a dark page's picture, paper's shade behind a light one's. */
+.ed-center > .stage { flex: 1; min-height: 0; background: light-dark(var(--openbelt-color-subtle), var(--openbelt-color-backdrop)); }
+.ed-split { position: relative; cursor: ns-resize; touch-action: none; outline: none; }
+.ed-split::after { content: ""; position: absolute; left: 50%; top: 2px; width: 40px; height: 4px; margin-left: -20px;
+  border-radius: 2px; background: var(--openbelt-color-border-strong); transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
+.ed-split:hover::after, .ed-split:focus-visible::after, .ed-split.is-dragging::after { background: var(--openbelt-color-muted); }
+@media (max-width: 820px), (pointer: coarse) { .ed-title.input { height: 40px; font-size: 16px; } }
+.ed-dock { margin: 0 var(--ed-gap) var(--ed-gap); }
+@media (max-width: 1180px) { .ed { --ed-left: 248px; --ed-right: 284px; } }
+
+/* The phone: one column, the side panels as sheets over the dock, the bar of places at the foot. */
+@media (max-width: 820px) {
+  .ed { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  .ed-head { min-height: 52px; padding-right: var(--openbelt-space-sm); }
+  .ed-title.input { flex: 1; width: auto; max-width: none; }
+  .ed-save { display: none; }
+  .ed-head > .btn-primary { width: var(--openbelt-control-height); padding: 0; margin-left: var(--openbelt-space-2xs); }
+  .ed-head > .btn-primary > span { display: none; }
+  .ed-main { display: block; padding: 0; }
+  .ed-center { border-radius: 0; clip-path: none; background: transparent; }
+  .ed-center > .stage { flex: none; height: 34dvh; }
+  .ed-split { display: none; }
+  .ed-dock { margin: 0; border-radius: 0; clip-path: none; }
+  .ed > .tabbar { position: relative; inset: auto; }
+  .ed-panel { display: none; }
+  .ed-panel.is-open { display: flex; position: fixed; z-index: 30; left: 0; right: 0;
+    bottom: calc(52px + max(var(--openbelt-space-xs), env(safe-area-inset-bottom))); height: 58dvh;
+    border-radius: var(--openbelt-radius-lg) var(--openbelt-radius-lg) 0 0; clip-path: none;
+    box-shadow: 0 -12px 32px rgb(0 0 0 / 0.24); animation: kit-panel-up 180ms var(--openbelt-ease); }
+  .ed-panel.is-open > .ed-panel-head { display: none; }
+  .ed-panel.is-open > .ed-sheet-head { display: flex; align-items: center; gap: var(--openbelt-space-xs); flex: none;
+    padding: 10px var(--openbelt-space-2xs) 2px var(--openbelt-space-md); }
+  .ed-sheet-head > h2 { flex: 1; font: var(--openbelt-type-h5); letter-spacing: var(--openbelt-tracking-h5); }
+  .ed-panel.is-open::before { content: ""; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px;
+    border-radius: 2px; background: var(--openbelt-color-border-strong); }
+  @keyframes kit-panel-up { from { translate: 0 30px; opacity: 0; } }
+  body:has(.ed) > .toast { bottom: calc(60px + max(var(--openbelt-space-xs), env(safe-area-inset-bottom))); }
+}
+
+/* Transport: the time on the left, the play button among its neighbours in the middle, the rest on the right.
+   <div class="transport"><span class="timecode">00:01.12</span><div class="mid">…<button class="btn btn-play">…</button>…</div>
+   <div class="end">…</div></div> */
+.transport { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: var(--openbelt-space-xs);
+  padding: 6px 10px; }
+.transport > .mid, .transport > .end { display: flex; align-items: center; gap: 2px; }
+.transport > .mid > .btn-play { margin: 0 6px; }
+.transport > .end { justify-content: flex-end; }
+.timecode { color: var(--openbelt-color-primary); font: var(--openbelt-type-mono-sm); font-weight: 500; font-variant-numeric: tabular-nums;
+  white-space: nowrap; }
+@media (max-width: 820px) {
+  .transport { padding: 4px 6px 4px 12px; gap: 2px; }
+  .transport .btn-square:not(.btn-play) { flex: none; width: 36px; }
+}
+
+/* ---- A timeline ---- */
+
+/* A timeline, in an editor's dock: a bar of tools, then layer heads on the left beside lanes of clips under a ruler.
+   The app places each clip (left and width from its times) and draws the ruler and each clip's picture on canvases;
+   kit.js cssColor() gives them the theme's colours. --clip is a clip's fill; --tl-head the heads' width.
+   <div class="tl">
+     <div class="tl-bar"><div class="tools">…</div><span class="tl-time">…</span><div class="tools end">…</div></div>
+     <div class="tl-grid">
+       <div class="tl-corner"></div><div class="tl-ruler"><canvas></canvas></div>
+       <div class="tl-heads"><div><div class="tl-head"><span class="tl-head-name">Layer 1</span><span class="tl-head-btns">…</span></div>…</div></div>
+       <div class="tl-scroll"><div class="tl-content">
+         <div class="tl-lanes"><div class="tl-lane"><div class="tl-clip" style="--clip: …">
+           <canvas class="tl-clip-art"></canvas><span class="tl-fade in"></span><span class="tl-fade out"></span>
+           <span class="tl-clip-label"><svg class="icon">…</svg><span class="tl-clip-name">…</span><span class="tl-clip-badge">2×</span></span>
+           <span class="tl-kfs"><i class="tl-kf"></i></span><span class="tl-trim l" data-trim="l"></span><span class="tl-trim r" data-trim="r"></span>
+         </div></div></div>
+         <div class="tl-playhead"></div><div class="tl-snap"></div><div class="tl-drop"></div><div class="tl-marker"></div>
+       </div></div>
+     </div>
+   </div>
+   States: .tl-lane.is-hidden and .is-locked; .tl-clip.is-sel (chosen), .is-lifted (picked up by a long press), .is-muted,
+   .is-missing (its file is gone). */
+.tl { --tl-head: 150px; --tl-lane: light-dark(var(--openbelt-color-subtle), var(--openbelt-color-neutral));
+  flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.tl-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: var(--openbelt-space-xs);
+  padding: 4px 8px; }
+.tl-bar .tools { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.tl-bar .tools.end { justify-content: flex-end; }
+.tl-bar .sep { flex: none; width: 1px; height: 18px; margin: 0 6px; background: var(--openbelt-color-border-strong); }
+.tl-bar .range { width: 110px; margin: 0 6px; }
+.tl-time { color: var(--openbelt-color-muted); font: var(--openbelt-type-mono-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tl-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--tl-head) minmax(0, 1fr); grid-template-rows: 28px minmax(0, 1fr); }
+.tl-ruler { position: relative; overflow: hidden; cursor: pointer; touch-action: none; }
+.tl-ruler > canvas { display: block; }
+.tl-heads { position: relative; overflow: hidden; }
+.tl-head { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0; padding: 0 6px 0 10px;
+  border-bottom: 2px solid var(--openbelt-color-surface); }
+.tl-head-name { overflow: hidden; font: var(--openbelt-type-label); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; cursor: text; }
+.tl-head.is-hidden .tl-head-name { color: var(--openbelt-color-muted); }
+.tl-head-btns { display: flex; margin-left: -6px; }
+.tl-head-btns > .btn { width: 26px; height: 24px; color: var(--openbelt-color-muted); }
+.tl-head-btns > .btn:hover { color: var(--openbelt-color-primary); }
+.tl-head-btns > .btn.is-off { color: color-mix(in srgb, var(--openbelt-color-muted) 55%, transparent); }
+.tl-head > .input { width: 100%; height: 24px; padding: 0 6px; font-size: 12px; }
+.tl-scroll { position: relative; overflow: auto; overscroll-behavior: contain; touch-action: pan-x pan-y; }
+.tl-content { position: relative; min-height: 100%; }
+.tl-lanes { position: absolute; inset: 0; }
+.tl-lane { position: absolute; left: 0; right: 0; background: var(--tl-lane); border-bottom: 2px solid var(--openbelt-color-surface); }
+.tl-lane.is-hidden { background: repeating-linear-gradient(135deg, var(--tl-lane) 0 8px,
+  color-mix(in srgb, var(--openbelt-color-primary) 5%, var(--tl-lane)) 8px 16px); }
+.tl-clip { position: absolute; top: 3px; bottom: 3px; overflow: hidden; border-radius: 6px; corner-shape: round;
+  background: var(--clip, var(--openbelt-color-border-strong)); cursor: grab; touch-action: pan-x pan-y; user-select: none; -webkit-user-select: none; }
+.tl-clip::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow: inset 0 0 0 1px light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.12)); }
+.tl-clip.is-sel::after { box-shadow: inset 0 0 0 2px var(--openbelt-color-primary), inset 0 0 0 3px light-dark(rgb(255 255 255 / 0.7), rgb(0 0 0 / 0.45)); }
+.tl-clip.is-lifted { z-index: 2; translate: 0 -2px; box-shadow: 0 8px 20px rgb(0 0 0 / 0.35); }
+.tl-clip.is-muted { opacity: 0.55; }
+.tl-clip.is-missing { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--openbelt-color-error) 45%, var(--tl-lane)) 0 8px,
+  color-mix(in srgb, var(--openbelt-color-error) 32%, var(--tl-lane)) 8px 16px); }
+.tl-lane.is-locked .tl-clip { cursor: not-allowed; filter: saturate(0.4); }
+.tl-clip-art { position: absolute; left: 0; top: 0; height: 100%; opacity: 0.92; pointer-events: none; }
+/* Its name on a chip that reads on any picture: paper on a light page, ink on a dark one. */
+.tl-clip-label { position: absolute; left: 4px; top: 3px; display: flex; align-items: center; gap: 4px; max-width: calc(100% - 8px);
+  padding: 1px 6px 1px 4px; overflow: hidden; border-radius: 4px; background: light-dark(rgb(255 255 255 / 0.84), rgb(0 0 0 / 0.58));
+  color: var(--openbelt-color-primary); font: 550 11px/1.45 var(--openbelt-font-body); white-space: nowrap; pointer-events: none; }
+.tl-clip-label > .icon { width: 12px; height: 12px; }
+.tl-clip-name { overflow: hidden; text-overflow: ellipsis; }
+.tl-clip-badge { color: var(--openbelt-color-muted); }
+.tl-clip-badge:empty { display: none; }
+.tl-fade { position: absolute; top: 0; bottom: 0; pointer-events: none; }
+.tl-fade.in { left: 0; background: linear-gradient(to bottom right, rgb(0 0 0 / 0.42) 50%, transparent 50%); }
+.tl-fade.out { right: 0; background: linear-gradient(to bottom left, rgb(0 0 0 / 0.42) 50%, transparent 50%); }
+.tl-kfs { position: absolute; left: 0; right: 0; bottom: 4px; height: 10px; }
+.tl-kf { position: absolute; width: 9px; height: 9px; margin-left: -4.5px; border-radius: 1px; rotate: 45deg; cursor: pointer;
+  background: var(--openbelt-color-primary); box-shadow: 0 0 0 1.5px var(--openbelt-color-neutral); }
+/* The ends of a clip: a handle to drag (trim), shown on a chosen clip and under the pointer. */
+.tl-trim { position: absolute; z-index: 2; top: 0; bottom: 0; width: 10px; cursor: ew-resize; touch-action: none; }
+.tl-trim.l { left: 0; }
+.tl-trim.r { right: 0; }
+.tl-trim::after { content: ""; position: absolute; top: 50%; width: 4px; height: 20px; margin-top: -10px; border-radius: 2px;
+  background: var(--openbelt-color-primary); box-shadow: 0 0 0 1.5px var(--openbelt-color-neutral); opacity: 0;
+  transition: opacity var(--openbelt-duration) var(--openbelt-ease); }
+.tl-trim.l::after { left: 3px; }
+.tl-trim.r::after { right: 3px; }
+.tl-clip:hover .tl-trim::after, .tl-clip.is-sel .tl-trim::after { opacity: 1; }
+@media (pointer: coarse) { .tl-trim { width: 20px; } }
+.tl-playhead { position: absolute; z-index: 5; top: 0; bottom: 0; left: -1px; width: 2px; background: var(--openbelt-color-primary); pointer-events: none; }
+.tl-snap { position: absolute; z-index: 6; top: 0; bottom: 0; left: 0; display: none; width: 1px; pointer-events: none;
+  background: var(--openbelt-color-primary); box-shadow: 0 0 0 1px color-mix(in srgb, var(--openbelt-color-neutral) 60%, transparent); }
+.tl-drop { position: absolute; z-index: 6; left: 0; right: 0; display: none; height: 2px; margin-top: -1px; pointer-events: none;
+  background: var(--openbelt-color-primary); }
+.tl-marker { position: absolute; top: 0; bottom: 0; width: 1px; pointer-events: none; background: color-mix(in srgb, var(--openbelt-color-primary) 35%, transparent); }
+.dragging, .dragging * { cursor: grabbing !important; }
+@media (max-width: 820px) {
+  .tl { --tl-head: 92px; }
+  .tl-bar { grid-template-columns: auto minmax(0, 1fr) auto; padding: 2px 4px; }
+  .tl-time { text-align: center; font-size: 11px; }
+  .tl-head { padding: 0 2px 0 8px; }
+  .tl-head-btns > .btn { width: 40px; height: 36px; }
+  .tl-head > .input { height: 32px; font-size: 16px; }
+}
+
+/* ---- An inspector ---- */
+
+/* What is chosen, in a side panel: a head (what kind, its name to edit, a menu), a line of facts, then sections that
+   fold. <div class="insp"><div class="insp-head"><span class="insp-kind">…</span><input class="input input-bare insp-name">
+   <button class="btn btn-ghost btn-square btn-sm">…</button></div><div class="insp-info">0:00 → 0:05 · 5.00s</div>
+   <section class="fold is-open">…</section>…</div> */
+.insp { padding-bottom: var(--openbelt-space-lg); }
+.insp-head { display: flex; align-items: center; gap: var(--openbelt-space-xs); min-width: 0; padding: 12px 10px 4px 12px; }
+.insp-kind { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--openbelt-radius-sm);
+  background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
+.insp-title { flex: 1; min-width: 0; overflow: hidden; font: var(--openbelt-type-label); font-size: 14px; font-weight: 600;
+  text-overflow: ellipsis; white-space: nowrap; }
+.insp-head > .input { flex: 1; min-width: 0; height: 30px; padding: 0 6px; font: var(--openbelt-type-label); font-size: 14px; font-weight: 600; }
+@media (max-width: 820px), (pointer: coarse) { .insp-head > .input { height: 40px; font-size: 16px; } }
+.insp-info { padding: 0 12px 8px 50px; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); font-variant-numeric: tabular-nums; }
+.insp-actions { display: flex; flex-wrap: wrap; gap: var(--openbelt-space-xs); padding: 10px 12px; }
+.insp-actions > .btn { flex: 1; }
+
+/* A section that folds (kit.js fold()): its head a button (aria-expanded) with the section's tools beside it, not in
+   it; its body the rows, shown while it is open (.is-open).
+   <section class="fold is-open"><div class="fold-head"><button type="button" aria-expanded="true"><svg class="icon">…</svg>Transform</button>
+   <span class="fold-tools">…</span></div><div class="fold-body">…</div></section> */
+.fold { margin: 0 var(--openbelt-space-xs) 6px; border-radius: var(--openbelt-radius-md); clip-path: var(--openbelt-squircle-md);
+  background: var(--openbelt-color-subtle); }
+.fold:has(:focus-visible) { clip-path: none; }
+.fold-head { display: flex; align-items: center; min-width: 0; }
+.fold-head > button { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 38px; padding: 0 8px 0 10px;
+  border-radius: var(--openbelt-radius-md); font: var(--openbelt-type-label); text-align: left; transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
+.fold-head > button:hover { background: color-mix(in srgb, var(--openbelt-color-primary) 5%, transparent); }
+.fold-head > button:focus-visible { outline-offset: -2px; }
+.fold-head > button > .icon { width: 14px; height: 14px; color: var(--openbelt-color-muted); transition: rotate var(--openbelt-duration) var(--openbelt-ease); }
+.fold-head > button[aria-expanded="true"] > .icon { rotate: 90deg; }
+.fold-tools { display: flex; align-items: center; padding-right: 4px; }
+.fold-body { display: grid; gap: 2px; padding: 2px 10px 10px; }
+.fold:not(.is-open) > .fold-body { display: none; }
+@media (max-width: 820px), (pointer: coarse) {
+  .fold-head > button { height: 48px; }
+}
+
+/* Dense rows of options, for an inspector: the label on the left (88px; .scrub to change a number by dragging across
+   it, kit.js scrub()), the control on the right. A number is a .prop-num, a small field with its unit inside it; a
+   slider may stand before it in a .prop-range; a keyframe button (.kf-btn, aria-pressed when there is a key at this
+   moment, .has when the value is animated) may follow it. Two short rows side by side: .prop-pair.
+   <div class="prop-row"><label class="prop-label scrub">Scale</label><span class="prop-range"><input class="range" type="range"></span>
+   <span class="prop-num"><input class="input input-sm" inputmode="decimal" aria-label="Scale"><span class="unit">%</span></span>
+   <button class="kf-btn" type="button" aria-label="Keyframe Scale" aria-pressed="false">…</button></div>
+   <div class="prop-row"><label class="prop-label">Font</label><span class="prop-ctl"><span class="select">…</span></span></div> */
+.prop-row { display: flex; align-items: center; gap: var(--openbelt-space-xs); min-width: 0; min-height: 34px; }
+.prop-label { flex: 0 0 88px; min-width: 0; overflow: hidden; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm);
+  text-overflow: ellipsis; white-space: nowrap; }
+.prop-label.scrub { cursor: ew-resize; user-select: none; -webkit-user-select: none; touch-action: none; }
+.prop-label.scrub:hover, .prop-label.scrub.is-scrubbing { color: var(--openbelt-color-primary); }
+.prop-ctl { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.prop-ctl > .select { flex: 1; }
+.prop-ctl > .switch { margin-left: auto; }
+.prop-ctl > .seg { flex: 1; }
+.prop-ctl > .seg > button { flex: 1; padding: 0 6px; }
+.prop-ctl > .seg > .btn { flex: 1; width: auto; }
+.prop-range { flex: 1; display: flex; min-width: 40px; }
+.prop-range > .range { width: 100%; }
+.prop-num { position: relative; flex: 0 0 76px; min-width: 0; margin-left: auto; }
+.prop-row:not(:has(> .prop-range)) > .prop-num { flex: 1; }
+.prop-num > .input { width: 100%; padding-right: 22px; font-variant-numeric: tabular-nums; }
+.prop-num > .unit { position: absolute; right: 7px; top: 50%; translate: 0 -50%; color: var(--openbelt-color-muted); font-size: 11px; pointer-events: none; }
+.prop-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--openbelt-space-xs); }
+.prop-pair > .prop-row { gap: 6px; }
+.prop-pair .prop-label { flex: 0 0 auto; min-width: 14px; }
+.prop-btns { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; }
+.kf-btn { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--openbelt-radius-sm);
+  color: color-mix(in srgb, var(--openbelt-color-muted) 70%, transparent); transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
+.kf-btn > .icon { width: 13px; height: 13px; }
+@media (hover: hover) {
+  .kf-btn:hover { background: color-mix(in srgb, var(--openbelt-color-primary) 8%, transparent); color: var(--openbelt-color-primary); }
+}
+.kf-btn:active { background: color-mix(in srgb, var(--openbelt-color-primary) 12%, transparent); }
+.kf-btn.has, .kf-btn[aria-pressed="true"] { color: var(--openbelt-color-primary); }
+.prop-row .range { height: 4px; }
+.prop-row .range::-webkit-slider-thumb { width: 14px; height: 14px; }
+.prop-row .range::-moz-range-thumb { width: 14px; height: 14px; }
+@media (max-width: 820px), (pointer: coarse) {
+  .prop-row { min-height: 48px; }
+  .prop-label { flex-basis: 96px; font-size: 13px; }
+  .prop-num { flex-basis: 88px; }
+  .kf-btn { width: 40px; height: 40px; }
+  .prop-row .range::-webkit-slider-thumb { width: 24px; height: 24px; }
+  .prop-row .range::-moz-range-thumb { width: 24px; height: 24px; }
+}
+.prop-ctl > .color { width: 28px; height: 28px; }
+@media (max-width: 820px), (pointer: coarse) {
+  .prop-ctl > .color { width: 36px; height: 36px; }
+}

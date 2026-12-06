@@ -45,7 +45,7 @@ type WrongCodeReason = "missing" | "expired" | "too_many_tries" | "mismatch" | "
 /** Any failure is "wrong" to the browser, whatever the reason (no code, expired, used up, mistyped): telling them apart says who may sign in. */
 type Finished =
   | { readonly kind: "signed_in"; readonly session: string; readonly until: number }
-  | { readonly kind: "wrong"; readonly reason: WrongCodeReason }
+  | { readonly kind: "wrong"; readonly reason: WrongCodeReason; readonly fixed?: boolean }
 
 type Redeemed =
   | { readonly kind: "signed_in"; readonly session: string; readonly until: number }
@@ -173,6 +173,13 @@ export const openLogin = Effect.fn("Login.open")(function* (
     hash TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('link', 'handoff')),
     email TEXT NOT NULL, session TEXT, host TEXT, attempt TEXT, expires INTEGER NOT NULL)`)
 
+  const ticketCols = new Set(
+    (yield* rows<{ name: string }>("PRAGMA table_info(login_tickets)")).map((c) => c.name),
+  )
+
+  if (!ticketCols.has("auth_at"))
+    yield* sql.exec("ALTER TABLE login_tickets ADD COLUMN auth_at INTEGER")
+
   // The account picture Google last gave for an email (oidc.ts): each workspace they reach keeps a copy as their avatar.
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS login_pictures (
     email TEXT PRIMARY KEY, url TEXT NOT NULL, at INTEGER NOT NULL)`)
@@ -203,14 +210,14 @@ export const openLogin = Effect.fn("Login.open")(function* (
       sql.exec("DELETE FROM login_parents WHERE hash NOT IN (SELECT hash FROM login_sessions)"),
     ])
 
-  const startSession = Effect.fnUntraced(function* (email: string, now: number) {
+  const startSession = Effect.fnUntraced(function* (email: string, now: number, created = now) {
     const session = secret()
 
     yield* sql.exec(
       "INSERT INTO login_sessions (hash, email, created, expires) VALUES (?, ?, ?, ?)",
       yield* loginKey(session),
       email,
-      now,
+      created,
       now + LOGIN_MS,
     )
 
@@ -234,7 +241,7 @@ export const openLogin = Effect.fn("Login.open")(function* (
       if (!allowedBy(allow, email)) {
         yield* why(`sign-in: no code sent to ${email}: OPENBELT_SIGNIN_ALLOW doesn't list it`)
 
-        return
+        return { fixed: false }
       }
 
       if (!(yield* people.mayJoin(email))) {
@@ -242,13 +249,13 @@ export const openLogin = Effect.fn("Login.open")(function* (
           `sign-in: no code sent to ${email}: they can't sign in here (not invited, or removed)`,
         )
 
-        return
+        return { fixed: false }
       }
 
       if (fixed.has(email.toLowerCase())) {
         yield* why(`sign-in: fixed code active for ${email}; skipping email send`)
 
-        return
+        return { fixed: true }
       }
 
       const [had] = yield* rows<CodeRow>("SELECT * FROM login_codes WHERE email = ?", email)
@@ -258,7 +265,7 @@ export const openLogin = Effect.fn("Login.open")(function* (
           `sign-in: no new code sent to ${email}: one went ${Math.round((now - had.sent) / 1000)} s ago, and it still works`,
         )
 
-        return
+        return { fixed: false }
       }
 
       const fresh = had === undefined || now - had.window > 3_600_000
@@ -267,7 +274,7 @@ export const openLogin = Effect.fn("Login.open")(function* (
       if (inWindow > CODES_PER_HOUR) {
         yield* why(`sign-in: no new code sent to ${email}: ${CODES_PER_HOUR} went in the last hour`)
 
-        return
+        return { fixed: false }
       }
 
       const code = sixDigits()
@@ -285,6 +292,8 @@ export const openLogin = Effect.fn("Login.open")(function* (
       )
 
       yield* send(code)
+
+      return { fixed: false }
     }),
 
     /** The code typed for `email`: a session when it's the one sent and still good; each wrong one uses up a try. */
@@ -292,12 +301,13 @@ export const openLogin = Effect.fn("Login.open")(function* (
       const now = Date.now()
       const fixedCode = fixed.get(email.toLowerCase())
 
-      if (fixedCode !== undefined) {
+      if (fixedCode !== undefined && allowedBy(allow, email) && (yield* people.mayJoin(email))) {
         const givenHash = yield* loginKey(`${email.toLowerCase()}:${code.replaceAll(/\s/g, "")}`)
         const fixedHash = yield* loginKey(`${email.toLowerCase()}:${fixedCode}`)
 
-        if (givenHash === fixedHash && allowedBy(allow, email) && (yield* people.mayJoin(email)))
-          return yield* startSession(email, now)
+        if (givenHash === fixedHash) return yield* startSession(email, now)
+
+        return { kind: "wrong", reason: "mismatch", fixed: true } satisfies Finished
       }
 
       const [row] = yield* rows<CodeRow>("SELECT * FROM login_codes WHERE email = ?", email)
@@ -455,6 +465,17 @@ export const openLogin = Effect.fn("Login.open")(function* (
         : { ...viewer, avatar: yield* people.avatarOf(row.email) }
     }),
 
+    /** Session metadata (email + creation timestamp) for fresh-auth browser consent checks. */
+    sessionInfo: Effect.fnUntraced(function* (session: string) {
+      const [row] = yield* rows<{ email: string; created: number; expires: number }>(
+        "SELECT email, created, expires FROM login_sessions WHERE hash = ? AND expires > ?",
+        yield* loginKey(session),
+        Date.now(),
+      )
+
+      return row ?? null
+    }),
+
     rememberPicture: Effect.fnUntraced(function* (email: string, url: string) {
       yield* sql.exec(
         `INSERT INTO login_pictures (email, url, at) VALUES (?, ?, ?)
@@ -561,6 +582,7 @@ export const openLogin = Effect.fn("Login.open")(function* (
       host: string,
       attempt: string,
       parent: string,
+      authenticatedAt?: number,
     ) {
       if (attempt === "" || !(yield* people.mayJoin(email))) return null
 
@@ -569,13 +591,14 @@ export const openLogin = Effect.fn("Login.open")(function* (
 
       yield* sweep(now)
       yield* sql.exec(
-        "INSERT INTO login_tickets (hash, kind, email, session, host, attempt, expires) VALUES (?, 'link', ?, ?, ?, ?, ?)",
+        "INSERT INTO login_tickets (hash, kind, email, session, host, attempt, expires, auth_at) VALUES (?, 'link', ?, ?, ?, ?, ?, ?)",
         yield* loginKey(ticket),
         email,
         parent,
         host,
         yield* loginKey(attempt),
         now + HANDOFF_MS,
+        authenticatedAt ?? 0,
       )
 
       return ticket
@@ -585,8 +608,12 @@ export const openLogin = Effect.fn("Login.open")(function* (
     redeemCarry: Effect.fnUntraced(function* (ticket: string, host: string, attempt: string) {
       const now = Date.now()
 
-      const [row] = yield* rows<{ email: string; session: string | null }>(
-        "DELETE FROM login_tickets WHERE hash = ? AND kind = 'link' AND host = ? AND attempt = ? AND expires > ? RETURNING email, session",
+      const [row] = yield* rows<{
+        email: string
+        session: string | null
+        auth_at: number | null
+      }>(
+        "DELETE FROM login_tickets WHERE hash = ? AND kind = 'link' AND host = ? AND attempt = ? AND expires > ? RETURNING email, session, auth_at",
         yield* loginKey(ticket),
         host,
         yield* loginKey(attempt),
@@ -596,7 +623,7 @@ export const openLogin = Effect.fn("Login.open")(function* (
       if (row === undefined || row.session === null || !(yield* people.mayJoin(row.email)))
         return { kind: "gone" } satisfies Redeemed
 
-      const started = yield* startSession(row.email, now)
+      const started = yield* startSession(row.email, now, row.auth_at ?? 0)
       yield* sql.exec(
         "INSERT INTO login_parents (hash, parent) VALUES (?, ?)",
         yield* loginKey(started.session),
@@ -662,7 +689,12 @@ export const openLogin = Effect.fn("Login.open")(function* (
     }),
 
     /** A one-time ticket (60 s) letting OpenBelt Desktop on `device` start its own session on `host`. */
-    desktopConnect: Effect.fnUntraced(function* (email: string, host: string, device: string) {
+    desktopConnect: Effect.fnUntraced(function* (
+      email: string,
+      host: string,
+      device: string,
+      authenticatedAt?: number,
+    ) {
       if (device === "" || !(yield* people.mayJoin(email))) return null
 
       const now = Date.now()
@@ -670,12 +702,13 @@ export const openLogin = Effect.fn("Login.open")(function* (
 
       yield* sweep(now)
       yield* sql.exec(
-        "INSERT INTO login_tickets (hash, kind, email, session, host, attempt, expires) VALUES (?, 'link', ?, NULL, ?, ?, ?)",
+        "INSERT INTO login_tickets (hash, kind, email, session, host, attempt, expires, auth_at) VALUES (?, 'link', ?, NULL, ?, ?, ?, ?)",
         yield* loginKey(ticket),
         email,
         host,
         yield* loginKey(`desktop:${device}`),
         now + HANDOFF_MS,
+        authenticatedAt ?? 0,
       )
 
       return ticket
@@ -691,8 +724,8 @@ export const openLogin = Effect.fn("Login.open")(function* (
 
       const now = Date.now()
 
-      const [row] = yield* rows<{ email: string }>(
-        "DELETE FROM login_tickets WHERE hash = ? AND kind = 'link' AND session IS NULL AND host = ? AND attempt = ? AND expires > ? RETURNING email",
+      const [row] = yield* rows<{ email: string; auth_at: number | null }>(
+        "DELETE FROM login_tickets WHERE hash = ? AND kind = 'link' AND session IS NULL AND host = ? AND attempt = ? AND expires > ? RETURNING email, auth_at",
         yield* loginKey(ticket),
         host,
         yield* loginKey(`desktop:${device}`),
@@ -702,7 +735,7 @@ export const openLogin = Effect.fn("Login.open")(function* (
       if (row === undefined || !(yield* people.mayJoin(row.email)))
         return { kind: "gone" } satisfies Redeemed
 
-      return yield* startSession(row.email, now)
+      return yield* startSession(row.email, now, row.auth_at ?? 0)
     }),
 
     /** Start a short-lived workspace session bound to an OAuth grant parent (redeeming a single-use headless app ticket). */
@@ -722,7 +755,7 @@ export const openLogin = Effect.fn("Login.open")(function* (
         "INSERT INTO login_sessions (hash, email, created, expires) VALUES (?, ?, ?, ?)",
         hash,
         email,
-        now,
+        0,
         until,
       )
       yield* sql.exec("INSERT INTO login_parents (hash, parent) VALUES (?, ?)", hash, parent)

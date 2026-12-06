@@ -3,12 +3,36 @@
 // swaps follow-up draft builds offscreen in Slot 1 with zero flash frames, and patches partial
 // streaming HTML in place inside a persistent `sandbox="allow-same-origin"` (no allow-scripts) overlay.
 
+export type LoadLiveOptions = {
+  readonly forceReload?: boolean
+  readonly animate?: boolean
+  readonly beforeSwap?: () => void
+}
+
+export type LoadDraftOptions = {
+  readonly force?: boolean
+  readonly animate?: boolean
+  readonly beforeSwap?: () => void
+}
+
 export type PreviewHost = {
-  readonly loadDraft: (draftUrl: string, version: string | null, force?: boolean) => void
-  readonly loadLive: (liveSrc: string) => void
+  readonly loadDraft: (draftUrl: string, version: string | null, options?: LoadDraftOptions) => void
+  readonly loadLive: (liveSrc: string, options?: LoadLiveOptions) => void
   readonly patchStreamingHtml: (rawHtml: string) => void
   readonly clearStreamingHtml: () => void
   readonly destroy: () => void
+}
+
+const runViewTransition = (apply: () => void) => {
+  if (
+    typeof document.startViewTransition === "function" &&
+    document.visibilityState === "visible" &&
+    !matchMedia("(prefers-reduced-motion: reduce)").matches
+  ) {
+    document.startViewTransition(apply)
+  } else {
+    apply()
+  }
 }
 
 const DRAFT_SHELL_SRCDOC =
@@ -36,11 +60,25 @@ type FrameState =
       readonly loadingVersion: string | null
     }
 
+type Slot0State =
+  | { readonly kind: "empty" }
+  | { readonly kind: "live"; readonly src: string }
+  | { readonly kind: "draft"; readonly key: string }
+
+type Slot1State = { readonly kind: "empty" } | { readonly kind: "draft"; readonly key: string }
+
 export const createPreviewHost = (appOrigin: string): PreviewHost => {
   const container = document.querySelector<HTMLElement>(".frame")
   const slot0 = container?.querySelector<HTMLIFrameElement>("iframe") ?? null
 
+  const initialSrc = slot0?.getAttribute("src") ?? ""
+
+  const initialIsLive =
+    initialSrc !== "" && initialSrc !== "about:blank" && !initialSrc.includes("/_preview/")
+
   let slot1: HTMLIFrameElement | null = null
+  let slot0State: Slot0State = initialIsLive ? { kind: "live", src: initialSrc } : { kind: "empty" }
+  let slot1State: Slot1State = { kind: "empty" }
   let draftOverlay: DraftOverlayState = { kind: "none" }
   let frameState: FrameState = { kind: "blank", loadingVersion: null }
   let loadToken = 0
@@ -230,22 +268,61 @@ export const createPreviewHost = (appOrigin: string): PreviewHost => {
     clearStreamingHtml()
   }
 
-  const loadDraft = (draftUrl: string, version: string | null, force = false) => {
+  const loadDraft = (draftUrl: string, version: string | null, options?: LoadDraftOptions) => {
     if (container === null || slot0 === null) return
+
+    const force = options?.force === true
+    const animate = options?.animate === true
+    const beforeSwap = options?.beforeSwap
+    const draftKey = `${draftUrl}::${version ?? ""}`
+
+    // Instant warm flip back from Live -> Draft when the exact draft is already loaded in a slot.
+    if (frameState.kind === "live") {
+      if (slot1 !== null && slot1State.kind === "draft" && slot1State.key === draftKey) {
+        container.dataset.previewing = "1"
+        loadToken += 1
+
+        const swap = () => {
+          beforeSwap?.()
+          revealSlot(1, version)
+        }
+
+        if (animate) runViewTransition(swap)
+        else swap()
+
+        return
+      }
+
+      if (slot0State.kind === "draft" && slot0State.key === draftKey) {
+        container.dataset.previewing = "1"
+        loadToken += 1
+
+        const swap = () => {
+          beforeSwap?.()
+          revealSlot(0, version)
+        }
+
+        if (animate) runViewTransition(swap)
+        else swap()
+
+        return
+      }
+    }
 
     const currentTarget =
       frameState.loadingVersion ?? (frameState.kind === "draft" ? frameState.version : null)
 
     if (!force && version !== null && version === currentTarget) return
 
+    beforeSwap?.()
     frameState = { ...frameState, loadingVersion: version }
     container.dataset.previewing = "1"
     const sep = draftUrl.includes("?") ? "&" : "?"
     const nextUrl = `${draftUrl}${sep}_st=${encodeURIComponent(version ?? String(Date.now()))}`
     const token = ++loadToken
 
-    // First real draft load: populate Slot 0 directly so `.frame iframe` always reflects the draft URL.
-    if (frameState.kind === "blank") {
+    // First real draft load on a draft-only app: populate Slot 0 directly so `.frame iframe` reflects the draft URL.
+    if (frameState.kind === "blank" && slot0State.kind === "empty") {
       ensureStacked()
       let settled = false
 
@@ -253,24 +330,39 @@ export const createPreviewHost = (appOrigin: string): PreviewHost => {
         if (settled || token !== loadToken) return
         settled = true
         requestAnimationFrame(() => {
-          if (token === loadToken) revealSlot(0, version)
+          requestAnimationFrame(() => {
+            if (token !== loadToken) return
+
+            if (animate) runViewTransition(() => revealSlot(0, version))
+            else revealSlot(0, version)
+          })
         })
       }
 
+      slot0State = { kind: "draft", key: draftKey }
       slot0.addEventListener("load", finish, { once: true })
       setTimeout(finish, SWAP_FALLBACK_MS)
-      slot0.src = nextUrl
       slot0.classList.add("ready")
-      hideBlank()
+      slot0.src = nextUrl
 
       return
     }
 
-    // Subsequent draft updates: load offscreen in the inactive slot and flip after 2 rAFs (zero flash).
-    const nextIdx: 0 | 1 = activeSlotOf() === 0 ? 1 : 0
+    // Keep Slot 0 warm with Live when entering Draft from Live (or on a saved app's first draft load);
+    // otherwise double-buffer follow-up draft builds into the inactive slot (zero flash).
+    const nextIdx: 0 | 1 =
+      frameState.kind === "live" || (frameState.kind === "blank" && slot0State.kind === "live")
+        ? 1
+        : activeSlotOf() === 0
+          ? 1
+          : 0
+
     const target = nextIdx === 0 ? slot0 : ensureSlot1()
 
     if (target === null) return
+
+    if (nextIdx === 0) slot0State = { kind: "draft", key: draftKey }
+    else slot1State = { kind: "draft", key: draftKey }
 
     let settled = false
 
@@ -279,7 +371,10 @@ export const createPreviewHost = (appOrigin: string): PreviewHost => {
       settled = true
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
-          if (token === loadToken) revealSlot(nextIdx, version)
+          if (token !== loadToken) return
+
+          if (animate) runViewTransition(() => revealSlot(nextIdx, version))
+          else revealSlot(nextIdx, version)
         })
       })
     }
@@ -289,12 +384,8 @@ export const createPreviewHost = (appOrigin: string): PreviewHost => {
     target.src = nextUrl
   }
 
-  const loadLive = (liveSrc: string) => {
-    if (container === null || slot0 === null) return
-
-    delete container.dataset.previewing
-    loadToken += 1
-    clearStreamingHtml()
+  const revealLive = () => {
+    if (slot0 === null) return
 
     if (slot1 !== null) {
       slot1.classList.remove("st-slot-active")
@@ -304,8 +395,61 @@ export const createPreviewHost = (appOrigin: string): PreviewHost => {
     frameState = { kind: "live", loadingVersion: null }
     slot0.classList.add("st-slot-active", "ready")
     slot0.setAttribute("aria-hidden", "false")
-    slot0.src = liveSrc
     hideBlank()
+  }
+
+  const loadLive = (liveSrc: string, options?: LoadLiveOptions) => {
+    if (container === null || slot0 === null) return
+
+    const forceReload = options?.forceReload === true
+    const animate = options?.animate === true
+    const beforeSwap = options?.beforeSwap
+    const warm = !forceReload && slot0State.kind === "live" && slot0State.src === liveSrc
+
+    delete container.dataset.previewing
+    const token = ++loadToken
+
+    clearStreamingHtml()
+
+    if (warm) {
+      const swap = () => {
+        beforeSwap?.()
+        revealLive()
+      }
+
+      if (animate) runViewTransition(swap)
+      else swap()
+
+      return
+    }
+
+    // Cold Live load while animating from Draft in Slot 1: keep Slot 1 visible until Slot 0 finishes loading.
+    if (animate && slot1 !== null && frameState.kind === "draft" && frameState.activeSlot === 1) {
+      beforeSwap?.()
+      slot0State = { kind: "live", src: liveSrc }
+      let settled = false
+
+      const finish = () => {
+        if (settled || token !== loadToken) return
+        settled = true
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (token === loadToken) runViewTransition(revealLive)
+          })
+        })
+      }
+
+      slot0.addEventListener("load", finish, { once: true })
+      setTimeout(finish, SWAP_FALLBACK_MS)
+      slot0.src = liveSrc
+
+      return
+    }
+
+    beforeSwap?.()
+    slot0.src = liveSrc
+    slot0State = { kind: "live", src: liveSrc }
+    revealLive()
   }
 
   const onTheme = (ev: Event) => {
@@ -334,6 +478,8 @@ export const createPreviewHost = (appOrigin: string): PreviewHost => {
     frameState = { kind: "blank", loadingVersion: null }
     slot1?.remove()
     slot1 = null
+    slot0State = { kind: "empty" }
+    slot1State = { kind: "empty" }
     slot0?.classList.remove("st-slot", "st-slot-active")
     slot0?.removeAttribute("aria-hidden")
     container?.classList.remove("st-framed")

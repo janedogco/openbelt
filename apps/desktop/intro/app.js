@@ -38,10 +38,6 @@ const line = $("line")
 
 const go = $("go")
 
-const ctl = $("ctl")
-
-const soundBtn = $("sound")
-
 const fpsEl = $("fps")
 
 function viewMetrics() {
@@ -108,13 +104,6 @@ function leave(reason) {
     }
   }, 250)
 }
-
-soundBtn.addEventListener("click", () => {
-  const soundOn = audio.toggleSound()
-  soundBtn.querySelector("span").textContent = soundOn ? "Sound on" : "Sound off"
-  soundBtn.querySelector(".w").style.display = soundOn ? "" : "none"
-  soundBtn.querySelector(".x").style.display = soundOn ? "none" : ""
-})
 
 go.addEventListener("click", () => {
   if (clock() < T.btn) return
@@ -210,7 +199,6 @@ async function autoplayStart() {
   await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)))
 
   started = true
-  ctl.classList.add("on")
   const startLead = 0.02
   t0 = performance.now() / 1000 + startLead - jumpT
 
@@ -220,6 +208,7 @@ async function autoplayStart() {
 
   last = performance.now()
   requestAnimationFrame(loop)
+  rootEl.dataset.ready = "true"
   window.__ready = true
   window.openbeltIntro?.ready?.()
 }
@@ -228,14 +217,13 @@ if (CAPTURE) {
   window.__seek = (t) => {
     manualT = t
     started = true
-    ctl.style.transition = "none"
-    ctl.classList.add("on")
     frame(t, 1 / 60)
 
     return Promise.resolve()
   }
 
   frame(0, 1 / 60)
+  rootEl.dataset.ready = "true"
   window.__ready = true
   window.openbeltIntro?.ready?.()
 } else {

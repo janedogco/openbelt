@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema"
 import { forget, forgetJson, type Nonces } from "./capabilities-secrets.ts"
 import { Observed, type Unread } from "@openbelt/model/contracts"
 import type { Moved, openDataset, RunReads } from "./data.ts"
+import type { Filtered } from "./data-codec.ts"
 import type { Caller, Op } from "./functions.ts"
 import {
   type AppConfig,
@@ -233,6 +234,31 @@ export const QUERY_MAY_NOT: Partial<Record<Op["op"], string>> = {
   aiStatus: "check AI status (ctx.ai.status)",
 }
 
+/**
+ * Ops blocked when a function is invoked as a model tool inside an owner-authorized schedule's
+ * ctx.ai.run: only app-local db reads and writes are allowed (no network, connections, email,
+ * notify, later, cache, nested calls, or nested AI).
+ */
+export const AI_DB_ONLY_MAY_NOT: Partial<Record<Op["op"], string>> = {
+  later: "book a later run (ctx.later)",
+  laterCancel: "cancel a later run (ctx.later.cancel)",
+  laterList: "list later runs (ctx.later.list)",
+  cacheCheck: "use the cache (ctx.cache)",
+  cachePut: "use the cache (ctx.cache)",
+  cacheAbort: "use the cache (ctx.cache)",
+  cacheInvalidate: "invalidate the cache (ctx.cache.invalidate)",
+  call: "call another function (ctx.call)",
+  fetch: "fetch",
+  tool: "call a connection (ctx.connections)",
+  notify: "send a notification (ctx.notify)",
+  email: "send an email (ctx.email.send)",
+  fileUrl: "make a file url (ctx.files.url)",
+  fileFromUrl: "save a file from a URL (ctx.files.fromUrl)",
+  webhookUrl: "make a webhook callback url (ctx.webhooks.url)",
+  ai: "call AI (ctx.ai.run)",
+  aiStatus: "check AI status (ctx.ai.status)",
+}
+
 /** What a run in a read-only check_app may not do: write, book or change anything outside. Reads, GETs and ctx.call (read-only too) run. */
 export const readonlyRefusal = (op: Op): string | undefined =>
   op.op === "add" || op.op === "set" || op.op === "update" || op.op === "delete"
@@ -276,7 +302,7 @@ export type Unseen = {
 
 export const NONE_UNSEEN: Unseen = { by: "", docs: new Set(), collections: new Set() }
 
-export const NO_READS: RunReads = { docs: [], collections: [], everything: null }
+export const NO_READS: RunReads = { docs: [], collections: [], filtered: [], everything: null }
 
 export type ByHand = "schedule" | "webhook" | "data" | "later"
 
@@ -391,6 +417,7 @@ export type RunSpec = {
   readonly turn?: boolean | undefined
   readonly committed?: (() => void) | undefined
   readonly readonly?: boolean | undefined
+  readonly aiDbOnly?: boolean | undefined
   readonly expect?: "query" | undefined
   readonly laterBooking?: string | undefined
   readonly forceRefreshKey?: string | undefined
@@ -422,6 +449,7 @@ export type ToolCalled = Effect.Success<ReturnType<WorkspaceStub["functionTool"]
 export type LiveReads = {
   readonly docs: ReadonlyArray<{ readonly collection: string; readonly id: string }>
   readonly collections: ReadonlyArray<string>
+  readonly filtered: ReadonlyArray<Filtered>
   readonly everything: boolean
 }
 

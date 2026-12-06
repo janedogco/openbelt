@@ -38,8 +38,10 @@
   }
 }
 
-/* Buttons: one shape (a capsule), one primary per view, secondary (a soft fill) for the rest, ghost inside toolbars.
-   A soft fill is something to press or type in; fields take it too (.input). */
+/* Buttons: one shape (a capsule) and four looks, each a different kind of thing, so none is taken for another.
+   Primary is solid, in the accent, one per view; secondary is a quiet line with no fill, for the rest; ghost is bare,
+   inside toolbars and beside the others; a disabled button is a flat grey with no line, whatever it was. A grey fill
+   with no edge reads as off, so no enabled button is one. */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -64,34 +66,40 @@
   transform: translateY(1px);
 }
 
+/* Primary is the accent, solid, with a white label: the one colour in the product, on the one action that matters.
+   Hover takes a step toward the text colour: darker in light, lighter in dark. */
 .btn-primary {
-  background: var(--openbelt-color-action);
-  color: var(--openbelt-color-on-action);
+  background: var(--openbelt-color-accent);
+  color: var(--openbelt-color-on-accent);
 }
 
 .btn-primary:hover {
-  background: color-mix(in srgb, var(--openbelt-color-action) 86%, var(--openbelt-color-on-action));
+  background: color-mix(in srgb, var(--openbelt-color-accent) 86%, var(--openbelt-color-primary));
 }
 
-/* The soft fill is a little of the ink over whatever is behind it, so it reads on the page and on a filled card. */
+/* Secondary is a quiet 1px line, some of the ink, with no fill, so it reads on the page and on a filled card without
+   subpixel corner artifacts on squircles. */
 .btn-secondary {
-  background: color-mix(in srgb, var(--openbelt-color-primary) 8%, transparent);
+  --btn-border: color-mix(in srgb, var(--openbelt-color-primary) 16%, transparent);
+  background: transparent;
+  border-color: var(--btn-border);
   color: var(--openbelt-color-primary);
 }
 
 .btn-secondary:hover {
-  background: color-mix(in srgb, var(--openbelt-color-primary) 14%, transparent);
+  --btn-border: color-mix(in srgb, var(--openbelt-color-primary) 28%, transparent);
+  background: color-mix(in srgb, var(--openbelt-color-primary) 5%, transparent);
 }
 
+/* Ghost's label is the ink: a muted label would read as disabled. */
 .btn-ghost {
   background: transparent;
-  color: var(--openbelt-color-muted);
+  color: var(--openbelt-color-primary);
 }
 
 .btn-ghost:hover,
 .btn-ghost[aria-current] {
-  background: var(--openbelt-color-subtle);
-  color: var(--openbelt-color-primary);
+  background: color-mix(in srgb, var(--openbelt-color-primary) 8%, transparent);
 }
 
 /* A button on an Action fill (the band while an admin views the workspace as someone): on-action text, and on hover the fill a
@@ -116,9 +124,21 @@
   padding: 0;
 }
 
-.btn:disabled {
-  cursor: default;
-  opacity: 0.6;
+/* Disabled is one look for every variant, a flat grey with a grey label and no line, so a disabled primary is never
+   taken for a secondary, nor a disabled secondary for a ghost. :hover is named so no variant's hover wins over it. It
+   still takes the pointer, so a title on it shows; say why it is off beside it. */
+.btn:disabled,
+.btn:disabled:hover {
+  --btn-border: transparent;
+  border-color: transparent;
+  background: color-mix(in srgb, var(--openbelt-color-primary) 5%, transparent);
+  color: color-mix(in srgb, var(--openbelt-color-primary) 45%, transparent);
+  cursor: not-allowed;
+}
+
+.btn-ghost:disabled,
+.btn-ghost:disabled:hover {
+  background: transparent;
 }
 
 /* Text inputs: a soft fill, like .btn-secondary, with no outline. The border stays, transparent, so focus can draw one
@@ -370,26 +390,24 @@
   }
 }
 
-/* A segmented control (grid or list): its buttons in a soft recessed track, as tall as an input. */
+/* A segmented control (grid or list): its buttons in a soft track, as tall as an input. One edge only: the track has
+   no line and the picked pill no ring, so the pill's soft shadow is all that lifts it. The track is a tint of the ink
+   in both themes, so it shows on the page, a surface and the shell (a black track was 1.03:1 on the dark page). */
 .seg {
   display: inline-flex;
   gap: 2px;
-  padding: 2px;
-  border: 1px solid
-    light-dark(
-      color-mix(in srgb, var(--openbelt-color-primary) 6%, transparent),
-      color-mix(in srgb, var(--openbelt-color-primary) 10%, transparent)
-    );
+  padding: 3px;
   border-radius: var(--openbelt-radius-full);
   background: light-dark(
     color-mix(in srgb, var(--openbelt-color-primary) 7%, transparent),
-    color-mix(in srgb, var(--openbelt-color-backdrop) 42%, transparent)
+    color-mix(in srgb, var(--openbelt-color-primary) 8%, transparent)
   );
 }
 
 .seg .btn {
   height: calc(var(--openbelt-control-height) - 6px);
   width: calc(var(--openbelt-control-height) - 6px);
+  color: var(--openbelt-color-muted);
 }
 
 .seg .btn:hover {
@@ -403,7 +421,7 @@
 .choices {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  border: 1px solid var(--openbelt-color-border-strong);
+  border: 1px solid var(--openbelt-color-border);
   border-radius: var(--openbelt-radius-md);
   overflow: hidden;
 }
@@ -537,15 +555,12 @@
   color: var(--openbelt-color-error);
 }
 
-/* Surfaces: a card sits on the page, a panel is one tone off it. Borders, not shadows. */
+/* A box has one of two looks, and the look says what it is for. Outlined (the page's colour, a 1px border) holds
+   things you act on: a card, a list, choices. Filled (subtle, no border; surface on .empty.boxed so its .tiles and
+   nested rows separate) tells you something: a notice, an empty row, an empty page, a banner. A copy field and a code
+   block are fields, not boxes. Borders, not shadows. */
 .card {
   background: var(--openbelt-color-neutral);
-  border: 1px solid var(--openbelt-color-border);
-  border-radius: var(--openbelt-radius-md);
-}
-
-.panel {
-  background: var(--openbelt-color-surface);
   border: 1px solid var(--openbelt-color-border);
   border-radius: var(--openbelt-radius-md);
 }
@@ -1140,15 +1155,18 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
   vertical-align: 0;
 }
 
-/* Status: colour plus an icon or a label, never colour alone. */
+/* Status: colour plus an icon or a label, never colour alone. A badge is a tint: 12% of its own colour behind its
+   label, no line (a line is a secondary button's). A status colour takes a step toward the text colour, darker in
+   light and lighter in dark, so its label reads on its own tint. It has room in it: its round ends take most of a
+   small padding, so the ends get 10px and the icon 6px before the word. */
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: var(--openbelt-space-2xs);
-  height: 20px;
-  padding: 0 var(--openbelt-space-xs);
-  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
   border-radius: var(--openbelt-radius-full);
+  background: color-mix(in srgb, currentColor 12%, transparent);
   color: var(--openbelt-color-muted);
   font: var(--openbelt-type-body-sm);
   font-weight: 550;
@@ -1156,21 +1174,21 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
 }
 
 .badge .icon {
-  width: 12px;
-  height: 12px;
+  width: 13px;
+  height: 13px;
   vertical-align: 0;
 }
 
 .badge-success {
-  color: var(--openbelt-color-success);
+  color: color-mix(in srgb, var(--openbelt-color-success) 82%, var(--openbelt-color-primary));
 }
 
 .badge-warning {
-  color: var(--openbelt-color-warning);
+  color: color-mix(in srgb, var(--openbelt-color-warning) 82%, var(--openbelt-color-primary));
 }
 
 .badge-error {
-  color: var(--openbelt-color-error);
+  color: color-mix(in srgb, var(--openbelt-color-error) 82%, var(--openbelt-color-primary));
 }
 
 /* Keys and code. A key is in "OpenBelt Keys", JetBrains Mono with the ⌘ the brand's subset drops (the platform serves it,
@@ -1280,8 +1298,8 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
    (.empty.boxed.compact: no picture, less room): a filled card right under the page's header. */
 .empty.boxed {
   padding: var(--openbelt-space-3xl) var(--openbelt-space-md);
-  border-radius: var(--openbelt-radius-lg);
-  clip-path: var(--openbelt-squircle-lg);
+  border-radius: var(--openbelt-radius-md);
+  clip-path: var(--openbelt-squircle-md);
   background: var(--openbelt-color-surface);
 }
 
@@ -1306,7 +1324,7 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
   padding: var(--openbelt-space-sm) var(--openbelt-space-md);
   border-radius: var(--openbelt-radius-md);
   clip-path: var(--openbelt-squircle-md);
-  background: var(--openbelt-color-surface);
+  background: var(--openbelt-color-subtle);
   color: var(--openbelt-color-muted);
 }
 
@@ -1596,7 +1614,7 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
 .tabs {
   display: flex;
   gap: var(--openbelt-space-2xs);
-  border-bottom: 1px solid var(--openbelt-color-border);
+  box-shadow: inset 0 -1px 0 var(--openbelt-color-border);
 }
 
 .tabs a {
@@ -1605,7 +1623,6 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
   gap: 6px;
   height: 40px;
   padding: 0 var(--openbelt-space-sm);
-  margin-bottom: -1px;
   border-bottom: 2px solid transparent;
   color: var(--openbelt-color-muted);
   font: var(--openbelt-type-label);
@@ -1632,7 +1649,8 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
   font-weight: 400;
 }
 
-/* Filters, one or more on: <div class="chips"><button aria-pressed="true">All 32</button>…</div> */
+/* Filters, one or more on: <div class="chips"><button aria-pressed="true">All 32</button>…</div>
+   A button is a line or a solid, so a picked filter is a soft fill: it is never taken for a secondary button. */
 .chips {
   display: flex;
   flex-wrap: wrap;
@@ -1799,13 +1817,11 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
 .seg .btn[aria-current] {
   background: light-dark(var(--openbelt-color-neutral), var(--openbelt-color-action));
   color: var(--openbelt-color-primary);
-  box-shadow:
-    0 1px 2px
-      light-dark(
-        color-mix(in srgb, var(--openbelt-color-primary) 14%, transparent),
-        color-mix(in srgb, var(--openbelt-color-backdrop) 50%, transparent)
-      ),
-    inset 0 0 0 1px color-mix(in srgb, var(--openbelt-color-primary) 8%, transparent);
+  box-shadow: 0 1px 2px
+    light-dark(
+      color-mix(in srgb, var(--openbelt-color-primary) 14%, transparent),
+      color-mix(in srgb, var(--openbelt-color-backdrop) 50%, transparent)
+    );
 }
 
 .seg > label {
@@ -1925,7 +1941,9 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
 /* Open on a card is a deep shade of the card's own colour with light text: it sits in the card, never a white
    or black hole in it. */
 .feature-card .btn-secondary {
+  --btn-border: transparent;
   align-self: flex-start;
+  border-color: transparent;
   margin-top: var(--openbelt-space-xs);
   background: var(--openbelt-color-action);
   background: oklch(from var(--tile, var(--openbelt-color-primary)) calc(l * 0.62) c h);
@@ -2101,17 +2119,18 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
   margin-top: var(--openbelt-space-lg);
 }
 
+/* Its fill is the danger colour, a red made to be a fill; the error colour is made to be read as text. */
 .btn-delete {
-  background: var(--openbelt-color-error);
-  color: #fff;
+  background: var(--openbelt-color-danger);
+  color: var(--openbelt-color-on-danger);
 }
 
 .btn-delete:hover {
-  background: color-mix(in srgb, var(--openbelt-color-error) 86%, #000);
+  background: color-mix(in srgb, var(--openbelt-color-danger) 86%, #000);
 }
 
 .btn-delete:active {
-  background: color-mix(in srgb, var(--openbelt-color-error) 76%, #000);
+  background: color-mix(in srgb, var(--openbelt-color-danger) 76%, #000);
 }
 
 .btn-delete .spin {
@@ -2237,8 +2256,11 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
      radius; bun run brand check asks for it. Elsewhere the variable is unset, so the clip is none.
    - A capsule is --openbelt-squircle-capsule, a mask: two long caps, each squircle at one end and sized to the height,
      kept where both cover. It needs border-radius: 0 under it (or the round corner shows through), under
-     :not(:focus-visible).
-   - Boxes with a line or a shadow (.overlay, cards, .seg) stay round: a clip cuts the line and the shadow.
+     :not(:focus-visible). Outlined capsules (.btn-secondary) drop the CSS border, mask the button itself, and draw a
+     uniform-width hairline on ::after with --openbelt-squircle-capsule-stroke (the two stroked outer caps, clipped by
+     the parent mask).
+   - Boxes with a line or a shadow (.overlay, cards, .seg) stay round: a clip cuts the line and the
+     shadow.
    - A clip also cuts a focus ring, so a focused box, and one whose child is focused, keeps its round corner.
    Delete these blocks once Safari ships corner-shape. */
 @supports not (corner-shape: squircle) {
@@ -2293,6 +2315,11 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
         left center / auto 100% no-repeat intersect,
       url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8000' height='40' viewBox='0 0 8000 40'%3E%3Cpath d='M7980 0C7998.18 0 8000 1.82 8000 20C8000 38.18 7998.18 40 7980 40H0V0Z'/%3E%3C/svg%3E")
         right center / auto 100% no-repeat;
+    --openbelt-squircle-capsule-stroke:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8000' height='40' viewBox='0 0 8000 40'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2.5' d='M8000 0H20C1.82 0 0 1.82 0 20C0 38.18 1.82 40 20 40H8000'/%3E%3C/svg%3E")
+        left center / auto 100% no-repeat,
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8000' height='40' viewBox='0 0 8000 40'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2.5' d='M0 0H7980C7998.18 0 8000 1.82 8000 20C8000 38.18 7998.18 40 7980 40H0'/%3E%3C/svg%3E")
+        right center / auto 100% no-repeat;
   }
 
   .overlay,
@@ -2309,5 +2336,23 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
   :is(.btn, .pills > button, .chips > a):not(.round, :focus-visible) {
     border-radius: 0;
     mask: var(--openbelt-squircle-capsule);
+  }
+
+  :where(.btn-secondary:not(.round, :focus-visible)) {
+    position: relative;
+  }
+
+  .btn-secondary:not(.round, :focus-visible) {
+    border: 0;
+  }
+
+  .btn-secondary:not(.round, :focus-visible)::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--btn-border);
+    mask: var(--openbelt-squircle-capsule-stroke);
+    pointer-events: none;
+    transition: background-color var(--openbelt-duration) var(--openbelt-ease);
   }
 }

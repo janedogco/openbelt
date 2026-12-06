@@ -33,6 +33,7 @@ import {
   OTHER_DIRECTORY,
   peopleTabs,
   saidHtml,
+  tokenName,
   sentence,
   since,
   syncState,
@@ -292,8 +293,7 @@ export const personPage = (
             (t) =>
               html`<div class="row" data-token="${t.id}">
                 <div class="about">
-                  <b
-                    >${t.label === "" ? "No label" : t.label.charAt(0).toUpperCase() + t.label.slice(1)}</b
+                  <b>${tokenName(t.label)}</b
                   ><span class="small"
                     >Made ${day(t.created)} ·
                     ${t.expires === null ? "never expires" : `expires ${day(t.expires)}`} ·

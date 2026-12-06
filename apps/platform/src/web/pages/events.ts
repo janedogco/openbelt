@@ -442,7 +442,7 @@ export const eventsFeed = (data: EventsData, options: EventsFeedOptions): SafeHt
       .toSorted((a, b) => a[1].localeCompare(b[1]))
 
     return html`<details class="event-filter" data-filter="${name}">
-      <summary class="btn btn-secondary">${icon(glyph)}${label}</summary>
+      <summary class="input">${icon(glyph)}${label}${icon("chevronDown")}</summary>
       <div class="event-picker">
         <label class="visually-hidden" for="filter-${name}">Search ${label.toLowerCase()}</label
         ><input
@@ -467,7 +467,7 @@ export const eventsFeed = (data: EventsData, options: EventsFeedOptions): SafeHt
 
     return [
       html`<a
-        class="btn btn-secondary event-chip"
+        class="btn event-chip"
         href="${filterHref(name, name === "source" || name === "outcome" ? "all" : "")}"
         aria-label="Remove ${label} ${selectedLabel}"
         ><span class="muted">${label}</span>${selectedLabel}${icon("x")}</a

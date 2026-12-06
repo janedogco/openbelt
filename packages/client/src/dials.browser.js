@@ -226,6 +226,10 @@
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let typing
 
+    window.openbeltPage?.signal.addEventListener("abort", () => clearTimeout(typing), {
+      once: true,
+    })
+
     q.addEventListener("input", () => {
       clearTimeout(typing)
       typing = setTimeout(() => {

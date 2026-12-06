@@ -465,14 +465,19 @@ export const openConnectionsQueriesConsents = (
     const all = yield* rows<ConnectionRow>("SELECT * FROM connections ORDER BY name")
 
     return yield* Effect.forEach(all, (row) =>
-      Effect.map(policyOf(row), (policy) => ({
-        connection: row.name,
-        credential: decodeCredential(row.credential),
-        everyone: policy.everyone,
-        groups: Object.fromEntries(policy.groups),
-        people: Object.fromEntries(policy.people),
-        result: Object.fromEntries(people.map((p) => [p.id, levelOf(policy, p)])),
-      })),
+      Effect.map(policyOf(row), (policy) => {
+        const entry = {
+          connection: row.name,
+          url: row.url,
+          credential: decodeCredential(row.credential),
+          everyone: policy.everyone,
+          groups: Object.fromEntries(policy.groups),
+          people: Object.fromEntries(policy.people),
+          result: Object.fromEntries(people.map((p) => [p.id, levelOf(policy, p)])),
+        }
+
+        return row.provider === null ? entry : { ...entry, provider: row.provider }
+      }),
     )
   })
 
@@ -484,6 +489,7 @@ export const openConnectionsQueriesConsents = (
     upstream.forget((k) => k.endsWith(`\u0000${person}`) || k.endsWith(`\u0000none:${person}`))
 
     yield* sql.exec("DELETE FROM app_consents WHERE person = ?", person)
+    yield* sql.exec("DELETE FROM owner_schedule_grants WHERE owner_person_id = ?", person)
     yield* sql.exec("DELETE FROM app_asks WHERE person = ?", person)
     yield* sql.exec("DELETE FROM connection_own WHERE person = ?", person)
     yield* sql.exec("DELETE FROM level_asks WHERE person = ?", person)

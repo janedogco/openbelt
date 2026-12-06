@@ -1,6 +1,6 @@
 ---
 title: SDK
-description: The /sdk.js browser module for documents, aggregates, files people upload (files.put, a url for <img>), functions, connections, theme, device, and desktop APIs.
+description: The /sdk.js browser module for documents, aggregates, files people upload (files.put, a url for `<img>`), functions, connections, theme, device, and desktop APIs.
 group: Building apps
 order: 2
 ---

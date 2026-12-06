@@ -24,6 +24,8 @@ import {
   signInForm,
   stoppedOf,
   toolTitle,
+  workspaceTokenReplaceDialog,
+  workspaceTokenRow,
 } from "./connections.ts"
 import {
   ago,
@@ -605,7 +607,9 @@ export const connectionPage = (
                   ? view.signIn === "oauth"
                     ? html`Its sign-in expired or was revoked. Disconnect it above and connect it
                       again.`
-                    : html`${label} refused the token OpenBelt has. Ask your agent to update the ${label} connection with a new one.</p><p><button class="btn btn-secondary" type="button" data-copy="Update the ${label} connection in OpenBelt with a new token: ${label} refuses the one it has.">${icon("copy")}Copy request for your agent</button>`
+                    : view.workspaceToken !== "not used"
+                      ? html`${label} refused the workspace API key OpenBelt has. Replace it above.`
+                      : html`${label} refused the token OpenBelt has. Ask your agent to update the ${label} connection with a new one.</p><p><button class="btn btn-secondary" type="button" data-copy="Update the ${label} connection in OpenBelt with a new token: ${label} refuses the one it has.">${icon("copy")}Copy request for your agent</button>`
                   : html`Check that the server is up and its address is right, or ask whoever runs
                     it.`
               }
@@ -734,11 +738,21 @@ export const connectionPage = (
     ${signInForm("connect", label, formToken, hidden, here, "workspace", false, "Connect for the workspace", "ghost")}${connectButton(view.connection, "Connect")}
   </div>`
 
-  const hasSignIns = yourSignIn !== null || workspaceSignIn !== null
+  const workspaceTokenCard =
+    view.signIn === "oauth" || view.workspaceToken === "not used" || !admin
+      ? null
+      : workspaceTokenRow(view, label, formToken, hidden, added, stopped, p)
+
+  const workspaceTokenDialog =
+    workspaceTokenCard !== null && view.workspaceToken === "set" && stopped?.whose !== "workspace"
+      ? workspaceTokenReplaceDialog(label, maker, formToken, hidden, p)
+      : html``
+
+  const hasSignIns = yourSignIn !== null || workspaceSignIn !== null || workspaceTokenCard !== null
 
   const signIns = hasSignIns
     ? html`<div class="list" id="signins">
-        ${neither ? neitherSignIn : html`${yourSignIn}${workspaceSignIn}`}
+        ${neither ? neitherSignIn : html`${yourSignIn}${workspaceSignIn}${workspaceTokenCard}`}
       </div>`
     : html``
 
@@ -963,7 +977,7 @@ export const connectionPage = (
                   : html`${use} ${tools}`
           }
           ${recentHtml(view, recent)} ${account} ${apps} ${app}`
-    }${removeDialog}`
+    }${workspaceTokenDialog}${removeDialog}`
 
   return mainShell(label, workspace, top, navOf(data), body, connectionHref(view.connection, keep))
 }

@@ -1,14 +1,23 @@
 //! `openbelt mcp`: what `openbelt install` writes into each agent's config. It passes JSON-RPC
 //! between the agent (newline-delimited on stdin and stdout) and the workspace's /mcp, with the saved
 //! sign-in, so no agent's config holds a token. Requests run at once, each on its own thread:
-//! agents call tools in parallel.
+//! agents call tools in parallel, and SSE responses (like `events/stream`) flush each frame as it arrives.
 
 use crate::auth;
 use crate::mcp::{self, Failure, Session};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+
+fn id_key(id: &Value) -> Option<String> {
+    match id {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
 
 pub fn run() -> i32 {
     let Some(credentials) = auth::load() else {
@@ -18,6 +27,7 @@ pub fn run() -> i32 {
     let session = Arc::new(Mutex::new(Session::bridge(credentials)));
     let out = Arc::new(Mutex::new(std::io::stdout()));
     let active = Arc::new((Mutex::new(0usize), Condvar::new()));
+    let cancelled = Arc::new(Mutex::new(HashSet::<String>::new()));
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -30,43 +40,61 @@ pub fn run() -> i32 {
             );
             continue;
         };
-        let initialize = message["method"] == "initialize";
-        let (session, out) = (session.clone(), out.clone());
+        if message["method"] == "notifications/cancelled"
+            && let Some(req_id) = message["params"].get("requestId").and_then(id_key)
+        {
+            cancelled.lock().unwrap().insert(req_id);
+        }
+        let handshake = matches!(
+            message["method"].as_str(),
+            Some("initialize" | "server/discover")
+        );
+        let req_key = message.get("id").and_then(id_key);
+        let (session, out, cancelled) = (session.clone(), out.clone(), cancelled.clone());
         let work = move || {
-            // initialize runs before the next line is read, so every later request has its session.
             let mut s = session.lock().unwrap().clone_for_request();
-            let answers = match s.forward(&message) {
-                Ok(Some(list)) => Ok(list),
-                Ok(None) => renew(&session, &mut s).and_then(|how| match s.forward(&message)? {
-                    Some(list) => Ok(list),
-                    None if how == auth::Refreshed::Reloaded => {
-                        renew(&session, &mut s).and_then(|_| {
-                            s.forward(&message)?
-                                .ok_or_else(|| mcp::signed_out(&s.credentials))
-                        })
+            let mut emit = |m: &Value| {
+                if let Some(ref k) = req_key
+                    && cancelled.lock().unwrap().contains(k)
+                {
+                    return false;
+                }
+                write(&out, m);
+                true
+            };
+            let result = match s.forward_stream(&message, &mut emit) {
+                Ok(true) => Ok(()),
+                Ok(false) => renew(&session, &mut s).and_then(|how| {
+                    match s.forward_stream(&message, &mut emit)? {
+                        true => Ok(()),
+                        false if how == auth::Refreshed::Reloaded => renew(&session, &mut s)
+                            .and_then(|_| match s.forward_stream(&message, &mut emit)? {
+                                true => Ok(()),
+                                false => Err(mcp::signed_out(&s.credentials)),
+                            }),
+                        false => Err(mcp::signed_out(&s.credentials)),
                     }
-                    None => Err(mcp::signed_out(&s.credentials)),
                 }),
                 Err(e) => Err(e),
             };
             session.lock().unwrap().adopt(&s);
-            match answers {
-                Ok(list) => list.iter().for_each(|m| write(&out, m)),
-                Err(f) => {
-                    let why = match f {
-                        Failure::Error(e) | Failure::SignedOut(e) => e,
-                    };
-                    eprintln!("openbelt: {why}");
-                    if let Some(id) = message.get("id") {
-                        write(
-                            &out,
-                            &json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": why } }),
-                        );
-                    }
+            if let Some(ref k) = req_key {
+                cancelled.lock().unwrap().remove(k);
+            }
+            if let Err(f) = result {
+                let why = match f {
+                    Failure::Error(e) | Failure::SignedOut(e) => e,
+                };
+                eprintln!("openbelt: {why}");
+                if let Some(id) = message.get("id") {
+                    write(
+                        &out,
+                        &json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": why } }),
+                    );
                 }
             }
         };
-        if initialize {
+        if handshake {
             work();
         } else {
             let active = active.clone();

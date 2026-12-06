@@ -138,14 +138,20 @@ const init = () => {
     drawBar(ctx)
   }
 
-  const load = async () => {
-    S.error = null
+  const PANEL_TTL = 15000
 
-    try {
-      const answer = await fetch("/a/" + encodeURIComponent(C.app) + "/_panel", {
-        headers: { accept: "application/json" },
-      })
+  /** @type {Promise<any> | null} */
+  let panelReq = null
+  let panelAt = 0
 
+  /** @param {boolean} [force] */
+  const fetchPanel = (force = false) => {
+    if (!force && panelReq && Date.now() - panelAt < PANEL_TTL) return panelReq
+
+    const req = fetch("/a/" + encodeURIComponent(C.app) + "/_panel", {
+      headers: { accept: "application/json" },
+      signal: signal ?? null,
+    }).then(async (answer) => {
       const body = await answer.json().catch(() => null)
 
       if (!answer.ok || !body) {
@@ -155,6 +161,25 @@ const init = () => {
             : "Couldn't load this app's details. Reload the page to try again.",
         )
       }
+
+      return body
+    })
+
+    panelReq = req
+    panelAt = Date.now()
+    req.catch(() => {
+      if (panelReq === req) panelReq = null
+    })
+
+    return req
+  }
+
+  /** @param {boolean} [force] */
+  const load = async (force = false) => {
+    S.error = null
+
+    try {
+      const body = await fetchPanel(force)
 
       S.data = body
 
@@ -205,7 +230,8 @@ const init = () => {
       S.saving = false
       S.busy = null
       S.secrets = null
-      await load()
+      panelReq = null
+      await load(true)
     } catch (e) {
       S.saving = false
       S.busy = null
@@ -217,7 +243,23 @@ const init = () => {
   const signal = window.openbeltFrame?.signal
   const sig = signal ? { signal } : undefined
 
-  document.getElementById("name-btn")?.addEventListener("click", () => {
+  window.openbeltPanelData = () => fetchPanel(false).catch(() => null)
+
+  const warmPanel = () => {
+    if (!S.data) fetchPanel(false).catch(() => {})
+  }
+
+  const nameBtn = document.getElementById("name-btn")
+
+  for (const trigger of [toggle, nameBtn]) {
+    if (!trigger) continue
+
+    trigger.addEventListener("mouseover", warmPanel, { ...sig, passive: true })
+    trigger.addEventListener("focusin", warmPanel, sig)
+    trigger.addEventListener("pointerdown", warmPanel, sig)
+  }
+
+  nameBtn?.addEventListener("click", () => {
     if (S.data) shareValue(ctx)
     else if (manage) {
       load()

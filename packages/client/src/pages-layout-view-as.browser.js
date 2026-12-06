@@ -15,6 +15,44 @@
   let got = null
   let tab = "people"
 
+  /**
+   * @type {Promise<{
+   *   form: string
+   *   people: Array<{ email: string; name: string; groups: Array<string> }>
+   *   everyone: { email: string; name: string; glyph: string }
+   *   groups: Array<{ email: string; name: string; glyph: string }>
+   * } | null> | null}
+   */
+  let pending = null
+
+  const warmPeople = () => {
+    if (pending === null) {
+      pending = fetch("/admin/view-as/people", { signal: life })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+        .then((answer) => {
+          if (answer === null) pending = null
+
+          return answer
+        })
+    }
+
+    return pending
+  }
+
+  /** @param {Event} event */
+  const onWarm = (event) => {
+    if (got !== null || pending !== null) return
+
+    if (event.target instanceof Element && event.target.closest(".vas-open")) {
+      warmPeople().catch(() => {})
+    }
+  }
+
+  on(document, "mouseover", onWarm, { passive: true })
+  on(document, "focusin", onWarm)
+  on(document, "pointerdown", onWarm)
+
   /** @type {Record<string, string>} */
   const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }
 
@@ -114,9 +152,7 @@
       }
 
       const run = async () => {
-        const answer = await fetch("/admin/view-as/people", { signal: life })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null)
+        const answer = await warmPeople()
 
         if (answer === null) {
           list.innerHTML = note("Couldn't load people. Reload the page.")

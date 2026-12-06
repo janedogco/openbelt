@@ -2,13 +2,13 @@
   const init = () => {
     const at = new URL(location.href)
 
-    if (!at.searchParams.has("remixed")) return
+    if (!at.searchParams.has("_ob_remixed")) return
 
-    const needs = (at.searchParams.get("remixed") ?? "")
+    const needs = (at.searchParams.get("_ob_remixed") ?? "")
       .split(",")
       .filter((n) => /^[A-Za-z0-9_]+$/.test(n))
 
-    at.searchParams.delete("remixed")
+    at.searchParams.delete("_ob_remixed")
     history.replaceState(history.state, "", at.pathname + at.search + at.hash)
 
     const app = decodeURIComponent(location.pathname.split("/")[2] || "")

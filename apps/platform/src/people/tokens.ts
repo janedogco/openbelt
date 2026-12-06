@@ -5,12 +5,14 @@ import {
   type AgentConnections,
   type AgentLevel,
   type ApiToken,
+  connectionsOf,
   decodeAgentApps,
   levelOf,
   type Person,
   type PersonId,
   Refused,
   storedApps,
+  storedConnections,
 } from "@openbelt/model"
 import type { PeopleStore } from "./store.ts"
 import { decodePersonId, defaultName, hashToken, hex, type TokenCheck, toMember } from "./types.ts"
@@ -20,10 +22,12 @@ type TokenRow = {
   label: string
   created: string
   expires: string | null
+  used: string | null
   person: string
   email: string
   apps: string
   level: string
+  connections: string | null
 }
 
 const toToken = (row: TokenRow): ApiToken => ({
@@ -32,9 +36,13 @@ const toToken = (row: TokenRow): ApiToken => ({
   label: row.label,
   created: row.created,
   expires: row.expires,
+  used: row.used,
   apps: decodeAgentApps(row.apps),
   level: levelOf(row.level),
+  connections: connectionsOf(row.connections),
 })
+
+const USED_EVERY_MS = 60_000
 
 const DEFAULT_API_SCOPES = ["mcp", "workspace:read", "studio"] as const
 
@@ -64,7 +72,7 @@ export const openTokens = (
   const { sql, rows, byEmail, byId, add, find } = store
 
   const tokens = Effect.fnUntraced(function* (person: PersonId | undefined) {
-    const query = `SELECT t.id, t.label, t.created, t.expires, t.person, p.email, t.apps, t.level FROM api_tokens t
+    const query = `SELECT t.id, t.label, t.created, t.expires, t.used, t.person, p.email, t.apps, t.level, t.connections FROM api_tokens t
       JOIN people p ON p.id = t.person WHERE t.revoked IS NULL`
 
     const found = yield* person === undefined
@@ -152,6 +160,34 @@ export const openTokens = (
     return apps
   })
 
+  const setTokenConnections = Effect.fnUntraced(function* (
+    of: PersonId,
+    id: string,
+    connections: AgentConnections,
+  ) {
+    const [row] = yield* rows<{ id: string }>(
+      "SELECT id FROM api_tokens WHERE id = ? AND person = ? AND revoked IS NULL",
+      id,
+      of,
+    )
+
+    if (row === undefined)
+      return yield* new Refused({
+        message: `there's no token "${id}" of yours: token_list lists them`,
+        said: "That token is already gone. Reload the page.",
+      })
+
+    yield* sql.exec(
+      "UPDATE api_tokens SET connections = ? WHERE id = ?",
+      storedConnections(connections),
+      id,
+    )
+
+    if (onTokenRevoked !== undefined && connections !== "level") yield* onTokenRevoked(id)
+
+    return connections
+  })
+
   const revoke = Effect.fnUntraced(function* (id: string, why: string, of: PersonId | undefined) {
     const [row] = yield* rows<{ person: string }>(
       "SELECT person FROM api_tokens WHERE id = ? AND revoked IS NULL",
@@ -179,13 +215,15 @@ export const openTokens = (
       id: string
       person: string
       expires: string | null
+      used: string | null
       revoked: string | null
       revoked_why: string | null
       apps: string
       level: string
+      connections: string | null
       scopes: string | null
     }>(
-      "SELECT id, person, expires, revoked, revoked_why, apps, level, scopes FROM api_tokens WHERE hash = ?",
+      "SELECT id, person, expires, used, revoked, revoked_why, apps, level, connections, scopes FROM api_tokens WHERE hash = ?",
       yield* hashToken(token),
     )
 
@@ -199,18 +237,21 @@ export const openTokens = (
       } satisfies TokenCheck
     }
 
-    if (row.expires !== null && row.expires <= new Date().toISOString()) {
+    const nowMs = Date.now()
+    const nowIso = new Date(nowMs).toISOString()
+
+    if (row.expires !== null && row.expires <= nowIso) {
       return { kind: "expired", expired: row.expires } satisfies TokenCheck
     }
 
     const person = yield* find(row.person)
 
     if (person.status === "invited") {
-      yield* sql.exec(
-        "UPDATE people SET joined = ? WHERE id = ?",
-        new Date().toISOString(),
-        person.id,
-      )
+      yield* sql.exec("UPDATE people SET joined = ? WHERE id = ?", nowIso, person.id)
+    }
+
+    if (row.used === null || Date.parse(row.used) + USED_EVERY_MS < nowMs) {
+      yield* sql.exec("UPDATE api_tokens SET used = ? WHERE id = ?", nowIso, row.id)
     }
 
     return {
@@ -220,7 +261,7 @@ export const openTokens = (
       credential: row.id,
       apps: decodeAgentApps(row.apps),
       level: levelOf(row.level),
-      connections: "level",
+      connections: connectionsOf(row.connections),
       scopes: decodeApiScopes(row.scopes),
     } satisfies TokenCheck
   })
@@ -295,6 +336,7 @@ export const openTokens = (
     mint,
     setTokenLevel,
     setTokenApps,
+    setTokenConnections,
     revoke,
     checkToken,
     isTokenActive,

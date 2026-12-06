@@ -738,7 +738,8 @@ let reported = ""
 
 /**
  * The process's CPU time, peak memory and its boxes' WASM memory, for the platform's metrics (sandbox.ts). Confined, it can read
- * its own rusage (getrusage) but not /proc: process.memoryUsage() fails here (Landlock refuses /proc/self/statm).
+ * its own rusage (getrusage) but not /proc: process.memoryUsage() fails here (Landlock refuses /proc/self/statm). On Linux the
+ * platform takes the peak from the kernel instead (sandbox.ts, peakOf): this rusage's starts at the peak of whoever started it.
  */
 const usage = () => {
   const { userCPUTime, systemCPUTime, maxRSS } = process.resourceUsage()

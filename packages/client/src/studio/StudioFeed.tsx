@@ -92,7 +92,6 @@ export const formatElapsed = (secs: number) => {
 export function StudioFeed(props: {
   readonly aiConnected: () => boolean
   readonly connectUrl: () => string
-  readonly loaded: () => boolean
   readonly blocks: () => ReadonlyArray<FeedBlock>
   readonly isWorking: () => boolean
   readonly optimisticMsg: () => string | null
@@ -123,17 +122,6 @@ export function StudioFeed(props: {
             Connect AI
           </a>
         </div>
-      </Show>
-
-      <Show
-        when={
-          props.loaded() &&
-          props.blocks().length === 0 &&
-          !props.isWorking() &&
-          props.optimisticMsg() === null
-        }
-      >
-        <div class="st-empty">Describe what you want to build or change.</div>
       </Show>
 
       <For each={props.blocks()}>

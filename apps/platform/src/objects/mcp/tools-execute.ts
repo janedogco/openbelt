@@ -25,6 +25,16 @@ import { fromWeb } from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Match from "effect/Match"
 
+/** What execute with readonly: true refuses, before anything is sent. */
+const readOnly = (what: string) =>
+  Effect.fail(
+    thrown(
+      `execute is read-only (readonly: true), so ${what} was refused and nothing was sent. Run it without readonly to change things`,
+      423,
+      "check_readonly",
+    ),
+  )
+
 export const openWorkspaceAnswer = (ctx: McpContext) => {
   const {
     apps,
@@ -75,6 +85,7 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
       standing: found.standing,
       level: caller().level,
       agent: caller().agent,
+      groups: found.groups,
     }
 
     yield* codeThrough(name, me, "open", undefined, "open it")
@@ -96,6 +107,7 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
     env: string | undefined,
     trace: string,
     notes: Set<string>,
+    readonly: boolean,
   ) {
     const { target, me } = yield* codeApp(op.app, env)
     const user = caller().user
@@ -107,7 +119,7 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
     ).pipe(asThrown)
 
     const ran = yield* remote(
-      target.call(env, op.fn, op.input, { email: user, name: user, groups }, trace, {}),
+      target.call(env, op.fn, op.input, { email: user, name: user, groups }, trace, { readonly }),
     ).pipe(
       Effect.mapError((e) =>
         thrown(`${codePath("workspace.apps", op.app, "fn", op.fn)}: ${e.message}`, 404, "missing"),
@@ -124,6 +136,9 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
           ),
           Match.when("not_callable", () =>
             thrown(`${called} refused (not_callable): ${ran.error}`, 403, "not_callable"),
+          ),
+          Match.when("check_readonly", () =>
+            thrown(`${called}: ${ran.error}`, 423, "check_readonly"),
           ),
           Match.orElse((kind) =>
             thrown(`${called} failed (${kind}): ${ran.error}`, 500, "function_failed"),
@@ -144,6 +159,7 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
     op: Extract<WorkspaceOp, { op: "data" }>,
     env: string | undefined,
     trace: string,
+    readonly: boolean,
   ) {
     const { target, me } = yield* codeApp(op.app, env)
     const { call } = op
@@ -180,6 +196,11 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
         break
     }
 
+    if (readonly)
+      return yield* readOnly(
+        `${codePath("workspace.apps", op.app)}.collection("${collection}").${call.op}(), a write,`,
+      )
+
     if (env === undefined) {
       const owned = yield* target.ownedByFunctions(
         collection,
@@ -211,6 +232,7 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
   const codeTool = Effect.fnUntraced(function* (
     op: Extract<WorkspaceOp, { op: "tool" }>,
     trace: string,
+    readonly: boolean,
   ) {
     const qualified = `${op.connection}.${op.tool}`
     const shown = codePath("workspace.connections", op.connection, op.tool)
@@ -225,6 +247,9 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
     const off = connectionOff(qualified)
 
     if (off !== undefined) return yield* Effect.fail(thrown(off, 403, "not_allowed"))
+
+    if (readonly && !(yield* workspace().toolOnlyReads(qualified)))
+      return yield* readOnly(`${shown}, a connection tool not marked read-only,`)
 
     const called = yield* workspace().connectionCall(
       caller().person,
@@ -374,6 +399,7 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
     op: Extract<WorkspaceOp, { op: "fetch" }>,
     env: string | undefined,
     trace: string,
+    readonly: boolean,
   ) {
     const target = URL.canParse(op.url) ? new URL(op.url) : undefined
     const home = new URL(caller().origin)
@@ -409,6 +435,8 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
 
     const mutates = op.method !== "GET" && op.method !== "HEAD"
 
+    if (readonly && mutates) return yield* readOnly(`fetch ${op.method} ${target.pathname}`)
+
     if (isHook) {
       yield* codeThrough(name, me, "change", targetEnv, "send its webhooks")
 
@@ -441,6 +469,8 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
     headers.set("x-openbelt-trace", trace)
     headers.set("x-openbelt-path", rawPath)
     headers.set(AUDIENCE_HEADER, "workspace")
+
+    if (readonly) headers.set("x-openbelt-readonly", "1")
 
     if (isState) {
       const who = yield* remote(workspace().whoami(caller().workspaceName, caller().person)).pipe(
@@ -486,6 +516,7 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
     env: string | undefined,
     trace: string,
     notes: Set<string>,
+    readonly: boolean,
   ) {
     const answered: Json = yield* Match.value(op).pipe(
       Match.discriminatorsExhaustive("op")({
@@ -498,9 +529,9 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
               groups: [...me.groups],
             }),
           ),
-        fn: (call) => codeFn(call, env, trace, notes),
-        data: (call) => codeData(call, env, trace),
-        tool: (call) => codeTool(call, trace),
+        fn: (call) => codeFn(call, env, trace, notes, readonly),
+        data: (call) => codeData(call, env, trace, readonly),
+        tool: (call) => codeTool(call, trace, readonly),
         search: ({ query }) =>
           Effect.map(
             Effect.flatMap(
@@ -522,7 +553,7 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
             },
           ),
         describe: ({ path }) => codeDescribe(path, env),
-        fetch: (call) => codeFetch(call, env, trace),
+        fetch: (call) => codeFetch(call, env, trace, readonly),
       }),
     )
 

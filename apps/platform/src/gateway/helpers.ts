@@ -1,3 +1,5 @@
+import { studioKeylessFallback } from "../ai/index.ts"
+import type { AiRuntimeConfig } from "../ai/schemas.ts"
 import { colorOfName } from "../lib/colors.ts"
 import { appIconSvg } from "@openbelt/model/app-icons"
 import { appOfHost, inWorkspace } from "@openbelt/model/hosts"
@@ -66,18 +68,23 @@ export const noToken = (workspace: WorkspaceName, origin: string, what: string, 
     401,
   )
 
-export const signInFirst = (workspace: WorkspaceName, origin: string, trace: string) =>
+export const signInFirst = (
+  workspace: WorkspaceName,
+  origin: string,
+  trace: string,
+  mcpPath: "/mcp" | "/mcp/directory" = "/mcp",
+) =>
   HttpServerResponse.setHeader(
     json(
       {
-        error: `${tellYourHuman(origin, `the workspace ${workspace}`)}. A client that can't sign in sends Authorization: Bearer <API token>, made in ${origin}/agents.`,
+        error: `${tellYourHuman(origin, `the workspace ${workspace}`, mcpPath)}. A client that can't sign in sends Authorization: Bearer <API token>, made in ${origin}/agents.`,
         code: "unauthorized",
         trace,
       },
       401,
     ),
     "www-authenticate",
-    challengeHeader(origin, undefined),
+    challengeHeader(origin, undefined, undefined, mcpPath),
   )
 
 /**
@@ -106,7 +113,7 @@ export const outsideFrame = (url: URL) => {
 }
 
 export const NO_FRONT_DOOR_NEEDED =
-  /^\/(mcp(\/directory)?|_api\/v1\/.*|auth\.md|_ops\/.*|scim\/v2(\/.*)?|_tls\/ask|_health|favicon\.(ico|svg)|\.well-known\/oauth-(protected-resource(\/mcp(\/directory)?)?|authorization-server)|_oauth\/(token|register|revoke|device_authorization|clients\/[^/]+\.json))$/
+  /^\/(mcp(\/directory)?|_api\/v1\/.*|auth\.md|_ops\/.*|scim\/v2(\/.*)?|_tls\/ask|_health|favicon\.(ico|svg)|apple-touch-icon(-precomposed)?\.png|\.well-known\/oauth-(protected-resource(\/mcp(\/directory)?)?|authorization-server)|_oauth\/(token|register|revoke|device_authorization|clients\/[^/]+\.json))$/
 
 export const OPERATOR_ROUTE = /^\/(_ops\/.*|_health|_tls\/ask)$/
 
@@ -374,6 +381,20 @@ export const safeAiReturn = (asked: string, workspaceOrigin: string): string => 
   return "/_ai/connect"
 }
 
+export const hasStudioAi = (
+  aiInfo:
+    | { readonly ok: false }
+    | {
+        readonly ok: true
+        readonly connected: boolean
+        readonly apiKeyConfigured: boolean
+        readonly stub: boolean
+      },
+  aiConfig: AiRuntimeConfig,
+): boolean =>
+  aiInfo.ok &&
+  (aiInfo.connected || aiInfo.apiKeyConfigured || aiInfo.stub || studioKeylessFallback(aiConfig))
+
 export const askOf = (
   connection: string | null,
   app: string | null,
@@ -479,6 +500,9 @@ export const movedTo = (path: string) => {
 
 /** An app's address on the workspace host, /a/<app> or /a/<app>/<path>: never /a/<app>/_..., which is OpenBelt's (the panel's). */
 export const FRAMED = /^\/a\/([^/]+)(\/(?!_).*)?$/
+
+/** A viewer's draft of an app in Studio, /d/<app> or /d/<app>/<path> (never /d/<app>/_...). */
+export const DRAFTED = /^\/d\/([^/]+)(\/(?!_).*)?$/
 
 /** An old address's redirect is permanent but never kept: a browser that kept it would be stuck if this ever rolled back. */
 export const OLD_ADDRESS = { "cache-control": "no-store" }

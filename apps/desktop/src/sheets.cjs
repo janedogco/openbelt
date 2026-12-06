@@ -10,7 +10,7 @@ const SHEET_WIDTH = 308
 
 const SHEET_INITIAL_HEIGHT = 360
 
-const WARM_SHEET_TITLE = "OpenBelt Desktop (warm)"
+const WARM_SHEET_TITLE = "OpenBelt (warm)"
 
 /**
  * @param {{ x: number; y: number; title: string }} opts
@@ -263,7 +263,7 @@ function createSheetManager(state) {
         if (decision === "allow" && holdUntilWindow && sheetWin && !sheetWin.isDestroyed()) {
           // Keep the sheet showing its "Opening…" spinner until the app window paints, renaming its title so
           // prompt-detection helpers never confuse it with an unanswered permission sheet.
-          sheetWin.setTitle("OpenBelt Desktop (opening)")
+          sheetWin.setTitle("OpenBelt (opening)")
 
           if (sheetId !== null) state.openingSheets.add(sheetId)
           closePendingSheet(meta.origin)
@@ -382,7 +382,7 @@ function createSheetManager(state) {
         const freshWin = createSheetBrowserWindow({
           x: initialX,
           y: initialY,
-          title: "OpenBelt Desktop",
+          title: "OpenBelt",
         })
 
         attachSheetWindow(freshWin)
@@ -417,7 +417,7 @@ function createSheetManager(state) {
       timing?.mark("sheet_window", warm ? "prewarmed" : "fresh")
 
       if (warm) {
-        warm.win.setTitle("OpenBelt Desktop")
+        warm.win.setTitle("OpenBelt")
         warm.win.setBounds({
           x: initialX,
           y: initialY,
@@ -429,7 +429,7 @@ function createSheetManager(state) {
         const card = buildPermissionSheetCard(payload)
 
         const updateArg = JSON.stringify({
-          title: "OpenBelt Desktop",
+          title: "OpenBelt",
           version: card.version,
           reason: card.reason,
           innerHtml: card.innerHtml,

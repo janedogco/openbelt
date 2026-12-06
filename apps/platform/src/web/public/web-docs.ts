@@ -1,5 +1,7 @@
 // Indexable HTML documentation rendered from docs/*.md for openbelt.com/docs and /docs/<slug>.
 import { createHash } from "node:crypto"
+import { statSync } from "node:fs"
+import { join } from "node:path"
 import { FAVICON_VERSION } from "../ui/favicon.ts"
 import * as Runtime from "@openbelt/runtime"
 import { highlightCodeBlocks } from "./web-docs-highlight.ts"
@@ -25,7 +27,7 @@ const stripHtml = (value: string) =>
     .trim()
 
 const trimMeta = (text: string, max = 158) => {
-  const clean = text.replace(/\s+/g, " ").trim()
+  const clean = text.replaceAll("`", "").replace(/\s+/g, " ").trim()
 
   if (clean.length <= max) return clean
 
@@ -139,6 +141,20 @@ const extractToc = (html: string): ReadonlyArray<TocItem> =>
     text: stripHtml(m[2] ?? ""),
   }))
 
+const DOCS_DIR = join(import.meta.dir, "../../../../../docs")
+
+const FALLBACK_DATE = new Date().toISOString().slice(0, 10)
+
+const docDateModified = (slug: string) => {
+  try {
+    return statSync(join(DOCS_DIR, `${slug}.md`))
+      .mtime.toISOString()
+      .slice(0, 10)
+  } catch {
+    return FALLBACK_DATE
+  }
+}
+
 type CompiledDoc = {
   readonly index: number
   readonly slug: string
@@ -147,6 +163,7 @@ type CompiledDoc = {
   readonly title: string
   readonly description: string
   readonly metaDescription: string
+  readonly dateModified: string
   readonly markdown: string
   readonly html: string
   readonly toc: ReadonlyArray<TocItem>
@@ -175,6 +192,7 @@ const COMPILED: ReadonlyArray<CompiledDoc> = DOC_SPECS.map((spec, index) => {
     metaDescription: trimMeta(
       description || "OpenBelt documentation for building and hosting MCP apps.",
     ),
+    dateModified: docDateModified(spec.slug),
     markdown: rewriteMarkdownLinks(body.trim()),
     html: rendered,
     toc,
@@ -184,7 +202,19 @@ const COMPILED: ReadonlyArray<CompiledDoc> = DOC_SPECS.map((spec, index) => {
 
 const BY_PATH = new Map(COMPILED.map((doc) => [doc.path, doc]))
 
-export const DOC_PATHS: ReadonlyArray<string> = COMPILED.map((doc) => doc.path)
+export const DOC_ENTRIES: ReadonlyArray<{
+  readonly slug: string
+  readonly path: string
+  readonly title: string
+  readonly description: string
+  readonly dateModified: string
+}> = COMPILED.map(({ slug, path, title, description, dateModified }) => ({
+  slug,
+  path,
+  title,
+  description,
+  dateModified,
+}))
 
 const SEARCH_INDEX_BYTES = new TextEncoder().encode(
   JSON.stringify(
@@ -327,8 +357,6 @@ const DOC_PAGE_TITLES = new Map<string, string>([
   ["architecture", "Architecture: Durable Objects & SQLite · OpenBelt Docs"],
 ])
 
-const DOCS_DATE_MODIFIED = "2026-11-29"
-
 const GONE_DOC_PATHS = new Set(["/docs/qa", "/docs/qa.md"])
 
 /** Previously public/indexed docs URLs that were removed and should answer 410 Gone. */
@@ -395,7 +423,7 @@ export const docPage = (
         description: doc.metaDescription,
         url: canonical,
         image: `${origin}/brand/logo/social/og.png`,
-        dateModified: DOCS_DATE_MODIFIED,
+        dateModified: doc.dateModified,
         author: publisher,
         isPartOf: { "@type": "WebSite", name: "OpenBelt", url: `${origin}/` },
         publisher,
@@ -437,6 +465,7 @@ export const docPage = (
     <link rel="stylesheet" href="${escapeHtml(styleCss)}" />
     <link rel="preload" as="font" type="font/woff2" crossorigin href="/brand/fonts/inter.woff2" />
     <link rel="alternate" type="text/markdown" href="${escapeHtml(doc.path)}" title="Markdown" />
+    <script type="speculationrules">{"prefetch":[{"source":"document","where":{"href_matches":"/docs/*"},"eagerness":"moderate"}]}</script>
     <script type="application/ld+json">${jsonLd}</script>
   </head>
   <body>
@@ -489,7 +518,7 @@ export const docPage = (
             <li><a href="/docs">Docs</a></li>
             <li><a href="/#connections">Connections</a></li>
             <li><a href="/#built-in">Built in</a></li>
-            <li><a href="/#pricing">Pricing</a></li>
+            <li><a href="/pricing">Pricing</a></li>
             <li><a href="/#faq">Questions</a></li>
             <li><a href="https://github.com/janedogco/openbelt">GitHub</a></li>
           </ul>
@@ -584,7 +613,7 @@ export const notFoundPage = (
             <li><a href="/docs">Docs</a></li>
             <li><a href="/#connections">Connections</a></li>
             <li><a href="/#built-in">Built in</a></li>
-            <li><a href="/#pricing">Pricing</a></li>
+            <li><a href="/pricing">Pricing</a></li>
             <li><a href="/#faq">Questions</a></li>
             <li><a href="https://github.com/janedogco/openbelt">GitHub</a></li>
           </ul>

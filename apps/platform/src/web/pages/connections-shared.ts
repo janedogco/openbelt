@@ -1,14 +1,15 @@
 import * as Match from "effect/Match"
 import browseScriptSource from "@openbelt/client/pages-connections-browse.browser.js" with { type: "text" }
 import toolsScriptSource from "@openbelt/client/pages-connections-tools.browser.js" with { type: "text" }
+import { IMPORT_BANNER_SCRIPT } from "./connections-import.ts"
 import type { ConnectionView } from "@openbelt/model"
 import { connectLink } from "../../connections/access.ts"
-import { providerById } from "../../connections/providers.ts"
+import { type Provider, providerById } from "../../connections/providers.ts"
 import { type Stopped, stoppedOf } from "../../objects/workspace/view-models.ts"
 import { connectionLabel, icon, toolSaid } from "../home/index.ts"
 import { html, type SafeHtml } from "../ui/html.ts"
 import { frame } from "./layout.ts"
-import { ago, and, askAdmins, FIND_SCRIPT, form, GIVES } from "./shared.ts"
+import { ago, and, askAdmins, day, FIND_SCRIPT, form, GIVES } from "./shared.ts"
 import type { AccountData, Nav, SettingsTop } from "./types.ts"
 
 const TOOLS_SCRIPT = toolsScriptSource
@@ -33,8 +34,8 @@ export const mainShell = (
     here: "connections",
     action,
     body,
-    address: `if (location.pathname !== ${JSON.stringify(path.split("?")[0])}) history.replaceState(null, "", ${JSON.stringify(path)} + location.hash)`,
-    script: `${FIND_SCRIPT}\n${TOOLS_SCRIPT}\n${BROWSE_SCRIPT}`,
+    address: `if (location.pathname !== ${JSON.stringify(path.split("?")[0])}) history.replaceState(history.state, "", ${JSON.stringify(path)} + location.hash)`,
+    script: `${FIND_SCRIPT}\n${TOOLS_SCRIPT}\n${BROWSE_SCRIPT}\n${IMPORT_BANNER_SCRIPT}`,
   })
 
 type Known = { readonly connection: string; readonly provider?: string }
@@ -293,3 +294,131 @@ export const doing = (
 
 export const toolTitle = (t: ConnectionView["tools"][number]): SafeHtml =>
   html`<span class="tname" title="${t.tool}">${toolSaid(t.tool, t.description).name}</span>`
+
+export const workspaceTokenRow = (
+  view: ConnectionView,
+  label: string,
+  formToken: string,
+  hidden: Readonly<Record<string, string>>,
+  added: { readonly by: string; readonly at: string } | undefined,
+  stopped: Stopped | undefined,
+  p: Provider | undefined,
+): SafeHtml => {
+  const getKey =
+    p?.signIn === "token"
+      ? html` <a class="inline-link" href="${p.tokenAt}" target="_blank" rel="noopener noreferrer"
+          >Get a key${icon("externalLink")}</a
+        >`
+      : html``
+
+  if (view.workspaceToken === "set" && stopped?.whose !== "workspace")
+    return html`<div class="row">
+      <span class="state is-success" aria-hidden="true"></span>
+      <div class="about">
+        <b>Connected for the workspace</b
+        ><span class="small"
+          >${
+            view.credential === "both"
+              ? "Used while you have none"
+              : added === undefined
+                ? "API key set"
+                : `API key set · Added by ${added.by} · ${day(added.at)}`
+          }</span
+        >
+      </div>
+      <div class="row-acts">
+        <button class="btn btn-secondary" type="button" data-open="ws-token-replace">Replace</button
+        >${form(
+          "token/clear",
+          formToken,
+          { ...hidden, whose: "workspace" },
+          html`<button class="btn btn-ghost" type="submit">Remove</button>`,
+          "",
+        )}
+      </div>
+    </div>`
+
+  return html`<div class="row token-card-row">
+    <span
+      class="state is-${stopped?.whose === "workspace" ? "error" : "muted"}"
+      aria-hidden="true"
+    ></span>
+    <div class="about">
+      <b>Workspace API key not set</b
+      ><span class="small"
+        >${
+          view.credential === "both"
+            ? "Used while someone has none."
+            : "Add once, for everyone in the workspace."
+        }${getKey}</span
+      >
+    </div>
+    ${form(
+      "token",
+      formToken,
+      { ...hidden, whose: "workspace" },
+      html`<input
+          class="input"
+          type="password"
+          name="token"
+          autocomplete="off"
+          placeholder="Paste API key"
+          aria-label="Workspace ${label} API key"
+          required
+        /><button class="btn btn-primary" type="submit">Save</button>`,
+      "token-inline-form",
+    )}
+  </div>`
+}
+
+export const workspaceTokenReplaceDialog = (
+  label: string,
+  maker: string,
+  formToken: string,
+  hidden: Readonly<Record<string, string>>,
+  p: Provider | undefined,
+): SafeHtml =>
+  html`<dialog
+    class="card made overlay"
+    id="ws-token-replace"
+    aria-labelledby="ws-token-replace-title"
+  >
+    <header><h2 id="ws-token-replace-title">Replace ${label} API key</h2></header>
+    ${form(
+      "token",
+      formToken,
+      { ...hidden, whose: "workspace" },
+      html`<div class="field">
+          <div class="key-label-row">
+            <label for="ws-replace-key">Workspace API key</label>
+            ${
+              p?.signIn === "token"
+                ? html`<a
+                    class="key-help"
+                    href="${p.tokenAt}"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    >Open ${maker} keys${icon("externalLink")}</a
+                  >`
+                : ""
+            }
+          </div>
+          <input
+            class="input"
+            id="ws-replace-key"
+            name="token"
+            type="password"
+            autocomplete="off"
+            placeholder="Paste new API key"
+            required
+            autofocus
+          />
+          <span class="small">Replaces the current key for everyone right away.</span>
+        </div>
+        <div class="actions">
+          <button class="btn btn-ghost" type="button" data-close>Cancel</button
+          ><button class="btn btn-primary" type="submit">Save key</button>
+        </div>`,
+      "clientform",
+    )}
+  </dialog>`

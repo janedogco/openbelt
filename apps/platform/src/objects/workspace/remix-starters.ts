@@ -274,7 +274,7 @@ export const openRemixStarters = (base: WorkspaceBase) => {
           undefined,
           collection,
           writes,
-          { writer: STARTER_WRITER, rules: "bypass", testFor: null },
+          { writer: STARTER_WRITER, rules: "bypass", testFor: null, groups: [] },
           trace,
         ),
       { discard: true },
@@ -396,9 +396,14 @@ export const openRemixStarters = (base: WorkspaceBase) => {
 
     if (!(same && offer.member) && !offer.publicAllowed) return yield* none
 
+    const member =
+      same && offer.member
+        ? yield* people.find(remixer).pipe(Effect.orElseSucceed(() => null))
+        : null
+
     const reader =
       same && offer.member
-        ? ({ audience: "workspace", me: remixer } as const)
+        ? ({ audience: "workspace", me: remixer, groups: member?.groups ?? [] } as const)
         : ({ audience: "public" } as const)
 
     const copy = yield* appDOs.getByName(offer.id).remixSource(reader)

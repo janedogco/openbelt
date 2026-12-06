@@ -1,68 +1,17 @@
-import changeScriptSource from "@openbelt/client/pages-agents-change.browser.js" with { type: "text" }
 import pickScriptSource from "@openbelt/client/pages-agents-pick.browser.js" with { type: "text" }
 import { DIALS_SCRIPT, dialsHtml } from "../ui/dials.ts"
 import { agentConnectDialog, icon, tiles } from "../home/index.ts"
 import { html, type SafeHtml } from "../ui/html.ts"
-import {
-  type AgentApps,
-  type AgentLevel,
-  type AppCounts,
-  DEFAULT_LEVEL,
-  dialsLine,
-} from "@openbelt/model"
-import type { SignedIn } from "../../auth/oauth.ts"
+import { type AgentApps, type AgentLevel, DEFAULT_LEVEL, dialsLine } from "@openbelt/model"
 import { shell } from "./layout.ts"
-import { agentMarkHtml, ago, day, form, navOf, saidHtml } from "./shared.ts"
+import { agentMarkHtml, ago, day, form, navOf, saidHtml, tokenName } from "./shared.ts"
 import type { AccountData, Notice, SettingsTop } from "./types.ts"
-
-/** One agent's Change button: opens the sheet with its two choices (dials.ts). */
-const changeButton = (
-  kind: "signins" | "tokens",
-  id: string,
-  name: string,
-  apps: AgentApps,
-  level: AgentLevel,
-): SafeHtml =>
-  html`<button
-    class="btn btn-secondary"
-    type="button"
-    data-change="${kind}"
-    data-id="${id}"
-    data-name="${name}"
-    data-level="${level}"
-    data-apps="${JSON.stringify(apps)}"
-  >
-    Change
-  </button>`
-
-/** The sheet Change opens, one for every agent on the page: the same two lists and picker as the consent page's Custom sheet. */
-const changeSheet = (counts: AppCounts, formToken: string): SafeHtml =>
-  html`<dialog class="sheet overlay change" id="change" aria-labelledby="change-title">
-    ${form(
-      "signins/change",
-      formToken,
-      { id: "" },
-      html`<h2 id="change-title" tabindex="-1"></h2>
-        ${dialsHtml({ level: DEFAULT_LEVEL, apps: "every" }, counts)}
-        <footer>
-          <button class="btn btn-ghost" type="button" data-close>Cancel</button
-          ><button class="btn btn-primary save" type="submit">Save</button>
-        </footer>`,
-      "",
-    )}
-  </dialog>`
-
-const CHANGE_SCRIPT = changeScriptSource
 
 /**
  * The Agents page: the token panel's tabs and the Connect sheet's steps (a tile opens one, Back and Cancel go to the first,
  * closing starts over).
  */
 const PICK_SCRIPT = pickScriptSource
-
-/** A token as its row and sheets name it: its label, capitalized. */
-const tokenName = (label: string) =>
-  label === "" ? "No label" : label.charAt(0).toUpperCase() + label.slice(1)
 
 export const agentsPage = (
   workspace: string,
@@ -88,18 +37,16 @@ export const agentsPage = (
     ),
     ...data.tokens.map(
       (t) =>
-        html`<div class="crow" data-token="${t.id}">
-          <span class="agent-mark key" aria-hidden="true">${icon("key")}</span
+        html`<a class="crow" href="${agentHref(t.id)}" data-token="${t.id}"
+          ><span class="agent-mark key" aria-hidden="true">${icon("key")}</span
           ><span class="name"
             ><b>${tokenName(t.label)}</b
-            ><small class="small line">${dialsLine(t.apps, t.level)}</small
             ><small title="Made ${day(t.created)}"
-              >${t.expires === null ? "Never expires" : `Expires ${day(t.expires)}`}</small
-            ></span
-          ><span class="acts"
-            >${changeButton("tokens", t.id, tokenName(t.label), t.apps, t.level)}${form("tokens/revoke", formToken, { id: t.id }, html`<button class="btn btn-ghost btn-square" type="submit" aria-label="Revoke ${t.label === "" ? "this token" : t.label}" title="Revoke">${icon("x")}</button>`, "")}</span
-          >
-        </div>`,
+              >${t.used === null ? "Never used" : `Used ${ago(t.used)}`} ·
+              ${t.expires === null ? "never expires" : `expires ${day(t.expires)}`}</small
+            >${limited(t) ? html`<small class="line">${dialsLine(t.apps, t.level)}</small>` : ""}</span
+          >${icon("chevronRight")}</a
+        >`,
     ),
   ]
 
@@ -161,7 +108,7 @@ export const agentsPage = (
         </section>`
       : html`<section id="agents"><div class="list">${rows}</div></section>`
   }
-  ${agentConnectDialog(origin, address, make)} ${changeSheet(data.counts, formToken)}`
+  ${agentConnectDialog(origin, address, make)}`
 
   return shell(
     workspace,
@@ -171,14 +118,14 @@ export const agentsPage = (
     body,
     undefined,
     `${DIALS_SCRIPT}
-${CHANGE_SCRIPT}
 ${PICK_SCRIPT}`,
     action,
   )
 }
 
-/** One of your agents' page: its sign-in at /agents/<id>. */
+/** One of your agents' or tokens' page: at /agents/<id>. */
 const agentHref = (id: string) => `/agents/${encodeURIComponent(id)}`
 
-/** Access other than what a new sign-in gets (every app, everything), which the list shows. */
-const limited = (g: SignedIn) => g.apps !== "every" || g.level !== DEFAULT_LEVEL
+/** Access other than what a new agent or token gets (every app, everything), which the list shows. */
+const limited = (a: { readonly apps: AgentApps; readonly level: AgentLevel }) =>
+  a.apps !== "every" || a.level !== DEFAULT_LEVEL

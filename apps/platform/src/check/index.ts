@@ -20,6 +20,19 @@ import {
 
 export type { Person } from "./inspect.ts"
 
+/** Retries when a remote browser session connects over CDP but stalls before receiving any HTTP response. */
+const DEAD_BROWSER_RETRIES = 2
+
+const isDeadBrowser = (report: CheckReport) =>
+  report.status === null &&
+  report.failedRequests.length === 0 &&
+  report.errors.some(
+    (line) =>
+      line.includes("the browser stopped:") ||
+      (line.includes("the page didn't load:") &&
+        /Timeout|took longer than|has been closed/i.test(line)),
+  )
+
 /** The most a check's steps may take, for `people` signed in, with or without the app's tools: what check_app books (mcp.ts). */
 export class Checker extends Context.Service<
   Checker,
@@ -42,7 +55,12 @@ export class Checker extends Context.Service<
 
           const until =
             started +
-            Math.min(SESSION_MS, checkTimeLimit(target.people.length, target.tools) + 15_000)
+            Math.min(
+              SESSION_MS,
+              checkTimeLimit(target.people.length, target.tools) +
+                15_000 +
+                DEAD_BROWSER_RETRIES * 10_000,
+            )
 
           const urls = [new URL(target.root).origin, ...target.others]
           const previewEnv = /^\/_preview\/([^/]+)\//.exec(new URL(target.root).pathname)?.[1]
@@ -60,7 +78,7 @@ export class Checker extends Context.Service<
                   return Effect.map(
                     cookies.seal(
                       scope.kind === "picture"
-                        ? { kind: "shot", host, until, app: scope.app }
+                        ? { kind: "shot", host, until, app: scope.app, ...envScope }
                         : who === undefined
                           ? {
                               kind: "check",
@@ -98,7 +116,7 @@ export class Checker extends Context.Service<
 
           // A browser launch can fail for reasons of its own (a busy machine is slow to start Chrome):
           // two more tries, 2s then 4s apart, before refusing.
-          const owned = yield* Effect.tryPromise({
+          const launchBrowser = Effect.tryPromise({
             try: () => {
               const launching = chrome.launch()
 
@@ -118,47 +136,68 @@ export class Checker extends Context.Service<
               }),
           }).pipe(
             Effect.tapError((e) => Effect.logWarning(`check_app: ${e.message}; trying again`)),
-            Effect.retry({ times: 2, schedule: Schedule.exponential("2 seconds") }),
+            Effect.retry({
+              times: 2,
+              schedule: Schedule.exponential("2 seconds"),
+              while: () => !Runtime.stopping(),
+            }),
           )
 
-          timed.lap("launch")
+          const runOnce = Effect.gen(function* () {
+            const owned = yield* launchBrowser
 
-          const opened = Date.now()
+            timed.lap("launch")
 
-          const checked = yield* Effect.promise(async (): Promise<Omit<Checked, "ms">> => {
-            try {
-              return await inspect(owned.browser, sealed, opened, timed.lap)
-            } catch (cause) {
-              const report: CheckReport = {
-                url: target.root + target.path,
-                status: null,
-                title: "",
-                errors: [`the browser stopped: ${reason(cause)}`],
-                console: [],
-                dialogs: [],
-                failedRequests: [],
-                denied: [],
-                expectedDenials: [],
-                blocked: [],
-                refusedTools: [],
-                steps: [],
-                text: "",
-                controls: [],
-                incomplete: null,
-                ms: Date.now() - started,
+            const opened = Date.now()
+
+            return yield* Effect.promise(async (): Promise<Omit<Checked, "ms">> => {
+              try {
+                return await inspect(owned.browser, sealed, opened, timed.lap)
+              } catch (cause) {
+                const report: CheckReport = {
+                  url: target.root + target.path,
+                  status: null,
+                  title: "",
+                  errors: [`the browser stopped: ${reason(cause)}`],
+                  console: [],
+                  dialogs: [],
+                  failedRequests: [],
+                  denied: [],
+                  expectedDenials: [],
+                  blocked: [],
+                  refusedTools: [],
+                  steps: [],
+                  text: "",
+                  controls: [],
+                  incomplete: null,
+                  ms: Date.now() - started,
+                }
+
+                return {
+                  report,
+                  screenshot: undefined,
+                  dark: undefined,
+                  cards: { kind: "none", why: "the browser stopped" },
+                }
+              } finally {
+                await owned.close().catch(() => undefined)
+                timed.lap("close")
               }
-
-              return {
-                report,
-                screenshot: undefined,
-                dark: undefined,
-                cards: { kind: "none", why: "the browser stopped" },
-              }
-            } finally {
-              await owned.close().catch(() => undefined)
-              timed.lap("close")
-            }
+            })
           })
+
+          let checked = yield* runOnce
+
+          for (
+            let attempt = 1;
+            attempt <= DEAD_BROWSER_RETRIES && !Runtime.stopping() && isDeadBrowser(checked.report);
+            attempt++
+          ) {
+            yield* Effect.logWarning(
+              `check_app: browser session stalled before loading (${checked.report.errors[0] ?? "no response"}); trying a fresh browser (${attempt + 1}/${DEAD_BROWSER_RETRIES + 1})`,
+            ).pipe(Effect.annotateLogs({ trace: target.trace }))
+            checked = yield* runOnce
+          }
 
           const ms = Date.now() - started
 

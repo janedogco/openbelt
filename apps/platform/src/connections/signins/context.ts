@@ -54,6 +54,9 @@ export const connectUrl = (
   return `${origin}/connections/${connection}/connect${query.size === 0 ? "" : `?${query.toString()}`}`
 }
 
+export const tokenUrl = (origin: string, connection: string, owner: "workspace" | "mine") =>
+  `${origin}/connections/${connection}/token${owner === "workspace" ? "?for=workspace" : ""}`
+
 export const connectLink = (
   origin: string,
   connection: string,

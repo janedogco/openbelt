@@ -421,6 +421,11 @@ export const openConnectionsCalls = (base: ConnectionsBase) => {
             ? `as ${person.email} (via ${via})`
             : `for ${person.email} (via ${via}), with the workspace's token only`,
         }),
+        owner_schedule: ({ person }) => ({
+          who: person,
+          shown: person.email,
+          running: `as ${person.email} via owner-authorized schedule (${via})`,
+        }),
         test: ({ person, test }) => ({
           who: person,
           shown: person.email,
@@ -507,7 +512,21 @@ export const openConnectionsCalls = (base: ConnectionsBase) => {
       )
     }
 
-    const ownToken = runner.kind === "person" && runner.present
+    if (runner.kind === "owner_schedule") {
+      if (via.startsWith("app:"))
+        return yield* refuse("owner-authorized schedule authority cannot be used across apps")
+
+      if (options.preview !== null)
+        return yield* refuse("owner-authorized schedule authority cannot be used in previews")
+
+      if (!runner.allowedTools.includes(qualified))
+        return yield* refuse(
+          `${qualified} is not in this owner schedule's consented tool list (${runner.allowedTools.join(", ") || "none"})`,
+        )
+    }
+
+    const ownToken =
+      (runner.kind === "person" && runner.present) || runner.kind === "owner_schedule"
 
     const admins = facts.admins.length === 0 ? "the workspace's admins" : facts.admins.join(" or ")
 
@@ -519,6 +538,7 @@ export const openConnectionsCalls = (base: ConnectionsBase) => {
           via.startsWith("app:")
             ? `this run was called from ${via.slice(4)}'s page, not ${app.name}'s own, and only ${app.name}'s own page (or ${person.email}'s agent) runs with ${person.email}'s own token: another app's code chose this call. Have ${person.email} make it from ${app.name}'s page, or ${workspaceTokenToo}`
             : `this ${via} run was started by ${person.email}, who needn't be there when it runs, so it never runs with their own token. Make the call while they're there (from ${app.name}'s page, or their agent's call_function), or ${workspaceTokenToo}`,
+        owner_schedule: () => "",
         test: () =>
           "a check_app test person has none. Test this call live as yourself (call_function), or expect this refusal in the check",
         nobody: () =>
@@ -558,26 +578,31 @@ export const openConnectionsCalls = (base: ConnectionsBase) => {
     }
 
     if (decision.runsAs === "me") {
-      if (runner.kind !== "person")
-        return yield* Effect.die("only a person's own run is decided as them")
+      if (runner.kind === "owner_schedule") {
+        if (!runner.allowedTools.includes(qualified))
+          return yield* refuse(`${qualified} is not in this owner schedule's consented tool list`)
+      } else {
+        if (runner.kind !== "person")
+          return yield* Effect.die("only a person's own run is decided as them")
 
-      const asking = yield* Effect.result(directory.app(app.name, app.env))
+        const asking = yield* Effect.result(directory.app(app.name, app.env))
 
-      if (Result.isFailure(asking)) return yield* refuse(asking.failure.message)
+        if (Result.isFailure(asking)) return yield* refuse(asking.failure.message)
 
-      const consented = yield* consentedFor(
-        { kind: "person", person: runner.person },
-        asking.success,
-        connection,
-      )
-
-      if (!consented) {
-        const granted = yield* consentOf(who.id, app.id, connection)
-        const wanted = viewerTools(asking.success.tools, connection)
-
-        return yield* refuse(
-          `it would run with ${who.email}'s own ${connection} token, and they haven't allowed ${app.name} what it asks for there (${wanted.join(", ")}: "*" is every tool, which openbelt.json "uses" asks for)${granted === undefined ? "" : `, only ${granted.join(", ")}`}. ${who.email} allows it on Connections: ${settingsUrl(origin, connection, app)}`,
+        const consented = yield* consentedFor(
+          { kind: "person", person: runner.person },
+          asking.success,
+          connection,
         )
+
+        if (!consented) {
+          const granted = yield* consentOf(who.id, app.id, connection)
+          const wanted = viewerTools(asking.success.tools, connection)
+
+          return yield* refuse(
+            `it would run with ${who.email}'s own ${connection} token, and they haven't allowed ${app.name} what it asks for there (${wanted.join(", ")}: "*" is every tool, which openbelt.json "uses" asks for)${granted === undefined ? "" : `, only ${granted.join(", ")}`}. ${who.email} allows it on Connections: ${settingsUrl(origin, connection, app)}`,
+          )
+        }
       }
     }
 
@@ -594,7 +619,11 @@ export const openConnectionsCalls = (base: ConnectionsBase) => {
       )
     }
 
-    const session = runner.kind === "person" || runner.kind === "test" ? who.id : `nobody:${via}`
+    const session =
+      runner.kind === "person" || runner.kind === "owner_schedule" || runner.kind === "test"
+        ? who.id
+        : `nobody:${via}`
+
     const lim = limitsOf(row)
 
     const over =

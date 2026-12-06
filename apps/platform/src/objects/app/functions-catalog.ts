@@ -1,5 +1,12 @@
 import * as Effect from "effect/Effect"
-import { howToSet, tooShort, unsignable, widened } from "./capabilities.ts"
+import {
+  functionsCalledIn,
+  functionsRunIn,
+  howToSet,
+  tooShort,
+  unsignable,
+  widened,
+} from "./capabilities.ts"
 import { signature } from "@openbelt/model/contracts"
 import { functionPath, type Grants } from "./functions.ts"
 import {
@@ -13,7 +20,7 @@ import {
 } from "@openbelt/model"
 import { settingsOf } from "./versions.ts"
 import type { AppBase, AppDataAccess } from "./context.ts"
-import { notCallable, notListed, onsOf, schemaJson } from "./shared.ts"
+import { lists, notCallable, notListed, onsOf, schemaJson } from "./shared.ts"
 
 export const openFunctionsCatalog = (base: AppBase, access: () => AppDataAccess) => {
   const { name, workspaceOf, runs, sealed, seenOf } = base
@@ -198,6 +205,50 @@ export const openFunctionsCatalog = (base: AppBase, access: () => AppDataAccess)
     return { values, problems, unsigned, grants }
   })
 
+  const exposedFunctions = Effect.fn("AppDO.exposedFunctions")(function* (version: string) {
+    const { versions } = access()
+    const config = settingsOf(yield* versions.config(version))
+    const files = (yield* versions.get(version))?.files ?? new Map<string, never>()
+    const listed = new Set(Object.keys(config.functions ?? {}).map(functionPath))
+    const runBy = new Map<string, { by: string; as: "schedule" | "later" }>()
+
+    for (const fn of Object.keys(config.schedules ?? {}))
+      runBy.set(fn, { by: `openbelt.json "schedules"`, as: "schedule" })
+
+    for (const fn of Object.keys(config.functions ?? {})) {
+      const code = (yield* functionCode(version, fn))?.code ?? ""
+
+      for (const [target, how] of functionsRunIn(code))
+        if (!runBy.has(target))
+          runBy.set(target, { by: `${functionPath(fn)}'s ${how}`, as: "later" })
+    }
+
+    const open = [...runBy].filter(
+      ([fn]) => lists(config, fn) && notCallable(config, name(), fn) === undefined,
+    )
+
+    if (open.length === 0) return []
+
+    const paged = new Set<string>()
+
+    for (const [path, entry] of files) {
+      if (listed.has(path) || !/\.(?:html?|m?js)$/.test(path)) continue
+
+      const bytes = yield* versions.body(entry.hash)
+
+      if (bytes !== undefined)
+        for (const fn of functionsCalledIn(new TextDecoder().decode(bytes))) paged.add(fn)
+    }
+
+    return open.flatMap(([fn, { by, as }]) =>
+      paged.has(fn)
+        ? []
+        : [
+            `${by} runs "${fn}" and no page calls it, but anyone signed in can call "${fn}" directly (a page's db.fn, call_function, its tool ${name()}__${fn}). Mark it "internal": true in openbelt.json ("functions": {"${fn}": {"description": "...", "internal": true}}) if only your code should; you can still test it then: call_function({ app: "${name()}", function: "${fn}", as: "${as}" }) runs it as ${by} would`,
+          ],
+    )
+  })
+
   return {
     functionsOf,
     functionDetails,
@@ -205,6 +256,7 @@ export const openFunctionsCatalog = (base: AppBase, access: () => AppDataAccess)
     functionCode,
     functionsWithInput,
     resolveGrants,
+    exposedFunctions,
   }
 }
 

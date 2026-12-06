@@ -561,7 +561,7 @@ export const openBaseOAuth = (shared: BaseShared) => {
       })
     }
 
-    const tell = `${tellYourHuman(url.origin, "OpenBelt")}. Signing in there picks the workspace, or makes one.`
+    const tell = `${tellYourHuman(url.origin, "OpenBelt", mcpPath)}. Signing in there picks the workspace, or makes one.`
 
     const why =
       presented === undefined

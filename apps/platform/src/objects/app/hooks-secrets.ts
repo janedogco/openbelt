@@ -3,38 +3,42 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Option from "effect/Option"
 import * as Result from "effect/Result"
-import { functionsCalledIn, functionsRunIn, secretValueProblem, widened } from "./capabilities.ts"
+import { secretValueProblem, widened } from "./capabilities.ts"
 import type { Committed } from "./data.ts"
-import { type Caller, FUNCTION_LIMITS, HOLD_UNREADABLE, functionPath } from "./functions.ts"
+import { type Caller, FUNCTION_LIMITS, HOLD_UNREADABLE } from "./functions.ts"
 import {
+  CALLBACK_ONLY,
   type CallbackParams,
   callbackUrlValid,
   checkOf,
+  decodeStripeEvent,
   deliveryProblem,
   headerOf,
+  linkEventKey,
+  noSecretProblem,
   shownHeaders,
   signedAs,
+  testLink,
 } from "./hooks.ts"
 import {
   type AppConfig,
-  aiEnabledOf,
-  aiWebSearchOf,
   bookedAuthority,
   type ErrorCode,
   type FunctionContract,
+  isOwnerSchedule,
   type Json,
   type Missing,
   newTrace,
   Refused,
   type RunAuthority,
   secretsOf as declaredSecrets,
+  type Webhook,
 } from "@openbelt/model"
-import { hashOf, newRunId } from "./runs.ts"
+import { bumpEpoch, verifyOwnerScheduleLater } from "./owner-schedules.ts"
 import type { Tree } from "./trees.ts"
 import { settingsOf } from "./versions.ts"
 import type { AppBase, AppDataAccess, AppSchedules } from "./context.ts"
 import {
-  aiCallableTools,
   type ByHand,
   decodeDataInput,
   decodeInput,
@@ -43,10 +47,8 @@ import {
   type LaterBackoff,
   laterBackoffMs,
   laterBooking,
-  lists,
   matches,
   MAX_CHAIN,
-  notCallable,
   onsOf,
   type Outcome,
   RETRY_AFTER_S,
@@ -75,18 +77,12 @@ export type HooksSecretsDeps = {
 }
 
 export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
-  const { state, sql, name, workspaceOf, log, runs, trees, envVersion, sealed, hookSecrets } = base
+  const { state, sql, name, workspaceOf, log, trees, envVersion, sealed, hookSecrets } = base
   const secretsKey = base.config.secretsKey
 
-  const runFunction = (
-    env: string | undefined,
-    fn: string,
-    input: Json,
-    caller: Caller | null,
-    via: string,
-    trace: string,
-    key?: string,
-  ) => deps.execute({ env, fn, input, caller, via, trace, key })
+  /** What a callback link to `fn` is signed for: this app's webhook in this workspace and environment (ctx.webhooks.url). */
+  const linkScope = (env: string | undefined, fn: string) =>
+    `${workspaceOf().workspace ?? ""}/${state.id.toString()}/${env ?? ""}/${fn}`
 
   const fireJob = Effect.fn("AppDO.fireJob")(function* (payload: Json) {
     const { versions } = deps.access()
@@ -160,6 +156,32 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
       return
     }
 
+    let resolvedOrigin =
+      due.value.origin === undefined ? undefined : bookedAuthority(due.value.origin)
+
+    if (kind === "later" && due.value.origin?.kind === "owner_schedule") {
+      const checked = yield* verifyOwnerScheduleLater({
+        appId: state.id.toString(),
+        env,
+        workspace: workspaceOf().workspace,
+        versions,
+        kv: state.storage.kv,
+        origin: due.value.origin,
+      })
+
+      if (!checked.ok) {
+        yield* sql.exec("DELETE FROM laters WHERE booking = ?", booking)
+
+        if (booker !== undefined) yield* trees.settled(booker, id)
+
+        yield* log("warn", trace, `owner-schedule later ${fn} dropped: ${checked.reason}`)
+
+        return
+      }
+
+      resolvedOrigin = due.value.origin
+    }
+
     const run = (tree: Tree | undefined) =>
       deps.execute({
         env,
@@ -167,13 +189,14 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
         input,
         caller: null,
         via: kind,
-        origin: due.value.origin === undefined ? undefined : bookedAuthority(due.value.origin),
+        origin: resolvedOrigin,
         trace,
         key: `${kind}:${due.value.booking ?? key}`,
         enqueuedBy,
         chain,
         tree,
         laterBooking: kind === "later" ? booking : undefined,
+        aiDbOnly: due.value.aiDbOnly === true,
       })
 
     const ran = yield* (
@@ -290,6 +313,7 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
     chain: ReadonlyArray<string>,
     origin: RunAuthority,
     tree: Tree | undefined,
+    aiDbOnly?: boolean,
   ) => Effect.Effect<void, never, Runtime.HoldingTurn> = Effect.fnUntraced(function* (
     env: string | undefined,
     changes: ReadonlyArray<Committed>,
@@ -297,6 +321,7 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
     chain: ReadonlyArray<string>,
     origin: RunAuthority,
     tree: Tree | undefined,
+    aiDbOnly?: boolean,
   ) {
     const { versions } = deps.access()
     const job = deps.job()
@@ -383,6 +408,7 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
               env: env ?? null,
               origin,
               tree: tree?.id ?? null,
+              aiDbOnly: aiDbOnly === true,
             },
           })
           .pipe(Effect.orDie)
@@ -395,6 +421,17 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
         trace,
         `trigger ${fn} not run on ${n === 1 ? first : `${n} writes (the first: ${first})`}: ${tree?.root ?? fn} and every run it ctx.call'd or its writes triggered, together, made ${FUNCTION_LIMITS.tree.runs} runs, the most one call tree may. Write fewer documents per run (one document holding a list triggers once), or spread the writes over runs of their own with ctx.later`,
       )
+  })
+
+  /** What a webhook's deliveries are signed with: the app secret its "secret" names (its sender made it), or the one webhook_secret made. */
+  const secretOf = Effect.fnUntraced(function* (
+    hook: Webhook | undefined,
+    fn: string,
+    env: string | undefined,
+  ) {
+    if (hook?.secret === undefined) return (yield* hookSecrets.get(fn, env))?.secret
+
+    return (yield* sealed.values([hook.secret])).get(hook.secret)?.value
   })
 
   const deliver = Effect.fnUntraced(function* (delivery: {
@@ -454,57 +491,34 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
     }
 
     const check = checkOf(hook)
-    const kept = yield* hookSecrets.get(fn, env)
+    const kept = yield* secretOf(hook, fn, env)
 
     const problem =
       callback !== undefined
-        ? (() => {
-            const { workspace } = workspaceOf()
-            const scope = `${workspace ?? ""}/${state.id.toString()}/${env ?? ""}/${fn}`
-
-            return callbackUrlValid(secretsKey, scope, callback)
-              ? undefined
-              : "this webhook callback link is wrong or has expired: the app makes a new one (ctx.webhooks.url)"
-          })()
-        : yield* Effect.promise(() => deliveryProblem(check, kept?.secret, bytes, header, token))
+        ? callbackUrlValid(secretsKey, linkScope(env, fn), callback)
+          ? undefined
+          : "this webhook callback link is wrong or has expired: the app makes a new one (ctx.webhooks.url)"
+        : check.kind === "none"
+          ? undefined
+          : check.kind === "callback"
+            ? CALLBACK_ONLY
+            : kept === undefined
+              ? noSecretProblem(hook, here)
+              : yield* Effect.promise(() => deliveryProblem(check, kept, bytes, header, token))
 
     if (problem !== undefined) {
-      const id = newRunId()
+      const count = hookSecrets.refused(fn, env, problem, trace)
 
-      yield* runs.record({
-        id,
-        fn,
-        trigger: "webhook",
-        caller: null,
-        manual: null,
-        version: preview?.version ?? versions.liveName() ?? null,
-        enqueuedBy: null,
-        env: env ?? null,
-        started: Date.now(),
-        ms: 0,
-        attempts: 0,
-        reads: 0,
-        writes: 0,
-        outcome: "error",
-        error: { kind: "signature", message: problem },
-        key: null,
-        replayed: false,
-        input: raw.slice(0, 1000),
-        inputHash: yield* hashOf(bytes),
-        result: null,
-        logs: [],
-        trace,
-      })
       yield* log(
         "warn",
         trace,
-        `webhook ${fn}${env === undefined ? "" : ` in preview ${env}`} refused a delivery before running it: ${problem} (run ${id}; function_runs shows it)`,
+        `webhook ${fn}${env === undefined ? "" : ` in preview ${env}`} refused a delivery before running it (${count} refused so far; app_info's webhooks counts them): ${problem}`,
       )
 
       const answer: Delivered = {
         status: 401,
-        body: { error: problem, code: "unauthorized", run: id, trace },
-        run: id,
+        body: { error: problem, code: "unauthorized", trace },
+        run: null,
         replayed: false,
       }
 
@@ -518,7 +532,15 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
           ? undefined
           : header(hook.key)?.trim()
 
-    const key = sent === "" ? undefined : sent
+    const decodedBody = Option.getOrElse(decodeInput(raw), () => raw)
+
+    // Stripe sends no delivery id header: the event's id is what each redelivery repeats (its body may differ).
+    const event =
+      check.kind === "stripe" && hook.key === undefined && callback === undefined
+        ? Option.getOrUndefined(decodeStripeEvent(decodedBody))?.id
+        : undefined
+
+    const key = event ?? (sent === "" ? undefined : sent)
 
     if (key !== undefined && key.length > 200) {
       const error = `the ${hook.key} header (openbelt.json webhooks.${fn}.key, which dedupes redeliveries) is ${key.length} characters, over 200: it wasn't run. Send a delivery id there, or name another header in "key"`
@@ -535,7 +557,6 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
       return answer
     }
 
-    const decodedBody = Option.getOrElse(decodeInput(raw), () => raw)
     const shown = shownHeaders(headers)
 
     const input: Json =
@@ -551,8 +572,8 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
         caller: null,
         via: "webhook",
         trace,
-        key,
-        keyedOn: bytes,
+        key: callback === undefined ? key : yield* linkEventKey(key, bytes),
+        keyedOn: event === undefined ? bytes : new TextEncoder().encode(event),
       }),
     )
 
@@ -600,13 +621,16 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
     body: Json,
     how: "good" | "bad" | "none",
     trace: string,
+    key?: string,
   ) {
     const { versions } = deps.access()
     const version = env === undefined ? undefined : yield* envVersion(env)
     const hooks = settingsOf(yield* versions.config(version)).webhooks ?? {}
     const hook = Object.hasOwn(hooks, fn) ? hooks[fn] : undefined
     const bytes = new Uint8Array(new TextEncoder().encode(JSON.stringify(body)))
-    const secret = (yield* hookSecrets.get(fn, env))?.secret
+    const secret = yield* secretOf(hook, fn, env)
+
+    const callback = testLink(hook, secretsKey, linkScope(env, fn), key, how)
 
     const signed =
       hook === undefined || secret === undefined
@@ -626,10 +650,16 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
       bytes,
       headers,
       token: signed.token,
+      callback,
       trace,
     })
 
-    return { ...got, sent: Object.keys(headers), secretSet: secret !== undefined }
+    return {
+      ...got,
+      sent: Object.keys(headers),
+      secretSet: secret !== undefined,
+      named: hook?.secret ?? null,
+    }
   })
 
   const callAs = Effect.fn("AppDO.callAs")(function* (
@@ -641,6 +671,7 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
     options: {
       readonly as?: ByHand | undefined
       readonly key?: string | undefined
+      readonly readonly?: boolean | undefined
     },
   ) {
     const { versions, dataOf } = deps.access()
@@ -648,7 +679,16 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
     const by = options.as
 
     if (by === undefined)
-      return yield* runFunction(env, fn, input, caller, "agent", trace, options.key)
+      return yield* deps.execute({
+        env,
+        fn,
+        input,
+        caller,
+        via: "agent",
+        trace,
+        key: options.key,
+        readonly: options.readonly,
+      })
 
     const config = settingsOf(
       yield* versions.config(env === undefined ? undefined : yield* envVersion(env)),
@@ -673,7 +713,7 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
         schedule,
       })
 
-      if (env === undefined) {
+      if (env === undefined && !isOwnerSchedule(config.schedules?.[fn])) {
         yield* schedules.record(
           fn,
           {
@@ -754,11 +794,29 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
 
     const check = checkOf(hook)
 
-    if (check.kind === "none")
-      return { verify: hook.verify, header: null, prefix: null, secret: null, at: null }
+    if (check.kind === "none" || check.kind === "callback")
+      return {
+        verify: hook.verify,
+        header: null,
+        prefix: null,
+        secret: null,
+        at: null,
+        named: null,
+      }
+
+    const prefix = check.kind === "hmac" ? check.prefix : null
+
+    if (hook.secret !== undefined)
+      return {
+        verify: hook.verify,
+        header: headerOf(check),
+        prefix,
+        secret: null,
+        at: (yield* sealed.status()).get(hook.secret)?.at ?? null,
+        named: hook.secret,
+      }
 
     const had = yield* hookSecrets.get(fn, env)
-    const prefix = check.kind === "hmac" ? check.prefix : null
 
     if (had !== undefined && !rotate)
       return {
@@ -767,6 +825,7 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
         prefix,
         secret: null,
         at: had.at,
+        named: null,
       }
 
     const made = yield* hookSecrets.make(fn, env)
@@ -783,6 +842,7 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
       prefix,
       secret: made.secret,
       at: made.at,
+      named: null,
     }
   })
 
@@ -828,6 +888,7 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
       )
     }
 
+    bumpEpoch(state.storage.kv)
     const status = yield* sealed.status()
 
     return {
@@ -891,65 +952,6 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
     )
   })
 
-  const exposedFunctions = Effect.fn("AppDO.exposedFunctions")(function* (version: string) {
-    const { versions } = deps.access()
-    const config = settingsOf(yield* versions.config(version))
-    const files = (yield* versions.get(version))?.files ?? new Map<string, never>()
-    const listed = new Set(Object.keys(config.functions ?? {}).map(functionPath))
-    const runBy = new Map<string, { by: string; as: "schedule" | "later" }>()
-
-    for (const fn of Object.keys(config.schedules ?? {}))
-      runBy.set(fn, { by: `openbelt.json "schedules"`, as: "schedule" })
-
-    for (const fn of Object.keys(config.functions ?? {})) {
-      const code = (yield* deps.functionCode(version, fn))?.code ?? ""
-
-      for (const [target, how] of functionsRunIn(code))
-        if (!runBy.has(target))
-          runBy.set(target, { by: `${functionPath(fn)}'s ${how}`, as: "later" })
-    }
-
-    const open = [...runBy].filter(
-      ([fn]) => lists(config, fn) && notCallable(config, name(), fn) === undefined,
-    )
-
-    if (open.length === 0) return []
-
-    const paged = new Set<string>()
-
-    for (const [path, entry] of files) {
-      if (listed.has(path) || !/\.(?:html?|m?js)$/.test(path)) continue
-
-      const bytes = yield* versions.body(entry.hash)
-
-      if (bytes !== undefined)
-        for (const fn of functionsCalledIn(new TextDecoder().decode(bytes))) paged.add(fn)
-    }
-
-    return open.flatMap(([fn, { by, as }]) =>
-      paged.has(fn)
-        ? []
-        : [
-            `${by} runs "${fn}" and no page calls it, but anyone signed in can call "${fn}" directly (a page's db.fn, call_function, its tool ${name()}__${fn}). Mark it "internal": true in openbelt.json ("functions": {"${fn}": {"description": "...", "internal": true}}) if only your code should; you can still test it then: call_function({ app: "${name()}", function: "${fn}", as: "${as}" }) runs it as ${by} would`,
-          ],
-    )
-  })
-
-  const aiMeta = Effect.fn("AppDO.aiMeta")(function* (env: string | undefined) {
-    const { versions } = deps.access()
-    const version = env === undefined ? versions.liveName() : yield* envVersion(env)
-
-    if (version === undefined) return null
-    const openbelt = yield* versions.config(version)
-    const config = settingsOf(openbelt)
-
-    return {
-      enabled: aiEnabledOf(config),
-      webSearch: aiWebSearchOf(config),
-      functions: aiCallableTools(config, name()),
-    }
-  })
-
   return {
     fireJob,
     triggered,
@@ -961,7 +963,5 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
     secretFacts,
     widenedSecrets,
     unsetSecrets,
-    exposedFunctions,
-    aiMeta,
   }
 }

@@ -88,6 +88,7 @@ const TYPES = new Map([
   ["js", "text/javascript; charset=utf-8"],
   ["mjs", "text/javascript; charset=utf-8"],
   ["json", "application/json"],
+  ["webmanifest", "application/manifest+json"],
   ["svg", "image/svg+xml"],
   ["png", "image/png"],
   ["jpg", "image/jpeg"],
@@ -369,38 +370,59 @@ export const opensPage = (type: string, request: HttpServerRequest) =>
   type.startsWith("text/html") && navigates(request)
 
 /**
- * The file a request for `path` gets: its own; or for a page a browser opens at a route with no file of its own (/issue/ENG-12, no dot
- * in its last part), the nearest index.html above it, so an app that routes by its path opens at any of them. `base` is the <base> its
- * relative links need from there: relative too, so it's right under /_preview/<env>/ as well, and null where none is needed.
+ * What a request for `path` gets: its own file; a folder asked for without its slash (/deals/black-friday), `moved` to the slash; or
+ * for a page a browser opens at a route with no file of its own (/issue/ENG-12, no dot in its last part), the nearest index.html
+ * above it, so an app that routes by its path opens at any of them. `base` is the <base> its relative links need from there: relative
+ * too, so it's right under /_preview/<env>/ as well, and null where none is needed.
  */
-export const servedAt = (path: string, has: (file: string) => boolean, navigating: boolean) => {
+export const servedAt = (
+  path: string,
+  has: (file: string) => boolean,
+  navigating: boolean,
+):
+  | { readonly file: string; readonly base: string | null }
+  | { readonly moved: string }
+  | undefined => {
   const filename = path === "" || path.endsWith("/") ? `${path}index.html` : path
 
   // A browser sends a name with a space or an accent percent-encoded ("Leave%20request.pdf"), and macOS may spell an accent in two
   // code points: the file is found by the name it was deployed as. Only names in the manifest match, so decoding reaches no other file.
-  const named = [filename, decoded(filename), decoded(filename).normalize("NFC")].find(has)
+  const named = (name: string) => [name, decoded(name), decoded(name).normalize("NFC")].find(has)
+  const own = named(filename)
 
-  if (named !== undefined) return { file: named, base: null }
+  if (own !== undefined) return { file: own, base: null }
 
   const parts = path.split("/")
+  const last = parts[parts.length - 1] ?? ""
 
   // A path with an empty part ("//evil.test/login") is no route: a browser would read it as another host.
-  if (
-    !navigating ||
-    (parts[parts.length - 1] ?? "").includes(".") ||
-    parts.slice(0, -1).includes("")
-  )
-    return undefined
+  if (parts.slice(0, -1).includes("")) return undefined
+
+  // A folder's page answers at its slash, for a crawler as for a browser, the way static hosts do, so its relative links resolve
+  // inside it. The move is relative ("./" keeps a name with a colon a path), so it holds under /a/<app>/ and /_preview/<env>/ too.
+  if (last !== "" && named(`${path}/index.html`) !== undefined) return { moved: `./${last}/` }
+
+  if (!navigating || last.includes(".")) return undefined
 
   const depth = parts.length - 1
 
-  for (let up = depth; up >= 0; up -= 1) {
+  for (let up = depth - 1; up >= 0; up -= 1) {
     const file = [...parts.slice(0, up), "index.html"].join("/")
 
-    if (has(file)) return { file, base: up === depth ? null : "../".repeat(depth - up) }
+    if (has(file)) return { file, base: "../".repeat(depth - up) }
   }
 
   return undefined
+}
+
+/** The answer for a folder asked for without its slash: a permanent move to it, keeping the query. */
+export const movedTo = (moved: string, url: string) => {
+  const query = url.indexOf("?")
+
+  return HttpServerResponse.redirect(query === -1 ? moved : `${moved}${url.slice(query)}`, {
+    status: 308,
+    headers: { "cache-control": "no-cache" },
+  })
 }
 
 /** How the app works inside (openbelt.json, skills/, functions/) is never the public host's to serve. */
@@ -476,7 +498,7 @@ export const askerOf = (headers: Readonly<Record<string, string | undefined>>): 
 export const readerOf = (asker: Asker): Reader =>
   asker.audience === "public"
     ? { audience: "public" }
-    : { audience: "workspace", me: meOf(asker.writer) }
+    : { audience: "workspace", me: meOf(asker.writer), groups: asker.groups }
 
 export const previewOf = (path: string) => {
   const match = /^_preview\/([^/]+)(\/.*)?$/.exec(path)
@@ -512,7 +534,11 @@ export type SocketTag = typeof SocketTag.Type
 
 /** Who reads an app's data from a page: someone on the workspace host (`me` null when nobody is signed in), or anyone on the public host. */
 export type Reader =
-  | { readonly audience: "workspace"; readonly me: string | null }
+  | {
+      readonly audience: "workspace"
+      readonly me: string | null
+      readonly groups: ReadonlyArray<string>
+    }
   | { readonly audience: "public" }
 
 /** Whether openbelt.json "public" lets anyone read `collection` (a version this OpenBelt can't read lets nobody). */

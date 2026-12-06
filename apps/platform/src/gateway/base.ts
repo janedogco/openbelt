@@ -147,8 +147,14 @@ export const openBase = Effect.fn("Base.open")(function* (deps: BaseDeps) {
 
     const canonical = canonicalPageRedirect(path)
 
-    if (canonical !== null)
-      return HttpServerResponse.redirect(`${canonical}${url.search}`, { status: 308 })
+    if (canonical !== null) {
+      const [where, section] = canonical.split("#")
+
+      return HttpServerResponse.redirect(
+        `${where}${url.search}${section === undefined ? "" : `#${section}`}`,
+        { status: 308 },
+      )
+    }
 
     if (isGoneDocPath(path))
       return (request.headers["accept"] ?? "").includes("text/html")

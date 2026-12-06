@@ -19,6 +19,7 @@ import {
   type CardText,
   contentType,
   lists,
+  movedTo,
   navigates,
   opensPage,
   publicHides,
@@ -52,6 +53,8 @@ export const openHttpFileHandlers = (base: AppBase, deps: HttpFileDeps) => {
     const served = publicHides(filename)
       ? undefined
       : servedAt(path, (f) => !publicHides(f) && manifest.files.has(f), navigates(request))
+
+    if (served !== undefined && "moved" in served) return movedTo(served.moved, request.url)
 
     const entry = served === undefined ? undefined : manifest.files.get(served.file)
     const bytes = entry === undefined ? undefined : yield* versions.body(entry.hash)
@@ -132,6 +135,9 @@ export const openHttpFileHandlers = (base: AppBase, deps: HttpFileDeps) => {
     }
 
     const served = servedAt(path, (f) => manifest.files.has(f), navigates(request))
+
+    if (served !== undefined && "moved" in served) return movedTo(served.moved, request.url)
+
     const blocked = hiddenFunctionFile(served?.file ?? filename)
 
     if (blocked?.kind === "listed") {

@@ -86,6 +86,8 @@ declare const __SHOT_HTML__: string
 
 declare const __OPT_FRAME_CSS__: string
 
+declare const __SETTINGS_EXACT__: ReadonlyArray<string>
+
 declare const __STUDIO_SCRIPT_URL__: string
 
 declare const __AI_FORM_TOKEN__: string
@@ -242,6 +244,7 @@ interface Window {
   openbeltPalette?: OpenBeltPaletteHandle
   openbeltTheme?: (theme: string) => Promise<void>
   openbeltPanel?: (id: string) => void
+  openbeltPanelData?: () => Promise<object | null>
   openbeltPage?: AbortController
   openbeltFrame?: AbortController
   openbeltPop?: boolean

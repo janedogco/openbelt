@@ -19,16 +19,24 @@ import {
   wants,
 } from "../../connections/mcp-events.ts"
 import {
+  aiEnabledOf,
+  aiWebSearchOf,
   type Change,
   type DatasetName,
   envDataset,
+  isOwnerSchedule,
   type Json,
   type LogLine,
   newTrace,
   type RunAuthority,
   type WorkspaceId,
 } from "@openbelt/model"
-import { PUBLIC_HOST } from "../../lib/public.ts"
+import {
+  type AppOwnerScheduleFacts,
+  ownerScheduleFactsOf,
+  resolveOwnerScheduleRun,
+} from "./owner-schedules.ts"
+import { OWN_MANIFEST, OWN_MANIFEST_BYTES, PUBLIC_HOST } from "../../lib/public.ts"
 import { openRealtime } from "./realtime.ts"
 import { matchKey, UNREADABLE } from "@openbelt/model/rules"
 import { openSchedules, type Wanted } from "./schedules.ts"
@@ -43,6 +51,7 @@ import { openFunctionsOps } from "./functions-ops.ts"
 import { openHooksSecrets } from "./hooks-secrets.ts"
 import { openHttpHandlers } from "./http.ts"
 import {
+  aiCallableTools,
   type Announced,
   type CardText,
   CHANGES_DEFAULT_LIMIT,
@@ -363,7 +372,7 @@ export default class AppDO extends Runtime.DurableObject(
               reads !== undefined &&
               !(yield* dataOps.mayRead(
                 undefined,
-                { audience: "workspace", me: sub.personEmail },
+                { audience: "workspace", me: sub.personEmail, groups: sub.groups },
                 change.doc,
               ))
             )
@@ -401,14 +410,16 @@ export default class AppDO extends Runtime.DurableObject(
        * The workspace's name as its host has it, and the app's line: what its link preview cards say. Typed here: it asks WorkspaceDO, and
        * inferring that would go round in a circle (as with directoryEntry).
        */
-      const cardText: () => Effect.Effect<CardText | undefined, never, Runtime.HoldingTurn> =
-        Effect.fnUntraced(function* () {
+      const cardText: (
+        version?: string,
+      ) => Effect.Effect<CardText | undefined, never, Runtime.HoldingTurn> = Effect.fnUntraced(
+        function* (version?: string) {
           const workspace = workspaceId()
           const origin = kv.get<string>("origin") ?? ""
 
           if (workspace === undefined || !URL.canParse(origin)) return undefined
 
-          const config = settingsOf(yield* versions.config())
+          const config = settingsOf(yield* versions.config(version))
           const record = yield* workspaceStub(workspace).app(name())
 
           return {
@@ -417,10 +428,11 @@ export default class AppDO extends Runtime.DurableObject(
             config,
             description: config.description ?? record?.description ?? "",
           }
-        })
+        },
+      )
 
-      const cardAsk = Effect.fnUntraced(function* () {
-        const text = yield* cardText()
+      const cardAsk = Effect.fnUntraced(function* (version?: string) {
+        const text = yield* cardText(version)
 
         if (text === undefined) return null
 
@@ -448,6 +460,7 @@ export default class AppDO extends Runtime.DurableObject(
           return ws === undefined ? line : line.pipe(Effect.annotateLogs("workspace", ws))
         },
         live: () => versions.liveName(),
+        envVersion: base.envVersion,
         taken: () => deployOps.listInWorkspace(),
         check: (target) => checker.check(target),
         delayMs: shotDelayMs,
@@ -467,8 +480,8 @@ export default class AppDO extends Runtime.DurableObject(
               : deployOps.listInWorkspace(),
           ),
         label: "",
-        committed: (changes, trace, chain, origin, tree): Announced =>
-          hooksSecrets.triggered(undefined, changes, trace, chain, origin, tree),
+        committed: (changes, trace, chain, origin, tree, aiDbOnly): Announced =>
+          hooksSecrets.triggered(undefined, changes, trace, chain, origin, tree, aiDbOnly),
       })
 
       const envData = Effect.fnUntraced(function* (env: string) {
@@ -481,8 +494,8 @@ export default class AppDO extends Runtime.DurableObject(
           log,
           announce: (change, origin): Announced => announce(env, change, origin),
           label: `preview ${env} `,
-          committed: (changes, trace, chain, origin, tree): Announced =>
-            hooksSecrets.triggered(env, changes, trace, chain, origin, tree),
+          committed: (changes, trace, chain, origin, tree, aiDbOnly): Announced =>
+            hooksSecrets.triggered(env, changes, trace, chain, origin, tree, aiDbOnly),
         })
 
         opened.set(env, made)
@@ -595,13 +608,23 @@ export default class AppDO extends Runtime.DurableObject(
                   spec.name,
                   spec.audience === "public"
                     ? { audience: "public" }
-                    : { audience: "workspace", me: spec.viewer?.email ?? null },
+                    : {
+                        audience: "workspace",
+                        me: spec.viewer?.email ?? null,
+                        groups: spec.viewer?.groups ?? [],
+                      },
                 )
                 .pipe(
                   Effect.map(({ result, collection }): LiveRan => ({
                     ok: true,
                     result,
-                    reads: { docs: [], collections: [collection], everything: false, clock: false },
+                    reads: {
+                      docs: [],
+                      collections: [collection],
+                      filtered: [],
+                      everything: false,
+                      clock: false,
+                    },
                   })),
                   Effect.catchTag("Refused", (e) =>
                     Effect.succeed<LiveRan>({
@@ -658,14 +681,44 @@ export default class AppDO extends Runtime.DurableObject(
               ? openbelt
               : { kind: "read", schedules: openbelt.config.schedules ?? {} },
           ),
-        run: (fn, input, trace, due, key) =>
-          functionsOps
+        run: Effect.fnUntraced(function* (fn, input, trace, due, key) {
+          const openbelt = yield* versions.config()
+
+          const scheduleSpec =
+            openbelt.kind === "read" ? openbelt.config.schedules?.[fn] : undefined
+
+          let ownerAuthority: RunAuthority | undefined
+
+          if (isOwnerSchedule(scheduleSpec)) {
+            const checked = yield* resolveOwnerScheduleRun({
+              appId: state.id.toString(),
+              workspace: base.workspaceOf().workspace,
+              versions,
+              kv: state.storage.kv,
+              fn,
+            })
+
+            if (!checked.ok) {
+              yield* log(
+                "warn",
+                trace,
+                `owner schedule ${fn} paused (did not run): ${checked.reason}`,
+              )
+
+              return { ok: false, ms: 0, error: checked.reason }
+            }
+
+            ownerAuthority = checked.authority
+          }
+
+          return yield* functionsOps
             .execute({
               env: undefined,
               fn,
               input,
               caller: null,
               via: "schedule",
+              origin: ownerAuthority,
               trace,
               key,
               schedule: due,
@@ -679,7 +732,8 @@ export default class AppDO extends Runtime.DurableObject(
               Effect.catchTag("Missing", (e) =>
                 Effect.succeed({ ok: false, ms: 0, error: e.message }),
               ),
-            ),
+            )
+        }),
       })
 
       const job: Runtime.Callback<Json> = yield* Runtime.makeCallback("run", hooksSecrets.fireJob, {
@@ -781,6 +835,8 @@ export default class AppDO extends Runtime.DurableObject(
         destroy: deployOps.destroy,
         setEventSubs,
         shootSoon: shots.soon,
+        shootNow: shots.now,
+        shootDraft: shots.draft,
         starterPicture: deployOps.starterPicture,
         entry: deployOps.directoryEntry,
         listing: deployOps.listing,
@@ -796,7 +852,8 @@ export default class AppDO extends Runtime.DurableObject(
         widenedSecrets: hooksSecrets.widenedSecrets,
         unsetSecrets: hooksSecrets.unsetSecrets,
         sdkMisuse: deployOps.sdkMisuse,
-        exposedFunctions: hooksSecrets.exposedFunctions,
+        webhookRaces: deployOps.webhookRaces,
+        exposedFunctions: functionsOps.exposedFunctions,
         hookTest: hooksSecrets.hookTest,
         inventory: checkOps.inventory,
         config: (version?: string) => Effect.map(versions.config(version), settingsOf),
@@ -809,6 +866,18 @@ export default class AppDO extends Runtime.DurableObject(
             updatedBy: liveVersion?.promotedBy ?? liveVersion?.deployedBy ?? null,
             desktop: settings.desktop ?? null,
           }
+        }),
+        /**
+         * The live version's own web app manifest (`manifest.webmanifest` at its root) as text, or null when it ships none or one
+         * over OWN_MANIFEST_BYTES (every install-manifest request parses it).
+         */
+        ownManifest: Effect.fn("AppDO.ownManifest")(function* () {
+          const entry = (yield* versions.live())?.files.get(OWN_MANIFEST)
+          const bytes = entry === undefined ? undefined : yield* versions.body(entry.hash)
+
+          return bytes === undefined || bytes.length > OWN_MANIFEST_BYTES
+            ? null
+            : new TextDecoder().decode(bytes)
         }),
         panel: checkOps.panel,
         storeFacts: checkOps.storeFacts,
@@ -826,7 +895,21 @@ export default class AppDO extends Runtime.DurableObject(
         remixes: checkOps.remixes,
         secretsFound: deployOps.secretsFound,
         tools: deployOps.tools,
-        aiMeta: hooksSecrets.aiMeta,
+        aiMeta: Effect.fn("AppDO.aiMeta")(function* (env: string | undefined) {
+          const version = env === undefined ? versions.liveName() : yield* base.envVersion(env)
+
+          if (version === undefined) return null
+          const openbelt = yield* versions.config(version)
+          const cfg = settingsOf(openbelt)
+
+          return {
+            enabled: aiEnabledOf(cfg),
+            webSearch: aiWebSearchOf(cfg),
+            functions: aiCallableTools(cfg, base.name()),
+          }
+        }),
+        ownerScheduleFacts: (): Effect.Effect<AppOwnerScheduleFacts, never, Runtime.HoldingTurn> =>
+          ownerScheduleFactsOf(versions, state.storage.kv),
         fileMeta: dataOps.fileMeta,
         ownedByFunctions: dataOps.ownedByFunctions,
         list: dataOps.list,

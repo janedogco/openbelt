@@ -17,7 +17,7 @@
         (b.bottom + 6 + h < innerHeight ? b.bottom + 6 : Math.max(16, b.top - 6 - h)) + "px"
     }
 
-    addEventListener("resize", () => {
+    on(window, "resize", () => {
       if (pop.matches(":popover-open")) place()
     })
     pop.addEventListener("toggle", (e) => {
@@ -45,11 +45,19 @@
   }
 
   const refreshDevices = async () => {
-    if (document.hidden || document.querySelector(".dv-pop:popover-open, form[aria-busy]")) return
+    if (
+      life.aborted ||
+      document.hidden ||
+      document.querySelector(".dv-pop:popover-open, form[aria-busy]")
+    ) {
+      return
+    }
 
-    const html = await fetch(location.href, { cache: "no-store" })
+    const html = await fetch(location.href, { cache: "no-store", signal: life })
       .then((r) => (r.ok ? r.text() : ""))
       .catch(() => "")
+
+    if (life.aborted) return
 
     const next = new DOMParser().parseFromString(html, "text/html").getElementById("devices")
     const here = document.getElementById("devices")
@@ -107,10 +115,10 @@
     }
   }
 
-  fetch("http://127.0.0.1:47821/health")
+  fetch("http://127.0.0.1:47821/health", { signal: life })
     .then((r) => (r.ok ? r.json() : null))
     .then((h) => {
-      if (!h || !h.ok || !h.device) return null
+      if (life.aborted || !h || !h.ok || !h.device) return null
 
       const devicesEl = document.getElementById("devices")
 
@@ -208,12 +216,12 @@
         el instanceof HTMLElement && el.dataset.pendingApp ? [el.dataset.pendingApp] : [],
       )
 
-      return fetch("http://127.0.0.1:47821/sync-now", { method: "POST" }).then((r) =>
+      return fetch("http://127.0.0.1:47821/sync-now", { method: "POST", signal: life }).then((r) =>
         r.ok ? pendingInstalls : null,
       )
     })
     .then((pendingInstalls) => {
-      if (!pendingInstalls) return undefined
+      if (life.aborted || !pendingInstalls) return undefined
 
       refreshDevices().catch(() => {})
 
@@ -225,17 +233,20 @@
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ app }),
+            signal: life,
           }).catch(() => null),
         ),
       ).then(() => {
-        refreshDevices().catch(() => {})
+        if (!life.aborted) refreshDevices().catch(() => {})
 
         return undefined
       })
     })
     .catch(() => {})
 
-  setInterval(() => {
+  const poll = setInterval(() => {
     refreshDevices().catch(() => {})
   }, 4000)
+
+  life.addEventListener("abort", () => clearInterval(poll), { once: true })
 }

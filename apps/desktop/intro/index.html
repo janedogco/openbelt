@@ -7,13 +7,26 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; font-src 'self'; connect-src 'self'"
     />
-    <title>OpenBelt Desktop Intro</title>
+    <title>OpenBelt Intro</title>
     <style>
       @font-face {
         font-family: Geist;
         src: url("fonts/geist.woff2") format("woff2");
         font-weight: 100 900;
         font-display: block;
+      }
+      :root {
+        --openbelt-color-primary: #f8f7f3;
+        --openbelt-color-accent: #3f66f0;
+        --openbelt-color-on-accent: #ffffff;
+        --openbelt-radius-full: 9999px;
+        --openbelt-duration: 140ms;
+        --openbelt-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+      }
+      @supports (corner-shape: squircle) {
+        #go {
+          corner-shape: squircle;
+        }
       }
       * {
         box-sizing: border-box;
@@ -79,58 +92,88 @@
         white-space: nowrap;
       }
       #go {
-        left: -82px;
-        top: 75px;
+        left: 0;
+        top: 76px;
+        translate: -50% 0;
         pointer-events: none;
-        height: 48px;
-        width: 164px;
-        border: 0;
-        border-radius: 999px;
-        background: #fff;
-        color: #0a0a0f;
+        height: 44px;
+        padding: 0 20px 0 24px;
+        border: 1px solid transparent;
+        border-radius: var(--openbelt-radius-full);
+        background: var(--openbelt-color-accent);
+        color: var(--openbelt-color-on-accent);
         font:
-          560 16px/1 Geist,
+          550 15px/1 Geist,
           system-ui,
           sans-serif;
         letter-spacing: -0.01em;
+        white-space: nowrap;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 10px;
-        box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
+        gap: 8px;
+        box-shadow: 0 10px 32px rgba(0, 0, 0, 0.36);
         transition:
-          background 0.15s,
-          scale 0.12s;
+          background-color var(--openbelt-duration) var(--openbelt-ease),
+          translate var(--openbelt-duration) var(--openbelt-ease),
+          scale var(--openbelt-duration) var(--openbelt-ease);
       }
       #go:hover {
-        background: #e9e7e1;
+        background: color-mix(
+          in srgb,
+          var(--openbelt-color-accent) 86%,
+          var(--openbelt-color-primary)
+        );
       }
       #go:active {
-        scale: 0.96;
-        background: #d9d6ce;
+        translate: -50% 1px;
+        scale: 0.98;
+        background: color-mix(in srgb, var(--openbelt-color-accent) 88%, #0c0b0a);
       }
       #go:focus {
         outline: none;
       }
       #go:focus-visible {
-        outline: 2px solid rgba(255, 255, 255, 0.9);
+        outline: 2px solid var(--openbelt-color-primary);
         outline-offset: 3px;
+      }
+      #go .arrow {
+        flex: none;
+        width: 16px;
+        height: 16px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        transition: transform var(--openbelt-duration) var(--openbelt-ease);
+      }
+      #go:hover .arrow {
+        transform: translateX(2px);
       }
       #go[data-loading] {
         pointer-events: none;
-        background: #e9e7e1;
+        background: color-mix(
+          in srgb,
+          var(--openbelt-color-accent) 86%,
+          var(--openbelt-color-primary)
+        );
       }
       #go[data-loading] .label {
-        opacity: 0.55;
+        opacity: 0.72;
+      }
+      #go[data-loading] .arrow {
+        display: none;
       }
       #go .spin {
         display: none;
-        width: 16px;
-        height: 16px;
+        flex: none;
+        width: 15px;
+        height: 15px;
         border-radius: 50%;
-        border: 2px solid rgba(10, 10, 15, 0.2);
-        border-top-color: #0a0a0f;
+        border: 2px solid rgba(255, 255, 255, 0.3);
+        border-top-color: var(--openbelt-color-on-accent);
         animation: spin 0.7s linear infinite;
       }
       #go[data-loading] .spin {
@@ -140,57 +183,6 @@
         to {
           transform: rotate(360deg);
         }
-      }
-      #ctl {
-        position: fixed;
-        right: 20px;
-        bottom: 20px;
-        display: flex;
-        gap: 8px;
-        opacity: 0;
-        transition: opacity 0.4s;
-      }
-      #ctl.on {
-        opacity: 1;
-      }
-      #ctl button {
-        height: 36px;
-        padding: 0 14px;
-        border: 0;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.14);
-        color: #fff;
-        font:
-          520 13px/1 Geist,
-          system-ui,
-          sans-serif;
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        cursor: pointer;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        transition:
-          background 0.15s,
-          scale 0.1s;
-      }
-      #ctl button:hover {
-        background: rgba(255, 255, 255, 0.24);
-      }
-      #ctl button:focus {
-        outline: none;
-      }
-      #ctl button:focus-visible {
-        outline: 2px solid rgba(255, 255, 255, 0.9);
-        outline-offset: 2px;
-      }
-      #ctl button:active {
-        scale: 0.95;
-        background: rgba(255, 255, 255, 0.32);
-      }
-      #ctl svg {
-        width: 15px;
-        height: 15px;
       }
       #fps {
         position: fixed;
@@ -211,23 +203,11 @@
       <div id="card" aria-label="OpenBelt">
         <div id="line">Any agent. Your tools.</div>
         <button id="go" type="button">
-          <span class="spin"></span><span class="label">Get started</span>
-        </button>
-      </div>
-      <div id="ctl">
-        <button id="sound" type="button" aria-label="Toggle sound">
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2.2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M11 5 6 9H3v6h3l5 4V5Z" fill="currentColor" />
-            <path class="w" d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" />
-            <path class="x" d="m16 9 6 6m0-6-6 6" style="display: none" /></svg
-          ><span>Sound on</span>
+          <span class="spin" aria-hidden="true"></span><span class="label">Get started</span
+          ><svg class="arrow" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 12h14" />
+            <path d="m12 5 7 7-7 7" />
+          </svg>
         </button>
       </div>
       <div id="fps"></div>

@@ -62,6 +62,17 @@ type Uploaded =
 /** Uploads in flight in this process (Runtime.fileLimits.inFlight at most). */
 let uploading = 0
 
+/** How long an upload's hold on the workspace's room lasts unless renewed: what a process killed mid-upload keeps held. */
+export const HOLD_MS = 30_000
+
+/** Renews hold `id` every third of HOLD_MS, forever: raced against the upload it holds room for. */
+const renewing = (workspace: ReturnType<Workspaces["getByName"]>, id: string) =>
+  Effect.sleep(HOLD_MS / 3).pipe(
+    Effect.andThen(workspace.filesRenew(id, HOLD_MS)),
+    Effect.ignore,
+    Effect.forever,
+  )
+
 /** The path a file is served at on its app's host (and every app's host in the workspace). */
 const filePath = (appName: string, env: string, id: string) =>
   `/a/${appName}${env === "" ? "" : `/_preview/${encodeURIComponent(env)}`}/_files/${id}`
@@ -135,7 +146,14 @@ export const storeUpload = Effect.fn("uploads.store")(function* (
 
   const fileId = crypto.randomUUID()
   const unclaim = upload.link === undefined ? Effect.void : app.uploadLinkGiveBack(upload.link.id)
-  const room = yield* workspace.filesReserve(upload.appId, length, Runtime.fileLimits.workspace)
+
+  const room = yield* workspace.filesReserve(
+    upload.appId,
+    fileId,
+    length,
+    Runtime.fileLimits.workspace,
+    HOLD_MS,
+  )
 
   if (!room.ok) {
     yield* unclaim
@@ -166,6 +184,8 @@ export const storeUpload = Effect.fn("uploads.store")(function* (
     Effect.withSpan("files.put", {
       attributes: { "file.bytes": length, "file.store": Runtime.fileStore.kind },
     }),
+    // The hold renewed while the bytes arrive; if this process dies, it lapses within HOLD_MS.
+    (putting) => Effect.race(putting, renewing(workspace, fileId)),
     Effect.ensuring(
       Effect.sync(() => {
         uploading--
@@ -177,7 +197,7 @@ export const storeUpload = Effect.fn("uploads.store")(function* (
   const ms = Math.round(performance.now() - began)
 
   if ("error" in put) {
-    yield* workspace.filesRelease(upload.appId, length)
+    yield* workspace.filesUnhold(fileId)
     // A link's upload that didn't finish is given back: an upload that fails keeps nothing, so sending it again sends it whole.
     yield* unclaim
 
@@ -210,6 +230,7 @@ export const storeUpload = Effect.fn("uploads.store")(function* (
     trace,
     `${ms} ms on ${Runtime.fileStore.kind}`,
   )
+  yield* workspace.filesSettle(fileId, put.size)
   Runtime.recordFileUpload("stored", put.size, ms)
 
   return {

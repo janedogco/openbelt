@@ -43,7 +43,7 @@ export const CallFunction = Tool.make("call_function", {
     function: FunctionName,
     input: Schema.optionalKey(Schema.Json).annotate({
       description:
-        'Its input, any JSON value (default null, or {} when its schema takes an object with nothing required), as its openbelt.json line describes. With as "schedule": default the schedule\'s input; "webhook": the delivery\'s body; "data": { collection, id } (the change is made from the document as it is now; op, doc, before to set them)',
+        'Its input, any JSON value (default null, or {} when its schema takes an object with nothing required), as its openbelt.json line describes. With as "schedule": default the schedule\'s input; "webhook": the delivery\'s body (the function gets { body, headers, raw }; a "callback" webhook\'s key comes only through a link, so test one with webhook_test and key); "data": { collection, id } (the change is made from the document as it is now; op, doc, before to set them)',
     }),
     as: Schema.optionalKey(Schema.Literals(["schedule", "webhook", "data", "later"])).annotate({
       description:
@@ -116,7 +116,7 @@ export const CallFunction = Tool.make("call_function", {
 
 export const FunctionRuns = Tool.make("function_runs", {
   description:
-    "An app's function runs, newest first, whatever started them (page, app:<name>, agent, schedule, webhook, data, later): who, version, input, attempts, writes, outcome, error kind and message (a webhook refused for its signature too), the last console lines and the trace for app_logs. Use it to see that a schedule, webhook or trigger ran and what it did.",
+    "An app's function runs, newest first, whatever started them (page, app:<name>, agent, schedule, webhook, data, later): who, version, input, attempts, writes, outcome, error kind and message, the last console lines and the trace for app_logs. Use it to see that a schedule, webhook or trigger ran and what it did.",
   parameters: Schema.Struct({
     app: AppName,
     function: Schema.optionalKey(FunctionName),
@@ -135,7 +135,7 @@ export const FunctionRuns = Tool.make("function_runs", {
 
 export const WebhookSecret = Tool.make("webhook_secret", {
   description:
-    "A webhook's URL and secret (openbelt.json \"webhooks\", once deployed), how a delivery is signed, and a curl that sends a signed test one (webhook_test does it for you). The secret is made the first time you ask and shown only then: give it to the sender, never put it in a page or the app's files. rotate: true makes a new one; the old one stops at once. preview: \"<env>\" gives that environment's own URL and secret (a preview's never works on live). Only the app's owner or a workspace admin.",
+    'A webhook\'s URL and secret (openbelt.json "webhooks", once deployed), how a delivery is signed, and a curl that sends a signed test one (webhook_test does it for you). The secret is made the first time you ask and shown only then: give it to the sender, never put it in a page or the app\'s files. rotate: true makes a new one; the old one stops at once. A webhook whose openbelt.json entry names "secret" (Stripe: {"verify": "stripe", "secret": "STRIPE_WHSEC"}) is checked with that app secret instead, which a person pastes from the sender through set_secret. preview: "<env>" gives that environment\'s own URL and secret (a preview\'s never works on live). Only the app\'s owner or a workspace admin.',
   parameters: Schema.Struct({
     app: AppName,
     function: FunctionName,
@@ -158,13 +158,17 @@ export const WebhookSecret = Tool.make("webhook_secret", {
 
 export const WebhookTest = Tool.make("webhook_test", {
   description:
-    'Send a webhook a test delivery exactly as an outside sender would, through the same signature checks and run (no shell needed): sign: "good" signs body with the webhook\'s secret, "bad" with a wrong one, "none" sends no signature. The reply is the status (200, or 401 before any code runs) and body the sender would get, and the run\'s id for function_runs. preview: "<env>" delivers to the webhook there (its own secret, that environment\'s data). Only the app\'s owner or a workspace admin, live or in a preview.',
+    'Send a webhook a test delivery exactly as an outside sender would, through the same signature checks and run (no shell needed): sign: "good" signs body with the webhook\'s secret, "bad" with a wrong one, "none" sends no signature; a "callback" webhook gets a signed link made as ctx.webhooks.url would, carrying key. The reply is the status (200, or 401 before any code runs) and body the sender would get, and the run\'s id for function_runs (a refused delivery is no run: app_info\'s webhooks counts it). preview: "<env>" delivers to the webhook there (its own secret, that environment\'s data). Only the app\'s owner or a workspace admin, live or in a preview.',
   parameters: Schema.Struct({
     app: AppName,
     function: FunctionName,
     body: Schema.Json.annotate({ description: "The delivery's JSON body" }),
     sign: Schema.optionalKey(Schema.Literals(["good", "bad", "none"])).annotate({
       description: "Default good",
+    }),
+    key: Schema.optionalKey(Schema.String).annotate({
+      description:
+        'For a "verify": "callback" webhook: the key its link carries, as ctx.webhooks.url\'s key (the function gets it as input.key). The test makes the signed link itself; sign "bad" breaks its signature, "none" sends no link',
     }),
     preview: Preview,
   }),
@@ -189,6 +193,10 @@ export const Execute = Tool.make("execute", {
       description: "Any JSON, which the code reads as input",
     }),
     preview: Preview,
+    readonly: Schema.optionalKey(Schema.Boolean).annotate({
+      description:
+        "true: the code may only read. Each write is refused before it is sent (423 check_readonly): a data write, a function's write (the function still runs and reads), a connection tool not marked read-only, a fetch other than GET or HEAD. To look into a live app's data safely",
+    }),
   }),
   success: Traced({
     ok: Schema.Boolean,
@@ -480,16 +488,20 @@ export const openRuntimeToolHandlers = (ctx: McpContext) => {
 
       const { signing, test } = howSigned(made.verify, { header, prefix, base, shown })
 
+      const kept =
+        made.named !== null
+          ? `${signing} The secret is the sender's own, kept in the app secret ${made.named}: ${made.at === null ? `it isn't set yet, so every delivery is a 401 until set_secret({ app: "${params.app}", name: "${made.named}" }) gives the link where a person pastes it (Stripe: the endpoint's signing secret, whsec_…)` : `set ${made.at}; set_secret replaces it`}. rotate does nothing here.`
+          : made.secret === null && made.at !== null
+            ? `${signing} The secret was shown when it was made (${made.at}) and isn't shown again: rotate: true makes a new one.`
+            : signing
+
       return {
         url: made.verify === "token" && made.secret !== null ? `${base}/${made.secret}` : base,
         verify: made.verify,
         header: made.header,
         secret: made.secret,
         made: made.at,
-        signing:
-          made.secret === null && made.at !== null
-            ? `${signing} The secret was shown when it was made (${made.at}) and isn't shown again: rotate: true makes a new one.`
-            : signing,
+        signing: kept,
         test,
         trace,
       }
@@ -510,13 +522,17 @@ export const openRuntimeToolHandlers = (ctx: McpContext) => {
         params.body,
         params.sign ?? "good",
         trace,
+        params.key,
       )
 
       yield* wrote(env)
 
       if (!got.secretSet && (params.sign ?? "good") === "good" && got.status === 401) {
         return yield* new Refused({
-          message: `the webhook ${params.function} has no secret yet${env === undefined ? "" : ` in preview ${env}`}, so its delivery was refused (401): webhook_secret({ app: "${params.app}", function: "${params.function}"${env === undefined ? "" : `, preview: "${env}"`} }) makes one`,
+          message:
+            got.named === null
+              ? `the webhook ${params.function} has no secret yet${env === undefined ? "" : ` in preview ${env}`}, so its delivery was refused (401): webhook_secret({ app: "${params.app}", function: "${params.function}"${env === undefined ? "" : `, preview: "${env}"`} }) makes one`
+              : `the webhook ${params.function} is checked with the app secret ${got.named}, which isn't set yet, so its delivery was refused (401): set_secret({ app: "${params.app}", name: "${got.named}" }) gives the link where a person pastes the signing secret the sender made`,
         })
       }
 
@@ -543,7 +559,7 @@ export const openRuntimeToolHandlers = (ctx: McpContext) => {
       const ran = yield* runCode({
         code: params.code,
         input: params.input ?? null,
-        answer: (op) => workspaceAnswer(op, env, trace, notes),
+        answer: (op) => workspaceAnswer(op, env, trace, notes, params.readonly === true),
         owner: { workspace: caller().workspace, person: caller().person },
       })
 

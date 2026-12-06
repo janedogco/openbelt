@@ -1,4 +1,5 @@
 import SERVER_ICON from "../../../../../brand/logo/tile-ink.svg" with { type: "text" }
+import { OPERATION_NAMES, type OperationName, type ParityMcpToolName } from "@openbelt/model"
 import { Checker } from "../../check/index.ts"
 import { READONLY_MANAGEMENT_TOOLS } from "./management.ts"
 import { EVENTS_EXTENSION, isEventWriteRpc } from "../../connections/mcp-events.ts"
@@ -43,6 +44,19 @@ import {
   WebhookSecret,
   WebhookTest,
 } from "./tools-runtime.ts"
+import {
+  openStudioToolHandlers,
+  StudioArchive,
+  StudioBuild,
+  StudioDelete,
+  StudioDiscard,
+  StudioRestore,
+  StudioSave,
+  StudioSay,
+  StudioSessions,
+  StudioStatus,
+  StudioStop,
+} from "./tools-studio.ts"
 import {
   ConnectionCall,
   ConnectionsTool,
@@ -199,15 +213,92 @@ const Tools = Toolkit.make(
       "Tell OpenBelt's team about a problem: bug, not_possible, confusing or other (--goal, --details)",
     ]),
   ),
+  StudioSessions.annotate(
+    Tool.Meta,
+    cli([
+      "studio list",
+      "Active or archived Studio drafts for your account (--archived for archived drafts)",
+    ]),
+  ),
+  StudioStatus.annotate(
+    Tool.Meta,
+    cli([
+      "studio info <app>",
+      "Inspect a Studio draft: agent state, draft and live versions, URLs, and AI status",
+    ]),
+  ),
+  StudioBuild.annotate(
+    Tool.Meta,
+    cli([
+      "studio build <prompt...>",
+      "Start building a new app in Studio, or continue an app draft (--app names it)",
+    ]),
+  ),
+  StudioSay.annotate(
+    Tool.Meta,
+    cli([
+      "studio say <app> <text...>",
+      "Send a follow-up prompt to a Studio draft agent (--busy steer|queue)",
+    ]),
+  ),
+  StudioStop.annotate(
+    Tool.Meta,
+    cli(["studio stop <app>", "Stop a running Studio agent turn on an app draft"]),
+  ),
+  StudioSave.annotate(
+    Tool.Meta,
+    cli(["studio save <app>", "Promote a Studio draft preview to the app's live version"]),
+  ),
+  StudioDiscard.annotate(
+    Tool.Meta,
+    cli([
+      "studio discard <app>",
+      "Discard an unsaved Studio draft on an app that already has a live version",
+    ]),
+  ),
+  StudioArchive.annotate(
+    Tool.Meta,
+    cli(["studio archive <app>", "Archive an unsaved Studio draft out of your active drafts"]),
+  ),
+  StudioRestore.annotate(
+    Tool.Meta,
+    cli(["studio restore <app>", "Restore an archived Studio draft back to your active drafts"]),
+  ),
+  StudioDelete.annotate(
+    Tool.Meta,
+    cli(["studio delete <app>", "Permanently delete an unsaved Studio draft"]),
+  ),
 )
 
+type RegisteredMcpToolName =
+  | keyof typeof Tools.tools
+  | keyof typeof UploadTools.tools
+  | typeof CheckApp.name
+  | typeof ConnectionCall.name
+  | typeof SetSecret.name
+  | OperationName
+  | "app_picture"
+  | "search"
+  | "call"
+
+const verifiedToolNames = (
+  _parityOk: Exclude<ParityMcpToolName, RegisteredMcpToolName> extends never
+    ? true
+    : [
+        "Unregistered MCP tool in packages/model/src/operations/parity.ts:",
+        Exclude<ParityMcpToolName, RegisteredMcpToolName>,
+      ],
+  names: ReadonlyArray<string>,
+): ReadonlySet<string> => new Set(names)
+
 /** OpenBelt's own tools, each its own label on openbelt_mcp_tool_calls_total (any other name a client sends counts as "unknown"). */
-const TOOL_NAMES: ReadonlySet<string> = new Set([
+const TOOL_NAMES: ReadonlySet<string> = verifiedToolNames(true, [
   ...Object.keys(Tools.tools),
   ...Object.keys(UploadTools.tools),
   CheckApp.name,
   ConnectionCall.name,
   SetSecret.name,
+  ...OPERATION_NAMES,
   "search",
   "call",
 ])
@@ -249,6 +340,7 @@ export default class McpDO extends Runtime.DurableObject(
       const { tasks } = ctx
 
       const appHandlers = openAppToolHandlers(ctx)
+      const studioHandlers = openStudioToolHandlers(ctx)
       const { uploadHandlers, dataHandlers } = openDataToolHandlers(ctx)
       const { callConcurrently, workspaceAnswer, runtimeHandlers } = openRuntimeToolHandlers(ctx)
 
@@ -269,6 +361,7 @@ export default class McpDO extends Runtime.DurableObject(
       const handlers = Tools.toLayer({
         ...workspaceHandlers,
         ...appHandlers,
+        ...studioHandlers,
         ...dataHandlers,
         ...runtimeHandlers,
       })
@@ -301,7 +394,7 @@ export default class McpDO extends Runtime.DurableObject(
             extensions: {
               "io.modelcontextprotocol/skills": {},
               [TASKS_EXTENSION]: {},
-              [EVENTS_EXTENSION]: { delivery: ["webhook"] },
+              [EVENTS_EXTENSION]: { delivery: ["webhook", "push"] },
             },
             path: "/mcp",
             allowSubscriptions: false,

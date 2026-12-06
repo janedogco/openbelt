@@ -4,20 +4,23 @@ import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import type { Caller } from "./functions.ts"
+import { matchesWhere } from "./indexes.ts"
+import type { LiveReads } from "./shared.ts"
 import { type Change, type DatasetName, envDataset, type Json } from "@openbelt/model"
 import { positive } from "@openbelt/runtime/settings"
 
-export type ReadSet = {
-  readonly docs: ReadonlyArray<{ readonly collection: string; readonly id: string }>
-  readonly collections: ReadonlyArray<string>
-  readonly everything: boolean
-  readonly clock: boolean
-}
+export type ReadSet = LiveReads & { readonly clock: boolean }
 
+/** A change to a document a list with where returned, or one that matches it now (a deleted one: matched before), may move it. */
 const touches = (reads: ReadSet, change: Change) =>
   reads.everything ||
   reads.collections.includes(change.doc.collection) ||
-  reads.docs.some((d) => d.collection === change.doc.collection && d.id === change.doc.id)
+  reads.docs.some((d) => d.collection === change.doc.collection && d.id === change.doc.id) ||
+  reads.filtered.some(
+    (f) =>
+      f.collection === change.doc.collection &&
+      (f.ids.includes(change.doc.id) || matchesWhere(change.doc.data, f.where)),
+  )
 
 const ClientMessage = Schema.Union([
   Schema.Struct({

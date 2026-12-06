@@ -4,6 +4,8 @@ const { app, Menu } = require("electron")
 
 const { capabilitiesFromDesktop } = require("./grants.cjs")
 
+const { installUpdate } = require("./updater.cjs")
+
 const { CAPABILITY_LABELS } = require("./util.cjs")
 
 /**
@@ -92,7 +94,7 @@ function buildHostApplicationMenu(state) {
     ...(process.platform === "darwin"
       ? [
           {
-            label: "OpenBelt Desktop",
+            label: "OpenBelt",
             submenu: [
               { role: "about" },
               { type: /** @type {"separator"} */ ("separator") },
@@ -117,7 +119,7 @@ function buildHostApplicationMenu(state) {
  * @param {{
  *   getLoginItemEnabled: () => boolean
  *   setLoginItemEnabled: (enabled: boolean) => boolean
- *   openWorkspace: (source?: string) => Promise<{ ok: boolean; url: string; skipped?: boolean }>
+ *   openWorkspace: (source?: string, options?: { focusExisting?: boolean }) => Promise<{ ok: boolean; url: string; skipped?: boolean }>
  *   syncForOrigin: (origin: string | null | undefined) => import("./types.d.ts").DeviceSyncHandle | null
  *   launchInstalledApp: (origin: string, opts?: { path?: string }) => Promise<import("electron").BrowserWindow | null>
  *   runInstallFlow: (origin: string, opts?: import("./types.d.ts").RunInstallOptions) => Promise<import("./types.d.ts").InstallFlowResult>
@@ -490,12 +492,23 @@ function createTrayMenus(state, deps) {
 
     /** @type {Array<import("electron").MenuItemConstructorOptions>} */
     const hostTemplate = [
-      { label: "OpenBelt Desktop", enabled: false },
+      { label: "OpenBelt", enabled: false },
+      ...(state.updateReady
+        ? [
+            {
+              label: "Restart to update",
+              click: () => {
+                state.log("tray.action", { item: "restart_to_update", version: state.updateReady })
+                installUpdate(state.log)
+              },
+            },
+          ]
+        : []),
       {
         label: "Open workspace",
         click: () => {
           state.log("tray.action", { item: "open_workspace" })
-          void deps.openWorkspace("tray")
+          void deps.openWorkspace("tray", { focusExisting: true })
         },
       },
       { type: "separator" },
@@ -516,7 +529,7 @@ function createTrayMenus(state, deps) {
           ]
         : []),
       {
-        label: "Quit OpenBelt Desktop",
+        label: "Quit OpenBelt",
         click: () => {
           state.log("tray.action", { item: "quit" })
           app.quit()

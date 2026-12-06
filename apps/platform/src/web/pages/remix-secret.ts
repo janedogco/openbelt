@@ -4,11 +4,12 @@ import logoCss from "../../../../../brand/css/logo.css" with { type: "text" }
 import tokensCss from "../../../../../brand/css/tokens.css" with { type: "text" }
 import { AVATAR_CSS } from "../../lib/colors.ts"
 import { FAVICON_URL } from "../ui/favicon.ts"
-import { icon } from "../home/index.ts"
+import { MARK_CSS } from "../ui/marks.ts"
+import { headingHtml, icon, sub } from "../home/index.ts"
 import { html, rawHtml, renderHtml, type HtmlPart, type SafeHtml } from "../ui/html.ts"
 import { THEME_SCRIPT } from "../ui/theme.ts"
-import { FOOT_LOGO } from "./shared.ts"
-import { ALONE } from "./styles.ts"
+import { FOOT_LOGO, markHtml, OB_TILE, pairHtml } from "./shared.ts"
+import { ALONE, CLIENT_HEAD_CSS } from "./styles.ts"
 
 const REMIX = `
 main.remix { gap: var(--openbelt-space-sm); }
@@ -212,6 +213,41 @@ main.secret .acts .btn { flex: 1 1 0; min-width: 0; height: 40px; }
 main.secret .btn[aria-busy="true"] { opacity: 0.6; pointer-events: none; }
 `
 
+const TOKEN_PAGE_CSS = `
+main.tok { max-width: 27rem; gap: var(--openbelt-space-xs); }
+main.tok .sub { margin: 0 auto 6px; max-width: 34ch; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-md); text-wrap: balance; }
+main.tok .card { margin-top: 6px; border-radius: var(--openbelt-radius-lg); background: var(--openbelt-color-surface); border: 1px solid var(--openbelt-color-border); overflow: hidden; text-align: left; }
+main.tok .row { padding: 14px 16px; }
+main.tok .row + .row { border-top: 1px solid var(--openbelt-color-border); }
+main.tok .step-link { display: flex; align-items: center; gap: 12px; text-decoration: none; color: inherit; transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
+main.tok .step-link:hover { background: var(--openbelt-color-subtle); }
+main.tok .num { width: 22px; height: 22px; border-radius: var(--openbelt-radius-full); display: grid; place-items: center; flex: none; background: var(--openbelt-color-subtle); border: 1px solid var(--openbelt-color-border-strong); color: var(--openbelt-color-primary); font: 600 11.5px/1 var(--openbelt-font-body); transition: background-color var(--openbelt-duration) var(--openbelt-ease), border-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
+main.tok .step-link.is-done .num { background: color-mix(in srgb, var(--openbelt-color-success) 16%, transparent); border-color: var(--openbelt-color-success); color: var(--openbelt-color-success); }
+main.tok .step-link.is-done .num .icon { width: 12px; height: 12px; }
+main.tok .step-text { flex: 1; min-width: 0; }
+main.tok .step-text b { display: block; font: 550 13.5px/1.3 var(--openbelt-font-body); color: var(--openbelt-color-primary); }
+main.tok .step-text span { display: block; margin-top: 2px; font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+main.tok .open-tag { display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 5px 9px; border-radius: var(--openbelt-radius-sm); border: 1px solid var(--openbelt-color-border-strong); font: 500 12px/1 var(--openbelt-font-body); color: var(--openbelt-color-primary); }
+main.tok .open-tag .icon { width: 12px; height: 12px; color: var(--openbelt-color-muted); }
+main.tok .paste { display: grid; gap: 10px; }
+main.tok .paste-head { display: flex; align-items: center; gap: 10px; }
+main.tok .paste-head b { font: 550 13.5px/1.3 var(--openbelt-font-body); color: var(--openbelt-color-primary); }
+main.tok .bar { display: flex; align-items: center; gap: 8px; }
+main.tok .bar .btn-primary { height: 40px; padding: 0 16px; flex: none; white-space: nowrap; }
+main.tok .tok-wrap { position: relative; display: flex; align-items: center; flex: 1; min-width: 0; }
+main.tok .tok-wrap .input { width: 100%; box-sizing: border-box; height: 40px; padding-right: 40px; font: var(--openbelt-type-mono-md); }
+main.tok .tok-toggle { position: absolute; right: 6px; width: 28px; height: 28px; padding: 0; border: 0; background: transparent; color: var(--openbelt-color-muted); display: inline-grid; place-items: center; cursor: pointer; border-radius: var(--openbelt-radius-sm); }
+main.tok .tok-toggle:hover { color: var(--openbelt-color-primary); }
+main.tok .tok-toggle .icon { width: 15px; height: 15px; }
+main.tok .problem { margin: 6px 0 0; color: var(--openbelt-color-error); font: var(--openbelt-type-body-sm); text-align: left; overflow-wrap: anywhere; }
+main.tok .problem:empty { display: none; }
+main.tok .btn[aria-busy="true"] { opacity: 0.6; pointer-events: none; }
+@media (max-width: 420px) {
+  main.tok .bar { flex-direction: column; align-items: stretch; }
+  main.tok .bar .btn-primary { width: 100%; justify-content: center; }
+}
+`
+
 /** One thing the secret page says of a secret: what it is for, where it goes, when it was set. */
 const secretFact = (label: string, value: HtmlPart): SafeHtml =>
   html`<div class="r"><span class="l">${label}</span><span class="v">${value}</span></div>`
@@ -402,4 +438,199 @@ export const remixSignIn = (next: string): SafeHtml | null => {
   return html`<div class="inside">
     ${remixCard(app, split <= 0 ? null : `In ${from.slice(split + 2)}`, null)}
   </div>`
+}
+
+const displayUrlOf = (href: string) => {
+  try {
+    const parsed = new URL(href)
+
+    return `${parsed.host}${parsed.pathname.replace(/\/$/, "")}`
+  } catch {
+    return href
+  }
+}
+
+const tokenSubtitle = (set: boolean, whose: "me" | "workspace", workspaceName: string) => {
+  if (set) {
+    return whose === "workspace"
+      ? `Overwrites the shared key for ${workspaceName}`
+      : `Overwrites your saved key for ${workspaceName}`
+  }
+
+  return whose === "workspace"
+    ? `Shared across ${workspaceName}`
+    : `Your personal key in ${workspaceName}`
+}
+
+/**
+ * Focused single-purpose token entry page for a token-based connection (GET /connections/<name>/token):
+ * opened via MCP URL elicitation or a direct link from an agent so the token never crosses the chat.
+ */
+export const connectionTokenPage = (p: {
+  readonly connection: string
+  readonly label: string
+  readonly workspaceName: string
+  readonly whose: "me" | "workspace"
+  readonly set: boolean
+  readonly provider?: string | undefined
+  readonly icon?: string | undefined
+  readonly tokenAt?: string | undefined
+  readonly docs?: string | undefined
+  readonly form: string
+}) => {
+  const heading = p.set ? `Replace ${p.label} API key` : `Add ${p.label} API key`
+  const subtitle = tokenSubtitle(p.set, p.whose, p.workspaceName)
+  const helpHref = p.tokenAt ?? p.docs
+  const helpDisplay = helpHref === undefined ? undefined : displayUrlOf(helpHref)
+  const checkIcon = renderHtml(icon("check"))
+
+  const pair = pairHtml(
+    markHtml(
+      p.provider === undefined
+        ? { connection: p.connection }
+        : { connection: p.connection, provider: p.provider },
+      p.label,
+      p.icon,
+    ),
+    OB_TILE,
+  )
+
+  const stepOne =
+    helpHref === undefined
+      ? ""
+      : html`<a
+          class="row step-link"
+          id="step-open"
+          href="${helpHref}"
+          target="_blank"
+          rel="noopener noreferrer"
+          ><span class="num" id="step-num">1</span
+          ><span class="step-text"
+            ><b>Create or copy a key</b><span>${helpDisplay ?? helpHref}</span></span
+          ><span class="open-tag">Open ${icon("externalLink")}</span></a
+        >`
+
+  const pasteHead =
+    helpHref === undefined
+      ? ""
+      : html`<div class="paste-head"><span class="num">2</span><b>Paste it here</b></div>`
+
+  return renderHtml(html`<!doctype html>
+    <html lang="en" data-theme="system">
+      <head>
+        <script>
+          ${rawHtml(THEME_SCRIPT)}
+        </script>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="referrer" content="same-origin" />
+        <title>${heading} · ${p.workspaceName} · OpenBelt</title>
+        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+        <style>
+          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(logoCss)}${rawHtml(MARK_CSS)}${rawHtml(ALONE)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(TOKEN_PAGE_CSS)}
+        </style>
+      </head>
+      <body>
+        <main class="alone tok">
+          ${pair} ${headingHtml("h1", heading, sub(subtitle), { cls: "sub" })}
+          <div class="card">
+            ${stepOne}
+            <form class="row paste" id="token-form" data-form="${p.form}" data-whose="${p.whose}">
+              ${pasteHead}
+              <div class="bar">
+                <div class="tok-wrap">
+                  <input
+                    class="input"
+                    id="token"
+                    type="password"
+                    placeholder="${p.set ? "Paste replacement key" : "Paste key"}"
+                    aria-label="${p.set ? "Replacement API key" : "API key"}"
+                    autocomplete="off"
+                    autocapitalize="none"
+                    autocorrect="off"
+                    spellcheck="false"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    required
+                    autofocus
+                  />
+                  <button class="tok-toggle" id="toggle" type="button" aria-label="Show key">
+                    ${icon("eye")}
+                  </button>
+                </div>
+                <button class="btn btn-primary" id="go" type="submit">
+                  ${p.set ? "Replace" : "Save key"}
+                </button>
+              </div>
+              <p class="problem" id="problem" role="alert"></p>
+            </form>
+          </div>
+          ${FOOT_LOGO}
+        </main>
+        <script>
+          ;(() => {
+            const form = document.getElementById("token-form")
+            const input = document.getElementById("token")
+            const toggle = document.getElementById("toggle")
+            const go = document.getElementById("go")
+            const problem = document.getElementById("problem")
+            const stepOpen = document.getElementById("step-open")
+            const stepNum = document.getElementById("step-num")
+            const checkSvg = ${rawHtml(JSON.stringify(checkIcon))}
+            if (stepOpen && stepNum) {
+              stepOpen.addEventListener("click", () => {
+                stepOpen.classList.add("is-done")
+                stepNum.innerHTML = checkSvg
+                if (input) setTimeout(() => input.focus(), 50)
+              })
+            }
+            if (toggle && input) {
+              toggle.addEventListener("click", () => {
+                const start = input.selectionStart
+                const end = input.selectionEnd
+                const show = input.type === "password"
+                input.type = show ? "text" : "password"
+                toggle.setAttribute("aria-label", show ? "Hide key" : "Show key")
+                if (start !== null && end !== null) {
+                  try {
+                    input.setSelectionRange(start, end)
+                  } catch {}
+                }
+              })
+            }
+            form.addEventListener("submit", async (event) => {
+              event.preventDefault()
+              if (!go || !input || go.getAttribute("aria-busy") === "true") return
+              const said = go.textContent
+              go.setAttribute("aria-busy", "true")
+              go.textContent = "Saving…"
+              problem.textContent = ""
+              try {
+                const answer = await fetch(location.pathname + location.search, {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({
+                    form: form.dataset.form,
+                    whose: form.dataset.whose,
+                    token: input.value.trim(),
+                  }),
+                })
+                const got = await answer.json().catch(() => ({}))
+                if (answer.ok && got.url) {
+                  input.value = ""
+                  location.assign(got.url)
+                  return
+                }
+                problem.textContent = got.error || "It wasn't saved. Try again."
+              } catch {
+                problem.textContent = "It wasn't saved: the request didn't get through. Try again."
+              }
+              go.removeAttribute("aria-busy")
+              go.textContent = said
+            })
+          })()
+        </script>
+      </body>
+    </html>`)
 }

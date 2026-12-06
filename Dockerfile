@@ -55,7 +55,6 @@ COPY packages packages
 COPY apps/platform apps/platform
 COPY docs docs
 COPY brand brand
-COPY VISION.md ./
 COPY --from=cli /cli/dist apps/cli/dist
 
 ENV OPENBELT_DATA=/data \

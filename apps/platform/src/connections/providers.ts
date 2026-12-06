@@ -6,7 +6,7 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import { FILES, ICONS, type ProviderIconMeta } from "../../providers/index.ts"
 import { hasBrandMark } from "../lib/icons.ts"
-import { CredentialOwner, Fix, Level, Refused } from "@openbelt/model"
+import { CatalogAdd, type CredentialOwner, Fix, type Level, Refused } from "@openbelt/model"
 import { normalized } from "./signins/oauth-wire.ts"
 import { queryWords, wordsIn } from "../lib/words.ts"
 
@@ -335,17 +335,7 @@ export const providerAt = (at: { readonly url?: string; readonly issuer?: string
   )
 }
 
-export const CatalogAdd = Schema.Struct({
-  provider: Schema.String,
-  name: Schema.optionalKey(Schema.String),
-  url: Schema.optionalKey(Schema.String),
-  spec: Schema.optionalKey(Schema.String),
-  credential: Schema.optionalKey(CredentialOwner),
-  everyone: Schema.optionalKey(Level),
-  signIn: Schema.optionalKey(Schema.Literals(["oauth", "token"])),
-  scopes: Schema.optionalKey(Schema.String),
-  authorizeParams: Schema.optionalKey(Schema.String),
-})
+export { CatalogAdd }
 
 type CatalogHit = {
   readonly provider: string

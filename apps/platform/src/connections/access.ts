@@ -1,6 +1,6 @@
 import { connectionLabel, toolLabel } from "./labels.ts"
 import type { ConnectLink, CredentialOwner, Level, RunsAs, ToolBinding } from "@openbelt/model"
-import { connectUrl } from "./signins/context.ts"
+import { connectUrl, tokenUrl } from "./signins/context.ts"
 
 export const RANK: Readonly<Record<Level, number>> = { none: 0, read: 1, all: 2 }
 
@@ -120,7 +120,7 @@ export const connectLink = (origin: string, connection: string) =>
 export const setTokenHint = (connection: string, origin: string, kind: "token" | "oauth") =>
   kind === "oauth"
     ? `Connect yours: open ${connectLink(origin, connection)} and sign in to ${connectionLabel(connection)} there (an agent sends its person this link; nobody pastes a token).`
-    : `In a terminal (never paste a token into a chat with an agent): bun run workspace connections token ${connection} --mine, which reads it from stdin; or curl -X POST ${origin}/_me/connections/${connection}/token -H "Authorization: Bearer $OPENBELT_TOKEN" --data-binary @- , then paste the token and press Ctrl-D.`
+    : `Open ${tokenUrl(origin, connection, "mine")} to paste your token securely (never paste a token into a chat with an agent), or in a terminal run: bun run workspace connections token ${connection} --mine (reads from stdin), or curl -X POST ${origin}/_me/connections/${connection}/token -H "Authorization: Bearer $OPENBELT_TOKEN" --data-binary @-.`
 
 export const levelOf = (
   policy: Policy,
@@ -210,14 +210,24 @@ export const judgeTool = (facts: Facts, tool: string): Decision => {
   if (!facts.tools.has(tool)) {
     const known = [...facts.tools.keys()].toSorted()
 
+    const needsFirstToken =
+      known.length === 0 &&
+      facts.credential !== "none" &&
+      !facts.workspaceToken &&
+      !facts.person.ownToken
+
     const empty =
       facts.signIn.kind === "oauth"
         ? `its tools are listed once someone connects it, and nobody has yet. ${takesMine(facts.credential) ? setTokenHint(facts.connection, facts.origin, "oauth") : askAdmins(facts, "connect it for the workspace", `open ${connectUrl(facts.origin, facts.connection, "workspace")}`)}`
-        : `its tool list is empty. ${askAdmins(facts, "refresh it", `bun run workspace connections refresh ${facts.connection}`)}`
+        : needsFirstToken
+          ? `its tools are listed once someone sets a token for it, and nobody has yet. ${takesMine(facts.credential) ? setTokenHint(facts.connection, facts.origin, "token") : askAdmins(facts, "set its workspace token", `open ${tokenUrl(facts.origin, facts.connection, "workspace")}`)}`
+          : `its tool list is empty. ${askAdmins(facts, "refresh it", `bun run workspace connections refresh ${facts.connection}`)}`
 
     const message = `${facts.connection} has no tool "${tool}"${known.length === 0 ? ` (${empty})` : `: it has ${known.slice(0, 30).join(", ")}${known.length > 30 ? ", ..." : ""}`}`
 
-    if (known.length === 0 && facts.signIn.kind === "oauth") {
+    if (known.length === 0 && (facts.signIn.kind === "oauth" || needsFirstToken)) {
+      const owner = takesMine(facts.credential) ? "mine" : "workspace"
+
       steps.push({
         layer: "workspace",
         text: `refused (tool): ${message}`,
@@ -229,11 +239,10 @@ export const judgeTool = (facts: Facts, tool: string): Decision => {
         setting: "tool",
         message,
         connect: {
-          url: connectUrl(
-            facts.origin,
-            facts.connection,
-            takesMine(facts.credential) ? "mine" : "workspace",
-          ),
+          url:
+            facts.signIn.kind === "oauth"
+              ? connectUrl(facts.origin, facts.connection, owner)
+              : tokenUrl(facts.origin, facts.connection, owner),
           why: "not_connected",
         },
         steps,
@@ -415,7 +424,7 @@ export const judgeCredential = (facts: Facts, as: "workspace" | "me" | undefined
       : askAdmins(
           facts,
           "set it",
-          `bun run workspace connections token ${connection} --workspace (it reads the token from stdin)`,
+          `open ${tokenUrl(facts.origin, connection, "workspace")} or run bun run workspace connections token ${connection} --workspace (reads from stdin)`,
         )
 
   const noWorkspaceToken = () =>
@@ -437,18 +446,24 @@ export const judgeCredential = (facts: Facts, as: "workspace" | "me" | undefined
             url: connectUrl(facts.origin, connection, "workspace"),
             why: workspaceBroken === undefined ? "not_connected" : "reconnect",
           }
-        : undefined,
+        : {
+            url: tokenUrl(facts.origin, connection, "workspace"),
+            why: "not_connected",
+          },
     )
 
   const ownHint = setTokenHint(connection, facts.origin, kind)
 
-  const ownConnect: ConnectLink | undefined =
+  const ownConnect: ConnectLink =
     kind === "oauth"
       ? {
           url: connectUrl(facts.origin, connection, "mine"),
           why: ownBroken === undefined ? "not_connected" : "reconnect",
         }
-      : undefined
+      : {
+          url: tokenUrl(facts.origin, connection, "mine"),
+          why: "not_connected",
+        }
 
   const noOwnToken = () =>
     refuse(

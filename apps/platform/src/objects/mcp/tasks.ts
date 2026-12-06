@@ -759,7 +759,7 @@ export const openMcpTasks = (deps: McpTaskDeps) => {
             answer: (op) => {
               pinCaller(snap)
 
-              return workspaceAnswer(op, env, trace, notes).pipe(
+              return workspaceAnswer(op, env, trace, notes, params.readonly === true).pipe(
                 Effect.ensuring(
                   Effect.sync(() => {
                     pinCaller(undefined)

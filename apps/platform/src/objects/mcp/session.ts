@@ -56,6 +56,7 @@ import {
   skillRpcOf,
   toolsListResultOf,
   UNKNOWN_SESSION,
+  upgradeUrlElicitationError,
   whole,
 } from "./remote.ts"
 import { openMcpTasks } from "./tasks.ts"
@@ -215,7 +216,11 @@ export const openMcpSession = (deps: McpSessionDeps) => {
   /** Each session's client ("claude-code 2.1.3") and negotiated protocol, read once from its saved initialize. */
   const clients = new Map<
     string,
-    { readonly label: string; readonly name: string; readonly protocol: string | undefined }
+    {
+      readonly label: string
+      readonly name: string
+      readonly protocol: string | undefined
+    }
   >()
 
   /** The client and protocol a session's initialize named. */
@@ -319,7 +324,7 @@ export const openMcpSession = (deps: McpSessionDeps) => {
     const outcomes: Array<string> = []
 
     const settle = (answered: Json) => {
-      const reply = unknownOperation(answered)
+      const reply = upgradeUrlElicitationError(unknownOperation(answered))
       const id = idOf(reply)
       const call = pending.get(id)
 
@@ -382,6 +387,7 @@ export const openMcpSession = (deps: McpSessionDeps) => {
     putHeader("level", request.headers["x-openbelt-level"] ?? "")
     putHeader("connections", decodeURIComponent(request.headers["x-openbelt-connections"] ?? ""))
     putHeader("scopes", request.headers["x-openbelt-scopes"] ?? "")
+    putHeader("mcpSurface", request.headers["x-openbelt-mcp-surface"] ?? "")
 
     const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""))
     const claimed = request.headers[SESSION]
@@ -426,7 +432,8 @@ export const openMcpSession = (deps: McpSessionDeps) => {
         identity.person.role === "admin" &&
           identity.person.status !== "removed" &&
           caller().apps === "every" &&
-          caller().level === "all",
+          caller().level === "all" &&
+          caller().connections === "level",
       )
     }
 

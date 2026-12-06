@@ -14,6 +14,37 @@
   let savingTheme = false
   const darkMq = matchMedia("(prefers-color-scheme: dark)")
 
+  /** @type {Set<string>} */
+  const preconnectedWs = new Set()
+
+  /** @param {string} rawHref */
+  const preconnectWs = (rawHref) => {
+    let parsed
+
+    try {
+      parsed = new URL(rawHref, location.href)
+    } catch {
+      return
+    }
+
+    if (parsed.origin === location.origin || preconnectedWs.has(parsed.origin)) return
+
+    preconnectedWs.add(parsed.origin)
+
+    const link = document.createElement("link")
+
+    link.rel = "preconnect"
+    link.href = parsed.origin
+    document.head?.appendChild(link)
+  }
+
+  /** @param {ParentNode} root */
+  const preconnectSwitchers = (root) => {
+    for (const a of root.querySelectorAll("a[data-ws-switch]:not([hidden])")) {
+      if (a instanceof HTMLAnchorElement) preconnectWs(a.href)
+    }
+  }
+
   const effectiveTheme = () => {
     const chosen = document.documentElement.dataset.theme
 
@@ -94,6 +125,7 @@
     }
 
     mark()
+    preconnectSwitchers(pair.menu)
     ;(at === "menu"
       ? pair.menu
       : at === "last"
@@ -121,6 +153,16 @@
   for (const m of menus) {
     const pair = dropdowns.find((d) => d.menu === m) ?? null
 
+    m.addEventListener("mouseover", (e) => {
+      const link = e.target instanceof Element ? e.target.closest("a[data-ws-switch]") : null
+
+      if (link instanceof HTMLAnchorElement) preconnectWs(link.href)
+    })
+    m.addEventListener("focusin", (e) => {
+      const link = e.target instanceof Element ? e.target.closest("a[data-ws-switch]") : null
+
+      if (link instanceof HTMLAnchorElement) preconnectWs(link.href)
+    })
     m.addEventListener("keydown", (e) => {
       const all = items(m)
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null

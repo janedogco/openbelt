@@ -2,11 +2,13 @@ import * as Runtime from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
+import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import type { Json, SecretDeclared } from "@openbelt/model"
+import { type Address, destinationOf, fetchInit } from "../../lib/outbound.ts"
 import { byteString, fromByteString, redactor, Unchecked } from "../../lib/redaction.ts"
 import { saysWho } from "../../auth/session.ts"
-import { lookedUp, type Reach, urlProblem } from "../../connections/upstream.ts"
+import { pinned, type Reach, urlProblem } from "../../connections/upstream.ts"
 import {
   carriedIn,
   carriedMessage,
@@ -236,8 +238,17 @@ export const outbound = Effect.fnUntraced(function* (sent: Sent, policy: Policy,
       urlProblem(sent.url, policy.reach, "fetch") === undefined &&
       policy.network.includes(host)
 
-    const pointsInside = listed ? yield* lookedUp(sent.url) : undefined
-    const outcome = yield* send(sent, policy, fn, pointsInside)
+    // Where the host is, checked public: the request goes to that address, not to where the name points when it connects.
+    const found = listed ? yield* Effect.result(pinned(sent.url)) : undefined
+
+    const outcome = yield* send(
+      sent,
+      policy,
+      fn,
+      found !== undefined && Result.isFailure(found) ? found.failure.message : undefined,
+      found !== undefined && Result.isSuccess(found) ? found.success : undefined,
+    )
+
     const status = outcome.ok ? `${Math.floor(outcome.reply.status / 100)}xx` : "refused"
 
     yield* Effect.annotateCurrentSpan({ "openbelt.status": status })
@@ -274,11 +285,17 @@ const failedInside = (
   }
 }
 
-const send = (sent: Sent, policy: Policy, fn: string, pointsInside: string | undefined) =>
+const send = (
+  sent: Sent,
+  policy: Policy,
+  fn: string,
+  pointsInside: string | undefined,
+  at: Address | undefined,
+) =>
   Effect.promise(() => {
     const handed = { sent: false }
 
-    return attempt(sent, policy, fn, pointsInside, handed).catch((error: Error) =>
+    return attempt(sent, policy, fn, pointsInside, at, handed).catch((error: Error) =>
       failedInside(sent, policy, fn, handed.sent, error),
     )
   })
@@ -288,6 +305,7 @@ const attempt = async (
   policy: Policy,
   fn: string,
   pointsInside: string | undefined,
+  at: Address | undefined,
   handed: { sent: boolean },
 ): Promise<Outcome> => {
   const started = Date.now()
@@ -572,12 +590,16 @@ const attempt = async (
 
   handed.sent = true
 
+  const to = destinationOf(parsed?.href ?? target, at)
+
+  if (to.host !== undefined) headers.set("host", to.host)
+
   try {
-    response = await fetch(parsed?.href ?? target, {
+    response = await fetch(to.url, {
+      ...fetchInit(to),
       method,
       headers,
       body: outBody === null || method === "GET" || method === "HEAD" ? null : outBody,
-      redirect: "manual",
       signal: AbortSignal.timeout(OUTBOUND_LIMITS.ms),
     })
   } catch (error) {

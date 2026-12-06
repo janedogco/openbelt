@@ -3,7 +3,7 @@ import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
 import { type Json, Refused } from "@openbelt/model"
 import { exchange, type Sending, textUpTo } from "../lib/outbound.ts"
-import { correlation, type Reach, resolvesPrivate, urlProblem } from "./upstream-egress.ts"
+import { correlation, pinned, type Reach, urlProblem } from "./upstream-egress.ts"
 import type { UpstreamTool } from "./upstream-wire.ts"
 
 const MAX_UNPICKED = 300
@@ -121,14 +121,14 @@ export const fetchText = Effect.fnUntraced(function* (
 
   if (problem !== undefined) return yield* new Refused({ message: `${what}: ${problem}` })
 
-  yield* resolvesPrivate(url)
-
+  const at = yield* pinned(url)
   const headers = { "user-agent": "OpenBelt-Connections/1", ...(yield* correlation) }
 
   return yield* exchange(
     {
       kind: "api",
       url,
+      at,
       ...init,
       headers: { ...headers, ...Object.fromEntries(new Headers(init.headers).entries()) },
       timeoutMs: SPEC_MS,

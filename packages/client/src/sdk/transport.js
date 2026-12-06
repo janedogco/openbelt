@@ -92,7 +92,33 @@ export const request = async (base, path, init = {}) => {
   }
 
   const trace = response.headers.get("x-openbelt-trace")
-  const body = await response.json().catch(() => null)
+  /** @type {any} */
+  let body = null
+
+  try {
+    const text = await response.text()
+
+    body = text === "" ? null : JSON.parse(text)
+  } catch (cause) {
+    if (response.ok) {
+      /** @type {SdkError} */
+      const error = new Error(
+        label +
+          " answered " +
+          response.status +
+          " with a reply the page couldn't read (" +
+          (cause instanceof Error ? cause.message : String(cause)) +
+          ") (trace " +
+          trace +
+          ")",
+      )
+
+      error.status = response.status
+      error.code = "unreadable"
+      error.trace = trace
+      throw fail(error)
+    }
+  }
 
   if (!response.ok) {
     const message = (body && body.error) || response.status + " " + response.statusText

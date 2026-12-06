@@ -14,6 +14,7 @@ import {
   type ConnectionGrant,
   type ErrorCode,
   type Json,
+  type Person,
   privateApp,
   type RunAuthority,
   type Viewer,
@@ -24,7 +25,28 @@ import { SignInReturn } from "../../connections/signins/index.ts"
 import { textOf } from "../../connections/upstream.ts"
 import { allowAfterSignIn, failed, RUNS_AS, type WorkspaceBase } from "./context.ts"
 
-export const openWorkspaceConnections = (base: WorkspaceBase) => {
+export type WorkspaceConnectionsDeps = {
+  readonly verifyOwnerScheduleCall: (args: {
+    readonly appId: string
+    readonly scheduleFn: string
+    readonly ownerPersonId: string
+    readonly codeDigest: string
+    readonly epoch: number
+  }) => Effect.Effect<
+    | {
+        readonly ok: true
+        readonly person: Person
+        readonly tools: ReadonlyArray<string>
+        readonly aiEnabled: boolean
+        readonly aiFunctions: ReadonlyArray<string>
+      }
+    | { readonly ok: false; readonly reason: string },
+    never,
+    Runtime.HoldingTurn
+  >
+}
+
+export const openWorkspaceConnections = (base: WorkspaceBase, deps: WorkspaceConnectionsDeps) => {
   const {
     kv,
     appDOs,
@@ -109,6 +131,33 @@ export const openWorkspaceConnections = (base: WorkspaceBase) => {
               ),
               (owner): FunctionRunner => ({ kind: "nobody", owner }),
             ),
+          owner_schedule: Effect.fnUntraced(function* (os) {
+            if (env !== undefined)
+              return yield* Effect.fail(
+                `${qualified}: owner-authorized schedules cannot run in preview environments`,
+              )
+
+            if (via.startsWith("app:"))
+              return yield* Effect.fail(
+                `${qualified}: owner-authorized schedule authority cannot cross app boundaries`,
+              )
+
+            const verified = yield* deps.verifyOwnerScheduleCall({
+              appId: record.id,
+              scheduleFn: os.scheduleFn,
+              ownerPersonId: os.ownerPersonId,
+              codeDigest: os.codeDigest,
+              epoch: os.epoch,
+            })
+
+            if (!verified.ok) return yield* Effect.fail(`${qualified}: ${verified.reason}`)
+
+            return {
+              kind: "owner_schedule",
+              person: verified.person,
+              allowedTools: verified.tools,
+            } satisfies FunctionRunner
+          }),
         }),
       ),
     )

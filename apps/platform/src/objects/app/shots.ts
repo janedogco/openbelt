@@ -16,11 +16,12 @@ type Hooks = {
   ) => Effect.Effect<void, never, HoldingTurn>
   readonly note: (trace: string, message: string) => Effect.Effect<void>
   readonly live: () => string | undefined
+  readonly envVersion: (env: string) => Effect.Effect<string | undefined, never, HoldingTurn>
   /** A picture was taken: the workspace's directory shows it from now on. */
   readonly taken: () => Effect.Effect<void, never, HoldingTurn>
   readonly check: Checker["Service"]["check"]
   /** What the app's link preview cards say, or null for none (it has no workspace yet). */
-  readonly card: () => Effect.Effect<CardAsk | null, never, HoldingTurn>
+  readonly card: (version?: string) => Effect.Effect<CardAsk | null, never, HoldingTurn>
   readonly delayMs: number
   readonly refreshMs: number
 }
@@ -62,6 +63,8 @@ const ADDED = [
 ] as const
 
 const ROOT = "shot:root"
+
+const DRAFT_ENV = "shot:draft"
 
 const TRIED = "shot:tried"
 
@@ -161,6 +164,7 @@ export const openShots = Effect.fn("Shots.open")(function* (
   // A picture being taken (minutes at most, and none survives the object): asking for the picture meanwhile books no second one,
   // however long the browser takes.
   let taking = false
+  let takingVersion: string | undefined
 
   const book = (at: number): Effect.Effect<void> =>
     Effect.suspend(() => {
@@ -178,12 +182,40 @@ export const openShots = Effect.fn("Shots.open")(function* (
 
   const take = Effect.fnUntraced(function* () {
     const root = kv.get<string>(ROOT)
-    const version = hooks.live()
 
     kv.delete(DUE)
     const trace = newTrace()
 
-    if (root === undefined || version === undefined) return
+    if (root === undefined) return
+
+    if (taking) {
+      yield* book(Date.now() + 2_000)
+
+      return
+    }
+
+    const liveVersion = hooks.live()
+    const draftEnv = liveVersion === undefined ? kv.get<string>(DRAFT_ENV) : undefined
+
+    if (liveVersion !== undefined) kv.delete(DRAFT_ENV)
+
+    const version =
+      liveVersion !== undefined
+        ? liveVersion
+        : draftEnv === undefined
+          ? undefined
+          : yield* hooks.envVersion(draftEnv)
+
+    if (version === undefined) {
+      if (draftEnv !== undefined) kv.delete(DRAFT_ENV)
+
+      return
+    }
+
+    const targetRoot =
+      draftEnv === undefined
+        ? root
+        : new URL(`_preview/${encodeURIComponent(draftEnv)}/`, root).href
 
     const slot = Runtime.takeSlot("shot", AT_ONCE)
 
@@ -195,120 +227,135 @@ export const openShots = Effect.fn("Shots.open")(function* (
 
     kv.put(TRIED, Date.now())
     taking = true
+    takingVersion = version
 
-    // A version keeps the colour its first card was given (unless openbelt.json names one): a write that changes the picture
-    // doesn't change it.
-    const before = yield* get()
-    const asked = yield* hooks.card()
+    yield* Effect.gen(function* () {
+      // A version keeps the colour its first card was given (unless openbelt.json names one): a write that changes the picture
+      // doesn't change it.
+      const before = yield* get()
+      const asked = yield* hooks.card(draftEnv === undefined ? undefined : version)
 
-    const card =
-      asked === null ||
-      asked.color !== null ||
-      before?.cards === undefined ||
-      before.version !== version
-        ? asked
-        : { ...asked, color: { color: before.cards.color, source: before.cards.source } }
+      const card =
+        asked === null ||
+        asked.color !== null ||
+        before?.cards === undefined ||
+        before.version !== version
+          ? asked
+          : { ...asked, color: { color: before.cards.color, source: before.cards.source } }
 
-    const checked = yield* hooks
-      .check({
-        by: null,
-        // Its host, <app>--<workspace>, names the app.
-        scope: { kind: "picture", app: new URL(root).hostname.split(APP_SEPARATOR)[0] ?? "" },
-        root,
-        path: "",
-        steps: [],
-        width: 1280,
-        screenshot: "gallery",
-        blockWrites: true,
-        people: [],
-        others: [],
-        trace,
-        tools: false,
-        card,
-      })
-      .pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            slot()
-          }),
-        ),
-        Effect.catchTag("Refused", (refused) =>
-          Effect.gen(function* () {
-            const busy = (kv.get<number>(BUSY) ?? 0) + 1
-            const again = busy <= BUSY_RETRIES
+      const checked = yield* hooks
+        .check({
+          by: null,
+          // Its host, <app>--<workspace>, names the app.
+          scope: { kind: "picture", app: new URL(root).hostname.split(APP_SEPARATOR)[0] ?? "" },
+          root: targetRoot,
+          path: "",
+          steps: [],
+          width: 1280,
+          screenshot: "gallery",
+          blockWrites: true,
+          people: [],
+          others: [],
+          trace,
+          tools: false,
+          card,
+        })
+        .pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              slot()
+            }),
+          ),
+          Effect.catchTag("Refused", (refused) =>
+            Effect.gen(function* () {
+              const busy = (kv.get<number>(BUSY) ?? 0) + 1
+              const again = busy <= BUSY_RETRIES
 
-            kv.put(BUSY, again ? busy : 0)
+              kv.put(BUSY, again ? busy : 0)
 
-            if (again) yield* book(Date.now() + spread(BUSY_WAIT_MS * 2 ** (busy - 1)))
+              if (again) yield* book(Date.now() + spread(BUSY_WAIT_MS * 2 ** (busy - 1)))
 
-            yield* hooks.log(
-              "warn",
-              trace,
-              `no picture for the workspace's home page: ${refused.message}${again ? ` Trying again (${busy} of ${BUSY_RETRIES}).` : ""}`,
-            )
-          }),
-        ),
+              yield* hooks.log(
+                "warn",
+                trace,
+                `no picture for the workspace's home page: ${refused.message}${again ? ` Trying again (${busy} of ${BUSY_RETRIES}).` : ""}`,
+              )
+            }),
+          ),
+        )
+
+      if (checked === undefined) return
+
+      kv.delete(BUSY)
+
+      const { report, screenshot, dark, cards, ms } = checked
+      const status = report.status ?? 0
+
+      if (screenshot === undefined || status < 200 || status >= 400) {
+        const why =
+          screenshot === undefined
+            ? (report.errors[0] ?? "the browser took none")
+            : `${targetRoot} answered ${status}${report.errors.length > 0 ? ` (${report.errors.join("; ")})` : ""}`
+
+        yield* hooks.log(
+          "warn",
+          trace,
+          `no picture for the workspace's home page of ${version}: ${why}`,
+        )
+
+        if (draftEnv !== undefined && hooks.live() === version) yield* book(Date.now())
+
+        return
+      }
+
+      const liveNow = hooks.live()
+
+      if (draftEnv !== undefined && liveNow !== undefined && liveNow !== version) return
+
+      const drawn = cards.kind === "drawn" ? cards.cards : undefined
+
+      yield* sql.exec(
+        `INSERT INTO shot (id, version, at, image, dark, card, private_card, title, color, color_source)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET version = excluded.version, at = excluded.at,
+           image = excluded.image, dark = excluded.dark, card = excluded.card, private_card = excluded.private_card,
+           title = excluded.title, color = excluded.color, color_source = excluded.color_source`,
+        version,
+        new Date().toISOString(),
+        screenshot,
+        dark ?? null,
+        drawn?.card ?? null,
+        drawn?.private ?? null,
+        drawn?.title ?? null,
+        drawn?.color ?? null,
+        drawn?.source ?? null,
       )
 
-    if (checked === undefined) return
+      if (cards.kind === "none" && card !== null)
+        yield* hooks.log("warn", trace, `no link preview cards for ${version}: ${cards.why}`)
 
-    kv.delete(BUSY)
+      kv.put(KEPT_FORMAT, FORMAT)
 
-    const { report, screenshot, dark, cards, ms } = checked
-    const status = report.status ?? 0
+      if (draftEnv !== undefined) kv.delete(DRAFT_ENV)
 
-    if (screenshot === undefined || status < 200 || status >= 400) {
-      const why =
-        screenshot === undefined
-          ? (report.errors[0] ?? "the browser took none")
-          : `${root} answered ${status}${report.errors.length > 0 ? ` (${report.errors.join("; ")})` : ""}`
+      if (liveNow !== undefined) yield* hooks.taken()
 
-      yield* hooks.log(
-        "warn",
+      yield* hooks.note(
         trace,
-        `no picture for the workspace's home page of ${version}: ${why}`,
+        `took the ${draftEnv === undefined ? "workspace's home page" : `preview "${draftEnv}"`} picture of ${version} (${Math.round(screenshot.length / 1024)} KB light, ${dark === undefined ? "no dark" : `${Math.round(dark.length / 1024)} KB dark`}, ${(ms / 1000).toFixed(1)}s of browser time)${drawn === undefined ? "" : `, and its link preview cards (${drawn.color}, from its ${SOURCE_SAID[drawn.source]})`}`,
       )
-
-      return
-    }
-
-    const drawn = cards.kind === "drawn" ? cards.cards : undefined
-
-    yield* sql.exec(
-      `INSERT INTO shot (id, version, at, image, dark, card, private_card, title, color, color_source)
-       VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET version = excluded.version, at = excluded.at,
-         image = excluded.image, dark = excluded.dark, card = excluded.card, private_card = excluded.private_card,
-         title = excluded.title, color = excluded.color, color_source = excluded.color_source`,
-      version,
-      new Date().toISOString(),
-      screenshot,
-      dark ?? null,
-      drawn?.card ?? null,
-      drawn?.private ?? null,
-      drawn?.title ?? null,
-      drawn?.color ?? null,
-      drawn?.source ?? null,
-    )
-
-    if (cards.kind === "none" && card !== null)
-      yield* hooks.log("warn", trace, `no link preview cards for ${version}: ${cards.why}`)
-
-    kv.put(KEPT_FORMAT, FORMAT)
-    yield* hooks.taken()
-    yield* hooks.note(
-      trace,
-      `took the workspace's home page picture of ${version} (${Math.round(screenshot.length / 1024)} KB light, ${dark === undefined ? "no dark" : `${Math.round(dark.length / 1024)} KB dark`}, ${(ms / 1000).toFixed(1)}s of browser time)${drawn === undefined ? "" : `, and its link preview cards (${drawn.color}, from its ${SOURCE_SAID[drawn.source]})`}`,
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          taking = false
+          takingVersion = undefined
+        }),
+      ),
     )
   })
 
   const job = yield* Runtime.makeCallback("shot", () =>
     take().pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          taking = false
-        }),
-      ),
       Effect.catchDefect((defect) =>
         hooks.log(
           "warn",
@@ -365,8 +412,61 @@ export const openShots = Effect.fn("Shots.open")(function* (
 
     soon: Effect.fnUntraced(function* (root: string) {
       kv.put(ROOT, root)
+      kv.delete(DRAFT_ENV)
       kv.delete(BUSY)
       yield* book(Date.now() + spread(hooks.delayMs))
+    }),
+
+    /** Explicit user save: shoot right away unless this live version was already pre-shot (or is mid-shot). */
+    now: Effect.fnUntraced(function* (root: string) {
+      kv.put(ROOT, root)
+      kv.delete(DRAFT_ENV)
+      kv.delete(BUSY)
+
+      const liveVersion = hooks.live()
+
+      if (liveVersion === undefined) return
+
+      const existing = yield* get()
+
+      if (
+        existing !== undefined &&
+        existing.version === liveVersion &&
+        (kv.get<number>(KEPT_FORMAT) ?? 1) === FORMAT
+      ) {
+        yield* hooks.taken()
+
+        return
+      }
+
+      if (taking && takingVersion === liveVersion) return
+
+      yield* book(Date.now())
+    }),
+
+    /** Pre-shoot an unsaved Studio draft preview so the picture is ready when the user saves. */
+    draft: Effect.fnUntraced(function* (root: string, env: string) {
+      if (hooks.live() !== undefined) return
+
+      const draftVersion = yield* hooks.envVersion(env)
+
+      if (draftVersion === undefined) return
+
+      const existing = yield* get()
+
+      if (
+        existing !== undefined &&
+        existing.version === draftVersion &&
+        (kv.get<number>(KEPT_FORMAT) ?? 1) === FORMAT
+      )
+        return
+
+      if (taking && takingVersion === draftVersion) return
+
+      kv.put(ROOT, root)
+      kv.put(DRAFT_ENV, env)
+      kv.delete(BUSY)
+      yield* book(Date.now())
     }),
 
     /**

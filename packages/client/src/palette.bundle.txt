@@ -320,15 +320,35 @@
       mark();
     }
     let typing;
+    const PALETTE_TTL = 15000;
+    let homeReq = null;
+    let homeAt = 0;
+    const fetchHomePalette = () => {
+      if (homeReq && Date.now() - homeAt < PALETTE_TTL)
+        return homeReq;
+      const req = fetch("/?palette=1", {
+        cache: "no-store",
+        headers: { accept: "application/json" }
+      }).then((r) => r.ok ? r.json() : null).catch(() => null);
+      homeReq = req;
+      homeAt = Date.now();
+      req.then((body) => {
+        if (!body && homeReq === req)
+          homeReq = null;
+        return;
+      });
+      return req;
+    };
     function ask() {
       clearTimeout(typing);
       const q = S.q.trim();
       const mine = ++S.asked;
       typing = setTimeout(() => {
-        fetch("/?palette=1" + (q ? "&q=" + encodeURIComponent(q) : ""), {
+        const req = q ? fetch("/?palette=1&q=" + encodeURIComponent(q), {
           cache: "no-store",
           headers: { accept: "application/json" }
-        }).then((r) => r.ok ? r.json() : null).then((body) => {
+        }).then((r) => r.ok ? r.json() : null) : fetchHomePalette();
+        req.then((body) => {
           if (mine !== S.asked || !body)
             return;
           S.found = body;
@@ -341,9 +361,9 @@
       const app = APP_FRAME();
       if (app && app.panel && !S.panelAsked) {
         S.panelAsked = true;
-        fetch("/a/" + encodeURIComponent(app.name) + "/_panel", {
+        (window.openbeltPanelData ? window.openbeltPanelData() : fetch("/a/" + encodeURIComponent(app.name) + "/_panel", {
           headers: { accept: "application/json" }
-        }).then((r) => r.ok ? r.json() : null).then((d) => {
+        }).then((r) => r.ok ? r.json() : null)).then((d) => {
           S.panel = d;
           if (dialog?.open)
             render();
@@ -504,6 +524,14 @@
         open();
       }
     });
+    const warmPalette = (e) => {
+      if (e.target instanceof Element && e.target.closest("[data-palette]")) {
+        fetchHomePalette().catch(() => {});
+      }
+    };
+    document.addEventListener("mouseover", warmPalette, { passive: true });
+    document.addEventListener("focusin", warmPalette);
+    document.addEventListener("pointerdown", warmPalette);
     document.addEventListener("click", (e) => {
       const b = e.target instanceof Element && e.target.closest("[data-palette]");
       if (b) {
@@ -513,7 +541,10 @@
     });
     window.openbeltPalette = { open, close, app: APP };
     label();
-    addEventListener("openbelt:swap", label);
+    addEventListener("openbelt:swap", () => {
+      homeReq = null;
+      label();
+    });
   };
   init();
 })();

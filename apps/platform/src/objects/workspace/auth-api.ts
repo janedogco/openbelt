@@ -1,3 +1,4 @@
+import type * as Runtime from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Result from "effect/Result"
@@ -5,26 +6,38 @@ import * as Schema from "effect/Schema"
 import { MAX_WORKSPACE_NAMES } from "../apex/index.ts"
 import { PaidPlan } from "../../billing/index.ts"
 import { secretValueProblem } from "../app/capabilities.ts"
-import { APP_SEPARATOR, hostProblem, MAX_LABEL } from "@openbelt/model/hosts"
+import { APP_SEPARATOR, appUrl, hostProblem, MAX_LABEL } from "@openbelt/model/hosts"
 import {
   AgentApps,
   AgentLevel,
+  type AiScope,
+  type AppRecord,
+  CONNECTIONS_LIMITED_CANT_MANAGE,
   type ErrorCode,
   type Held,
+  holdsEveryConnection,
+  holdsEverything,
   type Json,
   levelRefusal,
   LIMITED_CANT_MANAGE,
+  NetworkHost,
   notInApps,
   Refused,
   secretNameProblem,
+  StoredView,
+  type Viewer,
   WorkspaceId,
   type WorkspaceName,
 } from "@openbelt/model"
 import type { Member } from "../../people/index.ts"
 import { shutUntilClaimed } from "../../billing/trials.ts"
-import { openWorkspaceAuthAi } from "./auth-ai.ts"
+import { owns } from "../../auth/door.ts"
+import { openWorkspaceAuthAi, type WorkspaceAuthAiDeps } from "./auth-ai.ts"
+import type { OwnerScheduleGrantSummary } from "./owner-schedules.ts"
 import { openWorkspaceAuthAiConnect } from "./auth-ai-connect.ts"
+import { openWorkspaceAuthAiRoutes } from "./auth-ai-routes.ts"
 import { openWorkspaceAuthOAuth } from "./auth-oauth.ts"
+import { signInConnectionRoute } from "./signins-grants.ts"
 import {
   APPS,
   CONNECTION_ROUTES,
@@ -35,7 +48,27 @@ import {
   type WorkspaceBase,
 } from "./context.ts"
 
-export const openWorkspaceAuthApi = (base: WorkspaceBase) => {
+export type WorkspaceAuthApiDeps = WorkspaceAuthAiDeps & {
+  readonly setView: (
+    name: string,
+    viewer: Viewer,
+    view: StoredView,
+  ) => Effect.Effect<{ readonly record: AppRecord }, Refused, Runtime.HoldingTurn>
+  readonly listOwnerScheduleGrants: (
+    appId: string,
+  ) => Effect.Effect<ReadonlyArray<OwnerScheduleGrantSummary>, never, Runtime.HoldingTurn>
+  readonly revokeOwnerSchedule: (
+    appName: string,
+    scheduleFn: string,
+    caller: Member,
+  ) => Effect.Effect<
+    { readonly revoked: boolean; readonly app: string; readonly fn: string },
+    Refused,
+    Runtime.HoldingTurn
+  >
+}
+
+export const openWorkspaceAuthApi = (base: WorkspaceBase, deps: WorkspaceAuthApiDeps) => {
   const {
     state,
     sql,
@@ -57,8 +90,11 @@ export const openWorkspaceAuthApi = (base: WorkspaceBase) => {
   } = base
 
   const authOAuth = openWorkspaceAuthOAuth(base)
-  const authAi = openWorkspaceAuthAi(base)
+  const authAi = openWorkspaceAuthAi(base, deps)
   const authAiConnect = openWorkspaceAuthAiConnect(base)
+  const aiRoutes = openWorkspaceAuthAiRoutes(authAiConnect)
+
+  const REDACTED_SECRET_BODY = /^(?:me\/apps\/[^/]+\/secrets\/|(?:me|workspace)\/ai\/key(?:\/|$))/
 
   /** Why apps here couldn't have a host if the workspace were called `to` (`<app>--<to>` passes a DNS label's 63 characters). */
   const hostsTooLong = Effect.fnUntraced(function* (to: string) {
@@ -177,8 +213,7 @@ export const openWorkspaceAuthApi = (base: WorkspaceBase) => {
   ) {
     const within = held.apps
 
-    const caller: Member =
-      within === "every" && held.level === "all" ? who : { ...who, role: "member" }
+    const caller: Member = holdsEverything(held) ? who : { ...who, role: "member" }
 
     if (method !== "GET" && held.level !== "all" && route !== "me/tokens/create")
       return yield* new Refused({
@@ -189,6 +224,17 @@ export const openWorkspaceAuthApi = (base: WorkspaceBase) => {
           who.email,
         ),
       })
+
+    if (
+      method !== "GET" &&
+      !holdsEveryConnection(held) &&
+      (route.startsWith("me/signins/") ||
+        route.startsWith("me/tokens/") ||
+        route.startsWith("me/ai/") ||
+        route.startsWith("me/connections/") ||
+        route.startsWith("me/consents/"))
+    )
+      return yield* new Refused({ message: CONNECTIONS_LIMITED_CANT_MANAGE })
 
     if (route === "workspace/rename") return yield* rename(workspace, caller, method, text, trace)
 
@@ -365,6 +411,66 @@ export const openWorkspaceAuthApi = (base: WorkspaceBase) => {
       return done({ id: asked.id, level: asked.level })
     }
 
+    if (route === "me/signins/connection" && method === "POST")
+      return yield* signInConnectionRoute(
+        base,
+        "connection",
+        workspace,
+        origin,
+        caller,
+        within,
+        text,
+        trace,
+      )
+
+    if (route === "me/signins/tool" && method === "POST")
+      return yield* signInConnectionRoute(
+        base,
+        "tool",
+        workspace,
+        origin,
+        caller,
+        within,
+        text,
+        trace,
+      )
+
+    if (route === "me/signins/tools" && method === "POST")
+      return yield* signInConnectionRoute(
+        base,
+        "tools",
+        workspace,
+        origin,
+        caller,
+        within,
+        text,
+        trace,
+      )
+
+    if (route === "me/ai" && method === "GET")
+      return yield* aiRoutes.status("personal", origin, caller, trace)
+
+    if (route === "workspace/ai" && method === "GET")
+      return yield* aiRoutes.status("workspace", origin, caller, trace)
+
+    if (route === "me/ai/openrouter/start" && method === "POST")
+      return yield* aiRoutes.openRouterStart("personal", origin, caller, within, text, trace)
+
+    if (route === "workspace/ai/openrouter/start" && method === "POST")
+      return yield* aiRoutes.openRouterStart("workspace", origin, caller, within, text, trace)
+
+    if (route === "me/ai/disconnect" && method === "POST")
+      return yield* aiRoutes.disconnect("personal", workspace, caller, within, trace)
+
+    if (route === "workspace/ai/disconnect" && method === "POST")
+      return yield* aiRoutes.disconnect("workspace", workspace, caller, within, trace)
+
+    if (route === "me/ai/key" && method === "POST")
+      return yield* aiRoutes.keyMcp("personal", origin, caller, within, text, trace)
+
+    if (route === "workspace/ai/key" && method === "POST")
+      return yield* aiRoutes.keyMcp("workspace", origin, caller, within, text, trace)
+
     if (route === "me/signins/revoke" && method === "POST") {
       if (within !== "every") return yield* new Refused({ message: LIMITED_CANT_MANAGE })
 
@@ -492,6 +598,142 @@ export const openWorkspaceAuthApi = (base: WorkspaceBase) => {
       return done({ app: calling.name, connection: asked.connection, tools, changed: true })
     }
 
+    const visibilityRoute = /^me\/apps\/([^/]+)\/visibility$/.exec(route)
+
+    if (visibilityRoute !== null && method === "POST") {
+      const appName = decodeURIComponent(visibilityRoute[1] ?? "")
+
+      const asked = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(Schema.Struct({ view: StoredView })),
+      )(text).pipe(
+        Effect.mapError(
+          () =>
+            new Refused({
+              message: 'send {"view":"private" | "workspace"}',
+            }),
+        ),
+      )
+
+      if (within !== "every" && (yield* outsideOf(within, caller, [appName])) !== undefined)
+        return yield* new Refused({ message: notInApps(within, appName) })
+
+      const found = yield* deps.setView(
+        appName,
+        { email: caller.email, name: caller.name },
+        asked.view,
+      )
+
+      const appStub = appDOs.getByName(found.record.id)
+
+      const unpublished = (yield* appStub.published())
+        ? yield* appStub.publish(null, caller.email, trace)
+        : null
+
+      if (unpublished !== null) yield* appStub.shootSoon(appUrl(origin, found.record.name))
+
+      yield* Effect.logInfo(
+        `${caller.email} set ${found.record.name}'s visibility to ${asked.view}${unpublished === null ? "" : " (unpublished public link)"}`,
+      ).pipe(Effect.annotateLogs({ trace, workspace }))
+
+      return done({
+        app: found.record.name,
+        appId: found.record.id,
+        view: asked.view,
+        version: unpublished?.version ?? null,
+        unpublished: unpublished !== null,
+      })
+    }
+
+    const ownerSchedStatusRoute = /^me\/apps\/([^/]+)\/owner-schedules$/.exec(route)
+
+    if (ownerSchedStatusRoute !== null && method === "GET") {
+      const decodedApp = Option.liftThrowable(decodeURIComponent)(ownerSchedStatusRoute[1] ?? "")
+
+      if (Option.isNone(decodedApp)) return yield* new Refused({ message: "invalid app name" })
+
+      const appName = decodedApp.value
+
+      if (within !== "every" && (yield* outsideOf(within, caller, [appName])) !== undefined)
+        return yield* new Refused({ message: notInApps(within, appName) })
+
+      const found = yield* base.standable(appName)
+
+      if (found === null) return yield* new Refused({ message: `there's no app "${appName}"` })
+
+      if (!owns(caller, found.owned) && caller.role !== "admin")
+        return yield* new Refused({
+          message: `only ${found.record.owner} (who owns ${appName}) or a workspace admin may inspect its owner schedules`,
+        })
+
+      const facts = yield* appDOs.getByName(found.record.id).ownerScheduleFacts()
+      const grants = yield* deps.listOwnerScheduleGrants(found.record.id)
+      const byFn = new Map(grants.map((g) => [g.fn, g]))
+
+      const schedules = facts.schedules.map((s) => {
+        const g = byFn.get(s.fn)
+
+        const approved =
+          g !== undefined &&
+          found.view === "private" &&
+          !facts.hasPublic &&
+          !facts.hasWritable &&
+          !facts.hasWebhooks &&
+          facts.codeDigest !== null &&
+          g.codeDigest === facts.codeDigest &&
+          g.epoch === facts.epoch &&
+          JSON.stringify([...g.tools].toSorted((a, b) => a.localeCompare(b))) ===
+            JSON.stringify([...s.tools].toSorted((a, b) => a.localeCompare(b))) &&
+          g.aiEnabled === s.aiEnabled &&
+          JSON.stringify([...g.aiFunctions].toSorted((a, b) => a.localeCompare(b))) ===
+            JSON.stringify([...s.aiFunctions].toSorted((a, b) => a.localeCompare(b)))
+
+        return {
+          fn: s.fn,
+          cron: s.cron,
+          timezone: s.timezone,
+          tools: s.tools,
+          aiEnabled: s.aiEnabled,
+          aiFunctions: s.aiFunctions,
+          approved,
+          approvalUrl: `${origin}/owner-schedules/${encodeURIComponent(found.record.name)}/${encodeURIComponent(s.fn)}`,
+        }
+      })
+
+      return done({
+        app: found.record.name,
+        view: found.view,
+        sealed: found.sealed,
+        epoch: facts.epoch,
+        schedules,
+      })
+    }
+
+    const ownerSchedRevokeRoute = /^me\/apps\/([^/]+)\/owner-schedules\/([^/]+)\/revoke$/.exec(
+      route,
+    )
+
+    if (ownerSchedRevokeRoute !== null && method === "POST") {
+      const decodedApp = Option.liftThrowable(decodeURIComponent)(ownerSchedRevokeRoute[1] ?? "")
+      const decodedFn = Option.liftThrowable(decodeURIComponent)(ownerSchedRevokeRoute[2] ?? "")
+
+      if (Option.isNone(decodedApp) || Option.isNone(decodedFn))
+        return yield* new Refused({ message: "invalid app or schedule function name" })
+
+      const appName = decodedApp.value
+      const scheduleFn = decodedFn.value
+
+      if (within !== "every" && (yield* outsideOf(within, caller, [appName])) !== undefined)
+        return yield* new Refused({ message: notInApps(within, appName) })
+
+      const res = yield* deps.revokeOwnerSchedule(appName, scheduleFn, caller)
+
+      yield* Effect.logInfo(
+        `${caller.email} revoked owner schedule ${res.app}.${res.fn} (was active: ${res.revoked})`,
+      ).pipe(Effect.annotateLogs({ trace, workspace }))
+
+      return done(res)
+    }
+
     return CONNECTION_ROUTES.test(route)
       ? yield* connections
           .act(workspace, origin, caller, route, method, text, trace, directory)
@@ -509,16 +751,56 @@ export const openWorkspaceAuthApi = (base: WorkspaceBase) => {
       text: string,
       trace: string,
       origin: string,
+      search: string,
     ) {
+      const fail = (status: number, code: ErrorCode, error: string) => ({
+        check,
+        answer: { status, body: { error, code, trace } },
+      })
+
+      const aiKeyParamRoute = /^(me|workspace)\/ai\/key\/([^/]+)$/.exec(route)
+
+      if (aiKeyParamRoute !== null) {
+        const scope: AiScope = aiKeyParamRoute[1] === "workspace" ? "workspace" : "personal"
+        const rawProvider = decodeURIComponent(aiKeyParamRoute[2] ?? "")
+
+        if (method !== "POST")
+          return fail(
+            405,
+            "method",
+            `POST /_${aiKeyParamRoute[1]}/ai/key/<provider> with the API key as the body`,
+          )
+
+        const query = new URLSearchParams(search)
+
+        return {
+          check,
+          answer: yield* aiRoutes.keyUpload(
+            workspace,
+            check,
+            scope,
+            rawProvider,
+            text.trim(),
+            {
+              baseUrl: query.get("baseUrl") ?? query.get("base_url") ?? undefined,
+              model: query.get("model") ?? undefined,
+            },
+            trace,
+          ),
+        }
+      }
+
+      if ((route === "me/ai/key" || route === "workspace/ai/key") && method === "POST") {
+        const scope: AiScope = route === "workspace/ai/key" ? "workspace" : "personal"
+        const answer = yield* aiRoutes.keyDirectJson(workspace, check, scope, text, trace)
+
+        if (answer !== undefined) return { check, answer }
+      }
+
       const secretRoute = /^me\/apps\/([^/]+)\/secrets\/([^/]+)$/.exec(route)
 
       if (secretRoute !== null) {
         const [, appName = "", secret = ""] = secretRoute
-
-        const fail = (status: number, code: ErrorCode, error: string) => ({
-          check,
-          answer: { status, body: { error, code, trace } },
-        })
 
         if (method !== "POST")
           return fail(
@@ -565,8 +847,29 @@ export const openWorkspaceAuthApi = (base: WorkspaceBase) => {
             `only ${record.owner} (who owns ${appName}) or a workspace admin (${(yield* people.admins()).join(", ")}) may set its secrets: ask one of them`,
           )
 
+        const rawHosts = new URLSearchParams(search).get("hosts")
+        let hosts: ReadonlyArray<string> | undefined
+
+        if (rawHosts !== null && rawHosts.trim() !== "") {
+          const decodedHosts = Schema.decodeUnknownOption(Schema.Array(NetworkHost))(
+            rawHosts
+              .split(",")
+              .map((h) => h.trim())
+              .filter((h) => h !== ""),
+          )
+
+          if (Option.isNone(decodedHosts) || decodedHosts.value.length === 0)
+            return fail(
+              400,
+              "invalid",
+              'hosts must be a comma-separated list of valid network hosts (e.g. "api.stripe.com")',
+            )
+
+          hosts = decodedHosts.value
+        }
+
         const said = yield* Effect.result(
-          appDOs.getByName(record.id).setSecret(secret, value, check.person.email, trace),
+          appDOs.getByName(record.id).setSecret(secret, value, check.person.email, trace, hosts),
         )
 
         if (Result.isFailure(said)) return fail(400, "invalid", said.failure.message)
@@ -613,6 +916,7 @@ export const openWorkspaceAuthApi = (base: WorkspaceBase) => {
     text: string,
     trace: string,
     origin: string,
+    search = "",
   ) {
     const check = yield* checkToken(token)
 
@@ -643,13 +947,13 @@ export const openWorkspaceAuthApi = (base: WorkspaceBase) => {
             credential: check.credential,
             person: check.person.email,
             tool: `/_${route}`,
-            // A secret's value is the whole body.
-            text: route.startsWith("me/apps/") ? "" : text,
+            // A secret's value is the whole body (or an AI key payload).
+            text: REDACTED_SECRET_BODY.test(route) ? "" : text,
             trace,
           },
-          apiAnswer(workspace, check, route, method, text, trace, origin),
+          apiAnswer(workspace, check, route, method, text, trace, origin, search),
         )
-      : apiAnswer(workspace, check, route, method, text, trace, origin)
+      : apiAnswer(workspace, check, route, method, text, trace, origin, search)
 
     return answer(answered.status, answered.body)
   })

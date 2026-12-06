@@ -35,6 +35,14 @@ const mount = () => {
   let requestClose: (() => void) | undefined
   let destroyed = false
 
+  // The address says what is shown: /d/<app> while Studio (the viewer's draft) is open, /a/<app> (live) once it closes.
+  const addressAs = (prefix: "a" | "d") => {
+    const next = location.pathname.replace(/^\/[ad]\//, `/${prefix}/`)
+
+    if (next !== location.pathname)
+      history.replaceState(history.state, "", next + location.search + location.hash)
+  }
+
   const open = () => {
     if (destroyed) return
 
@@ -46,6 +54,7 @@ const mount = () => {
 
     if (sb !== null) sb.inert = false
     setIsOpen(true)
+    addressAs("d")
 
     if (dispose === undefined) {
       dispose = render(
@@ -74,13 +83,7 @@ const mount = () => {
     shell.classList.remove("ag-mode")
     document.querySelector(".stage")?.classList.remove("studio-narrow")
 
-    const url = new URL(location.href)
-
-    if (url.searchParams.get("edit") === "1") {
-      url.searchParams.delete("edit")
-      history.replaceState(history.state, "", url.pathname + url.search + url.hash)
-    }
-
+    addressAs("a")
     window.dispatchEvent(new CustomEvent("openbelt:studio-refresh"))
   }
 

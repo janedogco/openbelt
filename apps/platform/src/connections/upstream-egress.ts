@@ -8,6 +8,8 @@ import * as Schema from "effect/Schema"
 import { Refused } from "@openbelt/model"
 import * as Runtime from "@openbelt/runtime"
 import { privateAddress } from "@openbelt/runtime/egress"
+import type { Address } from "../lib/outbound.ts"
+import { masked, Unchecked } from "../lib/redaction.ts"
 
 export const correlation = Effect.map(References.CurrentLogAnnotations, (annotations) =>
   Option.match(Schema.decodeUnknownOption(Schema.String)(annotations["trace"]), {
@@ -16,8 +18,59 @@ export const correlation = Effect.map(References.CurrentLogAnnotations, (annotat
   }),
 )
 
-export const redact = (text: string, token: string | undefined) =>
-  token === undefined || token.length < 4 ? text : text.replaceAll(token, "***")
+const UNCHECKED = "(not shown: it would take too long to check for the connection's token)"
+
+/** A token as it goes out besides as is: base64, the way HTTP Basic sends it (with its padding and without). */
+const sentForms = (token: string) => {
+  const encodings = ["utf8", "latin1"] as const
+
+  return [
+    ...new Set(
+      encodings.flatMap((encoding) => {
+        const base64 = Buffer.from(token, encoding).toString("base64")
+
+        return [base64, base64.replace(/=+$/, "")]
+      }),
+    ),
+  ]
+}
+
+/**
+ * `text` without `token`: `***` wherever it shows, as it is stored and as OpenBelt sends it (base64 for HTTP Basic,
+ * percent-encoded in a query), as is or JSON-escaped. So a server that echoes the request it got shows no token.
+ */
+export const redact = (text: string, token: string | undefined) => {
+  if (token === undefined || token.length < 4) return text
+
+  try {
+    return masked(text, [token, ...sentForms(token)], "***")
+  } catch (error) {
+    if (error instanceof Unchecked) return UNCHECKED
+
+    throw error
+  }
+}
+
+/** What a refusal says and carries, to build one from another's. */
+type RefusedWords = {
+  message: string
+  code?: NonNullable<Refused["code"]>
+  said?: string
+  connect?: NonNullable<Refused["connect"]>
+}
+
+/** A refusal whose words hold no `token`: what a server said, or where it sent OpenBelt, can quote the request. */
+export const withoutToken = (token: string | undefined) => (refused: Refused) => {
+  const words: RefusedWords = { message: redact(refused.message, token) }
+
+  if (refused.code !== undefined) words.code = refused.code
+
+  if (refused.said !== undefined) words.said = redact(refused.said, token)
+
+  if (refused.connect !== undefined) words.connect = refused.connect
+
+  return new Refused(words)
+}
 
 const LOCAL_NAMES = new Set(["localhost", "127.0.0.1", "[::1]"])
 
@@ -120,10 +173,7 @@ export const urlProblem = (url: string, reach: Reach, sender: Sender) => {
   return undefined
 }
 
-export type ResolvedPublic = {
-  readonly address: string
-  readonly family: 4 | 6
-}
+export type ResolvedPublic = Address
 
 export const resolvePublic = Effect.fn("upstream.resolvePublic")(function* (url: string) {
   const host = new URL(url).hostname
@@ -185,19 +235,43 @@ export const resolvesPrivate = Effect.fn("upstream.resolvesPrivate")(function* (
 
 const LOOKUP_MS = 60_000
 
-const lookups = new Map<string, { readonly until: number; readonly problem: string | undefined }>()
+/** A host's last lookup: why OpenBelt doesn't send to it, or the public address it was found at (none for an address or localhost). */
+type Looked =
+  | { readonly problem: string }
+  | { readonly problem: undefined; readonly at: ResolvedPublic | undefined }
 
-export const lookedUp = Effect.fn("upstream.lookedUp")(function* (url: string) {
+const lookups = new Map<string, { readonly until: number; readonly looked: Looked }>()
+
+const looked = Effect.fn("upstream.looked")(function* (url: string) {
   const host = new URL(url).hostname
   const known = lookups.get(host)
 
-  if (known !== undefined && known.until > Date.now()) return known.problem
+  if (known !== undefined && known.until > Date.now()) return known.looked
 
-  const checked = yield* Effect.result(resolvesPrivate(url))
-  const problem = Result.isFailure(checked) ? checked.failure.message : undefined
+  const checked = yield* Effect.result(resolvePublic(url))
 
-  if (problem === undefined || !problem.startsWith("couldn't look up"))
-    lookups.set(host, { until: Date.now() + LOOKUP_MS, problem })
+  const found: Looked = Result.isFailure(checked)
+    ? { problem: checked.failure.message }
+    : { problem: undefined, at: checked.success }
 
-  return problem
+  if (found.problem === undefined || !found.problem.startsWith("couldn't look up"))
+    lookups.set(host, { until: Date.now() + LOOKUP_MS, looked: found })
+
+  return found
+})
+
+/** Why OpenBelt doesn't send to `url`'s host (it points at a private address, or doesn't resolve), looked up once a minute. */
+export const lookedUp = (url: string) => Effect.map(looked(url), (found) => found.problem)
+
+/**
+ * The address a request to `url` goes to (outbound.ts, `at`): the one its host was found at when it was checked to be public,
+ * for a minute. The request never looks the name up again, so a name that is public for the check and private for the
+ * connection (DNS rebinding) is sent to the public address, or refused.
+ */
+export const pinned = Effect.fn("upstream.pinned")(function* (url: string) {
+  const found = yield* looked(url)
+
+  if (found.problem !== undefined) return yield* new Refused({ message: found.problem })
+
+  return found.at
 })

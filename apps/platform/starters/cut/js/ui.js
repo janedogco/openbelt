@@ -1,11 +1,14 @@
-// Small DOM helpers, icons, menus, dialogs, toasts and formatters.
+// Small DOM helpers, icons and formatters; menus, dialogs, toasts and busy buttons are the kit's (kit/kit.js).
+import { busy, bytes, confirm, menu as kitMenu, sheet, toast as kitToast } from "../kit/kit.js"
 
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag)
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue
     if (k === "class") el.className = v
-    else if (k === "style" && typeof v === "object") Object.assign(el.style, v)
+    else if (k === "style" && typeof v === "object")
+      for (const [p, x] of Object.entries(v))
+        p.startsWith("--") ? el.style.setProperty(p, x) : (el.style[p] = x)
     else if (k.startsWith("on") && typeof v === "function")
       el.addEventListener(k.slice(2).toLowerCase(), v)
     else if (k === "html") el.innerHTML = v
@@ -107,165 +110,84 @@ const P = {
   wand: '<path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72Z"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/>',
 }
 
-export function icon(name, size = 18) {
+// The brand's sprite (kit/brand/icons/sprite.svg) has these; Cut draws the rest itself, in the same Lucide style.
+const SPRITE = new URL("../kit/brand/icons/sprite.svg", import.meta.url).href
+const IN_SPRITE = {
+  play: "play",
+  pause: "pause",
+  copy: "copy",
+  upload: "upload",
+  download: "download",
+  layers: "layers",
+  lock: "lock",
+  volume: "volume-2",
+  mute: "volume-x",
+  x: "x",
+  check: "check",
+  folder: "folder",
+  full: "maximize",
+  circleX: "circle-x",
+}
+
+export function icon(name, size = 16) {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg")
-  s.setAttribute("viewBox", "0 0 24 24")
-  s.setAttribute("width", size)
-  s.setAttribute("height", size)
-  s.setAttribute("fill", "none")
-  s.setAttribute("stroke", "currentColor")
-  s.setAttribute("stroke-width", "2")
-  s.setAttribute("stroke-linecap", "round")
-  s.setAttribute("stroke-linejoin", "round")
   s.setAttribute("aria-hidden", "true")
   s.classList.add("icon")
+  if (size !== 16) Object.assign(s.style, { width: size + "px", height: size + "px" })
+  if (IN_SPRITE[name]) {
+    s.innerHTML = `<use href="${SPRITE}#${IN_SPRITE[name]}"/>`
+    return s
+  }
+  s.setAttribute("viewBox", "0 0 24 24")
   s.innerHTML = P[name] || ""
   return s
 }
 
+// An icon button: a ghost square (small, for dense rows, with { small: true }), its title its name.
 export function iconBtn(name, title, onClick, opts = {}) {
   return h(
     "button",
     {
-      class: "ibtn " + (opts.class || ""),
+      class: `btn ${opts.kind || "btn-ghost"} ${opts.label ? "" : "btn-square"} ${opts.small ? "btn-sm" : ""} ${opts.class || ""}`,
       title,
       "aria-label": title,
       type: "button",
       onclick: onClick,
     },
-    icon(name, opts.size || 18),
+    icon(name, opts.size || 16),
     opts.label ? h("span", {}, opts.label) : null,
   )
 }
 
-export function btn(label, onClick, cls = "") {
+// A text button: secondary unless a class says otherwise (btn-primary, btn-delete).
+export function btn(label, onClick, cls = "btn-secondary") {
   return h("button", { class: "btn " + cls, type: "button", onclick: onClick }, label)
 }
 
-// Run an async action with the button's loading state.
-export async function busy(button, fn) {
-  if (button.classList.contains("loading")) return
-  button.classList.add("loading")
-  button.disabled = true
-  try {
-    return await fn()
-  } finally {
-    button.classList.remove("loading")
-    button.disabled = false
-  }
-}
+// The kit's behaviours, with the names Cut's code calls them by.
+export { busy }
 
-let toastBox
 export function toast(msg, kind = "") {
-  if (!toastBox) document.body.append((toastBox = h("div", { class: "toasts" })))
-  const t = h("div", { class: "toast " + kind }, msg)
-  toastBox.append(t)
-  setTimeout(() => t.classList.add("out"), 2600)
-  setTimeout(() => t.remove(), 3000)
+  kitToast(msg, { tone: kind === "error" ? "error" : undefined })
 }
 
-let openMenuEl = null
-export function closeMenu() {
-  openMenuEl?.remove()
-  openMenuEl = null
-}
-// items: [{ label, icon, kbd, onClick, danger, disabled } | "-"]
+// items: [{ label, icon, kbd, onClick, danger, disabled } | "-"]; at a point, or under an element.
 export function menu(x, y, items) {
-  closeMenu()
-  const m = h(
-    "div",
-    { class: "menu", role: "menu" },
-    items.map((it) =>
-      it === "-"
-        ? h("div", { class: "menu-sep" })
-        : h(
-            "button",
-            {
-              class: "menu-item" + (it.danger ? " danger" : ""),
-              disabled: it.disabled,
-              type: "button",
-              onclick: () => {
-                closeMenu()
-                it.onClick()
-              },
-            },
-            it.icon ? icon(it.icon, 16) : h("span", { class: "menu-icon-pad" }),
-            h("span", { class: "menu-label" }, it.label),
-            it.kbd ? h("kbd", {}, it.kbd) : null,
-          ),
-    ),
-  )
-  document.body.append(m)
-  const r = m.getBoundingClientRect()
-  m.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + "px"
-  m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + "px"
-  openMenuEl = m
-  setTimeout(() => {
-    const off = (e) => {
-      if (!m.contains(e.target)) {
-        closeMenu()
-        removeEventListener("pointerdown", off, true)
-      }
-    }
-    addEventListener("pointerdown", off, true)
-  })
-  return m
+  const at = x instanceof Element ? x : { x, y }
+  return kitMenu(
+    at,
+    items
+      .filter(Boolean)
+      .map((it) => (it === "-" ? it : { ...it, icon: it.icon ? icon(it.icon) : null })),
+  ).el
 }
 
 export function modal(title, body, { wide = false, onClose } = {}) {
-  const close = () => {
-    back.remove()
-    removeEventListener("keydown", onKey, true)
-    onClose?.()
-  }
-  const onKey = (e) => {
-    if (e.key === "Escape") {
-      e.stopPropagation()
-      close()
-    }
-  }
-  const back = h(
-    "div",
-    { class: "modal-back", onpointerdown: (e) => e.target === back && close() },
-    h(
-      "div",
-      { class: "modal" + (wide ? " wide" : ""), role: "dialog", "aria-label": title },
-      h("div", { class: "modal-head" }, h("h2", {}, title), iconBtn("x", "Close", close)),
-      h("div", { class: "modal-body" }, body),
-    ),
-  )
-  addEventListener("keydown", onKey, true)
-  document.body.append(back)
-  return { close, el: back }
+  return sheet(title, body, { wide, onClose })
 }
 
 export function confirmDialog(title, text, okLabel = "Delete") {
-  return new Promise((resolve) => {
-    let done = false
-    const m = modal(
-      title,
-      h(
-        "div",
-        { class: "confirm" },
-        h("p", {}, text),
-        h(
-          "div",
-          { class: "row end" },
-          btn("Cancel", () => m.close()),
-          btn(
-            okLabel,
-            () => {
-              done = true
-              resolve(true)
-              m.close()
-            },
-            "danger",
-          ),
-        ),
-      ),
-      { onClose: () => !done && resolve(false) },
-    )
-  })
+  return confirm({ title, body: text, ok: okLabel, danger: true })
 }
 
 export function fmtTime(t, fps = 30) {
@@ -283,12 +205,7 @@ export function fmtDur(t) {
   return `${m}:${String(s).padStart(2, "0")}`
 }
 
-export function fmtBytes(n) {
-  if (n < 1024) return n + " B"
-  if (n < 1048576) return (n / 1024).toFixed(0) + " KB"
-  if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB"
-  return (n / 1073741824).toFixed(2) + " GB"
-}
+export const fmtBytes = bytes
 
 export function ago(ms) {
   const s = (Date.now() - ms) / 1000

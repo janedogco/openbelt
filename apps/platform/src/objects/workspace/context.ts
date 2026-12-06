@@ -210,12 +210,15 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
   config: WorkspaceConfig,
   listed: (email: string) => Effect.Effect<void, never, Runtime.HoldingTurn>,
   onPersonRemoved: (person: PersonId) => Effect.Effect<void, never, Runtime.HoldingTurn>,
+  onRegrouped: (email: string) => Effect.Effect<void, never, Runtime.HoldingTurn>,
 ) {
   const { sql, kv } = state.storage
 
   const filesUsed = Effect.fnUntraced(function* () {
+    // Stored files and the holds of uploads under way; a lapsed hold (its process died mid-upload) counts for nothing.
     const [row] = yield* (yield* sql.exec<{ n: number | null }>(
-      "SELECT SUM(bytes) AS n FROM file_usage",
+      "SELECT (SELECT COALESCE(SUM(bytes), 0) FROM file_usage) + (SELECT COALESCE(SUM(bytes), 0) FROM file_holds WHERE until > ?) AS n",
+      Date.now(),
     )).toArray()
 
     return row?.n ?? 0
@@ -239,7 +242,7 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
     return row ?? null
   })
 
-  /** App `name` with who owns it and who can view it: what the door (door.ts standingOf) reads. Null when there's no such app. */
+  /** App `name` with who owns it, who can view it, and whether it is sealed by an active owner-schedule grant. */
   const standable = Effect.fnUntraced(function* (name: string) {
     const [row] = yield* (yield* sql.exec<Row & { owner_person: string | null; view: string }>(
       "SELECT name, id, owner, created, description, owner_person, view FROM apps WHERE name = ?",
@@ -248,10 +251,16 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
 
     if (row === undefined) return null
 
+    const [sealedRow] = yield* (yield* sql.exec<{ n: number }>(
+      "SELECT EXISTS (SELECT 1 FROM owner_schedule_grants WHERE app_id = ?) AS n",
+      row.id,
+    )).toArray()
+
     const { owner_person: ownedBy, view: kept, ...record } = row
     const view: StoredView = kept === "private" ? "private" : "workspace"
+    const sealed = (sealedRow?.n ?? 0) === 1
 
-    return { record, view, owned: { owner: record.owner, ownedBy, view } }
+    return { record, view, sealed, owned: { owner: record.owner, ownedBy, view, sealed } }
   })
 
   /** Whether app `name` is private from `person`: they may not open it, and no list names it to them. */
@@ -299,6 +308,8 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
         concurrency: 8,
       }),
     )
+
+    if (kind === "regrouped") yield* onRegrouped(email)
 
     return closed.reduce((sum, n) => sum + n, 0)
   })

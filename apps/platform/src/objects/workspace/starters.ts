@@ -4,6 +4,7 @@
 // first), _next.md, the next steps starter_add tells an agent to offer once the person has its link (docs/start.md), and its gallery
 // picture made ahead (_picture.webp, _picture-dark.webp), with _picture.json naming the files and data it
 // shows (bun run starters:pictures makes them), so a new starter's card has its picture at once instead of after a browser's.
+import { isUtf8 } from "node:buffer"
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join, relative } from "node:path"
@@ -204,6 +205,15 @@ const filesIn = (dir: string): ReadonlyArray<string> =>
     .map((entry) => relative(dir, join(entry.parentPath, entry.name)))
     .toSorted()
 
+/** A starter's file as deploy takes it: text as it is, anything else (a font) in base64. */
+const fileAt = (dir: string, path: string): AppFile => {
+  const bytes = readFileSync(join(dir, path))
+
+  return isUtf8(bytes)
+    ? { path, content: bytes.toString("utf8") }
+    : { path, base64: bytes.toString("base64") }
+}
+
 const pictureOf = (name: string, dir: string, hash: string): Starter["picture"] => {
   if (UNPICTURED.has(name)) return { kind: "unpictured" }
 
@@ -251,9 +261,7 @@ const starterAt = (name: string): Starter => {
     inside: insideOf(dir, about, paths),
     next: paths.includes(NEXT) ? readFileSync(join(dir, NEXT), "utf8").trim() : null,
     icon: appIconSvg(about.icon ?? null),
-    files: paths
-      .filter((path) => !path.startsWith("_"))
-      .map((path) => ({ path, content: readFileSync(join(dir, path), "utf8") })),
+    files: paths.filter((path) => !path.startsWith("_")).map((path) => fileAt(dir, path)),
     seed: Object.entries(seed).map(([collection, docs]) => ({
       collection,
       writes: docs.map((doc): BatchWrite =>

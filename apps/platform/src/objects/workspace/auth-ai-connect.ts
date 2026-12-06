@@ -14,6 +14,8 @@ import {
   AiPickerProviderIdSchema,
   WORKSPACE_AI_OWNER,
   aiProviderManageUrl,
+  aiProviderName,
+  formatCreditSummary,
   maskApiKey,
   normalizeProviderBaseUrl,
   openRouterAuthorizeUrl,
@@ -26,8 +28,17 @@ import {
   type AiProviderId,
   type AiScope,
 } from "../../ai/providers.ts"
-import type { Viewer } from "@openbelt/model"
+import type { AiKeyProvider, Json, Viewer } from "@openbelt/model"
+import type { Member } from "../../people/index.ts"
 import type { WorkspaceBase } from "./context.ts"
+
+const AI_ENV_HINTS: Readonly<Record<AiKeyProvider, string>> = {
+  openai: "OPENAI_API_KEY",
+  anthropic: "ANTHROPIC_API_KEY",
+  gemini: "GEMINI_API_KEY",
+  opencode: "OPENCODE_API_KEY",
+  custom: "AI_API_KEY",
+}
 
 type StoredAiSummary = {
   readonly provider: AiProviderId
@@ -42,6 +53,52 @@ type StoredAiSummary = {
 }
 
 const decodePickerProvider = Schema.decodeUnknownOption(AiPickerProviderIdSchema)
+
+const summaryJson = (summary: StoredAiSummary | null): Json =>
+  summary === null
+    ? null
+    : {
+        provider: summary.provider,
+        name: aiProviderName(summary.provider),
+        label: summary.label,
+        email: summary.email,
+        baseUrl: summary.baseUrl,
+        model: summary.model,
+        manageUrl: summary.manageUrl,
+        creditSummary: formatCreditSummary({
+          limit: summary.creditLimit,
+          limitRemaining: summary.creditRemaining,
+        }),
+        creditRemaining: summary.creditRemaining,
+        creditLimit: summary.creditLimit,
+        updated: summary.updated,
+      }
+
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+
+const aiKeyCommands = (
+  scope: AiScope,
+  provider: AiKeyProvider,
+  origin: string,
+  opts?: { readonly baseUrl?: string | undefined; readonly model?: string | undefined },
+) => {
+  const wsFlag = scope === "workspace" ? " --workspace" : ""
+
+  const extraFlags = [
+    opts?.baseUrl !== undefined && opts.baseUrl.trim() !== ""
+      ? ` --base-url ${shellQuote(opts.baseUrl.trim())}`
+      : "",
+    opts?.model !== undefined && opts.model.trim() !== ""
+      ? ` --model ${shellQuote(opts.model.trim())}`
+      : "",
+  ].join("")
+
+  const url = `${origin}/_ai/connect?provider=${encodeURIComponent(provider)}${scope === "workspace" ? "&scope=workspace" : ""}`
+  const cli = `echo "$API_KEY" | openbelt ai key ${provider}${wsFlag}${extraFlags}`
+  const fromEnvCli = `openbelt ai key ${provider} --from-env ${AI_ENV_HINTS[provider]}${wsFlag}${extraFlags}`
+
+  return { url, cli, fromEnvCli }
+}
 
 export const openWorkspaceAuthAiConnect = (base: WorkspaceBase) => {
   const { sql, config, aiSealer, people } = base
@@ -101,6 +158,98 @@ export const openWorkspaceAuthAiConnect = (base: WorkspaceBase) => {
     }
   })
 
+  const aiStatusForMember = Effect.fnUntraced(function* (
+    caller: Member,
+    scope: AiScope,
+    origin: string,
+  ) {
+    const serverConfigured = apiKeyFromConfig(aiConfig) !== null
+    const stub = aiConfig.stub === "on"
+    const workspace = yield* readStoredSummary(WORKSPACE_AI_OWNER, false)
+
+    if (scope === "workspace") {
+      const source = workspace !== null ? "workspace" : serverConfigured ? "server" : "none"
+
+      return {
+        configured: workspace !== null,
+        source,
+        provider: workspace?.provider ?? null,
+        name: workspace === null ? null : aiProviderName(workspace.provider),
+        label: workspace?.label ?? null,
+        email: workspace?.email ?? null,
+        model: workspace?.model ?? null,
+        creditSummary:
+          workspace === null
+            ? null
+            : formatCreditSummary({
+                limit: workspace.creditLimit,
+                limitRemaining: workspace.creditRemaining,
+              }),
+        workspace: summaryJson(workspace),
+        serverConfigured,
+        stub,
+        connectUrl: `${origin}/_ai/connect?scope=workspace`,
+      } satisfies Readonly<Record<string, Json>>
+    }
+
+    const personal = yield* readStoredSummary(caller.email, aiConfig.chatgpt === "on")
+    const active = personal ?? workspace
+
+    const source =
+      personal !== null
+        ? "personal"
+        : workspace !== null
+          ? "workspace"
+          : serverConfigured
+            ? "server"
+            : "none"
+
+    return {
+      configured: source !== "none",
+      source,
+      provider: active?.provider ?? null,
+      name: active === null ? null : aiProviderName(active.provider),
+      label: active?.label ?? null,
+      email: active?.email ?? null,
+      model: active?.model ?? null,
+      creditSummary:
+        active === null
+          ? null
+          : formatCreditSummary({
+              limit: active.creditLimit,
+              limitRemaining: active.creditRemaining,
+            }),
+      personal: summaryJson(personal),
+      workspace: summaryJson(workspace),
+      serverConfigured,
+      stub,
+      connectUrl: `${origin}/_ai/connect`,
+    } satisfies Readonly<Record<string, Json>>
+  })
+
+  const aiKeyGuideForMember = Effect.fnUntraced(function* (
+    caller: Member,
+    scope: AiScope,
+    provider: AiKeyProvider,
+    origin: string,
+    opts?: { readonly baseUrl?: string | undefined; readonly model?: string | undefined },
+  ) {
+    const { url, cli, fromEnvCli } = aiKeyCommands(scope, provider, origin, opts)
+    const status = yield* aiStatusForMember(caller, scope, origin)
+    const name = aiProviderName(provider)
+
+    return {
+      scope,
+      provider,
+      name,
+      url,
+      cli,
+      fromEnvCli,
+      status,
+      next: `Give the person url (${url}) to enter their ${name} API key in the browser, or have them run \`${cli}\` (or \`${fromEnvCli}\`) in their terminal. Never ask for the key in chat.`,
+    } satisfies Readonly<Record<string, Json>>
+  })
+
   const aiConnectInfo = Effect.fn("WorkspaceDO.aiConnectInfo")(function* (viewer: Viewer | null) {
     if (viewer === null) return { ok: false as const }
     const admission = yield* people.admit(viewer)
@@ -130,22 +279,13 @@ export const openWorkspaceAuthAiConnect = (base: WorkspaceBase) => {
     }
   })
 
-  const aiOpenRouterStart = Effect.fn("WorkspaceDO.aiOpenRouterStart")(function* (
-    viewer: Viewer | null,
+  const aiOpenRouterStartForMember = Effect.fnUntraced(function* (
+    caller: Member,
     scope: AiScope,
     callbackBaseUrl: string,
     returnTo: string,
   ) {
-    if (viewer === null) return { ok: false as const, error: "Sign in to this workspace first" }
-    const admission = yield* people.admit(viewer)
-
-    if (admission.kind !== "member")
-      return { ok: false as const, error: "Only workspace members can connect AI" }
-
-    if (scope === "workspace" && admission.person.role !== "admin")
-      return { ok: false as const, error: "Only workspace admins can configure workspace AI" }
-
-    const person = admission.person.email
+    const person = caller.email
     const pkce = openRouterPkce()
     const callbackUrl = `${callbackBaseUrl.replace(/\/+$/, "")}/${pkce.state}`
 
@@ -168,7 +308,7 @@ export const openWorkspaceAuthAiConnect = (base: WorkspaceBase) => {
       challenge: pkce.challenge,
     })
 
-    return { ok: true as const, authorizeUrl, state: pkce.state }
+    return { authorizeUrl, state: pkce.state }
   })
 
   const aiOpenRouterFinish = Effect.fn("WorkspaceDO.aiOpenRouterFinish")(function* (
@@ -262,8 +402,8 @@ export const openWorkspaceAuthAiConnect = (base: WorkspaceBase) => {
     return { ok: true as const, scope, label, returnTo: pending.return_to }
   })
 
-  const aiKeySave = Effect.fn("WorkspaceDO.aiKeySave")(function* (
-    viewer: Viewer | null,
+  const aiKeySaveForMember = Effect.fnUntraced(function* (
+    caller: Member,
     params: {
       readonly scope: AiScope
       readonly provider: AiPickerProviderId
@@ -272,17 +412,14 @@ export const openWorkspaceAuthAiConnect = (base: WorkspaceBase) => {
       readonly model?: string | undefined
     },
   ) {
-    if (viewer === null) return { ok: false as const, error: "Sign in to this workspace first" }
-    const admission = yield* people.admit(viewer)
-
-    if (admission.kind !== "member")
-      return { ok: false as const, error: "Only workspace members can connect AI" }
-
-    if (params.scope === "workspace" && admission.person.role !== "admin")
+    if (params.scope === "workspace" && caller.role !== "admin")
       return { ok: false as const, error: "Only workspace admins can configure workspace AI" }
 
     if (params.provider === "openrouter") {
-      return { ok: false as const, error: "Connect OpenRouter with Sign in on /_ai/connect" }
+      return {
+        ok: false as const,
+        error: "Connect OpenRouter with ai_openrouter_connect (or Sign in on /_ai/connect)",
+      }
     }
 
     const provider = params.provider
@@ -311,7 +448,7 @@ export const openWorkspaceAuthAiConnect = (base: WorkspaceBase) => {
 
     if (!validated.ok) return { ok: false as const, error: validated.error }
 
-    const ownerKey = params.scope === "workspace" ? WORKSPACE_AI_OWNER : admission.person.email
+    const ownerKey = params.scope === "workspace" ? WORKSPACE_AI_OWNER : caller.email
     const cleanKey = params.apiKey.trim()
     const sealed = cleanKey === "" ? "" : yield* aiSealer.seal(cleanKey, ownerKey)
     const metaJson = validated.meta !== null ? JSON.stringify(validated.meta) : null
@@ -351,18 +488,27 @@ export const openWorkspaceAuthAiConnect = (base: WorkspaceBase) => {
     }
   })
 
-  const aiDisconnect = Effect.fn("WorkspaceDO.aiDisconnect")(function* (
+  const aiKeySave = Effect.fn("WorkspaceDO.aiKeySave")(function* (
     viewer: Viewer | null,
-    scope: AiScope,
+    params: {
+      readonly scope: AiScope
+      readonly provider: AiPickerProviderId
+      readonly apiKey: string
+      readonly baseUrl?: string | undefined
+      readonly model?: string | undefined
+    },
   ) {
-    if (viewer === null) return { ok: false as const }
+    if (viewer === null) return { ok: false as const, error: "Sign in to this workspace first" }
     const admission = yield* people.admit(viewer)
 
-    if (admission.kind !== "member") return { ok: false as const }
+    if (admission.kind !== "member")
+      return { ok: false as const, error: "Only workspace members can connect AI" }
 
-    if (scope === "workspace" && admission.person.role !== "admin") return { ok: false as const }
+    return yield* aiKeySaveForMember(admission.person, params)
+  })
 
-    const ownerKey = scope === "workspace" ? WORKSPACE_AI_OWNER : admission.person.email
+  const aiDisconnectForMember = Effect.fnUntraced(function* (caller: Member, scope: AiScope) {
+    const ownerKey = scope === "workspace" ? WORKSPACE_AI_OWNER : caller.email
 
     const [row] = yield* (yield* sql.exec<{
       provider: string
@@ -385,8 +531,6 @@ export const openWorkspaceAuthAiConnect = (base: WorkspaceBase) => {
       if (refresh !== undefined)
         yield* Runtime.away(Effect.promise(() => siwcRevokeToken(row.client_id, refresh)))
     }
-
-    return { ok: true as const }
   })
 
   const aiSiwcStart = Effect.fn("WorkspaceDO.aiSiwcStart")(function* (
@@ -547,10 +691,14 @@ export const openWorkspaceAuthAiConnect = (base: WorkspaceBase) => {
 
   return {
     aiConnectInfo,
-    aiOpenRouterStart,
+    aiStatusForMember,
+    aiKeyCommands,
+    aiKeyGuideForMember,
+    aiOpenRouterStartForMember,
     aiOpenRouterFinish,
     aiKeySave,
-    aiDisconnect,
+    aiKeySaveForMember,
+    aiDisconnectForMember,
     aiSiwcStart,
     aiSiwcFinish,
   }

@@ -17,7 +17,7 @@ import {
   parseStoredAiMeta,
   type AiScope,
 } from "../../ai/providers.ts"
-import { privateApp, type Viewer } from "@openbelt/model"
+import { type Person, privateApp, type Viewer } from "@openbelt/model"
 import { refusalOf } from "../../people/index.ts"
 import type { WorkspaceBase } from "./context.ts"
 
@@ -38,7 +38,29 @@ type AiCredRow = {
 
 const decodePickerProvider = Schema.decodeUnknownOption(AiPickerProviderIdSchema)
 
-export const openWorkspaceAuthAi = (base: WorkspaceBase) => {
+export type WorkspaceAuthAiDeps = {
+  readonly verifyOwnerScheduleCall: (args: {
+    readonly appId: string
+    readonly scheduleFn: string
+    readonly ownerPersonId: string
+    readonly codeDigest: string
+    readonly epoch: number
+  }) => Effect.Effect<
+    | {
+        readonly ok: true
+        readonly person: Person
+        readonly tools: ReadonlyArray<string>
+        readonly aiEnabled: boolean
+        readonly aiFunctions: ReadonlyArray<string>
+      }
+    | { readonly ok: false; readonly reason: string },
+    never,
+    Runtime.HoldingTurn
+  >
+  readonly consumeDailyAiBudget: (appId: string, scheduleFn: string) => string | undefined
+}
+
+export const openWorkspaceAuthAi = (base: WorkspaceBase, deps: WorkspaceAuthAiDeps) => {
   const {
     sql,
     appDOs,
@@ -399,6 +421,68 @@ export const openWorkspaceAuthAi = (base: WorkspaceBase) => {
     return { auth, connectUrl }
   })
 
+  /**
+   * Resolve AI credentials for an owner-authorized schedule run: verifies the pinned grant, enforces
+   * the per-schedule daily call cap, and uses ONLY the owner's personal AI provider (never falling
+   * back to workspace AI or OPENBELT_AI_API_KEY).
+   */
+  const aiResolveOwnerSchedule = Effect.fn("WorkspaceDO.aiResolveOwnerSchedule")(function* (args: {
+    readonly appName: string
+    readonly scheduleFn: string
+    readonly ownerPersonId: string
+    readonly codeDigest: string
+    readonly epoch: number
+    readonly workspaceOrigin: string
+  }) {
+    const record = yield* app(args.appName)
+
+    if (record === null)
+      return { ok: false as const, code: "not_allowed" as const, message: "app not found" }
+
+    const verified = yield* deps.verifyOwnerScheduleCall({
+      appId: record.id,
+      scheduleFn: args.scheduleFn,
+      ownerPersonId: args.ownerPersonId,
+      codeDigest: args.codeDigest,
+      epoch: args.epoch,
+    })
+
+    if (!verified.ok)
+      return { ok: false as const, code: "not_allowed" as const, message: verified.reason }
+
+    if (!verified.aiEnabled)
+      return {
+        ok: false as const,
+        code: "not_allowed" as const,
+        message: `owner schedule "${args.scheduleFn}" is not approved to call ctx.ai.run`,
+      }
+
+    const budgetProblem = deps.consumeDailyAiBudget(record.id, args.scheduleFn)
+
+    if (budgetProblem !== undefined)
+      return { ok: false as const, code: "rate_limited" as const, message: budgetProblem }
+
+    const auth: ResolvedAiAuth | null =
+      aiConfig.stub === "on"
+        ? ({ kind: "stub" as const } satisfies ResolvedAiAuth)
+        : yield* resolveStoredAiAuth(verified.person.email, "personal")
+
+    if (auth === null)
+      return {
+        ok: false as const,
+        code: "needs_token" as const,
+        message: `Connect your personal AI provider at ${args.workspaceOrigin}/_ai/connect (owner-authorized schedules never fall back to workspace or platform AI keys)`,
+        connectUrl: `${args.workspaceOrigin}/_ai/connect?app=${encodeURIComponent(args.appName)}`,
+      }
+
+    return {
+      ok: true as const,
+      auth,
+      aiFunctions: verified.aiFunctions,
+      connectUrl: `${args.workspaceOrigin}/_ai/connect?app=${encodeURIComponent(args.appName)}`,
+    }
+  })
+
   const aiResolveAgent = Effect.fn("WorkspaceDO.aiResolveAgent")(function* (
     personEmail: string,
     workspaceOrigin: string,
@@ -434,6 +518,7 @@ export const openWorkspaceAuthAi = (base: WorkspaceBase) => {
     aiStatusFor,
     aiResolveStep,
     aiResolveFunction,
+    aiResolveOwnerSchedule,
     aiResolveAgent,
   }
 }

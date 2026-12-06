@@ -53,8 +53,12 @@ const DEPTH_MAX = 5
 const SECRET_KEY =
   /secret|token|passw|api[-_]?key|private[-_]?key|authorization|cookie|credential|^(?:x-)?auth$/i
 
-/** Arguments that are secrets by the tool: set_secret's value. */
-const SEALED = new Map<string, ReadonlyArray<string>>([["set_secret", ["value"]]])
+/** Arguments that are secrets by the tool: set_secret's value and AI provider API keys. */
+const SEALED = new Map<string, ReadonlyArray<string>>([
+  ["set_secret", ["value"]],
+  ["ai_key_set", ["apiKey"]],
+  ["ai_workspace_key_set", ["apiKey"]],
+])
 
 type Node = { readonly [key: string]: Json }
 
@@ -338,6 +342,15 @@ const SessionLost = Schema.decodeUnknownOption(
  */
 export const sessionLost = (reply: Json) => Option.isSome(SessionLost(reply))
 
+/** JSON-RPC error outcome: -32042 (MCP URL elicitation required) is a user-action refusal, -32601/-32602 are invalid requests, anything else is a defect. */
+const rpcErrorOutcome = (code: number): ToolOutcome => {
+  if (code === -32042) return "refused"
+
+  if (code === -32602 || code === -32601) return "invalid"
+
+  return "defect"
+}
+
 /** What a reply to one tools/call says became of it. */
 export const judge = (reply: Json): Judged =>
   Option.match(Reply(reply), {
@@ -345,7 +358,7 @@ export const judge = (reply: Json): Judged =>
     onSome: ({ result, error }): Judged => {
       if (error !== undefined)
         return {
-          outcome: error.code === -32602 || error.code === -32601 ? "invalid" : "defect",
+          outcome: rpcErrorOutcome(error.code),
           error: error.message,
           trace: namedTrace(error.message),
         }

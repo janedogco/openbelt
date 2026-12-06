@@ -183,7 +183,7 @@ function createIntroManager(state) {
         skipTaskbar: true,
         enableLargerThanScreen: true,
         autoHideMenuBar: true,
-        title: "OpenBelt Desktop Intro",
+        title: "OpenBelt Intro",
         show: false,
         backgroundColor: "#00000000",
         webPreferences: {

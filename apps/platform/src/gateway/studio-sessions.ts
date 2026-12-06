@@ -1,10 +1,11 @@
-import AgentDO, { agentActorId, studioPreviewOf } from "../objects/studio/agent.ts"
+import AgentDO from "../objects/studio/agent.ts"
+import { agentActorId, slugCandidatesFor } from "../lib/studio.ts"
 import { cappedBody } from "../objects/app/index.ts"
 import { colorOfName } from "../lib/colors.ts"
 import { reaches } from "../auth/door.ts"
 import { appOrigin } from "@openbelt/model/hosts"
 import { json } from "../lib/http.ts"
-import { AppName, appNameProblem, isSlug, type Workspace } from "@openbelt/model"
+import { AppName, type Workspace } from "@openbelt/model"
 import type { GatewayContext } from "./context.ts"
 import type { StudioAuth } from "./studio-auth.ts"
 import * as Effect from "effect/Effect"
@@ -19,47 +20,6 @@ const BuildBody = Schema.fromJsonString(
     form: Schema.optionalKey(Schema.String),
   }),
 )
-
-const STOP_WORDS = new Set([
-  "a",
-  "an",
-  "the",
-  "for",
-  "my",
-  "our",
-  "to",
-  "of",
-  "and",
-  "with",
-  "that",
-  "this",
-  "site",
-  "app",
-  "web",
-  "page",
-  "build",
-  "make",
-  "create",
-  "simple",
-  "small",
-  "new",
-])
-
-const slugFromPrompt = (prompt: string): string => {
-  const words = prompt
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length >= 2 && !STOP_WORDS.has(w))
-    .slice(0, 3)
-
-  const candidate = words.join("-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 28)
-
-  if (candidate.length >= 2 && isSlug(candidate) && appNameProblem(candidate) === undefined)
-    return candidate
-
-  return `studio-${Math.random().toString(36).slice(2, 6)}`
-}
 
 export const openStudioSessions = (ctx: GatewayContext, studioAuth: StudioAuth) => {
   const { workspaces, apps } = ctx
@@ -99,7 +59,7 @@ export const openStudioSessions = (ctx: GatewayContext, studioAuth: StudioAuth) 
     const agentNs = yield* agents
     const requestedApp = parsed.value.app
 
-    let chosenApp = requestedApp ?? slugFromPrompt(parsed.value.prompt)
+    let chosenApp = requestedApp ?? ""
     let reservedNewSlug = false
 
     if (requestedApp !== undefined) {
@@ -119,31 +79,7 @@ export const openStudioSessions = (ctx: GatewayContext, studioAuth: StudioAuth) 
         )
       }
 
-      const base = chosenApp.replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 28)
-
-      const first =
-        base.length >= 2 && isSlug(base) && appNameProblem(base) === undefined
-          ? base
-          : `studio-${Math.random().toString(36).slice(2, 6)}`
-
-      const candidates: Array<{ readonly app: string; readonly preview: string }> = [
-        { app: first, preview: studioPreviewOf(auth.person.id, first) },
-      ]
-
-      const stem = base.slice(0, 24).replace(/-+$/, "") || "studio"
-
-      for (let n = 2; n <= 20; n += 1) {
-        const name = `${stem}-${n}`
-
-        candidates.push({ app: name, preview: studioPreviewOf(auth.person.id, name) })
-      }
-
-      for (let i = 0; i < 4; i += 1) {
-        const name = `${stem.slice(0, 22).replace(/-+$/, "") || "studio"}-${Math.random().toString(36).slice(2, 6)}`
-
-        candidates.push({ app: name, preview: studioPreviewOf(auth.person.id, name) })
-      }
-
+      const candidates = slugCandidatesFor(auth.person.id, parsed.value.prompt)
       const claimed = yield* holder.studioClaimSlug(auth.person.id, candidates)
 
       if (claimed === null) {
@@ -211,7 +147,7 @@ export const openStudioSessions = (ctx: GatewayContext, studioAuth: StudioAuth) 
       app: chosenApp,
       color: colorOfName(chosenApp),
       preview: said.preview,
-      url: `/a/${encodeURIComponent(chosenApp)}?edit=1`,
+      url: `/d/${encodeURIComponent(chosenApp)}`,
       draftUrl: `${appOrigin(workspaceOrigin, chosenApp)}/_preview/${encodeURIComponent(said.preview)}/`,
       view: said.view,
       trace,
@@ -294,7 +230,7 @@ export const openStudioSessions = (ctx: GatewayContext, studioAuth: StudioAuth) 
             stopped: !building && agentView.ended !== null,
             unsaved: !hasLive,
             updatedAt: row.updatedAt,
-            url: `/a/${encodeURIComponent(row.app)}?edit=1`,
+            url: `/d/${encodeURIComponent(row.app)}`,
           }
         }),
       { concurrency: 6 },

@@ -251,3 +251,18 @@ export const createDeployHtmlExtractor = (): DeployHtmlExtractor => {
 
   return { push, html, currentFile, bytes, tail, reset }
 }
+
+export const formatBytes = (n: number): string =>
+  n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`
+
+export const toolStreamLabel = (name: string, file: string | null): string => {
+  if (name === "deploy_app") return file !== null ? `Writing ${file}` : "Writing draft"
+
+  if (name === "check_app") return "Preparing browser check"
+
+  if (name === "app_files") return "Reading app files"
+
+  if (name === "docs" || name === "skills") return "Reading docs"
+
+  return `Preparing ${name}`
+}

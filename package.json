@@ -21,6 +21,7 @@
     "prepare": "bun scripts/check/prepare.ts",
     "desktop:doctor": "node apps/desktop/src/doctor.cjs",
     "desktop:timing": "node apps/desktop/src/timing.cjs",
+    "desktop:studio-log": "node apps/desktop/src/studio-log.cjs",
     "desktop:package:mac": "node apps/desktop/build/package-mac.mjs",
     "fix": "oxlint --type-aware --fix; oxfmt",
     "tailnet": "bun scripts/dev/tailnet/index.ts",

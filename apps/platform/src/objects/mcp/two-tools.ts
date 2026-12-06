@@ -196,8 +196,82 @@ export const unknownOperation = (reply: Json): Json => {
 /** A tools/list reply with only the listed tools in it. */
 export const listedOnly = (reply: Json): Json => filterListed(reply, LISTED)
 
-/** A tools/list reply with only the curated discrete directory tools in it. */
-export const directoryOnly = (reply: Json): Json => filterListed(reply, DIRECTORY_TOOLS)
+/** A tools/list reply with only the curated discrete directory tools in it, with unlisted tool references cleaned up. */
+export const directoryOnly = (reply: Json): Json => {
+  const filtered = filterListed(reply, DIRECTORY_TOOLS)
+
+  if (!isNode(filtered)) return filtered
+
+  const result = filtered["result"]
+
+  if (!isNode(result) || !Array.isArray(result["tools"])) return filtered
+
+  return Object.assign({}, filtered, {
+    result: Object.assign({}, result, {
+      tools: result["tools"].map((tool) => (isNode(tool) ? directoryToolCopy(tool) : tool)),
+    }),
+  })
+}
+
+const CALL_FUNCTION_DIRECTORY_DESCRIPTION =
+  'Run an app\'s function as you (use app_info to see an app\'s functions and input schemas). input is the JSON its signature takes; input that doesn\'t fit its schema is refused before it runs. The result is what it returns, with console lines, run id and attempts, and a note naming input keys it never read. key makes a retry safe (replayed: true). inputs: [...] starts one run per input at the same moment, to test contention. as: "schedule" | "webhook" | "data" | "later" runs it as that trigger would (caller null), to prove one without waiting. preview: "<env>" runs the version there, on its data.'
+
+const DOCS_DIRECTORY_DESCRIPTION =
+  "How to build, test, and deploy small web apps in your OpenBelt workspace, a page at a time. With no arguments, the index: each page with a line on what it covers and its sections. page returns one page; page and section one section of it. Read apps and sdk before your first deploy; functions covers sandboxed server functions, schedules, and background jobs; debugging covers browser checks and logs."
+
+const DIRECTORY_COPY_REPLACEMENTS: ReadonlyArray<readonly [string, string]> = [
+  [" To find an app for a job, search({ query }) instead.", ""],
+  [
+    `; a "callback" webhook's key comes only through a link, so test one with webhook_test and key`,
+    "",
+  ],
+  [": function_runs shows its record", ""],
+  ["; function_runs has more", ""],
+  [". They aren't runs, so function_runs doesn't list them", ""],
+]
+
+const rewriteDirectoryText = (text: string): string => {
+  let out = text
+
+  for (const [find, replace] of DIRECTORY_COPY_REPLACEMENTS) {
+    out = out.replace(find, replace)
+  }
+
+  return out
+}
+
+const rewriteDescriptions = (value: Json): Json => {
+  if (Array.isArray(value)) return value.map(rewriteDescriptions)
+
+  if (!isNode(value)) return value
+
+  const next: Record<string, Json> = {}
+
+  for (const [key, entry] of Object.entries(value)) {
+    next[key] =
+      key === "description" && Predicate.isString(entry)
+        ? rewriteDirectoryText(entry)
+        : rewriteDescriptions(entry)
+  }
+
+  return next
+}
+
+const directoryToolCopy = (tool: Node): Node => {
+  const cleaned = rewriteDescriptions(tool)
+
+  if (!isNode(cleaned)) return tool
+
+  if (cleaned["name"] === "call_function") {
+    return Object.assign({}, cleaned, { description: CALL_FUNCTION_DIRECTORY_DESCRIPTION })
+  }
+
+  if (cleaned["name"] === "docs") {
+    return Object.assign({}, cleaned, { description: DOCS_DIRECTORY_DESCRIPTION })
+  }
+
+  return cleaned
+}
 
 const filterListed = (reply: Json, allow: ReadonlySet<string>): Json => {
   if (!isNode(reply)) return reply

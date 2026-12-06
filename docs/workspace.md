@@ -74,7 +74,7 @@ See [Connections](./connections.md) for credential ownership and how policy leve
 
 ## Tokens, consent and agent sign-outs
 
-- **API tokens.** `token_create` mints an API token acting as you, returned once alongside this workspace's `/mcp` URL (never the base host's shared `/mcp` URL). `token_list` lists ids and expiries; `token_revoke` revokes your own token. Admins inspect and revoke any workspace token with `workspace_token_list` and `workspace_token_revoke` (`--workspace` in the CLI).
+- **API tokens.** `token_create` mints an API token acting as you, returned once alongside this workspace's `/mcp` URL (never the base host's shared `/mcp` URL). `token_list` lists ids, expiries, last use, and access; `token_revoke` revokes your own token. Admins inspect and revoke any workspace token with `workspace_token_list` and `workspace_token_revoke` (`--workspace` in the CLI).
 - **App consent.** `connection_consent_list` shows allowed apps and pending requests; `connection_consent_grant`, `connection_consent_revoke`, and `connection_consent_dismiss` manage your own consent (admins never grant consent on another person's behalf).
 - **OAuth agents.** `agent_signins` lists agents signed in as you via OAuth, and `agent_signout` revokes an OAuth grant (access and refresh tokens).
 
@@ -97,7 +97,7 @@ Manage scopes via `token_create` (`apps`, `level`, bounded by the caller's own s
 
 ### Which connections a sign-in may use
 
-An OAuth sign-in follows its access level for connections (`live` and `all` can call all your accessible connections; `look` and `draft` call none) until customized on its **Settings > Agents** page. Per connection, choose **Off**, **Read only**, **Read and edit**, or **Custom** (per-tool toggles). Changes apply immediately and stay bounded by your personal and workspace access levels. API tokens follow their access level; function calls triggered by an agent are not restricted by the sign-in's per-connection filter.
+Each OAuth sign-in and API token follows its access level for connections (`live` and `all` can call all your accessible connections; `look` and `draft` call none) until customized on its **Settings > Agents** page. Per connection, choose **Off**, **Read only**, **Read and edit**, or **Custom** (per-tool toggles). Changes apply immediately and stay bounded by your personal and workspace access levels. Function calls triggered by an agent are not restricted by the agent's or token's per-connection filter.
 
 ```sh
 openbelt token create --label laptop --days 30
@@ -116,70 +116,90 @@ Generated from `apps/platform/src/objects/mcp/management.ts` (`bun run docs:sync
 
 <!-- generated:management-ops:start -->
 
-| Operation                             | Summary                                                                                                                                                        |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent_apps_set`                      | Set which apps one of your signed-in agents (by grant id from agent_signins) may use: "every", "yours" (the apps you own, and each one you make later) or a... |
-| `agent_level_set`                     | Set what one of your signed-in agents (by grant id from agent_signins) can do: "look" (Read only), "draft" (Write (drafts only)), "live" (Write) or "all"...   |
-| `agent_signins`                       | List agents signed in as you with OAuth, including their grant ids and last use.                                                                               |
-| `agent_signout`                       | Sign out one of your OAuth agents by grant id from agent_signins.                                                                                              |
-| `connection_access_explain`           | Check a person's effective access and explain why they can or cannot use a connection tool, optionally through an app.                                         |
-| `connection_access_request`           | Ask workspace admins for read or all access to a connection.                                                                                                   |
-| `connection_access_request_cancel`    | Withdraw your pending request for more access to a connection.                                                                                                 |
-| `connection_access_request_close`     | Close pending requests for a connection and level without granting access.                                                                                     |
-| `connection_access_request_grant`     | Grant pending requests for a connection and level to one person, comma-separated people, or all pending requesters when neither is given.                      |
-| `connection_access_requests`          | List people's pending requests for more connection access, grouped by connection and desired level.                                                            |
-| `connection_access_set`               | Set workspace access to a connection for everyone, a group, or a person.                                                                                       |
-| `connection_add`                      | Add a connection from OpenBelt's provider catalog.                                                                                                             |
-| `connection_admin_info`               | Inspect a connection's workspace configuration and access policy.                                                                                              |
-| `connection_admin_list`               | List all configured workspace connections and their setup, access policies, and credential status.                                                             |
-| `connection_api_add`                  | Add an OpenAPI or GraphQL connection.                                                                                                                          |
-| `connection_client_set`               | Set a connection's registered OAuth client id and optional client secret.                                                                                      |
-| `connection_connect`                  | Start signing in to a connection with your own account.                                                                                                        |
-| `connection_consent_dismiss`          | Dismiss an app's pending request to use your personal connection.                                                                                              |
-| `connection_consent_grant`            | Allow an app to use your personal connection, as you, for its exact viewer-bound tools.                                                                        |
-| `connection_consent_list`             | List the apps you allowed to use your personal connections, the exact tools allowed, and pending requests from apps.                                           |
-| `connection_consent_revoke`           | Revoke an app's use of your personal connection.                                                                                                               |
-| `connection_disconnect`               | Disconnect your account from a connection, clearing its credential.                                                                                            |
-| `connection_icon_clear`               | Reset a connection's icon.                                                                                                                                     |
-| `connection_icon_set`                 | Set a connection's icon from a base64 image, at most 64 KB.                                                                                                    |
-| `connection_mcp_add`                  | Add a custom MCP server to the workspace.                                                                                                                      |
-| `connection_preferences_set`          | Restrict a connection for yourself to none, read, or all the tools your workspace grants you.                                                                  |
-| `connection_refresh`                  | Refresh a connection's tool list from its server or specification.                                                                                             |
-| `connection_remove`                   | Remove a workspace connection, its credentials, app consents, and access settings.                                                                             |
-| `connection_signin_refresh`           | Refresh your connection's OAuth credential now, without changing its account.                                                                                  |
-| `connection_token_set`                | Set your personal token for a connection.                                                                                                                      |
-| `connection_tool_policy_set`          | Disable, enable, or classify a connection tool as read-only for the workspace.                                                                                 |
-| `connection_tool_preferences_set`     | Turn one connection tool on or off for yourself, within your workspace access.                                                                                 |
-| `connection_workspace_connect`        | Start signing in to a connection with the workspace's shared account.                                                                                          |
-| `connection_workspace_disconnect`     | Disconnect a connection's shared workspace credential.                                                                                                         |
-| `connection_workspace_signin_refresh` | Refresh a shared workspace connection's OAuth credential now.                                                                                                  |
-| `connection_workspace_token_set`      | Set a connection's shared workspace token through secure credential input.                                                                                     |
-| `group_create`                        | Create a workspace group.                                                                                                                                      |
-| `group_delete`                        | Delete a workspace-managed group and its access levels.                                                                                                        |
-| `group_list`                          | List workspace groups and their members.                                                                                                                       |
-| `group_member_add`                    | Add a workspace person to a workspace-managed group.                                                                                                           |
-| `group_member_remove`                 | Remove a person from a workspace-managed group.                                                                                                                |
-| `people_invite`                       | Invite someone into this workspace, or restore a removed person.                                                                                               |
-| `people_list`                         | List workspace people, roles, status, groups, and the joining policy.                                                                                          |
-| `people_remove`                       | Remove someone from the workspace, revoking their credentials and closing their app pages.                                                                     |
-| `people_role_set`                     | Set a person's workspace role to admin or member.                                                                                                              |
-| `scim_status`                         | List directory-sync tokens and recent provisioning requests.                                                                                                   |
-| `scim_token_create`                   | Create a SCIM directory-sync token, returned once.                                                                                                             |
-| `scim_token_revoke`                   | Revoke a directory-sync token by id from scim_status.                                                                                                          |
-| `token_apps_set`                      | Set which apps one of your API tokens (by id from token_list) may use: "every", "yours" (the apps you own, and each one you make later) or a list of names.    |
-| `token_create`                        | Create an API token acting as you in this workspace.                                                                                                           |
-| `token_level_set`                     | Set what one of your API tokens (by id from token_list) can do: "look" (Read only), "draft" (Write (drafts only)), "live" (Write) or "all" (Everything).       |
-| `token_list`                          | List your API tokens by id and expiry; token values are never returned.                                                                                        |
-| `token_revoke`                        | Revoke one of your API tokens by id from token_list.                                                                                                           |
-| `workspace_activity`                  | Inspect recent platform-tool and connection-tool activity, filtered by person, app, tool, connection, or outcome.                                              |
-| `workspace_create`                    | Create a new workspace with you as its first admin, invite-only.                                                                                               |
-| `workspace_embed_set`                 | Set which of the workspace's apps may embed its other apps in a frame (an app builder showing the app it builds, live or in a preview environment).            |
-| `workspace_icon_clear`                | Remove the workspace's icon: its first letter shows instead.                                                                                                   |
-| `workspace_icon_set`                  | Set the workspace's icon, shown beside its name in the top bar, from a base64 image, at most 64 KB.                                                            |
-| `workspace_join_requests`             | List people waiting to join this workspace.                                                                                                                    |
-| `workspace_joining_set`               | Set whether the workspace accepts anyone who can sign in or only invited people.                                                                               |
-| `workspace_rename`                    | Rename the workspace and its hosts.                                                                                                                            |
-| `workspace_token_list`                | List API tokens across the workspace, without token values.                                                                                                    |
-| `workspace_token_revoke`              | Revoke any API token in the workspace by id.                                                                                                                   |
+| Operation                             | Summary                                                                                                                                                         |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent_apps_set`                      | Set which apps one of your signed-in agents (by grant id from agent_signins) may use: "every", "yours" (the apps you own, and each one you make later) or a...  |
+| `agent_connection_set`                | Set what one of your signed-in agents or API tokens (by grant id from agent_signins or token id from token_list) may do on a connection: "off", "read"...       |
+| `agent_level_set`                     | Set what one of your signed-in agents (by grant id from agent_signins) can do: "look" (Read only), "draft" (Write (drafts only)), "live" (Write) or "all"...    |
+| `agent_signins`                       | List agents signed in as you with OAuth, including their grant ids and last use.                                                                                |
+| `agent_signout`                       | Sign out one of your OAuth agents by grant id from agent_signins.                                                                                               |
+| `agent_tool_set`                      | Turn one connection tool on or off for one of your signed-in agents or API tokens (by grant id from agent_signins or token id from token_list).                 |
+| `agent_tools_set`                     | Turn every read or every edit tool of a connection on or off at once for one of your signed-in agents or API tokens (by grant id from agent_signins or token... |
+| `ai_disconnect`                       | Disconnect your personal AI provider credentials.                                                                                                               |
+| `ai_key_set`                          | Get the browser link and CLI command to save a personal BYOK AI provider API key (openai, anthropic, gemini, opencode, or custom).                              |
+| `ai_openrouter_connect`               | Start connecting your personal OpenRouter account via OAuth PKCE.                                                                                               |
+| `ai_status`                           | Inspect your personal AI provider configuration and effective AI source (personal, workspace, server, or none), without ever returning raw API keys.            |
+| `ai_workspace_disconnect`             | Disconnect the workspace-shared AI provider credentials.                                                                                                        |
+| `ai_workspace_key_set`                | Get the browser link and CLI command to save a workspace-shared BYOK AI provider API key (openai, anthropic, gemini, opencode, or custom).                      |
+| `ai_workspace_openrouter_connect`     | Start connecting a workspace-shared OpenRouter account via OAuth PKCE.                                                                                          |
+| `ai_workspace_status`                 | Inspect the workspace-shared AI provider configuration (provider, label, model, and credit summary, never raw API keys).                                        |
+| `app_visibility`                      | Set who in the workspace can view an app: private (owner and workspace admins only) or workspace (every member).                                                |
+| `connection_access_explain`           | Check a person's effective access and explain why they can or cannot use a connection tool, optionally through an app.                                          |
+| `connection_access_request`           | Ask workspace admins for read or all access to a connection.                                                                                                    |
+| `connection_access_request_cancel`    | Withdraw your pending request for more access to a connection.                                                                                                  |
+| `connection_access_request_close`     | Close pending requests for a connection and level without granting access.                                                                                      |
+| `connection_access_request_grant`     | Grant pending requests for a connection and level to one person, comma-separated people, or all pending requesters when neither is given.                       |
+| `connection_access_requests`          | List people's pending requests for more connection access, grouped by connection and desired level.                                                             |
+| `connection_access_set`               | Set workspace access to a connection for everyone, a group, or a person.                                                                                        |
+| `connection_add`                      | Add a connection from OpenBelt's provider catalog.                                                                                                              |
+| `connection_admin_info`               | Inspect a connection's workspace configuration and access policy.                                                                                               |
+| `connection_admin_list`               | List all configured workspace connections and their setup, access policies, and credential status.                                                              |
+| `connection_api_add`                  | Add an OpenAPI or GraphQL connection.                                                                                                                           |
+| `connection_client_set`               | Set a connection's registered OAuth client id and optional client secret.                                                                                       |
+| `connection_connect`                  | Connect a connection with your own account (OAuth sign-in or personal API token).                                                                               |
+| `connection_consent_dismiss`          | Dismiss an app's pending request to use your personal connection.                                                                                               |
+| `connection_consent_grant`            | Allow an app to use your personal connection, as you, for its exact viewer-bound tools.                                                                         |
+| `connection_consent_list`             | List the apps you allowed to use your personal connections, the exact tools allowed, and pending requests from apps.                                            |
+| `connection_consent_revoke`           | Revoke an app's use of your personal connection.                                                                                                                |
+| `connection_disconnect`               | Disconnect your account from a connection, clearing its credential.                                                                                             |
+| `connection_icon_clear`               | Reset a connection's icon.                                                                                                                                      |
+| `connection_icon_set`                 | Set a connection's icon from a base64 image, at most 64 KB.                                                                                                     |
+| `connection_limits_set`               | Set per-person and workspace-wide call rate limits for a connection, or pass null for both to clear limits.                                                     |
+| `connection_mcp_add`                  | Add a custom MCP server to the workspace.                                                                                                                       |
+| `connection_preferences_set`          | Restrict a connection for yourself to none, read, or all the tools your workspace grants you.                                                                   |
+| `connection_refresh`                  | Refresh a connection's tool list from its server or specification.                                                                                              |
+| `connection_remove`                   | Remove a workspace connection, its credentials, app consents, and access settings.                                                                              |
+| `connection_signin_refresh`           | Refresh your connection's OAuth credential now, without changing its account.                                                                                   |
+| `connection_token_set`                | Set your personal token for a connection.                                                                                                                       |
+| `connection_tool_policy_set`          | Disable, enable, or classify a connection tool as read-only for the workspace.                                                                                  |
+| `connection_tool_preferences_set`     | Turn one connection tool on or off for yourself, within your workspace access.                                                                                  |
+| `connection_workspace_connect`        | Connect a connection with the workspace's shared account (OAuth sign-in or shared API key).                                                                     |
+| `connection_workspace_disconnect`     | Disconnect a connection's shared workspace credential.                                                                                                          |
+| `connection_workspace_signin_refresh` | Refresh a shared workspace connection's OAuth credential now.                                                                                                   |
+| `connection_workspace_token_set`      | Set a connection's shared workspace token.                                                                                                                      |
+| `group_create`                        | Create a workspace group.                                                                                                                                       |
+| `group_delete`                        | Delete a workspace-managed group and its access levels.                                                                                                         |
+| `group_icon_set`                      | Set a workspace group's icon by icon name, or pass null to reset it to the default icon picked from its name.                                                   |
+| `group_list`                          | List workspace groups and their members.                                                                                                                        |
+| `group_member_add`                    | Add a workspace person to a workspace-managed group.                                                                                                            |
+| `group_member_remove`                 | Remove a person from a workspace-managed group.                                                                                                                 |
+| `owner_schedule_revoke`               | Revoke an active owner-authorized personal schedule grant so it stops running with the owner's personal tokens.                                                 |
+| `owner_schedule_status`               | Inspect an app's owner-authorized schedules (active grants, whether approval is needed, and the browser approval URL).                                          |
+| `people_invite`                       | Invite someone into this workspace, or restore a removed person.                                                                                                |
+| `people_list`                         | List workspace people, roles, status, groups, and the joining policy.                                                                                           |
+| `people_remove`                       | Remove someone from the workspace, revoking their credentials and closing their app pages.                                                                      |
+| `people_role_set`                     | Set a person's workspace role to admin or member.                                                                                                               |
+| `scim_status`                         | List directory-sync tokens and recent provisioning requests.                                                                                                    |
+| `scim_token_create`                   | Create a SCIM directory-sync token, returned once.                                                                                                              |
+| `scim_token_revoke`                   | Revoke a directory-sync token by id from scim_status.                                                                                                           |
+| `token_apps_set`                      | Set which apps one of your API tokens (by id from token_list) may use: "every", "yours" (the apps you own, and each one you make later) or a list of names.     |
+| `token_create`                        | Create an API token acting as you in this workspace.                                                                                                            |
+| `token_level_set`                     | Set what one of your API tokens (by id from token_list) can do: "look" (Read only), "draft" (Write (drafts only)), "live" (Write) or "all" (Everything).        |
+| `token_list`                          | List your API tokens by id, expiry, last use, and access; token values are never returned.                                                                      |
+| `token_revoke`                        | Revoke one of your API tokens by id from token_list.                                                                                                            |
+| `workspace_activity`                  | Inspect recent platform-tool and connection-tool activity, filtered by person, app, tool, connection, or outcome.                                               |
+| `workspace_billing`                   | Inspect the workspace's billing plan, status, plan limits, and current usage.                                                                                   |
+| `workspace_billing_checkout`          | Start a Stripe checkout session to upgrade the workspace to a paid plan.                                                                                        |
+| `workspace_billing_portal`            | Create a Stripe billing portal session URL to manage the workspace's subscription and payment method.                                                           |
+| `workspace_create`                    | Create a new workspace with you as its first admin, invite-only.                                                                                                |
+| `workspace_embed_get`                 | List the workspace apps allowed to embed other workspace apps in a frame.                                                                                       |
+| `workspace_embed_set`                 | Set which of the workspace's apps may embed its other apps in a frame (an app builder showing the app it builds, live or in a preview environment).             |
+| `workspace_icon_clear`                | Remove the workspace's icon: its first letter shows instead.                                                                                                    |
+| `workspace_icon_set`                  | Set the workspace's icon, shown beside its name in the top bar, from a base64 image, at most 64 KB.                                                             |
+| `workspace_join_requests`             | List people waiting to join this workspace.                                                                                                                     |
+| `workspace_joining_set`               | Set whether the workspace accepts anyone who can sign in or only invited people.                                                                                |
+| `workspace_rename`                    | Rename the workspace and its hosts.                                                                                                                             |
+| `workspace_token_list`                | List API tokens across the workspace, without token values.                                                                                                     |
+| `workspace_token_revoke`              | Revoke any API token in the workspace by id.                                                                                                                    |
 
 <!-- generated:management-ops:end -->

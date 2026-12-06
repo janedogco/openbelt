@@ -203,7 +203,7 @@ OPENBELT_FILES=s3://<key>:<secret>@<host>/<bucket>?region=auto
 
 Append `&tls=off` for plain HTTP (such as local MinIO). Each process verifies write, read, and delete access at startup and exits with a clear diagnostic if credentials or bucket settings fail. Bucket files are separate from SQLite backups.
 
-- **Limits and cleanup.** Defaults cap each file at `100 MB` (`OPENBELT_FILES_MAX_MB`), each workspace at `10240 MB` (`OPENBELT_FILES_WORKSPACE_MB`), local disk headroom at `2048 MB` (`OPENBELT_FILES_DISK_FLOOR_MB`), and concurrent streams at `16` per process (`OPENBELT_FILES_IN_FLIGHT`, up to ~32 MB per stream). Apps automatically sweep unreferenced uploads after `24` hours (`OPENBELT_FILES_ORPHAN_HOURS`), and each process cleans abandoned partial uploads every `3600` seconds (`OPENBELT_FILES_SWEEP_SECONDS`). Store outages return `502 storage` (never `404`).
+- **Limits and cleanup.** Defaults cap each file at `100 MB` (`OPENBELT_FILES_MAX_MB`), each workspace at `10240 MB` (`OPENBELT_FILES_WORKSPACE_MB`), local disk headroom at `2048 MB` (`OPENBELT_FILES_DISK_FLOOR_MB`), and concurrent streams at `16` per process (`OPENBELT_FILES_IN_FLIGHT`, up to ~32 MB per stream). Apps automatically sweep unreferenced uploads after `24` hours (`OPENBELT_FILES_ORPHAN_HOURS`), and each process cleans abandoned partial uploads at start and every `3600` seconds (`OPENBELT_FILES_SWEEP_SECONDS`): on disk, a partial file idle for 10 minutes; in a bucket, a multipart upload begun a day ago. An upload holds its size of the workspace's room while it runs: a dropped connection gives it back at once, and a process killed mid-upload holds it for 30 seconds at most. Store outages return `502 storage` (never `404`).
 
 ## Logs, metrics and traces
 
@@ -266,18 +266,19 @@ Workspace admins can browse MCP calls and connection calls together in **Setting
 
 ### Request, sandbox, and browser limits
 
-| Setting                                      | Default       | What it caps                                                                               |
-| -------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------ |
-| `OPENBELT_RATE_PER_MINUTE`                   | `6000`        | Requests per minute per signed-in person/workspace (persisted in `McpDO`) or anonymous IP. |
-| `OPENBELT_RATE_WRITES_PER_MINUTE`            | `3000`        | Mutating requests per minute per person/workspace or anonymous IP.                         |
-| `OPENBELT_RATE_IP_EMERGENCY_PER_MINUTE`      | `30000`       | Emergency per-IP ceiling across all traffic on each process.                               |
-| `OPENBELT_DEPLOYS_PER_HOUR`                  | `300`         | Deploy attempts per hour per person/workspace.                                             |
-| `OPENBELT_SANDBOX_RUNS` / `_TENANT_RUNS`     | `16` / `6`    | Concurrent sandbox runs machine-wide / per workspace.                                      |
-| `OPENBELT_SANDBOX_PARKED` / `_TENANT_PARKED` | `16` / `8`    | Runs parked waiting on `ctx.call` machine-wide / per workspace.                            |
-| `OPENBELT_SANDBOX_MACHINE_PROCESSES`         | `16`          | Maximum idle sandbox processes kept warm (~60 MB each at rest).                            |
-| `OPENBELT_SANDBOX_RUN_MB` / `_IDLE_MB`       | `128` / `128` | Per-run WASM heap cap / per-process cached idle WASM budget.                               |
-| `OPENBELT_SANDBOX_RECYCLE_MB`                | `160`         | RSS threshold above which an idle sandbox process exits to free memory.                    |
-| `OPENBELT_CHECKS_AT_ONCE`                    | `4`           | Concurrent `check_app` Chromium instances (~150 MB each, half per workspace).              |
+| Setting                                      | Default       | What it caps                                                                                         |
+| -------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------- |
+| `OPENBELT_RATE_PER_MINUTE`                   | `6000`        | Requests per minute per signed-in person/workspace (persisted in `McpDO`) or anonymous IP.           |
+| `OPENBELT_RATE_WRITES_PER_MINUTE`            | `3000`        | Mutating requests per minute per person/workspace or anonymous IP.                                   |
+| `OPENBELT_RATE_IP_EMERGENCY_PER_MINUTE`      | `30000`       | Emergency per-IP ceiling across all traffic on each process.                                         |
+| `OPENBELT_DEPLOYS_PER_HOUR`                  | `1000`        | Deploy attempts per hour per person/workspace.                                                       |
+| `OPENBELT_FEEDBACK_PER_DAY`                  | `100`         | `feedback_submit` reports per workspace in 24 hours.                                                 |
+| `OPENBELT_SANDBOX_RUNS` / `_TENANT_RUNS`     | `16` / `6`    | Concurrent sandbox runs machine-wide / per workspace.                                                |
+| `OPENBELT_SANDBOX_PARKED` / `_TENANT_PARKED` | `16` / `8`    | Runs parked waiting on `ctx.call` machine-wide / per workspace.                                      |
+| `OPENBELT_SANDBOX_MACHINE_PROCESSES`         | `16`          | Maximum idle sandbox processes kept warm (~60 MB each at rest).                                      |
+| `OPENBELT_SANDBOX_RUN_MB` / `_IDLE_MB`       | `128` / `128` | Per-run WASM heap cap / per-process cached idle WASM budget.                                         |
+| `OPENBELT_SANDBOX_RECYCLE_MB`                | `160`         | RSS threshold above which an idle sandbox process exits to free memory.                              |
+| `OPENBELT_CHECKS_AT_ONCE`                    | `4`           | Concurrent `check_app` Chromium instances (~150 MB each; one workspace gets all but 2; prod runs 6). |
 
 MCP requests are capped at 64 MB (`413` past that), upstream connection replies at 16 MB, and in-flight MCP request memory per process at 192 MB total (80 MB per person, `503 busy`).
 

@@ -3,6 +3,7 @@ import { headingHtml, icon, sub } from "../home/index.ts"
 import { html } from "../ui/html.ts"
 import { catalogEntries, type Provider, providerById } from "../../connections/providers.ts"
 import { appSteps, clientFields } from "./connection.ts"
+import { connectionsImportPage } from "./connections-import.ts"
 import { groupsPage } from "./groups.ts"
 import { shell } from "./layout.ts"
 import { peoplePage, syncPage } from "./people.ts"
@@ -80,6 +81,11 @@ const providerPage = (
   const name = fields["name"] ?? (taken ? `${p.id}-2` : p.id)
   const maker = p.maker ?? p.name
 
+  const chosenCredential =
+    p.signIn === "none"
+      ? "none"
+      : (fields["credential"] ?? (p.credential === "workspace" ? "workspace" : "person"))
+
   const whose =
     p.signIn === "none"
       ? html``
@@ -98,8 +104,33 @@ const providerPage = (
               "An admin connects it once. Good for a shared bot account.",
             ],
           ],
-          fields["credential"] ?? (p.credential === "workspace" ? "workspace" : "person"),
+          chosenCredential,
         )
+
+  const workspaceKey =
+    p.signIn !== "token"
+      ? html``
+      : html`<div
+          class="field ws-key-field"
+          data-ws-only${chosenCredential === "person" ? html` hidden` : ""}
+        >
+          <div class="key-label-row">
+            <label for="ws-add-key">Workspace API key <span class="opt">Optional</span></label>
+            <a class="key-help" href="${p.tokenAt}" target="_blank" rel="noopener noreferrer"
+              >Get a key${icon("externalLink")}</a
+            >
+          </div>
+          <input
+            class="input"
+            id="ws-add-key"
+            name="token"
+            type="password"
+            autocomplete="off"
+            placeholder="Paste ${maker} API key"
+            ${chosenCredential === "person" ? html` disabled` : ""}
+          />
+          <span class="small">Leave blank to add later.</span>
+        </div>`
 
   const registered = p.signIn === "oauth" && data.registered.includes(p.issuer.replace(/\/+$/, ""))
 
@@ -134,7 +165,7 @@ const providerPage = (
       >`
     : html``
 
-  const inner = html`${nameField}${whose}${levelChoices(fields["everyone"] ?? p.level)}${register}
+  const inner = html`${nameField}${whose}${workspaceKey}${levelChoices(fields["everyone"] ?? p.level)}${register}
     <div class="actions">
       <button class="btn btn-primary" type="submit">Add ${p.name}</button
       ><a class="btn btn-secondary" href="/admin/connections/add">Cancel</a>
@@ -249,6 +280,7 @@ export const workspaceSettingsPage = (
         status: 200,
       }),
       catalog: () => ({ html: catalogPage(workspace, top, data), status: 200 }),
+      import: () => ({ html: connectionsImportPage(workspace, top, data, formToken), status: 200 }),
       address: () => ({
         html: addressPage(workspace, top, formToken, notice, fields),
         status: 200,

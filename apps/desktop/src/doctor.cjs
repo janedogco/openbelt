@@ -180,8 +180,8 @@ function startHint(configDir) {
   }
 
   return process.platform === "darwin"
-    ? "open -a 'OpenBelt Desktop' (or launchctl kickstart gui/$(id -u)/com.openbelt.desktop-host)"
-    : "start it: electron apps/desktop/ (or the installed OpenBelt Desktop)"
+    ? "open -a OpenBelt (or launchctl kickstart gui/$(id -u)/com.openbelt.desktop-host)"
+    : "start it: electron apps/desktop/ (or the installed OpenBelt app)"
 }
 
 /**
@@ -350,15 +350,14 @@ function checkMac(debug, store) {
     const sign = run("codesign", ["--verify", "--deep", "--strict", bundle])
 
     if (sign.ok) ok(`host bundle signed: ${bundle}`)
-    else
-      fail(`host bundle codesign --verify failed: ${sign.err.trim()}`, "reinstall OpenBelt Desktop")
+    else fail(`host bundle codesign --verify failed: ${sign.err.trim()}`, "reinstall OpenBelt")
   }
 
   if (bundle) {
     if (debug?.host.translocated || bundle.includes("/AppTranslocation/")) {
       fail(
         `host bundle is running under macOS App Translocation (${bundle})`,
-        "move OpenBelt Desktop.app into /Applications and reopen it",
+        "move OpenBelt.app into /Applications and reopen it",
       )
     }
 
@@ -452,7 +451,7 @@ function checkCrashes(debug, store, configDir) {
 
   if (process.platform === "darwin") {
     /** @type {Set<string>} */
-    const names = new Set(["Electron", "OpenBelt Desktop"])
+    const names = new Set(["Electron", "OpenBelt", "OpenBelt Desktop"])
 
     for (const a of store.listApps()) {
       if (a.name) names.add(a.name)
@@ -558,7 +557,7 @@ async function main() {
     json
       ? `${JSON.stringify({ ok: !failed, configDir, port: PORT, hostUp: Boolean(debug), checks }, null, 2)}\n`
       : [
-          `OpenBelt Desktop doctor (${configDir}, port ${PORT})`,
+          `OpenBelt doctor (${configDir}, port ${PORT})`,
           ...checks.map((c) => `${mark[c.status]} ${c.what}${c.fix ? ` — ${c.fix}` : ""}`),
           "",
         ].join("\n"),

@@ -67,12 +67,12 @@ export function openCaptions() {
   if (!dur) return toast("Add a video or audio clip first", "error")
   const lang = h(
     "select",
-    {},
+    { class: "input", "aria-label": "Language" },
     LANGS.map(([v, l]) => h("option", { value: v }, l)),
   )
   const style = h(
     "select",
-    {},
+    { class: "input", "aria-label": "Style" },
     [
       ["bold", "Bold white, black outline"],
       ["box", "White on a dark box"],
@@ -81,21 +81,20 @@ export function openCaptions() {
   )
   const words = h(
     "select",
-    {},
+    { class: "input", "aria-label": "Length" },
     [3, 5, 7, 10].map((n) => h("option", { value: n, selected: n === 5 }, `Up to ${n} words`)),
   )
-  const bar = h("div", { class: "bar" })
-  const status = h("div", { class: "export-status" })
-  const run = h(
-    "div",
-    { class: "export-run", hidden: true },
-    h("div", { class: "progress" }, bar),
-    status,
-  )
+  const bar = h("progress", { class: "progress full", max: 1, value: 0, "aria-label": "Captions" })
+  const status = h("div", { class: "caption-status", role: "status" })
+  const run = h("div", { class: "caption-run", hidden: true }, bar, status)
   const go = h(
     "button",
-    { class: "btn primary big", type: "button", onclick: (e) => busy(e.currentTarget, start) },
-    icon("sparkles", 16),
+    {
+      class: "btn btn-primary btn-lg",
+      type: "button",
+      onclick: (e) => busy(e.currentTarget, start),
+    },
+    icon("sparkles"),
     "Generate captions",
   )
   const body = h(
@@ -103,27 +102,21 @@ export function openCaptions() {
     { class: "captions" },
     h(
       "p",
-      { class: "muted small" },
+      { class: "caption-note" },
       "Transcribes the timeline's audio on this device. The first run downloads a speech model (about 80 MB).",
     ),
-    h(
-      "div",
-      { class: "export-settings" },
-      row("Language", lang),
-      row("Length", words),
-      row("Style", style),
-    ),
+    h("div", { class: "opts" }, row("Language", lang), row("Length", words), row("Style", style)),
     run,
-    h("div", { class: "export-foot" }, h("div", { class: "grow" }), go),
+    h("div", { class: "sheet-foot" }, go),
   )
   const m = modal("Auto captions", body)
 
   function row(label, ctl) {
     return h(
       "div",
-      { class: "row" },
-      h("label", { class: "row-label" }, label),
-      h("div", { class: "row-ctl" }, ctl),
+      { class: "opt" },
+      h("span", {}, label),
+      h("span", { class: "select" }, ctl, icon("chevDown", 16)),
     )
   }
 
@@ -153,14 +146,13 @@ export function openCaptions() {
             b += f.total || 0
           }
           if (b) {
-            bar.style.width = ((a / b) * 100).toFixed(1) + "%"
+            bar.value = a / b
             status.textContent = `Downloading speech model · ${Math.round(a / 1048576)} of ${Math.round(b / 1048576)} MB`
           }
         } else if (d.type === "device") {
           status.textContent = d.device === "webgpu" ? "Loading model (GPU)" : "Loading model"
         } else if (d.type === "status") {
-          bar.style.width = "100%"
-          bar.classList.add("indeterminate")
+          bar.removeAttribute("value")
           status.textContent = `Transcribing ${Math.round(dur)} seconds of audio`
         } else if (d.type === "done") resolve(d.out)
         else if (d.type === "error") reject(new Error(d.message))
@@ -168,7 +160,7 @@ export function openCaptions() {
       w.onerror = (e) => reject(new Error(e.message || "The speech model failed to load"))
       w.postMessage({ audio, language: lang.value || null })
     }).catch((e) => {
-      bar.classList.remove("indeterminate")
+      bar.value = 1
       status.textContent = "Couldn't transcribe: " + e.message
       worker?.terminate()
       worker = null

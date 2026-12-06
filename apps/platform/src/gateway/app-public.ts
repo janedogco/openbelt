@@ -506,10 +506,13 @@ export const openGatewayAppPublic = (ctx: GatewayContext, ops: AppHostOps) => {
       }
 
       if (path === "/_pwa/manifest.webmanifest")
-        return HttpServerResponse.text(appManifestJson(info), {
-          contentType: "application/manifest+json",
-          headers: { "cache-control": "private, no-cache" },
-        })
+        return HttpServerResponse.text(
+          appManifestJson(info, yield* apps.getByName(panel.record.id).ownManifest()),
+          {
+            contentType: "application/manifest+json",
+            headers: { "cache-control": "private, no-cache" },
+          },
+        )
 
       if (path === "/_pwa/desktop.json") {
         const meta = yield* apps.getByName(panel.record.id).desktopMeta()

@@ -4,6 +4,7 @@ import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import { detailOf, forget } from "./capabilities.ts"
+import type { Filtered } from "./data-codec.ts"
 import {
   checkSeq,
   DEFAULT_LIMIT,
@@ -26,6 +27,7 @@ import {
 } from "./indexes.ts"
 import { type Answer, type Caller, FUNCTION_LIMITS, type Op } from "./functions.ts"
 import {
+  bookedAuthority,
   collectionProblem,
   type CollectionSummary,
   docIdProblem,
@@ -39,6 +41,7 @@ import {
 import { Unchecked } from "../../lib/redaction.ts"
 import type { AppBase } from "./context.ts"
 import {
+  AI_DB_ONLY_MAY_NOT,
   type Dataset,
   docKey,
   forgotten,
@@ -62,6 +65,9 @@ import {
 } from "./attempt-context.ts"
 import { createAttemptOutside } from "./attempt-effects.ts"
 import { createAttemptAi } from "./attempt-ai.ts"
+
+/** Lists with where one run keeps apart in a collection before it depends on the whole collection. */
+const MAX_FILTERED = 16
 
 export type AttemptDeps = {
   readonly dataOf: (env: string | undefined) => Effect.Effect<Dataset, never, Runtime.HoldingTurn>
@@ -149,6 +155,7 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
   return (env: string | undefined, version: string, writer: Writer, run: AttemptRun) => {
     const readDocs = new Map<string, { collection: string; id: string; seq: number }>()
     const readCollections = new Map<string, number>()
+    let readFiltered: Array<Filtered & { version: number }> = []
     const pending = new Map<string, PendingWrite>()
     const laters: Array<Later> = []
     const cancels = new Map<string, string>()
@@ -171,6 +178,11 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
       for (const listed of moved.collections) {
         if (readCollections.get(listed.collection) === listed.before)
           readCollections.set(listed.collection, listed.after)
+
+        for (const read of readFiltered) {
+          if (read.collection === listed.collection && read.version === listed.before)
+            read.version = listed.after
+        }
       }
 
       if (everythingAt === moved.seq.before) everythingAt = moved.seq.after
@@ -189,8 +201,47 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
           readCollections.set(listed.collection, listed.version)
       }
 
+      for (const listed of read.filtered) tie(listed.collection, listed.version, listed)
+
       if (read.everything !== null && everythingAt === null) everythingAt = read.everything
     }
+
+    /**
+     * What a list depends on: the documents matching its where (a first page with where, no search), or else the whole collection.
+     * Past MAX_FILTERED lists with where in one collection, the run depends on the whole of it from the first one's version.
+     */
+    const tie = (collection: string, at: number, filtered: Filtered | undefined) => {
+      if (readCollections.has(collection)) return
+
+      if (filtered === undefined) {
+        readCollections.set(collection, at)
+
+        return
+      }
+
+      const mine = readFiltered.filter((read) => read.collection === collection)
+
+      if (mine.length < MAX_FILTERED) {
+        readFiltered.push({ ...filtered, version: at })
+
+        return
+      }
+
+      readCollections.set(collection, Math.min(at, ...mine.map((read) => read.version)))
+      readFiltered = readFiltered.filter((read) => read.collection !== collection)
+    }
+
+    const filterOf = Effect.fnUntraced(function* (op: Extract<Op, { op: "list" }>) {
+      if (
+        op.where === undefined ||
+        Object.keys(op.where).length === 0 ||
+        (op.search !== undefined && op.search.trim() !== "") ||
+        (op.cursor !== undefined && op.cursor !== null)
+      )
+        return undefined
+
+      return Option.getOrUndefined(yield* Effect.option(parseWhere(op.where)))
+    })
 
     const outside = outsideOf({
       env,
@@ -283,6 +334,15 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
       if (run.kind === "query" && refused !== undefined)
         return yield* new Refused({ message: queryRefusal(run.fn, refused) })
 
+      if (run.aiDbOnly === true) {
+        const aiBlocked = AI_DB_ONLY_MAY_NOT[op.op]
+
+        if (aiBlocked !== undefined)
+          return yield* new Refused({
+            message: `"${run.fn}" was invoked by AI inside an owner-authorized schedule and may only read or write this app's collections: it can't ${aiBlocked}`,
+          })
+      }
+
       if (run.readonly) {
         const writes = readonlyRefusal(op)
         const tool = op.op === "tool" ? `${op.connection}.${op.tool}` : undefined
@@ -296,7 +356,7 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
           blocked = true
 
           return yield* new Refused({
-            message: `check_app is read-only (readonly: true), so "${run.fn}" may only read: it can't ${writes ?? `call ${tool ?? ""}, a connection tool that isn't read-only`}. Test what it changes in a preview environment, or without readonly`,
+            message: `"${run.fn}" runs read-only here (check_app or execute with readonly: true), so it may only read: it can't ${writes ?? `call ${tool ?? ""}, a connection tool that isn't read-only`}. Test what it changes in a preview environment, or without readonly`,
           })
         }
       }
@@ -362,7 +422,7 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
               fn: run.fn,
               input: run.input,
               caller: run.caller,
-              authority: run.authority,
+              authority: bookedAuthority(run.authority),
               flightKey,
             }),
         })
@@ -410,10 +470,14 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
 
           const limit = Math.min(Math.max(Math.trunc(op.limit ?? DEFAULT_LIMIT), 1), MAX_LIMIT)
 
-          if (!readCollections.has(collection))
-            readCollections.set(collection, yield* data.version(collection))
+          const at = readCollections.has(collection) ? 0 : yield* data.version(collection)
 
           if (hasQueryOptions(op)) {
+            const where = yield* filterOf(op)
+
+            const listed = (ids: ReadonlyArray<string>) =>
+              tie(collection, at, where === undefined ? undefined : { collection, where, ids })
+
             const colPending = [...pending.values()].filter((p) => p.collection === collection)
 
             if (colPending.length > 0) {
@@ -444,6 +508,7 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
                 orderBy: op.orderBy,
               })
 
+              const ids = page.docs.map((doc) => doc.id)
               const surviving = page.docs.filter((doc) => !pendingById.has(doc.id))
 
               if (surviving.length < limit && page.cursor !== null && removed > 0) {
@@ -455,9 +520,13 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
                 })
 
                 for (const doc of extra.docs) {
+                  ids.push(doc.id)
+
                   if (!pendingById.has(doc.id)) surviving.push(doc)
                 }
               }
+
+              listed(ids)
 
               const matchingPending = colPending.flatMap((p) =>
                 p.doc !== null && matchesWhere(p.doc.data, conditions) ? [p.doc] : [],
@@ -480,6 +549,8 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
               search: op.search,
             })
 
+            listed(page.docs.map((doc) => doc.id))
+
             return { docs: page.docs.map(seen), cursor: page.cursor }
           }
 
@@ -487,6 +558,8 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
             limit,
             cursor: op.cursor ?? undefined,
           })
+
+          tie(collection, at, undefined)
 
           const docs = page.docs.flatMap((doc) => {
             const mine = pending.get(docKey(collection, doc.id))
@@ -603,6 +676,7 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
       live: (): LiveReads => ({
         docs: [...readDocs.values()].map(({ collection, id }) => ({ collection, id })),
         collections: [...readCollections.keys()],
+        filtered: readFiltered.map(({ collection, where, ids }) => ({ collection, where, ids })),
         everything: everythingAt !== null,
       }),
       reads: () => reads,
@@ -611,6 +685,12 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
         collections: [...readCollections].map(([collection, v]) => ({
           collection,
           version: v,
+        })),
+        filtered: readFiltered.map((read) => ({
+          collection: read.collection,
+          where: read.where,
+          ids: read.ids,
+          version: read.version,
         })),
         everything: everythingAt,
       }),

@@ -4,35 +4,20 @@ import { lookup } from "node:dns/promises"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
+import {
+  AiPickerProviderIdSchema,
+  AiProviderIdSchema,
+  AiScopeSchema,
+  type AiPickerProviderId,
+  type AiProviderId,
+  type AiScope,
+} from "@openbelt/model"
 import { privateAddress } from "@openbelt/runtime/egress"
 import { type Reach, urlProblem } from "../connections/upstream.ts"
 
-export const AiPickerProviderIdSchema = Schema.Literals([
-  "openrouter",
-  "opencode",
-  "openai",
-  "anthropic",
-  "gemini",
-  "custom",
-])
+export { AiPickerProviderIdSchema, AiProviderIdSchema, AiScopeSchema }
 
-export type AiPickerProviderId = typeof AiPickerProviderIdSchema.Type
-
-export const AiProviderIdSchema = Schema.Literals([
-  "openrouter",
-  "opencode",
-  "openai",
-  "anthropic",
-  "gemini",
-  "custom",
-  "chatgpt",
-])
-
-export type AiProviderId = typeof AiProviderIdSchema.Type
-
-export const AiScopeSchema = Schema.Literals(["personal", "workspace"])
-
-export type AiScope = typeof AiScopeSchema.Type
+export type { AiPickerProviderId, AiProviderId, AiScope }
 
 /** Reserved owner key in `ai_credentials` for workspace-shared AI credentials (cannot collide with any email). */
 export const WORKSPACE_AI_OWNER = "__workspace__"
@@ -460,6 +445,9 @@ export const normalizeProviderBaseUrl = (
 
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
       return { ok: false, error: "Base URL must start with https:// or http://" }
+
+    if (parsed.username !== "" || parsed.password !== "")
+      return { ok: false, error: "Base URL must not include a username or password" }
 
     return { ok: true, baseUrl: trimmed }
   }

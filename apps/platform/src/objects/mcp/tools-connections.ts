@@ -1,5 +1,6 @@
 import { AGENT_CHARS, Fields, forAgent, keepFields } from "../../connections/answers.ts"
 import { type Called } from "../../connections/index.ts"
+import { connectUrl, tokenUrl } from "../../connections/signins/context.ts"
 import { ConnectLink, ConnectionView, Refused } from "@openbelt/model"
 import { textOf } from "../../connections/upstream.ts"
 import { type McpContext } from "./context.ts"
@@ -11,13 +12,16 @@ import {
   newTrace,
   remote,
   supportsUrlElicitation,
+  supportsUrlElicitation2025,
   TOOLS_LISTED,
   Traced,
+  urlElicitationErrorResult,
 } from "./remote.ts"
 import { McpSchema, McpServer, Tool } from "effect/ai"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Layer from "effect/Layer"
+import * as Match from "effect/Match"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 
@@ -164,7 +168,196 @@ export const calledResult = (tool: string, called: Called, trace: string) => {
 }
 
 export const openConnectionToolHandlers = (ctx: McpContext) => {
-  const { caller, grantOf, connectionOff, workspace } = ctx
+  const { caller, grantOf, connectionOff, workspace, isWorkspaceAdmin } = ctx
+
+  const elicitConnectionToken = Effect.fnUntraced(function* (
+    connection: string,
+    whose: "mine" | "workspace",
+    trace: string,
+  ) {
+    const request = yield* McpSchema.McpRequestContext
+
+    const [view] = yield* remote(
+      workspace().connections(caller().person, caller().origin, connection, {
+        search: undefined,
+        past: 1,
+      }),
+    )
+
+    if (view === undefined)
+      return yield* new Refused({
+        message: `there's no connection "${connection}" in ${caller().workspaceName}`,
+      })
+
+    if (view.signIn === "oauth")
+      return yield* new Refused({
+        message: `${connection} signs in with OAuth rather than a pasted token. Use connection_connect or open ${connectUrl(caller().origin, connection, whose)}.`,
+      })
+
+    if (whose === "workspace" && !isWorkspaceAdmin())
+      return yield* new Refused({
+        message: `only a workspace admin can set the shared workspace token for ${connection}`,
+      })
+
+    if (whose === "workspace" && view.workspaceToken === "not used")
+      return yield* new Refused({
+        message: `${connection} uses each person's own token rather than a shared workspace token. Use connection_token_set instead.`,
+      })
+
+    if (whose === "mine" && view.yourToken === "not used")
+      return yield* new Refused({
+        message: `${connection} uses the workspace's shared token rather than a personal token. A workspace admin can set it with connection_workspace_token_set.`,
+      })
+
+    const link = tokenUrl(caller().origin, connection, whose)
+    const isSet = whose === "workspace" ? view.workspaceToken === "set" : view.yourToken === "set"
+    const action = elicitActionOf(request, "connect")
+
+    const prompt =
+      whose === "workspace"
+        ? `Open OpenBelt to set the shared workspace API key for ${connection} securely (keeps it out of chat):`
+        : `Open OpenBelt to enter your token for ${connection} securely (keeps it out of chat):`
+
+    if (action === undefined && supportsUrlElicitation(request)) {
+      return elicitUrl("connect", prompt, link, JSON.stringify({ connection, whose }))
+    }
+
+    if (action === undefined && supportsUrlElicitation2025(request)) {
+      return urlElicitationErrorResult(prompt, link)
+    }
+
+    const { message, isError } = Match.value(action).pipe(
+      Match.when("accept", () => ({
+        message: isSet
+          ? `${connection} token is saved. You can now use ${connection} tools.`
+          : `The browser prompt closed before a token was saved for ${connection}. Open ${link} to enter it securely.`,
+        isError: false,
+      })),
+      Match.when("decline", () => ({
+        message: `The user declined entering a token for ${connection}. They can set it later at ${link}.`,
+        isError: true,
+      })),
+      Match.when("cancel", () => ({
+        message: `The user cancelled entering a token for ${connection}. They can set it later at ${link}.`,
+        isError: true,
+      })),
+      Match.when(undefined, () => ({
+        message: `Never ask for a token in chat. Send the person this OpenBelt link to enter it securely: ${link}`,
+        isError: false,
+      })),
+      Match.exhaustive,
+    )
+
+    const structured = {
+      connection,
+      scope: whose,
+      connected: isSet,
+      url: link,
+      next: message,
+      trace,
+    }
+
+    return new McpSchema.CallToolResult({
+      isError,
+      content: [{ type: "text", text: message }],
+      structuredContent: structured,
+    })
+  })
+
+  const elicitConnectionConnect = Effect.fnUntraced(function* (
+    connection: string,
+    whose: "mine" | "workspace",
+    scope: string | undefined,
+    trace: string,
+  ) {
+    const request = yield* McpSchema.McpRequestContext
+
+    const [view] = yield* remote(
+      workspace().connections(caller().person, caller().origin, connection, {
+        search: undefined,
+        past: 1,
+      }),
+    )
+
+    if (view === undefined) return undefined
+
+    if (view.signIn !== "oauth") {
+      if (view.credential === "none") return undefined
+
+      return yield* elicitConnectionToken(connection, whose, trace)
+    }
+
+    if (whose === "workspace" && (!isWorkspaceAdmin() || view.workspaceToken === "not used")) {
+      return undefined
+    }
+
+    if (whose === "mine" && view.yourToken === "not used") return undefined
+
+    if (view.connect?.why === "admin_setup") return undefined
+
+    const action = elicitActionOf(request, "connect")
+
+    if (
+      action === undefined &&
+      !supportsUrlElicitation(request) &&
+      !supportsUrlElicitation2025(request)
+    ) {
+      return undefined
+    }
+
+    const link = connectUrl(caller().origin, connection, whose, scope)
+    const isSet = whose === "workspace" ? view.workspaceToken === "set" : view.yourToken === "set"
+
+    const prompt =
+      whose === "workspace"
+        ? `Open OpenBelt to connect ${connection} for the workspace:`
+        : `Open OpenBelt to connect your ${connection} account:`
+
+    if (action === undefined && supportsUrlElicitation(request)) {
+      return elicitUrl("connect", prompt, link, JSON.stringify({ connection, whose }))
+    }
+
+    if (action === undefined && supportsUrlElicitation2025(request)) {
+      return urlElicitationErrorResult(prompt, link)
+    }
+
+    const { message, isError } = Match.value(action).pipe(
+      Match.when("accept", () => ({
+        message: isSet
+          ? `${connection} is connected. You can now use ${connection} tools.`
+          : `The browser prompt closed before ${connection} finished connecting. Open ${link} to complete sign-in.`,
+        isError: false,
+      })),
+      Match.when("decline", () => ({
+        message: `The user declined connecting ${connection}. They can connect later at ${link}.`,
+        isError: true,
+      })),
+      Match.when("cancel", () => ({
+        message: `The user cancelled connecting ${connection}. They can connect later at ${link}.`,
+        isError: true,
+      })),
+      Match.when(undefined, () => ({
+        message: `Open ${link} to connect ${connection}.`,
+        isError: false,
+      })),
+      Match.exhaustive,
+    )
+
+    const structured = {
+      connection,
+      scope: whose,
+      connected: isSet,
+      url: link,
+      next: message,
+      trace,
+    }
+
+    return new McpSchema.CallToolResult({
+      isError,
+      content: [{ type: "text", text: message }],
+      structuredContent: structured,
+    })
+  })
 
   const connectionCallTool = Layer.effectDiscard(
     Effect.gen(function* () {
@@ -229,17 +422,27 @@ export const openConnectionToolHandlers = (ctx: McpContext) => {
                     if (
                       action === undefined &&
                       called.kind === "not_run" &&
-                      called.connect !== undefined &&
-                      supportsUrlElicitation(request)
+                      called.connect !== undefined
                     ) {
                       const connection = params.tool.split(".")[0] ?? params.tool
+                      const isToken = called.connect.url.includes("/token")
 
-                      return elicitUrl(
-                        "connect",
-                        `${called.connect.why} Open OpenBelt to connect ${connection}:`,
-                        called.connect.url,
-                        JSON.stringify({ tool: params.tool }),
-                      )
+                      const prompt = isToken
+                        ? `Open OpenBelt to enter your token for ${connection} securely (keeps it out of chat):`
+                        : `${called.connect.why} Open OpenBelt to connect ${connection}:`
+
+                      if (supportsUrlElicitation(request)) {
+                        return elicitUrl(
+                          "connect",
+                          prompt,
+                          called.connect.url,
+                          JSON.stringify({ tool: params.tool }),
+                        )
+                      }
+
+                      if (supportsUrlElicitation2025(request)) {
+                        return urlElicitationErrorResult(prompt, called.connect.url)
+                      }
                     }
 
                     return calledResult(
@@ -344,5 +547,7 @@ export const openConnectionToolHandlers = (ctx: McpContext) => {
   return {
     connectionCallTool,
     connections,
+    elicitConnectionToken,
+    elicitConnectionConnect,
   }
 }

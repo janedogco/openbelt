@@ -12,6 +12,7 @@ import {
   tokenStep,
 } from "./connection-ask.ts"
 import { addAction, addDialog, BROWSE_PAGE, browseGrid } from "./connections-browse.ts"
+import { importSeedHtml } from "./connections-import.ts"
 import {
   aiProviderView,
   consentsList,
@@ -41,6 +42,8 @@ export {
   signInForm,
   stoppedOf,
   toolTitle,
+  workspaceTokenReplaceDialog,
+  workspaceTokenRow,
 } from "./connections-shared.ts"
 
 export const connectionsPage = (
@@ -270,7 +273,17 @@ export const connectionsPage = (
     <p>
       ${admin ? "Add GitHub, Linear or another tool, and your apps and agents can use it." : `Ask ${askAdmins(data.admins)} to add one, like GitHub or Linear.`}
     </p>
-    ${admin ? html`<a class="btn btn-primary" href="/admin/connections/add">${icon("plus")}Add a connection</a>` : ""}
+    ${
+      admin
+        ? html`<div class="imp-empty-acts">
+            <a class="btn btn-primary" href="/admin/connections/add"
+              >${icon("plus")}Add a connection</a
+            ><a class="btn btn-secondary" href="/admin/connections/import"
+              >${icon("download")}Import from agents</a
+            >
+          </div>`
+        : ""
+    }
   </section>`
 
   const lists =
@@ -285,9 +298,11 @@ export const connectionsPage = (
           : data.connections.length === 0
             ? emptyConnections
             : tab.kind === "workspace"
-              ? html`<section id="connections">
-                  ${find}${workspaceList(tab.data, data.connections)}${noMatch("connections")}
-                </section>`
+              ? html`<div id="agent-import-banner" hidden></div>
+                  <section id="connections">
+                    ${find}${workspaceList(tab.data, data.connections)}${noMatch("connections")}
+                  </section>
+                  ${importSeedHtml(tab.data, formToken)}`
               : browsing
                 ? html`<section id="connections">
                       ${find}${browseGrid(matching.slice(0, many), data, admin, asking)}${browseFoot}
@@ -354,9 +369,20 @@ export const connectionsPage = (
     (shown === "yours" || shown === "workspace")
 
   const action: SafeHtml | undefined = showAddAction
-    ? html`<a class="btn btn-primary" href="/admin/connections/add"
-        >${icon("plus")}<span class="long">Add a connection</span><span class="short">Add</span></a
-      >`
+    ? shown === "workspace"
+      ? html`<div class="actions">
+          <a class="btn btn-secondary" href="/admin/connections/import"
+            >${icon("download")}<span class="long">Import from agents</span
+            ><span class="short">Import</span></a
+          ><a class="btn btn-primary" href="/admin/connections/add"
+            >${icon("plus")}<span class="long">Add a connection</span
+            ><span class="short">Add</span></a
+          >
+        </div>`
+      : html`<a class="btn btn-primary" href="/admin/connections/add"
+          >${icon("plus")}<span class="long">Add a connection</span
+          ><span class="short">Add</span></a
+        >`
     : undefined
 
   const body =

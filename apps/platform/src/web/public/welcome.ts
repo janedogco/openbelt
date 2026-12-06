@@ -10,7 +10,7 @@ import { FAVICON_VERSION } from "../ui/favicon.ts"
 import { DEVICE_GRANT } from "../../auth/oauth.ts"
 import * as Runtime from "@openbelt/runtime"
 import {
-  DOC_PATHS,
+  DOC_ENTRIES,
   docCanonicalRedirect,
   docMarkdown,
   docPage,
@@ -32,6 +32,7 @@ const clients = (
   mcp: string,
 ) => `- Claude Code: \`claude mcp add --transport http openbelt ${mcp}\`, then \`/mcp\`, openbelt, Authenticate
 - Codex: \`codex mcp add openbelt --url ${mcp}\`, then \`codex mcp login openbelt\`
+- T3 Code: call \`t3_mcp_server_update\` with \`{ "name": "openbelt", "server": { "url": "${mcp}" } }\`, then tell the person to click Sign in on the card (or in Settings > Tools with Labs > MCP gateway on)
 - Claude (claude.ai, the desktop or phone app): you can't add it yourself, so give the person these steps and wait: "Open ${claudeConnectorLink(mcp)} and click Continue, then Add, then Connect. Sign in on the OpenBelt page that opens, then come back to this chat and reply ready."
 - ChatGPT: you can't add it yourself, so give the person these steps and wait: "Open https://chatgpt.com/plugins, click Add, then Add custom MCP server. Name: OpenBelt. Server URL: ${mcp}. Tick I understand and want to continue, click Create as a plugin, then Connect OpenBelt. Sign in on the OpenBelt page that opens, then come back to this chat and reply ready."`
 
@@ -59,8 +60,8 @@ two people), use the \`check_app\` tool, a real browser with test people signed 
 `
 
 /** A device sign-in (RFC 8628) in three requests: how an agent with no browser and no OAuth client gets in. */
-const deviceSteps = (origin: string) =>
-  `1. POST ${origin}/_oauth/register with {"client_name":"<your name>","grant_types":["${DEVICE_GRANT}"],"token_endpoint_auth_method":"none"}; keep client_id. 2. POST ${origin}/_oauth/device_authorization with client_id=<client_id> (a form); give the person verification_uri_complete and user_code. 3. Every interval seconds, POST ${origin}/_oauth/token with grant_type=${DEVICE_GRANT}&device_code=<device_code>&client_id=<client_id> until it answers access_token; then send Authorization: Bearer <access_token> to ${origin}/mcp`
+const deviceSteps = (origin: string, mcpPath: "/mcp" | "/mcp/directory" = "/mcp") =>
+  `1. POST ${origin}/_oauth/register with {"client_name":"<your name>","grant_types":["${DEVICE_GRANT}"],"token_endpoint_auth_method":"none"}; keep client_id. 2. POST ${origin}/_oauth/device_authorization with client_id=<client_id> (a form); give the person verification_uri_complete and user_code. 3. Every interval seconds, POST ${origin}/_oauth/token with grant_type=${DEVICE_GRANT}&device_code=<device_code>&client_id=<client_id> until it answers access_token; then send Authorization: Bearer <access_token> to ${origin}${mcpPath}`
 
 /** auth.md's section for an agent with no browser and no OAuth client: the device sign-in, as commands. */
 const deviceSection = (origin: string) => `
@@ -84,8 +85,12 @@ expires, POST ${origin}/_oauth/token with grant_type=refresh_token, refresh_toke
 `
 
 /** What an agent with no credential is told to tell the person it works for (an MCP client with OAuth starts it by itself). */
-export const tellYourHuman = (origin: string, where: string) =>
-  `OpenBelt needs the person you work for to sign in before you can use ${where}. Tell them: "To connect me to OpenBelt, a browser page will open (in Claude Code: run /mcp, pick openbelt, then Authenticate). Sign in there and click Continue; then come back here." An MCP client with OAuth starts this by itself (${origin}/.well-known/oauth-protected-resource/mcp). No browser or OAuth client? Sign in with a device code: ${deviceSteps(origin)}. How to get in, for an agent: ${origin}/auth.md`
+export const tellYourHuman = (
+  origin: string,
+  where: string,
+  mcpPath: "/mcp" | "/mcp/directory" = "/mcp",
+) =>
+  `OpenBelt needs the person you work for to sign in before you can use ${where}. Tell them: "To connect me to OpenBelt, a browser page will open (in Claude Code: run /mcp, pick openbelt, then Authenticate). Sign in there and click Continue; then come back here." An MCP client with OAuth starts this by itself (${origin}/.well-known/oauth-protected-resource${mcpPath}). No browser or OAuth client? Sign in with a device code: ${deviceSteps(origin, mcpPath)}. How to get in, for an agent: ${origin}/auth.md`
 
 /** The base host's /auth.md (under email sign-in): one MCP address for every workspace; with trials on, a trial workspace as well. */
 export const authMd = (origin: string, trials: boolean) => `# OpenBelt, for an AI agent
@@ -189,10 +194,15 @@ sign in with your email, and the workspace is yours." They become its admin, you
 `
 
 /** The base host's /llms.txt. */
-export const llmsTxt = (origin: string, trials: boolean) => `# OpenBelt
+export const llmsTxt = (origin: string, trials: boolean) => {
+  const guides = DOC_ENTRIES.filter((doc) => doc.slug !== "index")
+    .map((doc) => `- [${doc.title}](${origin}${doc.path}): ${doc.description}`)
+    .join("\n")
 
-> The open-source agentic app platform: agents build a team's small web apps over MCP, OpenBelt hosts
-> them with data and realtime built in, live the moment they deploy.
+  return `# OpenBelt
+
+> The open-source app platform where any agent can build, host and share software for your team
+> over MCP, with data and realtime built in.
 
 ## For agents
 
@@ -205,14 +215,20 @@ export const llmsTxt = (origin: string, trials: boolean) => `# OpenBelt
 ## For people
 
 - [OpenBelt](${origin}/): what it is
+- [Pricing](${origin}/pricing): free to self-host under MIT, plus OpenBelt Cloud plans
 - [Docs](${origin}/docs): guides for apps, SDK, functions, MCP, connections and self-hosting
 - [Start building](${origin}/start): sign in with your email and create your workspace
+
+## Documentation
+
+${guides}
 `
+}
 
 /** The base host's home asked for as markdown (an agent fetching the page it was pointed at). */
 export const homeMd = (origin: string, trials: boolean) => `# OpenBelt
 
-The open-source agentic app platform. Your agents build apps for your team over MCP, and OpenBelt
+The open-source app platform for any agent. Your agents build apps for your team over MCP, and OpenBelt
 hosts them, with data and realtime built in, live the moment they deploy. Inside a workspace every app
 is open to everyone in it and can use the others' data; workspaces never see each other.
 
@@ -252,10 +268,8 @@ const PAGES = new Map([
   ["/", "index.html"],
   ["/privacy", "privacy.html"],
   ["/terms", "terms.html"],
+  ["/pricing", "pricing.html"],
 ])
-
-/** Root-level asset paths that browsers and crawlers probe directly. */
-const ASSET_ALIASES = new Map([["/apple-touch-icon.png", "brand/logo/png/apple-touch-icon.png"]])
 
 /** The extension-bearing paths (/index.html, /privacy.html) mapped to their canonical paths. */
 const CANONICAL_REDIRECTS = new Map<string, string>(
@@ -286,12 +300,19 @@ Sitemap: ${origin}/sitemap.xml
 `
 
 export const sitemapXml = (origin: string) => {
-  const pages = [...PAGES.entries()].flatMap(([path, file]) =>
-    resolveWwwFile(file) !== null ? [path] : [],
-  )
+  const pages = [...PAGES.entries()].flatMap(([path, file]) => {
+    const found = resolveWwwFile(file)
 
-  const urls = [...pages, ...DOC_PATHS]
-    .map((path) => `  <url><loc>${origin}${path}</loc></url>`)
+    return found === null ? [] : [{ path, lastmod: found.stat.mtime.toISOString().slice(0, 10) }]
+  })
+
+  const docs = DOC_ENTRIES.map((doc) => ({ path: doc.path, lastmod: doc.dateModified }))
+
+  const urls = [...pages, ...docs]
+    .map(
+      ({ path, lastmod }) =>
+        `  <url><loc>${origin}${path}</loc><lastmod>${lastmod}</lastmod></url>`,
+    )
     .join("\n")
 
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -411,7 +432,7 @@ export const wwwFile = (
   signedIn: boolean,
   directStart?: { readonly origin: string; readonly href: string },
 ) => {
-  const file = PAGES.get(path) ?? ASSET_ALIASES.get(path) ?? path.slice(1)
+  const file = PAGES.get(path) ?? path.slice(1)
 
   if (!WWW_PATH.test(file) || file.includes("..")) return null
 

@@ -307,9 +307,9 @@ const formOf = (p: string): Form => {
   return { text: p, tails, anchor: p.slice(at, at + ANCHOR), at }
 }
 
-const prepare = (name: string, value: string): Prepared => ({
+const prepare = (name: string, value: string, placeholder = `{{secret:${name}}}`): Prepared => ({
   name,
-  placeholder: `{{secret:${name}}}`,
+  placeholder,
   form: formOf(byteString(new TextEncoder().encode(value))),
 })
 
@@ -443,17 +443,8 @@ const highBytes = (text: string) => {
   return high
 }
 
-const made = new WeakMap<ReadonlyMap<string, string>, Redactor>()
-
-export const redactor = (values: ReadonlyMap<string, string>): Redactor => {
-  const known = made.get(values)
-
-  if (known !== undefined) return known
-
-  const secrets = [...values].flatMap(([name, value]) =>
-    value.length >= SECRET_LENGTH.min ? [prepare(name, value)] : [],
-  )
-
+/** `secrets` replaced by their placeholders, in bytes and in text (as UTF-8, and as written when it holds bytes above 0x7f). */
+const replacing = (secrets: ReadonlyArray<Prepared>) => {
   const bytes = (body: Uint8Array) => {
     if (secrets.length === 0) return body
 
@@ -472,6 +463,29 @@ export const redactor = (values: ReadonlyMap<string, string>): Redactor => {
 
     return highBytes(once) ? redactView(once, secrets) : once
   }
+
+  return { bytes, text }
+}
+
+/**
+ * `text` with each of `values` replaced by `mark`, in every encoding a redactor reads: as is, JSON-escaped, percent- and
+ * form-encoded, and one of those inside another. Throws Unchecked when the text would take too long to check.
+ */
+export const masked = (text: string, values: ReadonlyArray<string>, mark: string) =>
+  replacing(values.map((value) => prepare(mark, value, mark))).text(text)
+
+const made = new WeakMap<ReadonlyMap<string, string>, Redactor>()
+
+export const redactor = (values: ReadonlyMap<string, string>): Redactor => {
+  const known = made.get(values)
+
+  if (known !== undefined) return known
+
+  const secrets = [...values].flatMap(([name, value]) =>
+    value.length >= SECRET_LENGTH.min ? [prepare(name, value)] : [],
+  )
+
+  const { bytes, text } = replacing(secrets)
 
   const holds = (part: string | Uint8Array, among: (name: string) => boolean) => {
     const wanted = secrets.filter((s) => among(s.name))

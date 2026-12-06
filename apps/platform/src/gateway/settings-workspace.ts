@@ -39,21 +39,27 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
 
     if (refusal !== undefined) return refusal
 
-    const holder = workspaces.getByName(workspace.id)
-    const admission = yield* holder.admit(who.viewer)
+    if (who.viewer === null) return HttpServerResponse.redirect("/settings", { status: 302 })
 
-    if (who.viewer === null || admission.kind !== "member")
+    const holder = workspaces.getByName(workspace.id)
+
+    const [admission, got, top] = yield* Effect.all(
+      [holder.admit(who.viewer), holder.devicesPage(who.viewer.email), topOf(workspace, url, who)],
+      { concurrency: 3 },
+    )
+
+    if (admission.kind !== "member")
       return HttpServerResponse.redirect("/settings", { status: 302 })
 
-    const got = yield* holder.devicesPage(who.viewer.email)
+    const formToken = top.sidebar?.form ?? (yield* session.formToken(who.viewer.email, url.host))
 
     return htmlOf(
       devicesSettingsPage(
         workspace.name,
-        yield* topOf(workspace, url, who),
+        top,
         admission.person.role === "admin",
         {
-          formToken: yield* session.formToken(who.viewer.email, url.host),
+          formToken,
           devices: got.devices,
           apps: got.apps.map((a) => {
             const c = cardOf(a, false)
@@ -86,8 +92,31 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
 
     const who = yield* pageWhoOf(workspace, url)
     const { viewer } = who
-    const top = yield* topOf(workspace, url, who)
-    const shown = yield* workspaces.getByName(workspace.id).workspacePage(viewer, url.origin)
+    const holder = workspaces.getByName(workspace.id)
+
+    const groupQ =
+      page.kind === "group" ? (url.searchParams.get("q") ?? "").trim().slice(0, 200) : ""
+
+    const groupAsked = page.kind === "group" ? Math.floor(Number(url.searchParams.get("shown"))) : 0
+
+    const groupMany = Math.min(
+      Math.max(Number.isFinite(groupAsked) ? groupAsked : 0, MEMBERS_PAGE),
+      10_000,
+    )
+
+    const [top, shown, groupFound, personFound] = yield* Effect.all(
+      [
+        topOf(workspace, url, who),
+        holder.workspacePage(viewer, url.origin),
+        page.kind === "group" && viewer !== null
+          ? holder.groupMembers(viewer, page.name, groupQ, groupMany)
+          : Effect.succeed(null),
+        page.kind === "person" && viewer !== null
+          ? holder.personDetail(viewer, page.email)
+          : Effect.succeed(null),
+      ],
+      { concurrency: 4 },
+    )
 
     if (isConnectionsPage(page) && shown.kind === "refused")
       return HttpServerResponse.redirect("/connections", {
@@ -104,20 +133,17 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
         trace,
       )
 
-    const formToken = yield* session.formToken(viewer.email, url.host)
+    const formToken = top.sidebar?.form ?? (yield* session.formToken(viewer.email, url.host))
 
     if (page.kind === "group") {
       // A group's people come from the group, a page of them at a time, so a group of thousands lists as fast as one of three.
-      const q = (url.searchParams.get("q") ?? "").trim().slice(0, 200)
-      const asked = Math.floor(Number(url.searchParams.get("shown")))
-      const many = Math.min(Math.max(Number.isFinite(asked) ? asked : 0, MEMBERS_PAGE), 10_000)
-
-      const found = (yield* workspaces
-        .getByName(workspace.id)
-        .groupMembers(viewer, page.name, q, many)) ?? { people: [], matching: 0 }
+      const found = groupFound ?? { people: [], matching: 0 }
 
       return htmlOf(
-        groupPage(workspace.name, top, shown.page, page.name, formToken, notice, { q, ...found }),
+        groupPage(workspace.name, top, shown.page, page.name, formToken, notice, {
+          q: groupQ,
+          ...found,
+        }),
         {
           status: shown.page.groups.some((g) => g.name === page.name) ? 200 : 404,
           headers: WORKSPACE_PAGE,
@@ -132,7 +158,7 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
             top,
             shown.page,
             page.email,
-            yield* workspaces.getByName(workspace.id).personDetail(viewer, page.email),
+            personFound ?? (yield* holder.personDetail(viewer, page.email)),
             formToken,
             notice,
           )
@@ -158,8 +184,11 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
   ) {
     const who = yield* pageWhoOf(workspace, url)
     const { viewer } = who
-    const top = yield* topOf(workspace, url, who)
-    const shown = yield* workspaces.getByName(workspace.id).billingPage(viewer)
+
+    const [top, shown] = yield* Effect.all(
+      [topOf(workspace, url, who), workspaces.getByName(workspace.id).billingPage(viewer)],
+      { concurrency: 2 },
+    )
 
     if (shown.kind === "refused" || viewer === null)
       return adminsOnly(
@@ -170,7 +199,7 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
         trace,
       )
 
-    const formToken = yield* session.formToken(viewer.email, url.host)
+    const formToken = top.sidebar?.form ?? (yield* session.formToken(viewer.email, url.host))
 
     return htmlOf(
       billingPage(
@@ -193,10 +222,6 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
     notice: Notice | null = null,
     fields: Readonly<Record<string, string>> = {},
   ) {
-    const who = yield* pageWhoOf(workspace, url)
-    const { viewer } = who
-    const top = yield* topOf(workspace, url, who)
-
     const pick = (name: string) => (fields[name] ?? url.searchParams.get(name) ?? "").trim()
 
     const query = parseEventsQuery(pick, ADMIN_EVENT_SPLITS)
@@ -210,7 +235,17 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
         ),
         { status: 400 },
       )
-    const shown = yield* workspaces.getByName(workspace.id).eventsPage(viewer, query.value)
+
+    const who = yield* pageWhoOf(workspace, url)
+    const { viewer } = who
+
+    const [top, shown] = yield* Effect.all(
+      [
+        topOf(workspace, url, who),
+        workspaces.getByName(workspace.id).eventsPage(viewer, query.value),
+      ],
+      { concurrency: 2 },
+    )
 
     if (shown.kind === "refused")
       return adminsOnly(workspace.name, top, "Events", shown.admins, trace)
@@ -227,8 +262,11 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
     notice: Notice | null,
   ) {
     const who = yield* pageWhoOf(workspace, url)
-    const top = yield* topOf(workspace, url, who)
-    const shown = yield* workspaces.getByName(workspace.id).asksPage(who.viewer)
+
+    const [top, shown] = yield* Effect.all(
+      [topOf(workspace, url, who), workspaces.getByName(workspace.id).asksPage(who.viewer)],
+      { concurrency: 2 },
+    )
 
     if (shown.kind === "refused")
       return adminsOnly(workspace.name, top, "Requests", shown.admins, trace)
@@ -249,9 +287,14 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
   ) {
     const who = yield* pageWhoOf(workspace, url)
     const { viewer } = who
-    const top = yield* topOf(workspace, url, who)
 
-    const shown = yield* workspaces.getByName(workspace.id).requestPage(viewer, connection, want)
+    const [top, shown] = yield* Effect.all(
+      [
+        topOf(workspace, url, who),
+        workspaces.getByName(workspace.id).requestPage(viewer, connection, want),
+      ],
+      { concurrency: 2 },
+    )
 
     if (shown.kind === "refused" || viewer === null)
       return adminsOnly(
@@ -276,7 +319,7 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
       )
     }
 
-    const formToken = yield* session.formToken(viewer.email, url.host)
+    const formToken = top.sidebar?.form ?? (yield* session.formToken(viewer.email, url.host))
 
     return htmlOf(requestPage(workspace.name, top, shown.page, formToken, notice), {
       headers: WORKSPACE_PAGE,
@@ -296,18 +339,17 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
     if (refusal !== undefined) return refusal
 
     const holder = workspaces.getByName(workspace.id)
-    const admission = yield* holder.admit(who.viewer)
+
+    const [admission, top] = yield* Effect.all(
+      [holder.admit(who.viewer), topOf(workspace, url, who)],
+      { concurrency: 2 },
+    )
 
     if (who.viewer === null || admission.kind !== "member")
       return HttpServerResponse.redirect("/settings", { status: 302 })
 
     return htmlOf(
-      appearanceSettingsPage(
-        workspace.name,
-        yield* topOf(workspace, url, who),
-        admission.person.role === "admin",
-        notice,
-      ),
+      appearanceSettingsPage(workspace.name, top, admission.person.role === "admin", notice),
       { headers: WORKSPACE_PAGE },
     )
   })

@@ -1,14 +1,15 @@
 export const PAGES_CSS = `main:has(> .event-feed) { max-width: 1160px; }
 .event-controls { display: grid; gap: var(--openbelt-space-sm); }
 .event-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--openbelt-space-xs); }
-.find.event-search { flex: 1 1 280px; max-width: 420px; }
+.find.event-search { flex: 1 1 190px; max-width: 420px; }
 .event-count { margin-left: auto; font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .event-shortcuts, .event-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.event-shortcuts .btn { font: var(--openbelt-type-label); font-weight: 500; padding: 0 10px; gap: 6px; color: var(--openbelt-color-muted); }
-.event-shortcuts .btn:hover, .event-filter[open] > summary { color: var(--openbelt-color-primary); background: var(--openbelt-color-surface); }
+/* A picker sets a value from a list, so it is a field (the kit's .input: its fill and corner) with a chevron, not a button. */
+.event-filter > summary { display: inline-flex; align-items: center; gap: 6px; padding: 0 8px 0 10px; font: var(--openbelt-type-label); font-weight: 500; color: var(--openbelt-color-muted); white-space: nowrap; cursor: pointer; list-style: none; }
+.event-filter > summary:hover, .event-filter[open] > summary { color: var(--openbelt-color-primary); background: color-mix(in srgb, var(--openbelt-color-primary) 12%, transparent); }
 .event-shortcuts .icon { width: 14px; height: 14px; flex: 0 0 14px; }
+.event-filter > summary > .icon:last-child { width: 12px; height: 12px; flex-basis: 12px; margin-left: -2px; }
 .event-filter { position: relative; }
-.event-filter > summary { list-style: none; cursor: pointer; }
 .event-filter > summary::-webkit-details-marker { display: none; }
 .event-picker { position: absolute; z-index: 5; top: calc(100% + 6px); left: 0; width: min(320px, calc(100vw - 32px)); padding: var(--openbelt-space-xs); background: var(--openbelt-color-neutral); border: 1px solid var(--openbelt-color-border-strong); border-radius: var(--openbelt-radius-md); box-shadow: 0 16px 48px rgb(0 0 0 / 0.18); }
 .event-picker.is-end { left: auto; right: 0; }
@@ -19,7 +20,8 @@ export const PAGES_CSS = `main:has(> .event-feed) { max-width: 1160px; }
 .event-values a[aria-current="true"] { font-weight: 550; }
 .event-values a[aria-current="true"]::after { content: "✓"; margin-left: auto; }
 .event-picker .small { display: block; color: var(--openbelt-color-muted); padding: var(--openbelt-space-2xs) var(--openbelt-space-xs) 0; }
-.event-chip { height: 28px; padding: 0 6px 0 10px; gap: 6px; font: var(--openbelt-type-body-sm); max-width: 100%; overflow-wrap: anywhere; }
+.event-chip { height: 28px; padding: 0 6px 0 10px; gap: 6px; font: var(--openbelt-type-body-sm); max-width: 100%; overflow-wrap: anywhere; background: var(--openbelt-color-sidebar-selected); color: var(--openbelt-color-primary); }
+.event-chip:hover { background: color-mix(in srgb, var(--openbelt-color-primary) 14%, transparent); }
 .event-chip .muted { color: var(--openbelt-color-muted); }
 .event-chip .icon { width: 12px; height: 12px; color: var(--openbelt-color-muted); }
 .event-chips .btn-ghost { height: 28px; font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); }
@@ -140,7 +142,7 @@ export const PAGES_CSS = `main:has(> .event-feed) { max-width: 1160px; }
   .event-detail dl { grid-template-columns: 1fr 1fr; }
   .event .state.is-success { font-size: 0; gap: 0; }
   .event-shortcuts { gap: 4px; }
-  .event-shortcuts .btn { padding: 0 8px; gap: 4px; }
+  .event-filter > summary { padding: 0 8px; gap: 4px; }
   .event-shortcuts .icon { display: none; }
   .event-duration { display: none; }
   .event-detail { padding-left: var(--openbelt-space-md); }
@@ -507,7 +509,7 @@ details.danger form { display: grid; gap: var(--openbelt-space-sm); justify-item
   .crow:has(> .state) > .state { grid-column: 2; grid-row: 2; }
   .crow:has(> .state) > .icon { grid-column: 3; grid-row: 1 / span 2; align-self: center; }
   .cbar { border-bottom: 0; gap: var(--openbelt-space-sm); }
-  .cbar > .tabs { width: 100%; border-bottom: 1px solid var(--openbelt-color-border); }
+  .cbar > .tabs { width: 100%; box-shadow: inset 0 -1px 0 var(--openbelt-color-border); }
   .cbar > .find { width: 100%; max-width: none; margin-bottom: 0; }
   .ct-head { display: none; }
   .crow.ct-row.ct-ws { grid-template-columns: 28px minmax(0, 1fr) auto 16px; column-gap: var(--openbelt-space-sm); padding: 10px var(--openbelt-space-md); }

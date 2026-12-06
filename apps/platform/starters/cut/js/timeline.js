@@ -6,6 +6,7 @@ import { clipEnd, allKeyTimes, projectDuration, shiftKeys } from "./model.js"
 import { filmstrip, peaks, importFiles } from "./media.js"
 import * as A from "./actions.js"
 import { h, icon, iconBtn, menu, clamp, fmtTime, mod, confirmDialog, toast } from "./ui.js"
+import { cssColor, onTheme, slider } from "../kit/kit.js"
 
 const LANE = 58
 const RULER = 28
@@ -31,49 +32,52 @@ export class Timeline {
       "Snapping",
       () => {
         state.snap = !state.snap
-        this.snapBtn.classList.toggle("on", state.snap)
+        this.snapBtn.setAttribute("aria-pressed", String(state.snap))
       },
-      { class: "on" },
+      { class: "hide-phone" },
     )
+    this.snapBtn.setAttribute("aria-pressed", String(state.snap))
     this.zoomRange = h("input", {
       type: "range",
-      class: "zoom-range",
+      class: "range hide-phone",
       min: 0,
       max: 100,
       step: 0.1,
       "aria-label": "Timeline zoom",
-      oninput: () => this.setZoom(this.rangeToPps(+this.zoomRange.value)),
     })
     const bar = h(
       "div",
       { class: "tl-bar" },
       h(
         "div",
-        { class: "tl-tools" },
+        { class: "tools" },
         iconBtn("split", `Split at playhead (${mod}B)`, () => A.split()),
         iconBtn("trash", "Delete (⌫)", () => A.remove()),
         iconBtn("copy", `Duplicate (${mod}D)`, () => A.duplicate()),
-        h("span", { class: "sep" }),
+        h("span", { class: "sep hide-phone" }),
         this.snapBtn,
-        iconBtn("layers", "Add layer", () => A.addLayer(0)),
+        iconBtn("layers", "Add layer", () => A.addLayer(0), { class: "hide-phone" }),
       ),
       this.timeLabel,
       h(
         "div",
-        { class: "tl-tools right" },
+        { class: "tools end" },
         iconBtn("zoomOut", "Zoom out (−)", () => this.zoomBy(1 / 1.5)),
         this.zoomRange,
         iconBtn("zoomIn", "Zoom in (+)", () => this.zoomBy(1.5)),
-        iconBtn("fit", "Fit to window", () => this.fit()),
+        iconBtn("fit", "Fit to window", () => this.fit(), { class: "hide-phone" }),
       ),
     )
+    this.setZoomRange = slider(this.zoomRange, {
+      onInput: (v) => this.setZoom(this.rangeToPps(v)),
+    })
 
     this.heads = h("div", { class: "tl-heads-inner" })
-    this.rulerCanvas = h("canvas", { class: "tl-ruler" })
+    this.rulerCanvas = h("canvas")
     this.lanes = h("div", { class: "tl-lanes" })
     this.playhead = h("div", { class: "tl-playhead" })
-    this.snapLine = h("div", { class: "tl-snapline" })
-    this.dropLine = h("div", { class: "tl-dropline" })
+    this.snapLine = h("div", { class: "tl-snap" })
+    this.dropLine = h("div", { class: "tl-drop" })
     this.content = h(
       "div",
       { class: "tl-content" },
@@ -83,7 +87,7 @@ export class Timeline {
       this.dropLine,
     )
     this.scroll = h("div", { class: "tl-scroll" }, this.content)
-    this.rulerWrap = h("div", { class: "tl-ruler-wrap" }, this.rulerCanvas)
+    this.rulerWrap = h("div", { class: "tl-ruler" }, this.rulerCanvas)
     const corner = h("div", { class: "tl-corner" })
     this.grid = h(
       "div",
@@ -93,7 +97,8 @@ export class Timeline {
       h("div", { class: "tl-heads" }, this.heads),
       this.scroll,
     )
-    root.replaceChildren(bar, this.grid)
+    this.el = h("div", { class: "tl" }, bar, this.grid)
+    root.replaceChildren(this.el)
 
     this.scroll.addEventListener("scroll", () => {
       this.heads.style.transform = `translateY(${-this.scroll.scrollTop}px)`
@@ -112,7 +117,14 @@ export class Timeline {
       this.drawRuler()
     })
     this.ro.observe(this.scroll)
+    // Colours the canvases paint with come from the theme, and change with it; a picture drawn in the old one is drawn again.
+    this.themeN = 0
     this.offs = [
+      onTheme(() => {
+        this.themeN++
+        this.colors = null
+        this.render()
+      }),
       on("project", () => this.render()),
       on("selection", () => this.renderSelection()),
       on("time", () => this.onTime()),
@@ -215,7 +227,7 @@ export class Timeline {
     this.content.style.width = width + "px"
     this.content.style.height =
       Math.max(p.layers.length * LANE + LANE, this.scroll.clientHeight) + "px"
-    this.zoomRange.value = this.ppsToRange(state.pps)
+    if (document.activeElement !== this.zoomRange) this.setZoomRange(this.ppsToRange(state.pps))
 
     // layer heads
     this.heads.replaceChildren(
@@ -225,6 +237,7 @@ export class Timeline {
           {
             class: "tl-head" + (l.hidden ? " is-hidden" : "") + (l.locked ? " is-locked" : ""),
             style: { height: LANE + "px" },
+            "data-layer": l.id,
           },
           h(
             "span",
@@ -242,20 +255,15 @@ export class Timeline {
               l.hidden ? "eyeOff" : "eye",
               l.hidden ? "Show layer" : "Hide layer",
               () => commit((p) => (layerById.call(null, l.id).hidden = !l.hidden)),
-              { size: 15, class: l.hidden ? "off" : "" },
+              { size: 15, class: l.hidden ? "is-off" : "" },
             ),
             iconBtn(
               l.muted ? "mute" : "volume",
               l.muted ? "Unmute layer" : "Mute layer",
               () => commit(() => (layerById(l.id).muted = !l.muted)),
-              { size: 15, class: l.muted ? "off" : "" },
+              { size: 15, class: "hide-phone" + (l.muted ? " is-off" : "") },
             ),
-            iconBtn(
-              l.locked ? "lock" : "unlock",
-              l.locked ? "Unlock layer" : "Lock layer",
-              () => commit(() => (layerById(l.id).locked = !l.locked)),
-              { size: 15, class: l.locked ? "on" : "" },
-            ),
+            lockBtn(l),
             iconBtn("more", "Layer options", (e) => this.layerMenu(e, l, i), { size: 15 }),
           ),
         ),
@@ -266,7 +274,7 @@ export class Timeline {
     const laneEls = p.layers.map((l, i) => {
       let el = this.lanes.children[i]
       if (!el) {
-        el = h("div", { class: "lane" })
+        el = h("div", { class: "tl-lane" })
         this.lanes.append(el)
       }
       el.dataset.layer = l.id
@@ -314,20 +322,20 @@ export class Timeline {
   makeClipEl(c) {
     const el = h(
       "div",
-      { class: "clip", "data-id": c.id },
-      h("canvas", { class: "clip-art" }),
-      h("div", { class: "clip-tin" }),
-      h("div", { class: "clip-tout" }),
+      { class: "tl-clip", "data-id": c.id },
+      h("canvas", { class: "tl-clip-art" }),
+      h("span", { class: "tl-fade in" }),
+      h("span", { class: "tl-fade out" }),
       h(
-        "div",
-        { class: "clip-label" },
+        "span",
+        { class: "tl-clip-label" },
         icon(KIND_ICON[c.kind] || "film", 12),
-        h("span", { class: "clip-name" }),
-        h("span", { class: "clip-badge" }),
+        h("span", { class: "tl-clip-name" }),
+        h("span", { class: "tl-clip-badge" }),
       ),
-      h("div", { class: "clip-kfs" }),
-      h("div", { class: "trim l", "data-trim": "l" }),
-      h("div", { class: "trim r", "data-trim": "r" }),
+      h("span", { class: "tl-kfs" }),
+      h("span", { class: "tl-trim l", "data-trim": "l" }),
+      h("span", { class: "tl-trim r", "data-trim": "r" }),
     )
     el.addEventListener("pointerdown", (e) => this.onClipDown(e, c.id))
     el.addEventListener("touchmove", (e) => this.armedTouch && e.preventDefault(), {
@@ -344,30 +352,30 @@ export class Timeline {
     el.style.left = x + "px"
     el.style.width = w + "px"
     el.className =
-      "clip k-" +
+      "tl-clip k-" +
       c.kind +
-      (state.sel.has(c.id) ? " sel" : "") +
-      (c.muted && c.kind === "audio" ? " muted" : "")
+      (state.sel.has(c.id) ? " is-sel" : "") +
+      (c.muted && c.kind === "audio" ? " is-muted" : "")
     const m = c.mediaId ? state.media.get(c.mediaId) : null
-    if (c.mediaId && !m) el.classList.add("missing")
-    el.querySelector(".clip-name").textContent =
+    if (c.mediaId && !m) el.classList.add("is-missing")
+    el.querySelector(".tl-clip-name").textContent =
       c.kind === "text" ? c.text.content.replace(/\n/g, " ") : c.name
     const badges = []
     if (c.speed !== 1) badges.push(c.speed + "×")
     if (c.muted && c.kind === "video") badges.push("muted")
-    el.querySelector(".clip-badge").textContent = badges.join(" · ")
-    const tin = el.querySelector(".clip-tin")
-    const tout = el.querySelector(".clip-tout")
+    el.querySelector(".tl-clip-badge").textContent = badges.join(" · ")
+    const tin = el.querySelector(".tl-fade.in")
+    const tout = el.querySelector(".tl-fade.out")
     const tinW = c.tin?.type !== "none" ? c.tin.dur * pps : c.fadeIn * pps
     const toutW = c.tout?.type !== "none" ? c.tout.dur * pps : c.fadeOut * pps
     tin.style.width = Math.min(w / 2, tinW) + "px"
     tout.style.width = Math.min(w / 2, toutW) + "px"
-    const kfs = el.querySelector(".clip-kfs")
+    const kfs = el.querySelector(".tl-kfs")
     const times = allKeyTimes(c)
     kfs.replaceChildren(
       ...times.map((t) =>
-        h("div", {
-          class: "kf",
+        h("i", {
+          class: "tl-kf",
           style: { left: t * pps + "px" },
           title: "Keyframe " + fmtTime(c.start + t, state.project.scene.fps),
           onpointerdown: (e) => {
@@ -378,7 +386,7 @@ export class Timeline {
         }),
       ),
     )
-    this.drawArt(el.querySelector(".clip-art"), c, m, w)
+    this.drawArt(el.querySelector(".tl-clip-art"), c, m, w)
   }
 
   drawArt(canvas, c, m, w) {
@@ -401,6 +409,7 @@ export class Timeline {
       c.text?.color,
       c.shape?.fill,
       c.color,
+      this.themeN,
     ].join("|")
     if (this.artKeys.get(c.id) === key) return
     this.artKeys.set(c.id, key)
@@ -441,9 +450,10 @@ export class Timeline {
       const hh = c.kind === "video" ? 16 : H
       const mid = top + hh / 2
       const vol = c.muted ? 0.15 : Math.min(2, c.props.volume ?? 1)
-      ctx.fillStyle = c.kind === "video" ? "rgba(0,0,0,0.45)" : "transparent"
+      const col = this.palette()
+      ctx.fillStyle = c.kind === "video" ? col.waveBg : "transparent"
       ctx.fillRect(0, top, vis, hh)
-      ctx.fillStyle = c.kind === "video" ? "rgba(140,230,190,0.9)" : "rgba(140,240,200,0.85)"
+      ctx.fillStyle = c.kind === "video" ? col.waveOnVideo : col.wave
       for (let x = 0; x < vis; x += 2) {
         const st = c.in + (x / pps) * c.speed
         const st2 = c.in + ((x + 2) / pps) * c.speed
@@ -457,7 +467,24 @@ export class Timeline {
   }
 
   renderSelection() {
-    for (const [id, el] of this.clipEls) el.classList.toggle("sel", state.sel.has(id))
+    for (const [id, el] of this.clipEls) el.classList.toggle("is-sel", state.sel.has(id))
+  }
+
+  // The theme's colours, resolved once per theme for the canvases.
+  palette() {
+    if (this.colors) return this.colors
+    const el = this.el
+    const v = (name) => cssColor(`var(${name})`, el)
+    this.colors = {
+      tick: v("--openbelt-color-border-strong"),
+      text: v("--openbelt-color-muted"),
+      marker: cssColor("color-mix(in srgb, var(--openbelt-color-primary) 55%, transparent)", el),
+      playhead: v("--openbelt-color-primary"),
+      wave: v("--wave"),
+      waveOnVideo: v("--wave-on-video"),
+      waveBg: v("--wave-bg"),
+    }
+    return this.colors
   }
 
   onTime() {
@@ -495,9 +522,9 @@ export class Timeline {
     const steps = [1 / fps, 2 / fps, 5 / fps, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600]
     const major = steps.find((s) => s * pps >= 90) || 600
     const minor = major / (major >= 1 && major % 5 === 0 ? 5 : 2)
-    const css = getComputedStyle(this.root)
-    ctx.strokeStyle = css.getPropertyValue("--ruler-tick") || "#555"
-    ctx.fillStyle = css.getPropertyValue("--muted") || "#999"
+    const col = this.palette()
+    ctx.strokeStyle = col.tick
+    ctx.fillStyle = col.text
     ctx.font = "500 10.5px Inter, system-ui, sans-serif"
     ctx.lineWidth = 1
     const t0 = Math.floor(sl / pps / minor) * minor
@@ -511,7 +538,7 @@ export class Timeline {
     }
     ctx.stroke()
     // markers
-    ctx.fillStyle = "#4c8dff"
+    ctx.fillStyle = col.marker
     for (const mk of state.project.markers || []) {
       const x = mk.t * pps - sl
       ctx.beginPath()
@@ -522,7 +549,7 @@ export class Timeline {
     }
     // playhead head
     const px = state.time * pps - sl
-    ctx.fillStyle = css.getPropertyValue("--playhead") || "#ffd23f"
+    ctx.fillStyle = col.playhead
     ctx.beginPath()
     ctx.roundRect(px - 6, 2, 12, 14, 3)
     ctx.moveTo(px - 6, 14)
@@ -569,7 +596,7 @@ export class Timeline {
   }
 
   onEmptyDown(e) {
-    if (e.target.closest(".clip")) return
+    if (e.target.closest(".tl-clip")) return
     if (e.pointerType === "touch") {
       // Touch scrolls the timeline; a tap selects nothing and seeks.
       const x0 = e.clientX
@@ -619,7 +646,7 @@ export class Timeline {
         armed = true
         this.armedTouch = true
         navigator.vibrate?.(8)
-        e.target.closest(".clip")?.classList.add("lifted")
+        e.target.closest(".tl-clip")?.classList.add("is-lifted")
       }, 260)
     }
     const others = p.clips.filter((c) => !orig.has(c.id))
@@ -732,7 +759,7 @@ export class Timeline {
       el.removeEventListener("pointercancel", cancel)
       clearTimeout(pressTimer)
       this.armedTouch = false
-      el.classList.remove("lifted")
+      el.classList.remove("is-lifted")
       document.body.classList.remove("dragging")
       this.snapLine.style.display = "none"
       this.dropLine.style.display = "none"
@@ -775,7 +802,7 @@ export class Timeline {
   }
 
   onContext(e) {
-    const el = e.target.closest(".clip")
+    const el = e.target.closest(".tl-clip")
     e.preventDefault()
     if (!el) {
       const t = this.xTime(e.clientX)
@@ -807,10 +834,20 @@ export class Timeline {
   }
 
   layerMenu(e, l, i) {
-    const r = e.currentTarget.getBoundingClientRect()
     const p = state.project
-    menu(r.left, r.bottom + 4, [
+    menu(e.currentTarget, null, [
       { label: "Rename", icon: "text", onClick: () => this.rename(l) },
+      // A phone's head has room for the eye and this menu only.
+      {
+        label: l.muted ? "Unmute layer" : "Mute layer",
+        icon: l.muted ? "volume" : "mute",
+        onClick: () => commit(() => (layerById(l.id).muted = !l.muted)),
+      },
+      {
+        label: l.locked ? "Unlock layer" : "Lock layer",
+        icon: l.locked ? "unlock" : "lock",
+        onClick: () => commit(() => (layerById(l.id).locked = !l.locked)),
+      },
       {
         label: "Move up",
         icon: "stepBack",
@@ -853,7 +890,12 @@ export class Timeline {
     const head = [...this.heads.children][state.project.layers.indexOf(l)]
     const name = head?.querySelector(".tl-head-name")
     if (!name) return
-    const input = h("input", { class: "tl-rename", value: l.name })
+    const input = h("input", {
+      class: "input input-sm",
+      value: l.name,
+      "aria-label": "Layer name",
+      enterkeyhint: "done",
+    })
     name.replaceWith(input)
     input.focus()
     input.select()
@@ -916,6 +958,17 @@ export class Timeline {
       }
     })
   }
+}
+
+function lockBtn(l) {
+  const b = iconBtn(
+    l.locked ? "lock" : "unlock",
+    l.locked ? "Unlock layer" : "Lock layer",
+    () => commit(() => (layerById(l.id).locked = !l.locked)),
+    { size: 15, class: "hide-phone" },
+  )
+  b.setAttribute("aria-pressed", String(!!l.locked))
+  return b
 }
 
 function fmtLabel(t) {

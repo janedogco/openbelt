@@ -109,7 +109,12 @@ export function openExport(player) {
 
   const fmtGrid = h(
     "div",
-    { class: "fmt-grid" },
+    {
+      class: "tool-grid rows fmt-grid",
+      role: "group",
+      "aria-label": "Format",
+      style: { "--cols": 4 },
+    },
     FORMATS.map((f) =>
       h(
         "button",
@@ -117,6 +122,7 @@ export function openExport(player) {
           class: "fmt",
           type: "button",
           "data-id": f.id,
+          "aria-pressed": "false",
           onclick: () => {
             opts.format = f.id
             if (f.id === "gif") {
@@ -134,28 +140,25 @@ export function openExport(player) {
       ),
     ),
   )
-  const settings = h("div", { class: "export-settings" })
-  const footer = h("div", { class: "export-foot" })
+  const settings = h("div", { class: "opts export-settings" })
+  const footer = h("div", { class: "sheet-foot" })
 
   function row(label, ctl) {
-    return h(
-      "div",
-      { class: "row" },
-      h("label", { class: "row-label" }, label),
-      h("div", { class: "row-ctl" }, ctl),
-    )
+    ctl.querySelector?.("select")?.setAttribute("aria-label", label)
+    return h("div", { class: "opt" }, h("span", {}, label), ctl)
   }
   function sel_(options, value, onchange) {
     const s = h(
       "select",
-      { onchange: () => onchange(s.value) },
+      { class: "input", onchange: () => onchange(s.value) },
       options.map(([v, l]) => h("option", { value: v, selected: String(v) === String(value) }, l)),
     )
-    return s
+    return h("span", { class: "select" }, s, icon("chevDown", 16))
   }
 
   function draw() {
-    for (const b of fmtGrid.children) b.classList.toggle("on", b.dataset.id === opts.format)
+    for (const b of fmtGrid.children)
+      b.setAttribute("aria-pressed", String(b.dataset.id === opts.format))
     const f = FORMATS.find((x) => x.id === opts.format)
     const rows = []
     if (f.kind === "video" || f.kind === "gif" || f.kind === "png") {
@@ -229,25 +232,34 @@ export function openExport(player) {
       )
       if (opts.range === "custom") {
         const a = h("input", {
-          class: "num",
+          class: "input num",
           value: opts.from.toFixed(2),
+          inputmode: "decimal",
+          "aria-label": "From",
           onchange: () => (opts.from = clamp(parseFloat(a.value) || 0, 0, dur)),
         })
         const b = h("input", {
-          class: "num",
+          class: "input num",
           value: opts.to.toFixed(2),
+          inputmode: "decimal",
+          "aria-label": "To",
           onchange: () => (opts.to = clamp(parseFloat(b.value) || dur, 0, dur)),
         })
-        rows.push(row("From / to (s)", h("div", { class: "pair-inline" }, a, b)))
+        rows.push(row("From / to (s)", h("span", { class: "val from-to" }, a, b)))
       }
     }
     settings.replaceChildren(...rows)
     footer.replaceChildren(
-      h("div", { class: "export-est" }, estimate(f)),
+      h("span", { class: "status export-est" }, estimate(f)),
+      h("span", { class: "sp" }),
       h(
         "button",
-        { class: "btn primary big", type: "button", onclick: (e) => busy(e.currentTarget, start) },
-        icon("download", 16),
+        {
+          class: "btn btn-primary btn-lg",
+          type: "button",
+          onclick: (e) => busy(e.currentTarget, start),
+        },
+        icon("download"),
         "Export",
       ),
     )
@@ -275,7 +287,7 @@ export function openExport(player) {
     const f = FORMATS.find((x) => x.id === opts.format)
     const [a, b] = range()
     if (b - a <= 0) return toast("The range is empty", "error")
-    const prog = h("div", { class: "progress" }, h("div", { class: "bar" }))
+    const prog = h("progress", { class: "progress full", max: 1, value: 0, "aria-label": "Export" })
     const status = h("div", { class: "export-status" }, "Preparing…")
     const cancelBtn = btn("Cancel", () => job?.cancel())
     body.replaceChildren(
@@ -285,7 +297,7 @@ export function openExport(player) {
         h("h3", {}, `Exporting ${f.label}`),
         prog,
         status,
-        h("div", { class: "row end" }, cancelBtn),
+        h("div", { class: "sheet-foot" }, cancelBtn),
       ),
     )
     const t0 = performance.now()
@@ -295,7 +307,7 @@ export function openExport(player) {
         { ...opts, from: a, to: b, f },
         job,
         (frac, msg) => {
-          prog.firstChild.style.width = (frac * 100).toFixed(1) + "%"
+          prog.value = frac
           const el = (performance.now() - t0) / 1000
           const eta = frac > 0.02 ? el / frac - el : null
           status.textContent = msg + (eta != null && frac < 1 ? ` · ${Math.ceil(eta)}s left` : "")
@@ -315,10 +327,10 @@ export function openExport(player) {
           "div",
           { class: "export-run" },
           h("h3", {}, "Export failed"),
-          h("p", { class: "err" }, e.message || String(e)),
+          h("div", { class: "status err" }, icon("circleX"), h("span", {}, e.message || String(e))),
           h(
             "div",
-            { class: "row end" },
+            { class: "sheet-foot" },
             btn("Back", () => (body.replaceChildren(fmtGrid, settings, footer), draw())),
           ),
         ),
@@ -338,24 +350,17 @@ export function openExport(player) {
           ? h("audio", { src: url, controls: true, class: "export-preview audio" })
           : h("img", { src: url, class: "export-preview", alt: "Exported image" })
     const file = new File([blob], name, { type: blob.type })
-    const actions = [
-      h(
-        "a",
-        { class: "btn primary big", href: url, download: name },
-        icon("download", 16),
-        "Download",
-      ),
-    ]
+    const actions = []
     if (navigator.canShare?.({ files: [file] }))
       actions.push(
         h(
           "button",
           {
-            class: "btn big",
+            class: "btn btn-secondary btn-lg",
             type: "button",
             onclick: () => navigator.share({ files: [file], title: p.name }).catch(() => {}),
           },
-          icon("share", 16),
+          icon("share"),
           "Share",
         ),
       )
@@ -364,7 +369,7 @@ export function openExport(player) {
         h(
           "button",
           {
-            class: "btn big",
+            class: "btn btn-secondary btn-lg",
             type: "button",
             onclick: (e) =>
               busy(e.currentTarget, async () => {
@@ -372,10 +377,18 @@ export function openExport(player) {
                 toast("Added to media")
               }),
           },
-          icon("plus", 16),
+          icon("plus"),
           "Add to media",
         ),
       )
+    actions.push(
+      h(
+        "a",
+        { class: "btn btn-primary btn-lg", href: url, download: name },
+        icon("download"),
+        "Download",
+      ),
+    )
     body.replaceChildren(
       h(
         "div",
@@ -387,7 +400,7 @@ export function openExport(player) {
           h("b", {}, name),
           h("span", {}, `${fmtBytes(blob.size)} · rendered in ${secs.toFixed(1)}s`),
         ),
-        h("div", { class: "row end wrap" }, actions),
+        h("div", { class: "sheet-foot" }, actions),
       ),
     )
   }

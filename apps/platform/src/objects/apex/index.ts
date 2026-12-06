@@ -368,6 +368,8 @@ export default class ApexDO extends Runtime.DurableObject(
 
         loginViewer: Effect.fn("ApexDO.loginViewer")(login.viewer),
 
+        loginSessionInfo: Effect.fn("ApexDO.loginSessionInfo")(login.sessionInfo),
+
         /** The account picture Google gave for `email` when they last signed in with it, or null. */
         pictureOf: Effect.fn("ApexDO.pictureOf")(login.pictureOf),
 

@@ -35,6 +35,7 @@ import {
   ratioBox,
 } from "./ui.js"
 import { mediaUrl } from "./media.js"
+import { choose, fold, scrub, slider, toggle as kitToggle } from "../kit/kit.js"
 import { clipMenuItems } from "./timeline.js"
 
 const BLENDS = [
@@ -123,24 +124,21 @@ export class Inspector {
     const open = this.openSections.has(id)
     const sec = h(
       "section",
-      { class: "insp-sec" + (open ? " open" : "") },
+      { class: "fold" + (open ? " is-open" : "") },
       h(
-        "button",
-        {
-          class: "insp-sec-head",
-          type: "button",
-          onclick: () => {
-            if (this.openSections.has(id)) this.openSections.delete(id)
-            else this.openSections.add(id)
-            sec.classList.toggle("open")
-          },
-        },
-        icon("chevRight", 14),
-        h("span", {}, title),
-        extra || null,
+        "div",
+        { class: "fold-head" },
+        h(
+          "button",
+          { type: "button", "aria-expanded": String(open) },
+          icon("chevRight", 14),
+          h("span", {}, title),
+        ),
+        extra ? h("span", { class: "fold-tools" }, extra) : null,
       ),
-      h("div", { class: "insp-sec-body" }, children),
+      h("div", { class: "fold-body" }, children),
     )
+    fold(sec, (o) => (o ? this.openSections.add(id) : this.openSections.delete(id)))
     return sec
   }
 
@@ -154,7 +152,7 @@ export class Inspector {
       max = Infinity,
       step = 1,
       unit = "",
-      slider = false,
+      slider: withSlider = false,
       anim = null,
       fmt,
       scale = 1,
@@ -162,9 +160,12 @@ export class Inspector {
   ) {
     const clip = () => selectedClip()
     const input = h("input", {
-      class: "num",
+      class: "input input-sm",
       type: "text",
       inputmode: "decimal",
+      autocomplete: "off",
+      spellcheck: "false",
+      enterkeyhint: "done",
       "aria-label": label,
     })
     const dec = step < 1 ? Math.ceil(-Math.log10(step) - 1e-9) : 0
@@ -189,29 +190,21 @@ export class Inspector {
       if (e.key === "Enter") input.blur()
       e.stopPropagation()
     })
-    const lab = h("label", { class: "num-label", title: "Drag to change" }, label)
-    lab.addEventListener("pointerdown", (e) => {
-      e.preventDefault()
-      const x0 = e.clientX
-      const v0 = get() * scale
-      lab.setPointerCapture(e.pointerId)
-      const move = (ev) =>
-        apply(v0 + Math.round((ev.clientX - x0) / 2) * step * (ev.shiftKey ? 10 : 1))
-      const up = () => {
-        lab.removeEventListener("pointermove", move)
-        lab.removeEventListener("pointerup", up)
-      }
-      lab.addEventListener("pointermove", move)
-      lab.addEventListener("pointerup", up)
-    })
+    const lab = h("label", { class: "prop-label", title: "Drag to change" }, label)
+    scrub(lab, { value: () => get() * scale, onChange: (v) => apply(v), step })
     let range = null
-    if (slider) {
-      range = h("input", { type: "range", min, max, step, "aria-label": label })
-      range.addEventListener("input", () => apply(+range.value))
+    let setRange = null
+    if (withSlider) {
+      range = h("input", { class: "range", type: "range", min, max, step, "aria-label": label })
     }
     let kbtn = null
     if (anim) {
-      kbtn = h("button", { class: "kbtn", type: "button", title: "Keyframe" })
+      kbtn = h("button", {
+        class: "kf-btn",
+        type: "button",
+        "aria-label": "Keyframe " + label,
+        "aria-pressed": "false",
+      })
       kbtn.addEventListener("click", () => {
         const c = clip()
         const lt = state.time - c.start
@@ -226,7 +219,7 @@ export class Inspector {
     const update = () => {
       const v = get()
       if (document.activeElement !== input) input.value = show(v)
-      if (range && document.activeElement !== range) range.value = v * scale
+      if (range && document.activeElement !== range) setRange(v * scale)
       if (kbtn) {
         const c = clip()
         const lt = state.time - c.start
@@ -234,56 +227,57 @@ export class Inspector {
         const at = keyAt(c, anim, lt, state.project.scene.fps) >= 0
         kbtn.replaceChildren(icon(at ? "diamondFill" : "diamond", 13))
         kbtn.classList.toggle("has", has)
-        kbtn.classList.toggle("at", at)
+        kbtn.setAttribute("aria-pressed", String(at))
         kbtn.title = at ? "Remove keyframe" : "Add keyframe at playhead"
       }
     }
-    this.updaters.push(update)
-    update()
-    return h(
+    const row = h(
       "div",
-      { class: "row num-row" + (slider ? " has-slider" : "") },
+      { class: "prop-row" },
       lab,
-      range,
-      h("div", { class: "num-wrap" }, input, unit ? h("span", { class: "unit" }, unit) : null),
+      range ? h("span", { class: "prop-range" }, range) : null,
+      h("span", { class: "prop-num" }, input, unit ? h("span", { class: "unit" }, unit) : null),
       kbtn,
     )
+    // The kit's slider (the track filled to the thumb), once the range sits in its row.
+    if (range) setRange = slider(range, { onInput: (v) => apply(v) })
+    this.updaters.push(update)
+    update()
+    return row
   }
 
   color(label, { get, set, allowNone = false }) {
-    const input = h("input", { type: "color", "aria-label": label })
+    const input = h("input", { type: "color", class: "color", "aria-label": label })
     const key = "color-" + label + Math.random()
     input.addEventListener("input", () => set(input.value, key))
     const none = allowNone
       ? h("button", {
-          class: "chip small",
+          class: "btn btn-secondary btn-sm",
           type: "button",
           onclick: () => set(get() ? "" : "#000000", null),
         })
       : null
-    const swatch = h("label", { class: "swatch" }, input)
     const update = () => {
       const v = get()
       const hex = (v || "#000000").slice(0, 7)
       if (document.activeElement !== input) input.value = hex
-      swatch.style.setProperty("--c", v || "transparent")
-      swatch.classList.toggle("none", !v)
+      input.classList.toggle("is-none", !v)
       if (none) none.textContent = v ? "None" : "Add"
     }
     this.updaters.push(update)
     update()
     return h(
       "div",
-      { class: "row" },
-      h("label", { class: "row-label" }, label),
-      h("div", { class: "row-ctl" }, swatch, none),
+      { class: "prop-row" },
+      h("span", { class: "prop-label" }, label),
+      h("span", { class: "prop-ctl" }, input, none),
     )
   }
 
   select(label, options, { get, set }) {
     const s = h(
       "select",
-      { "aria-label": label, onchange: () => set(s.value) },
+      { class: "input input-sm", "aria-label": label, onchange: () => set(s.value) },
       options.map(([v, l]) => h("option", { value: v }, l)),
     )
     const update = () => {
@@ -293,33 +287,40 @@ export class Inspector {
     update()
     return h(
       "div",
-      { class: "row" },
-      h("label", { class: "row-label" }, label),
-      h("div", { class: "row-ctl" }, s),
+      { class: "prop-row" },
+      h("span", { class: "prop-label" }, label),
+      h("span", { class: "prop-ctl" }, h("span", { class: "select" }, s, icon("chevDown", 14))),
     )
   }
 
   seg(label, options, { get, set }) {
-    const btns = options.map(([v, l, ic]) =>
-      h(
-        "button",
-        {
-          class: "seg-btn",
-          type: "button",
-          title: typeof l === "string" ? l : v,
-          onclick: () => set(v),
-        },
-        ic ? icon(ic, 15) : l,
+    const group = h(
+      "div",
+      { class: "seg", role: "group", "aria-label": label || "" },
+      options.map(([v, l, ic]) =>
+        h(
+          "button",
+          {
+            class: ic ? "btn" : "",
+            type: "button",
+            "data-value": String(v),
+            title: typeof l === "string" ? l : v,
+            "aria-label": ic ? l : null,
+            "aria-pressed": "false",
+          },
+          ic ? icon(ic, 15) : l,
+        ),
       ),
     )
-    const update = () => btns.forEach((b, i) => b.classList.toggle("on", options[i][0] === get()))
+    const setSeg = choose(group, (v) => set(options.find((o) => String(o[0]) === v)[0]))
+    const update = () => setSeg(String(get()))
     this.updaters.push(update)
     update()
     return h(
       "div",
-      { class: "row" },
-      label ? h("label", { class: "row-label" }, label) : null,
-      h("div", { class: "seg" }, btns),
+      { class: "prop-row" },
+      label ? h("span", { class: "prop-label" }, label) : null,
+      h("span", { class: "prop-ctl" }, group),
     )
   }
 
@@ -329,19 +330,17 @@ export class Inspector {
       type: "button",
       role: "switch",
       "aria-label": label,
-      onclick: () => set(!get()),
+      "aria-checked": "false",
     })
-    const update = () => {
-      b.classList.toggle("on", !!get())
-      b.setAttribute("aria-checked", String(!!get()))
-    }
+    const setSwitch = kitToggle(b, (on) => set(on))
+    const update = () => setSwitch(!!get())
     this.updaters.push(update)
     update()
     return h(
       "div",
-      { class: "row" },
-      h("label", { class: "row-label" }, label),
-      h("div", { class: "row-ctl" }, b),
+      { class: "prop-row" },
+      h("span", { class: "prop-label" }, label),
+      h("span", { class: "prop-ctl" }, b),
     )
   }
 
@@ -367,7 +366,10 @@ export class Inspector {
     const S = state.project.scene
 
     const nameInput = h("input", {
-      class: "insp-name",
+      class: "input input-bare insp-name",
+      autocomplete: "off",
+      spellcheck: "false",
+      enterkeyhint: "done",
       value: c0.name,
       "aria-label": "Clip name",
       onchange: () => edit((c) => (c.name = nameInput.value.trim() || c.name)),
@@ -395,9 +397,8 @@ export class Inspector {
         ),
       ),
       nameInput,
-      iconBtn("more", "Clip actions", (e) => {
-        const r = e.currentTarget.getBoundingClientRect()
-        menu(r.left - 160, r.bottom + 4, clipMenuItems(C(), m))
+      iconBtn("more", "Clip actions", (e) => menu(e.currentTarget, null, clipMenuItems(C(), m)), {
+        small: true,
       }),
     )
     const out = [head]
@@ -415,7 +416,7 @@ export class Inspector {
 
     // ---- text
     if (c0.kind === "text") {
-      const ta = h("textarea", { class: "insp-text", rows: 3, "aria-label": "Text" })
+      const ta = h("textarea", { class: "input insp-text", rows: 3, "aria-label": "Text" })
       ta.addEventListener("input", () => edit((c) => (c.text.content = ta.value), "text-" + id))
       ta.addEventListener("keydown", (e) => e.stopPropagation())
       this.updaters.push(() => {
@@ -430,7 +431,7 @@ export class Inspector {
           ta,
           h(
             "div",
-            { class: "style-chips" },
+            { class: "tool-grid style-chips", style: { "--cols": 3 } },
             TEXT_STYLES.map((s) =>
               h(
                 "button",
@@ -441,7 +442,7 @@ export class Inspector {
                     fontFamily: `"${s.text.font}"`,
                     fontWeight: s.text.weight,
                     color: s.text.color,
-                    background: s.text.bg || "var(--panel-3)",
+                    background: s.text.bg || "",
                     textShadow: s.text.glow ? `0 0 8px ${s.text.glow}` : "",
                     WebkitTextStroke: s.text.stroke ? `1px ${s.text.stroke}` : "",
                   },
@@ -552,32 +553,14 @@ export class Inspector {
         set: (v, co) => edit((c) => setProp(c, k, v, state.time - c.start, fps()), co),
         anim: k,
       })
-      const prevNext = h(
-        "span",
-        { class: "kf-nav" },
-        iconBtn(
-          "stepBack",
-          "Previous keyframe",
-          (e) => {
-            e.stopPropagation()
-            this.jumpKey(C(), -1)
-          },
-          { size: 14 },
-        ),
-        iconBtn(
-          "stepFwd",
-          "Next keyframe",
-          (e) => {
-            e.stopPropagation()
-            this.jumpKey(C(), 1)
-          },
-          { size: 14 },
-        ),
-      )
+      const prevNext = [
+        iconBtn("stepBack", "Previous keyframe", () => this.jumpKey(C(), -1), { small: true }),
+        iconBtn("stepFwd", "Next keyframe", () => this.jumpKey(C(), 1), { small: true }),
+      ]
       const rows = [
         h(
           "div",
-          { class: "pair" },
+          { class: "prop-pair" },
           this.num("X", { ...P("x"), unit: "px" }),
           this.num("Y", { ...P("y"), unit: "px" }),
         ),
@@ -620,11 +603,11 @@ export class Inspector {
       rows.push(
         h(
           "div",
-          { class: "row btn-row" },
+          { class: "prop-btns" },
           h(
             "button",
             {
-              class: "chip",
+              class: "btn btn-secondary btn-sm",
               type: "button",
               onclick: () => edit((c) => (c.props.flipH = !c.props.flipH)),
             },
@@ -634,7 +617,7 @@ export class Inspector {
           h(
             "button",
             {
-              class: "chip",
+              class: "btn btn-secondary btn-sm",
               type: "button",
               onclick: () => edit((c) => (c.props.flipV = !c.props.flipV)),
             },
@@ -644,7 +627,7 @@ export class Inspector {
           h(
             "button",
             {
-              class: "chip",
+              class: "btn btn-secondary btn-sm",
               type: "button",
               onclick: () =>
                 edit((c) => {
@@ -678,13 +661,13 @@ export class Inspector {
         rows.push(
           h(
             "div",
-            { class: "pair" },
+            { class: "prop-pair" },
             this.num("Left", { ...Cr("l"), min: 0, max: 90, scale: 100, unit: "%" }),
             this.num("Right", { ...Cr("r"), min: 0, max: 90, scale: 100, unit: "%" }),
           ),
           h(
             "div",
-            { class: "pair" },
+            { class: "prop-pair" },
             this.num("Top", { ...Cr("t"), min: 0, max: 90, scale: 100, unit: "%" }),
             this.num("Bottom", { ...Cr("b"), min: 0, max: 90, scale: 100, unit: "%" }),
           ),
@@ -739,12 +722,12 @@ export class Inspector {
           }),
           h(
             "div",
-            { class: "row btn-row" },
+            { class: "prop-btns" },
             [0.25, 0.5, 1, 1.5, 2, 4].map((s) =>
               h(
                 "button",
                 {
-                  class: "chip",
+                  class: "btn btn-secondary btn-sm",
                   type: "button",
                   onclick: () =>
                     edit((c) => {
@@ -775,7 +758,7 @@ export class Inspector {
         }),
         h(
           "div",
-          { class: "pair" },
+          { class: "prop-pair" },
           this.num("Fade in", {
             get: () => C().fadeIn,
             set: (v, co) => edit((c) => (c.fadeIn = clamp(v, 0, c.duration)), co),
@@ -796,11 +779,15 @@ export class Inspector {
       rows.push(
         h(
           "div",
-          { class: "row btn-row" },
+          { class: "prop-btns" },
           c0.kind === "video" && !c0.muted
             ? h(
                 "button",
-                { class: "chip", type: "button", onclick: () => A.detachAudio(C()) },
+                {
+                  class: "btn btn-secondary btn-sm",
+                  type: "button",
+                  onclick: () => A.detachAudio(C()),
+                },
                 icon("unlink", 14),
                 "Detach audio",
               )
@@ -808,7 +795,7 @@ export class Inspector {
           h(
             "button",
             {
-              class: "chip",
+              class: "btn btn-secondary btn-sm",
               type: "button",
               onclick: (e) => busy(e.currentTarget, () => A.removeSilence(C())),
             },
@@ -852,7 +839,7 @@ export class Inspector {
         get: () => C().fx[k] ?? FX_DEFAULT[k],
         set: (v, co) => edit((c) => ((c.fx[k] = v), (c.preset = "custom")), co),
       })
-      const grid = h("div", { class: "presets" })
+      const grid = h("div", { class: "tool-grid presets", style: { "--cols": 3 } })
       let tries = 0
       const buildPresets = () => {
         const cur = C()
@@ -897,8 +884,9 @@ export class Inspector {
             const b = h(
               "button",
               {
-                class: "preset" + (C().preset === pr.id ? " on" : ""),
+                class: "preset",
                 type: "button",
+                "aria-pressed": String(C().preset === pr.id),
                 onclick: () =>
                   edit((c) => {
                     c.fx = presetFx(pr.id)
@@ -915,16 +903,16 @@ export class Inspector {
       this.updaters.push((structural) => {
         if (!structural) return
         for (const [i, b] of [...grid.children].entries())
-          b.classList.toggle("on", C().preset === PRESETS[i]?.id)
+          b.setAttribute("aria-pressed", String(C().preset === PRESETS[i]?.id))
       })
       const presetSec = this.section("filters", "Filters", [
         grid,
         h(
           "div",
-          { class: "row btn-row" },
+          { class: "prop-btns" },
           h(
             "button",
-            { class: "chip", type: "button", onclick: () => buildPresets() },
+            { class: "btn btn-secondary btn-sm", type: "button", onclick: () => buildPresets() },
             icon("camera", 14),
             "Refresh previews",
           ),
@@ -944,11 +932,11 @@ export class Inspector {
             window.EyeDropper
               ? h(
                   "div",
-                  { class: "row btn-row" },
+                  { class: "prop-btns" },
                   h(
                     "button",
                     {
-                      class: "chip",
+                      class: "btn btn-secondary btn-sm",
                       type: "button",
                       onclick: async () => {
                         try {
@@ -988,11 +976,11 @@ export class Inspector {
           this.num("Invert", { ...F("invert"), min: 0, max: 100, unit: "%", slider: true }),
           h(
             "div",
-            { class: "row btn-row" },
+            { class: "prop-btns" },
             h(
               "button",
               {
-                class: "chip",
+                class: "btn btn-secondary btn-sm",
                 type: "button",
                 onclick: () => edit((c) => ((c.fx = { ...FX_DEFAULT }), (c.preset = "none"))),
               },
@@ -1024,7 +1012,7 @@ export class Inspector {
     const range = h("div", { class: "inout" })
     const mark = h("div", { class: "inout-range" })
     range.append(mark)
-    const label = h("span", { class: "muted small" })
+    const label = h("span", { class: "inout-time" })
     const sync = () => {
       if (m.kind === "image") return
       mark.style.left = (inP / m.duration) * 100 + "%"
@@ -1049,7 +1037,7 @@ export class Inspector {
           { class: "insp-kind k-" + (m.kind === "image" ? "image" : m.kind) },
           icon(m.kind === "audio" ? "music" : m.kind === "image" ? "image" : "film", 16),
         ),
-        h("div", { class: "insp-title ellipsis" }, m.name),
+        h("div", { class: "insp-title" }, m.name),
       ),
       h("div", { class: "insp-info" }, meta),
       h("div", { class: "mprev-wrap" }, el),
@@ -1062,11 +1050,11 @@ export class Inspector {
           range,
           h(
             "div",
-            { class: "row between" },
+            { class: "inout-row" },
             h(
               "button",
               {
-                class: "chip",
+                class: "btn btn-secondary btn-sm",
                 type: "button",
                 title: "Mark in (I)",
                 onclick: () => ((inP = Math.min(el.currentTime, outP - 0.1)), sync()),
@@ -1077,7 +1065,7 @@ export class Inspector {
             h(
               "button",
               {
-                class: "chip",
+                class: "btn btn-secondary btn-sm",
                 type: "button",
                 title: "Mark out (O)",
                 onclick: () => ((outP = Math.max(el.currentTime, inP + 0.1)), sync()),
@@ -1095,7 +1083,7 @@ export class Inspector {
         h(
           "button",
           {
-            class: "btn primary block",
+            class: "btn btn-secondary",
             type: "button",
             onclick: () =>
               A.addMediaClip(m, {
@@ -1103,7 +1091,7 @@ export class Inspector {
                 outPoint: m.kind === "image" ? null : outP,
               }),
           },
-          icon("plus", 16),
+          icon("plus"),
           "Add at playhead",
         ),
       ),
@@ -1144,7 +1132,7 @@ export class Inspector {
         { class: "insp-actions" },
         btn("Duplicate", () => A.duplicate()),
         btn("Copy", () => A.copy()),
-        btn("Delete", () => A.remove(), "danger"),
+        btn("Delete", () => A.remove(), "btn-delete"),
       ),
     )
   }
@@ -1156,7 +1144,7 @@ export class Inspector {
     const edit = (fn, co) => commit((p) => fn(p), { coalesce: co })
     const sizeChips = h(
       "div",
-      { class: "size-chips" },
+      { class: "tool-grid size-chips", style: { "--cols": 3 } },
       SIZES.map((s) =>
         h(
           "button",
@@ -1164,12 +1152,13 @@ export class Inspector {
             class: "size-chip",
             type: "button",
             title: s.sub,
+            "aria-pressed": "false",
             onclick: () =>
               edit((p) => {
                 resizeScene(p, s.w, s.h)
               }),
           },
-          h("span", { class: "ratio-wrap" }, ratioBox(s.w, s.h, 22)),
+          h("span", { class: "art ratio-wrap" }, ratioBox(s.w, s.h, 22)),
           h("b", {}, s.label),
           h("small", {}, `${s.w}×${s.h}`),
         ),
@@ -1177,9 +1166,11 @@ export class Inspector {
     )
     this.updaters.push(() => {
       for (const [i, b] of [...sizeChips.children].entries())
-        b.classList.toggle(
-          "on",
-          SIZES[i].w === state.project.scene.width && SIZES[i].h === state.project.scene.height,
+        b.setAttribute(
+          "aria-pressed",
+          String(
+            SIZES[i].w === state.project.scene.width && SIZES[i].h === state.project.scene.height,
+          ),
         )
     })
     const info = h("div", { class: "insp-info" })
@@ -1201,7 +1192,7 @@ export class Inspector {
         sizeChips,
         h(
           "div",
-          { class: "pair" },
+          { class: "prop-pair" },
           this.num("Width", {
             get: () => state.project.scene.width,
             set: (v) => edit((p) => resizeScene(p, Math.round(v / 2) * 2, p.scene.height)),
@@ -1246,11 +1237,11 @@ export class Inspector {
             "li",
             {},
             "Space plays, ",
-            h("kbd", {}, "S"),
+            h("kbd", { class: "kbd" }, "S"),
             " or ",
-            h("kbd", {}, "B"),
+            h("kbd", { class: "kbd" }, "B"),
             " splits, ",
-            h("kbd", {}, "?"),
+            h("kbd", { class: "kbd" }, "?"),
             " shows every shortcut",
           ),
           h("li", {}, "Click the ◇ next to a property to animate it"),

@@ -152,6 +152,9 @@ const PUBLIC_HOST = (process.env["OPENBELT_PUBLIC_HOST"] ?? "").toLowerCase()
 
 const publicName = (name: string) => PUBLIC_HOST !== "" && name.endsWith(`.${PUBLIC_HOST}`)
 
+/** bun run dev's local *.localhost front door port (never set in hosted prod). */
+const DOOR_PORT = process.env["OPENBELT_DOOR_PORT"] ?? ""
+
 /** Where OpenBelt answers on this machine: its own port, and bun run dev's door and https ports. */
 const OWN_PORTS = new Set(
   ["OPENBELT_PORT", "OPENBELT_DOOR_PORT", "OPENBELT_HTTPS_PORT"].flatMap((name) => {
@@ -196,14 +199,17 @@ const where = async (hostname: string, port: string): Promise<Where> => {
     .replace(/^\[|\]$/g, "")
     .replace(/\.$/, "")
 
-  // A localhost name is this machine, where only OpenBelt's own ports are OpenBelt (only when HOST is localhost: in hosted prod, check browsers reach OpenBelt via OPENBELT_HOST, never direct loopback).
+  // A localhost name is this machine, where only OpenBelt's own ports are OpenBelt:
+  // when HOST is localhost, or on bun run dev's local front door (OPENBELT_DOOR_PORT, never set in prod).
+  const devDoor = DOOR_PORT !== "" && port === DOOR_PORT
+
   if (loopbackName(name))
-    return HOST === "localhost" && OWN_PORTS.has(port)
+    return (HOST === "localhost" && OWN_PORTS.has(port)) || devDoor
       ? { address: "127.0.0.1", port: Number(port) }
       : { refused: `${name}:${port} isn't one of OpenBelt's ports` }
 
   // The public host on one of OpenBelt's own ports is this machine (bun run dev, verify); on 443 it is wherever its DNS says.
-  if (publicName(name) && HOST === "localhost" && OWN_PORTS.has(port))
+  if (publicName(name) && ((HOST === "localhost" && OWN_PORTS.has(port)) || devDoor))
     return { address: "127.0.0.1", port: Number(port) }
 
   if (CHECK_DOOR !== null && ownName(name))

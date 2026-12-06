@@ -7,6 +7,7 @@ import { hourOf } from "../../activity/hours.ts"
 import { DEVICE_ID, type DeviceCall } from "../../auth/devices.ts"
 import { buildEventsData, type EventsQuery, type WorkspaceEvent } from "../../activity/events.ts"
 import { connectionLabel } from "../../connections/labels.ts"
+import { providerById } from "../../connections/providers.ts"
 import {
   type AdminAction,
   type Held,
@@ -242,10 +243,47 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
         )
     }
 
+    const pastedToken = field("token").trim()
+
+    if (
+      Option.isSome(added) &&
+      pastedToken !== "" &&
+      added.value.connection.credential !== "person" &&
+      added.value.connection.credential !== "none"
+    ) {
+      const named = added.value.connection.name
+
+      const saved = yield* connections
+        .act(
+          workspace,
+          origin,
+          caller,
+          `workspace/connections/${named}/token`,
+          "POST",
+          pastedToken,
+          trace,
+          directory,
+        )
+        .pipe(Effect.annotateLogs({ trace }))
+
+      if (saved.status !== 200)
+        return refusedNotice(
+          `${connectionLabel(named)} is added, but its workspace API key wasn't saved: ${refusalSaid(saved.body)}. Add it on its page.`,
+        )
+
+      return {
+        ...doneNotice(`Added ${connectionLabel(named)} and saved the workspace API key.`),
+        go: `/connections/${named}`,
+      }
+    }
+
     if (
       Option.isSome(added) &&
       added.value.connection.credential !== "person" &&
-      added.value.listed.waiting !== undefined
+      added.value.connection.credential !== "none" &&
+      (added.value.listed.waiting !== undefined ||
+        field("signIn") === "token" ||
+        providerById(field("provider"))?.signIn === "token")
     )
       return {
         ...doneNotice(adminSaid(action, told, answer.body, workspace)),

@@ -22,6 +22,7 @@
     "../apps/platform/src/lib/colors.ts",
     "../apps/platform/src/lib/icons.ts",
     "../apps/platform/src/lib/outbound.ts",
+    "../apps/platform/src/lib/redaction.ts",
     "../apps/platform/src/lib/words.ts",
     "../apps/platform/src/objects/mcp/docs.ts",
     "../apps/platform/src/objects/mcp/two-tools.ts",

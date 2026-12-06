@@ -16,9 +16,11 @@ import { openWorkspaceAuthApi } from "./auth-api.ts"
 import { openWorkspaceConnections } from "./connections-ops.ts"
 import { createWorkspaceBase } from "./context.ts"
 import { initWorkspaceEventsSchema, openWorkspaceEvents } from "./events.ts"
+import { initOwnerScheduleGrantsSchema, openWorkspaceOwnerSchedules } from "./owner-schedules.ts"
 import { openWorkspacePagesData } from "./pages-data.ts"
 import { openRemixStarters } from "./remix-starters.ts"
-import { initWorkspaceStudioSchema, openWorkspaceStudio } from "./studio.ts"
+import { initWorkspaceStudioSchema, openWorkspaceStudio, STUDIO_LEASE_PREFIX } from "./studio.ts"
+import { openWorkspaceStudioRunner } from "./studio-runner.ts"
 
 class WorkspaceObject extends Runtime.DurableObject(
   "WorkspaceDO",
@@ -90,9 +92,13 @@ class WorkspaceObject extends Runtime.DurableObject(
 
       if (columns.has("panel")) yield* sql.exec("ALTER TABLE apps DROP COLUMN panel")
 
-      // Each app's files' bytes (stored and being uploaded), so an upload checks the workspace's total in one turn of this object.
+      // Each app's stored files' bytes, and the room each upload under way holds until `until` (ms), so an upload checks the
+      // workspace's total in one turn of this object.
       yield* sql.exec(`CREATE TABLE IF NOT EXISTS file_usage (
         app_id TEXT PRIMARY KEY, bytes INTEGER NOT NULL)`)
+
+      yield* sql.exec(`CREATE TABLE IF NOT EXISTS file_holds (
+        id TEXT PRIMARY KEY, app_id TEXT NOT NULL, bytes INTEGER NOT NULL, until INTEGER NOT NULL)`)
 
       yield* sql.exec(`CREATE TABLE IF NOT EXISTS data_usage (
         app_id TEXT PRIMARY KEY, bytes INTEGER NOT NULL)`)
@@ -163,6 +169,7 @@ class WorkspaceObject extends Runtime.DurableObject(
 
       yield* initWorkspaceStudioSchema(sql)
       yield* initWorkspaceEventsSchema(sql)
+      yield* initOwnerScheduleGrantsSchema(sql)
 
       let readSummary:
         | (() => Effect.Effect<
@@ -174,6 +181,10 @@ class WorkspaceObject extends Runtime.DurableObject(
 
       let onPersonRemoved:
         | ((person: PersonId) => Effect.Effect<void, never, Runtime.HoldingTurn>)
+        | undefined
+
+      let onRegrouped:
+        | ((email: string) => Effect.Effect<void, never, Runtime.HoldingTurn>)
         | undefined
 
       /**
@@ -231,11 +242,13 @@ class WorkspaceObject extends Runtime.DurableObject(
         },
         listed,
         (person) => (onPersonRemoved === undefined ? Effect.void : onPersonRemoved(person)),
+        (email) => (onRegrouped === undefined ? Effect.void : onRegrouped(email)),
       )
 
       const eventsOps = yield* openWorkspaceEvents(base)
 
       onPersonRemoved = eventsOps.revokePerson
+      onRegrouped = eventsOps.regroupPerson
 
       readSummary = () =>
         Effect.gen(function* () {
@@ -290,10 +303,38 @@ class WorkspaceObject extends Runtime.DurableObject(
 
       yield* appsOps.schedule()
 
-      const connectionsOps = openWorkspaceConnections(base)
-      const authApi = openWorkspaceAuthApi(base)
+      let loginViewerRef:
+        | ((session: string) => Effect.Effect<Viewer | null, never, Runtime.HoldingTurn>)
+        | undefined
+
+      const ownerSchedules = openWorkspaceOwnerSchedules(base, {
+        loginViewer: (session) =>
+          loginViewerRef === undefined ? Effect.succeed(null) : loginViewerRef(session),
+        sessionInfo: login.sessionInfo,
+        onAppSealed: Effect.fnUntraced(function* (appName, appId, ownerEmail) {
+          yield* eventsOps.revokePrivateApp(appName, appId)
+          yield* Effect.ignore(
+            appDOs.getByName(appId).disconnectExcept([ownerEmail], "app sealed for owner schedule"),
+          )
+        }),
+      })
+
+      const connectionsOps = openWorkspaceConnections(base, {
+        verifyOwnerScheduleCall: ownerSchedules.verifyForCall,
+      })
+
+      const authApi = openWorkspaceAuthApi(base, {
+        setView: appsOps.setView,
+        verifyOwnerScheduleCall: ownerSchedules.verifyForCall,
+        consumeDailyAiBudget: ownerSchedules.consumeDailyAiBudget,
+        listOwnerScheduleGrants: ownerSchedules.listGrantsForApp,
+        revokeOwnerSchedule: ownerSchedules.revokeGrant,
+      })
+
+      loginViewerRef = authApi.loginViewer
       const pagesData = openWorkspacePagesData(base, { act: authApi.act })
       const studioOps = openWorkspaceStudio(base)
+      const studioRunner = openWorkspaceStudioRunner(base)
 
       return {
         environment: appsOps.environment,
@@ -313,7 +354,6 @@ class WorkspaceObject extends Runtime.DurableObject(
         appDevices: appsOps.appDevices,
         setAppDevice: appsOps.setAppDevice,
         panelAbout: appsOps.panelAbout,
-        setView: appsOps.setView,
         deleteApp: appsOps.deleteApp,
         route: appsOps.route,
         alarm: () => appsOps.expire(),
@@ -339,6 +379,7 @@ class WorkspaceObject extends Runtime.DurableObject(
         groupCandidates: authApi.groupCandidates,
         groupMembers: authApi.groupMembers,
         loginViewer: authApi.loginViewer,
+        loginSessionInfo: Effect.fn("WorkspaceDO.loginSessionInfo")(login.sessionInfo),
         loginParent: Effect.fn("WorkspaceDO.loginParent")(login.parent),
         loginEndParent: authApi.loginEndParent,
         loginSignOut: authApi.loginSignOut,
@@ -355,7 +396,13 @@ class WorkspaceObject extends Runtime.DurableObject(
         loginRedeemDesktopConnect: Effect.fn("WorkspaceDO.loginRedeemDesktopConnect")(
           login.redeemDesktopConnect,
         ),
-        checkToken: Effect.fn("WorkspaceDO.checkToken")(checkToken),
+        checkToken: Effect.fn("WorkspaceDO.checkToken")(function* (token: string) {
+          if (token.startsWith(STUDIO_LEASE_PREFIX)) {
+            return yield* studioOps.checkStudioMcpLease(token)
+          }
+
+          return yield* checkToken(token)
+        }),
         oauthRegister: Effect.fn("WorkspaceDO.oauthRegister")(oauth.register),
         oauthAuthorize: authApi.oauthAuthorize,
         oauthDecide: authApi.oauthDecide,
@@ -461,6 +508,9 @@ class WorkspaceObject extends Runtime.DurableObject(
         dataReserve: appsOps.dataReserve,
         dataUsage: appsOps.dataUsage,
         filesRelease: appsOps.filesRelease,
+        filesRenew: appsOps.filesRenew,
+        filesSettle: appsOps.filesSettle,
+        filesUnhold: appsOps.filesUnhold,
         filesUsage: appsOps.filesUsage,
         crossRead: appsOps.crossRead,
         claim: remixStarters.claimApp,
@@ -475,15 +525,15 @@ class WorkspaceObject extends Runtime.DurableObject(
         aiStatusFor: authApi.aiStatusFor,
         aiResolveStep: authApi.aiResolveStep,
         aiResolveFunction: authApi.aiResolveFunction,
+        aiResolveOwnerSchedule: authApi.aiResolveOwnerSchedule,
         aiResolveAgent: authApi.aiResolveAgent,
         aiConnectInfo: authApi.aiConnectInfo,
-        aiOpenRouterStart: authApi.aiOpenRouterStart,
         aiOpenRouterFinish: authApi.aiOpenRouterFinish,
         aiKeySave: authApi.aiKeySave,
-        aiDisconnect: authApi.aiDisconnect,
         aiSiwcStart: authApi.aiSiwcStart,
         aiSiwcFinish: authApi.aiSiwcFinish,
         studioTouch: studioOps.studioTouch,
+        studioMcpLease: studioOps.studioMcpLease,
         studioClaimSlug: studioOps.studioClaimSlug,
         studioHasSession: studioOps.studioHasSession,
         studioClearArchived: studioOps.studioClearArchived,
@@ -494,9 +544,21 @@ class WorkspaceObject extends Runtime.DurableObject(
         studioIsArchived: studioOps.studioIsArchived,
         studioSessions: studioOps.studioSessions,
         studioArchivedFor: studioOps.studioArchivedFor,
+        studioRunnerTicketMake: studioRunner.studioRunnerTicketMake,
+        studioRunnerTicketRedeem: studioRunner.studioRunnerTicketRedeem,
+        studioRunnerStatus: studioRunner.studioRunnerStatus,
+        studioRunnerConnectedForEmail: studioRunner.studioRunnerConnectedForEmail,
+        studioRunnerDispatch: studioRunner.studioRunnerDispatch,
+        studioRunnerStop: studioRunner.studioRunnerStop,
+        fetch: studioRunner.fetch,
+        webSocketMessage: studioRunner.webSocketMessage,
+        webSocketClose: studioRunner.webSocketClose,
         eventSubscribe: eventsOps.subscribe,
         eventUnsubscribe: eventsOps.unsubscribe,
         eventDeliveryResult: eventsOps.deliveryResult,
+        checkOwnerScheduleGrant: ownerSchedules.checkGrant,
+        grantOwnerScheduleFromBrowser: ownerSchedules.grantFromBrowser,
+        ownerScheduleGrantsForApp: ownerSchedules.listGrantsForApp,
       }
     })
   }),

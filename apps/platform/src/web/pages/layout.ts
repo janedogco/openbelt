@@ -13,11 +13,11 @@ import {
   icon,
   MAIN_CSS,
   MAIN_SCRIPT,
-  NAV_PREFETCH,
   PERSONAL_PAGES,
   type Place,
   sub,
   switcherPreconnect,
+  TAB_SWITCH,
   workspacePages,
   workspaceShell,
 } from "../home/index.ts"
@@ -395,26 +395,31 @@ export const frame = (page: {
         <script>
           ${rawHtml(THEME_SCRIPT)}
         </script>
-        ${switcherPreconnect(page.top.switcher)} ${NAV_PREFETCH}
+        ${switcherPreconnect(page.top.switcher)}
+        <script>
+          ${rawHtml(TAB_SWITCH)}
+        </script>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <meta name="referrer" content="same-origin" />
         <title>${page.title}</title>
         <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
         ${rawHtml(PWA_HEAD)}
-        <style>
+        <style data-page-style>
           ${rawHtml(MAIN_CSS)}${rawHtml(AGENT_MARK_CSS)}${rawHtml(STYLE)}${rawHtml(WSL_CSS)}${rawHtml(AGENTS_CSS)}${rawHtml(page.css)}
         </style>
       </head>
       <body>
         ${content}
         <script>
-          ${rawHtml(page.address)}
-          ${rawHtml(MAIN_SCRIPT)}
-          ${rawHtml(PAGE_SCRIPT)}
-          ${rawHtml(AVATAR_SCRIPT)}
-          ${rawHtml(page.script)}
-          ${page.nav === "admin" ? rawHtml(VIEW_AS_SCRIPT) : ""}
+          {
+            ${rawHtml(page.address)}
+            ${rawHtml(MAIN_SCRIPT)}
+            ${rawHtml(PAGE_SCRIPT)}
+            ${rawHtml(AVATAR_SCRIPT)}
+            ${rawHtml(page.script)}
+            ${page.nav === "admin" ? rawHtml(VIEW_AS_SCRIPT) : ""}
+          }
         </script>
       </body>
     </html>`)
@@ -445,7 +450,7 @@ export const shell = (
     address:
       path === null
         ? ""
-        : `if (${path.includes("?") ? "location.pathname + location.search" : "location.pathname"} !== ${JSON.stringify(path)}) history.replaceState(null, "", ${JSON.stringify(path)} + location.hash)`,
+        : `if (${path.includes("?") ? "location.pathname + location.search" : "location.pathname"} !== ${JSON.stringify(path)}) history.replaceState(history.state, "", ${JSON.stringify(path)} + location.hash)`,
     script,
   })
 
@@ -574,10 +579,6 @@ export const decisionPage = (title: string, body: SafeHtml, path: string, lead: 
           main.decide .acct > .btn {
             flex: none;
             align-self: center;
-          }
-          main.decide .ask .actions .btn:disabled {
-            opacity: 0.4;
-            cursor: default;
           }
           main.decide .ask .when {
             font: var(--openbelt-type-body-sm);

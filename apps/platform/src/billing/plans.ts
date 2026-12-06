@@ -3,7 +3,7 @@ import * as Match from "effect/Match"
 import * as Option from "effect/Option"
 import * as Redacted from "effect/Redacted"
 import * as Schema from "effect/Schema"
-import type { WorkspaceId } from "@openbelt/model"
+import { PaidPlan, type WorkspaceId } from "@openbelt/model"
 import { sizeOf } from "../lib/files.ts"
 
 const MB = 1024 * 1024
@@ -14,7 +14,7 @@ export const Plan = Schema.Literals(["personal", "pro", "enterprise"])
 
 export type Plan = typeof Plan.Type
 
-export const PaidPlan = Schema.Literals(["pro"])
+export { PaidPlan }
 
 const SubscriptionStatus = Schema.Literals([
   "free",

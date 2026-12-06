@@ -10,7 +10,7 @@ import {
   Refused,
   type Writer,
 } from "@openbelt/model"
-import type { QueryOptions } from "./indexes.ts"
+import type { FieldCondition, QueryOptions } from "./indexes.ts"
 
 export const MAX_LIMIT = 1000
 
@@ -41,6 +41,16 @@ export type Committed = {
   readonly before: Doc | null
 }
 
+/**
+ * A first page of a collection listed with where: what it returned (`ids`) can only change when one of those documents changes or
+ * another document comes to match `where`. A document that leaves `where` without being one of them moves nothing on the page.
+ */
+export type Filtered = {
+  readonly collection: string
+  readonly where: ReadonlyArray<FieldCondition>
+  readonly ids: ReadonlyArray<string>
+}
+
 export type RunReads = {
   readonly docs: ReadonlyArray<{
     readonly collection: string
@@ -51,6 +61,7 @@ export type RunReads = {
     readonly collection: string
     readonly version: number
   }>
+  readonly filtered: ReadonlyArray<Filtered & { readonly version: number }>
   readonly everything: number | null
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Assemble, fuse-harden, code-sign, archive (.zip/.dmg), and optionally notarize OpenBelt Desktop.app on macOS.
+// Assemble, fuse-harden, code-sign, archive (.zip/.dmg), and optionally notarize OpenBelt.app on macOS.
 // Usage:
 //   node desktop/build/package-mac.mjs [--out <dir>] [--sign <identity|->] [--zip] [--dmg] [--notarize <profile>]
 import { execFileSync } from "node:child_process"
@@ -31,7 +31,7 @@ const REPO_ROOT = path.resolve(DESKTOP_ROOT, "../..")
 
 const ENTITLEMENTS = path.join(HERE, "entitlements.mac.plist")
 
-const APP_NAME = "OpenBelt Desktop"
+const APP_NAME = "OpenBelt"
 
 const BUNDLE_ID = "com.openbelt.desktop"
 
@@ -313,7 +313,7 @@ function main() {
   // Strip stock Electron default app & asar integrity check.
   fs.rmSync(path.join(resources, "default_app.asar"), { force: true })
 
-  // Bundle OpenBelt Desktop source + minimal runtime package.json + tray icon.
+  // Bundle OpenBelt source + minimal runtime package.json + tray icon.
   const appDir = path.join(resources, "app")
   const appSrcDir = path.join(appDir, "src")
   const appAssetsDir = path.join(appDir, "assets")
@@ -332,6 +332,16 @@ function main() {
 
   if (fs.existsSync(introSrcDir)) {
     fs.cpSync(introSrcDir, appIntroDir, { recursive: true })
+  }
+
+  // Bundle pure-JS Claude Agent SDK (no platform native binary — uses user's installed claude CLI).
+  const claudeSdkSrc = path.join(DESKTOP_ROOT, "node_modules", "@anthropic-ai", "claude-agent-sdk")
+
+  const claudeSdkDst = path.join(appDir, "node_modules", "@anthropic-ai", "claude-agent-sdk")
+
+  if (fs.existsSync(claudeSdkSrc)) {
+    fs.mkdirSync(path.dirname(claudeSdkDst), { recursive: true })
+    fs.cpSync(claudeSdkSrc, claudeSdkDst, { recursive: true })
   }
 
   const runtimePkg = {
@@ -396,11 +406,11 @@ function main() {
     mainPlist,
     "NSScreenCaptureUsageDescription",
     "string",
-    "OpenBelt Desktop captures your screen or selected region when an approved app requests it.",
+    "OpenBelt captures your screen or selected region when an approved app requests it.",
   )
   configureUrlScheme(mainPlist)
 
-  // Rename all Electron Helper*.app bundles so Activity Monitor and macOS prompts show OpenBelt Desktop.
+  // Rename all Electron Helper*.app bundles so Activity Monitor and macOS prompts show OpenBelt.
   const helperVariants = [
     { suffix: "", idSuffix: ".helper" },
     { suffix: " (GPU)", idSuffix: ".helper.gpu" },
@@ -461,8 +471,8 @@ function main() {
   console.log(`Signing ${APP_NAME}.app with identity: ${opts.sign}`)
   signBundleBottomUp(appPath, opts.sign)
 
-  const zipName = `OpenBelt-Desktop-${version}-mac-${arch}.zip`
-  const dmgName = `OpenBelt-Desktop-${version}-mac-${arch}.dmg`
+  const zipName = `OpenBelt-${version}-mac-${arch}.zip`
+  const dmgName = `OpenBelt-${version}-mac-${arch}.dmg`
   const zipPath = path.join(opts.out, zipName)
   const dmgPath = path.join(opts.out, dmgName)
 

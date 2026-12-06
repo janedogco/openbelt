@@ -2,12 +2,14 @@ import * as Match from "effect/Match"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import type * as Effect from "effect/Effect"
-import type { HoldingTurn } from "@openbelt/runtime"
+import type { DurableObjectStorage, HoldingTurn } from "@openbelt/runtime"
 import { KEEP_TOOL_CALLS } from "../activity/tool-calls.ts"
 import { levelOf, type Decision, type Policy, type Setting } from "./access.ts"
 import {
+  ConnectionLimitsBody,
   CredentialOwner,
   Level,
+  NOTE_MAX,
   Want,
   type AppTools,
   type ConnectLink,
@@ -28,7 +30,7 @@ export const KEEP_CALLS = 500
 
 export const ASK_DAYS = 30
 
-export const NOTE_MAX = 200
+export { ConnectionLimitsBody, NOTE_MAX }
 
 export const CONNECTION_SKILL_MAX_BYTES = 2 * 1024 * 1024
 
@@ -76,9 +78,24 @@ export type PageWho =
 
 export type FunctionRunner =
   | { readonly kind: "person"; readonly person: Person; readonly present: boolean }
+  | {
+      readonly kind: "owner_schedule"
+      readonly person: Person
+      readonly allowedTools: ReadonlyArray<string>
+    }
   | { readonly kind: "test"; readonly person: Person; readonly test: string }
   | { readonly kind: "nobody"; readonly owner: Person }
   | { readonly kind: "signed_out" }
+
+/** Remove any owner-schedule grants that reference tools belonging to `connection`. */
+export const clearOwnerScheduleGrantsForConnection = (
+  sql: DurableObjectStorage["sql"],
+  connection: string,
+) =>
+  sql.exec(
+    "DELETE FROM owner_schedule_grants WHERE EXISTS (SELECT 1 FROM json_each(tools_json) WHERE substr(value, 1, instr(value, '.') - 1) = ?)",
+    connection,
+  )
 
 export type CallingApp = {
   readonly id: string
@@ -224,20 +241,6 @@ export type ConnectionRow = {
   api: string | null
   limits: string | null
 }
-
-const CapWindow = Schema.Struct({
-  max: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(1_000_000)),
-  windowSeconds: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(1),
-    Schema.isLessThanOrEqualTo(30 * 24 * 3600),
-  ),
-})
-
-export const ConnectionLimitsBody = Schema.Struct({
-  person: Schema.optionalKey(Schema.NullOr(CapWindow)),
-  workspace: Schema.optionalKey(Schema.NullOr(CapWindow)),
-  includeReads: Schema.optionalKey(Schema.Boolean),
-})
 
 const decodeLimits = Schema.decodeUnknownOption(Schema.fromJsonString(ConnectionLimitsBody))
 

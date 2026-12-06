@@ -12,12 +12,61 @@ const RING = 500
 const ROTATE_BYTES = 5 * 1024 * 1024
 
 /**
+ * Format one structured event entry as a single readable terminal line.
+ * @param {import("./types.d.ts").EventEntry | Record<string, unknown>} entry
+ * @param {string} [prefix]
+ * @returns {string}
+ */
+function formatEventLine(entry, prefix = "desktop") {
+  const ts = typeof entry.t === "string" && entry.t.length >= 23 ? entry.t.slice(11, 23) : ""
+  const event = typeof entry.event === "string" ? entry.event : "event"
+
+  /** @type {Array<string>} */
+  const parts = []
+
+  for (const [k, v] of Object.entries(entry)) {
+    if (k === "t" || k === "event" || v === undefined) continue
+
+    if (typeof v === "string") {
+      const compact = v.replace(/\s+/g, " ").trim()
+      const clipped = compact.length > 140 ? `${compact.slice(0, 137)}...` : compact
+
+      parts.push(
+        /[\s"']/.test(clipped) || clipped === ""
+          ? `${k}=${JSON.stringify(clipped)}`
+          : `${k}=${clipped}`,
+      )
+    } else if (typeof v === "number" || typeof v === "boolean" || v === null) {
+      parts.push(`${k}=${String(v)}`)
+    } else {
+      let json = ""
+
+      try {
+        json = JSON.stringify(v)
+      } catch {
+        json = "[unserializable]"
+      }
+
+      parts.push(`${k}=${json.length > 160 ? `${json.slice(0, 157)}...` : json}`)
+    }
+  }
+
+  const head = ts ? `[${prefix} ${ts}] ${event}` : `[${prefix}] ${event}`
+
+  return parts.length > 0 ? `${head} ${parts.join(" ")}` : head
+}
+
+/**
  * @param {string} file
+ * @param {import("./types.d.ts").EventLogOptions} [opts]
  * @returns {import("./types.d.ts").EventLog}
  */
-function createEventLog(file) {
+function createEventLog(file, opts = {}) {
   /** @type {Array<import("./types.d.ts").EventEntry>} */
   const ring = []
+  const mirror = opts.mirror === true
+  const mirrorFilter = typeof opts.mirrorFilter === "function" ? opts.mirrorFilter : null
+  const prefix = typeof opts.prefix === "string" && opts.prefix !== "" ? opts.prefix : "desktop"
   fs.mkdirSync(path.dirname(file), { recursive: true })
 
   /**
@@ -38,6 +87,12 @@ function createEventLog(file) {
       if (stat && stat.size > ROTATE_BYTES) fs.renameSync(file, `${file}.1`)
       fs.appendFileSync(file, `${JSON.stringify(entry)}\n`)
     } catch {}
+
+    if (mirror && (!mirrorFilter || mirrorFilter(event))) {
+      try {
+        process.stderr.write(`${formatEventLine(entry, prefix)}\n`)
+      } catch {}
+    }
 
     return entry
   }
@@ -262,6 +317,7 @@ const contains = (outer, b) =>
 
 module.exports = {
   createEventLog,
+  formatEventLine,
   installTiming,
   errorFields,
   codeVersion,

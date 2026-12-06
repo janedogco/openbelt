@@ -7,6 +7,7 @@ import * as Cause from "effect/Cause"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
+import * as Result from "effect/Result"
 import type { Json } from "@openbelt/model"
 import { HARNESS, HARNESS_ID } from "./functions-harness.ts"
 import {
@@ -191,9 +192,11 @@ export const openFunctions = (
     const promise = Effect.runPromiseWith(yield* Effect.context<Runtime.HoldingTurn>())
 
     const host = async (sent: Json): Promise<Reply> => {
-      const op = decodeOp(sent)
+      const decoded = decodeOp(sent)
 
-      if (Option.isNone(op)) return thrown("the sandbox sent a call the host doesn't know")
+      if (Result.isFailure(decoded)) return thrown(decoded.failure)
+
+      const op = decoded.success
 
       if (finished) {
         return thrown(
@@ -202,12 +205,12 @@ export const openFunctions = (
       }
 
       if (
-        op.value.op === "fetch" ||
-        op.value.op === "tool" ||
-        op.value.op === "call" ||
-        op.value.op === "notify" ||
-        op.value.op === "email" ||
-        op.value.op === "ai"
+        op.op === "fetch" ||
+        op.op === "tool" ||
+        op.op === "call" ||
+        op.op === "notify" ||
+        op.op === "email" ||
+        op.op === "ai"
       ) {
         requests += 1
 
@@ -217,10 +220,10 @@ export const openFunctions = (
           )
         }
       } else if (
-        op.value.op !== "hmac" &&
-        op.value.op !== "aiStatus" &&
-        op.value.op !== "cachePut" &&
-        op.value.op !== "cacheAbort"
+        op.op !== "hmac" &&
+        op.op !== "aiStatus" &&
+        op.op !== "cachePut" &&
+        op.op !== "cacheAbort"
       )
         calls += 1
 
@@ -231,7 +234,7 @@ export const openFunctions = (
       }
 
       return promise(
-        options.answer(op.value).pipe(
+        options.answer(op).pipe(
           Effect.map((value): Reply => ({ ok: true, value })),
           Effect.catch((error) => Effect.succeed<Reply>(thrownOf(error))),
         ),
@@ -355,9 +358,11 @@ export const openFunctions = (
     const promise = Effect.runPromiseWith(yield* Effect.context<Runtime.HoldingTurn>())
 
     const host = async (sent: Json): Promise<Reply> => {
-      const op = decodeOp(sent)
+      const decoded = decodeOp(sent)
 
-      if (Option.isNone(op)) return thrown("the sandbox sent a call the host doesn't know")
+      if (Result.isFailure(decoded)) return thrown(decoded.failure)
+
+      const op = decoded.success
 
       if (finished) {
         return thrown(
@@ -366,11 +371,11 @@ export const openFunctions = (
       }
 
       if (
-        op.value.op === "fetch" ||
-        op.value.op === "tool" ||
-        op.value.op === "call" ||
-        op.value.op === "notify" ||
-        op.value.op === "ai"
+        op.op === "fetch" ||
+        op.op === "tool" ||
+        op.op === "call" ||
+        op.op === "notify" ||
+        op.op === "ai"
       ) {
         requests += 1
 
@@ -379,7 +384,7 @@ export const openFunctions = (
             `this run made ${FUNCTION_LIMITS.requests} fetches, connection calls and ctx.calls, the most one may: do fewer`,
           )
         }
-      } else if (op.value.op !== "hmac" && op.value.op !== "aiStatus") calls += 1
+      } else if (op.op !== "hmac" && op.op !== "aiStatus") calls += 1
 
       if (calls > FUNCTION_LIMITS.calls) {
         return thrown(
@@ -388,7 +393,7 @@ export const openFunctions = (
       }
 
       return promise(
-        options.answer(op.value).pipe(
+        options.answer(op).pipe(
           Effect.map((value): Reply => ({ ok: true, value })),
           Effect.catch((error) => Effect.succeed<Reply>(thrownOf(error))),
         ),

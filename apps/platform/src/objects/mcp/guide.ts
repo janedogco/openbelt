@@ -14,7 +14,7 @@ import { allSections, section } from "./docs.ts"
 import { Refused } from "@openbelt/model"
 
 const INSTRUCTIONS =
-  'OpenBelt builds and runs small web and desktop apps for a workspace (pages, data, functions, connections). Two tools: search({ query }) finds the operations for a task with input schemas, plus matching apps and connections; call({ tool, args }) runs one operation. Run operations named in docs or refusals (deploy_app, check_app…) with call. Personal and workspace settings are separate; every call checks permissions. For an app: search existing apps and connections, then read the docs pages apps and sdk (call({ tool: "docs", args: { page: "apps" } })) before deploying. Use preview data for browser writes; check_app proves the result. For an app anyone opens without signing in: docs page apps, section Public apps. For native desktop apps (floating/transparent windows, menu-bar popovers, shortcuts, capture): docs page desktop. For workspace management: docs page workspace. Never ask for credentials in chat. For a trial, return its claim_url. If OpenBelt fails or misleads you, report it once with call({ tool: "feedback_submit", args: { category: "bug" | "not_possible" | "confusing" | "other", summary, goal, details } }) and carry on.'
+  'OpenBelt builds and runs small web and desktop apps for a workspace (pages, data, functions, connections). Two tools: search({ query }) finds the operations for a task with input schemas, plus matching apps and connections; call({ tool, args }) runs one operation. Run operations named in docs or refusals (deploy_app, check_app…) with call. Personal and workspace settings are separate; every call checks permissions. For an app: search existing apps and connections, then read the docs pages apps and sdk (call({ tool: "docs", args: { page: "apps" } })) before deploying. Use preview data for browser writes; check_app proves the result. Public apps: docs apps, Public apps. Desktop apps (floating windows, menu-bar, shortcuts, capture): docs desktop. Workspace settings: docs workspace. Never ask for credentials in chat: call connection_connect or set_secret to open OpenBelt\'s secure prompt. For a trial, return its claim_url. If OpenBelt fails or misleads you, report it once with call({ tool: "feedback_submit", args: { category: "bug" | "not_possible" | "confusing" | "other", summary, goal, details } }) and carry on.'
 
 const PAGE_NAMES = [
   "start",
@@ -43,6 +43,10 @@ const PAGE_OF = {
   openai: "ai",
   models: "ai",
   functions: "functions",
+  jobs: "functions",
+  webhooks: "functions",
+  payments: "functions",
+  stripe: "functions",
   code: "code",
   rules: "rules",
   viewers: "viewers",
@@ -75,7 +79,7 @@ const page = (markdown: string, sections: ReadonlyArray<string>) => ({
  * must be in the page: a docs edit that changes one fails here, at start, instead of telling agents about uploads they can't use.
  */
 const UPLOAD_MENTIONS: ReadonlyArray<{ readonly pattern: RegExp; readonly replacement: string }> = [
-  { pattern: /files people upload \(files\.put, a url for <img>\), /, replacement: "" },
+  { pattern: /files people upload \(files\.put, a url for `<img>`\), /, replacement: "" },
   {
     pattern:
       /^\| `file_too_large`, `workspace_storage_full`, `disk_low`, `busy`, `storage`[^\n]*\n/m,
@@ -199,6 +203,7 @@ const PAGES: Record<PageName, ReturnType<typeof page>> = {
     section(appsMd, "## Changing an existing app"),
     section(appsMd, "## openbelt.json"),
     section(appsMd, "## Public apps: anyone opens them on the public host"),
+    section(appsMd, "## Installable apps and notifications"),
     section(appsMd, "## Remix: an app made from another, as your own"),
     section(appsMd, "## Skills"),
   ]),
@@ -228,6 +233,8 @@ const PAGES: Record<PageName, ReturnType<typeof page>> = {
     section(functionsMd, "## Calling functions"),
     section(functionsMd, "## Secrets, network, and connections"),
     section(functionsMd, "## Schedules, webhooks, triggers and later: runs nobody calls"),
+    section(functionsMd, "## Long jobs: work that takes minutes"),
+    section(functionsMd, "## Payments with Stripe"),
     section(functionsMd, "## Testing functions"),
     section(functionsMd, "## Limits"),
   ]),
@@ -247,7 +254,9 @@ const PAGES: Record<PageName, ReturnType<typeof page>> = {
   ]),
   debugging: page(debuggingMd, [section(debuggingMd, "## Check your work")]),
   connections: page(connectionsMd, [
-    section(connectionsMd, "# Connections"),
+    section(connectionsMd, "# MCP Gateway & Connections"),
+    section(connectionsMd, "## Finding one"),
+    section(connectionsMd, "## Skills from connections"),
     section(connectionsMd, "## Whose token"),
     section(connectionsMd, "## Who may use what"),
     section(connectionsMd, "## In apps"),

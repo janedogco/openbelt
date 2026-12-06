@@ -93,6 +93,31 @@ export const openStore = Effect.fnUntraced(function* (deps: PeopleDeps) {
   )
     yield* sql.exec("ALTER TABLE api_tokens ADD COLUMN scopes TEXT")
 
+  // What each token may do with each connection (model.ts AgentConnections); NULL follows its level.
+  if (
+    !(yield* rows<{ name: string }>("PRAGMA table_info(api_tokens)")).some(
+      (c) => c.name === "connections",
+    )
+  )
+    yield* sql.exec("ALTER TABLE api_tokens ADD COLUMN connections TEXT")
+
+  // When each token was last used; NULL until first use. Existing tokens backfill from retained tool_calls once.
+  if (
+    !(yield* rows<{ name: string }>("PRAGMA table_info(api_tokens)")).some((c) => c.name === "used")
+  ) {
+    yield* sql.exec("ALTER TABLE api_tokens ADD COLUMN used TEXT")
+
+    const [hasCalls] = yield* rows<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'tool_calls'",
+    )
+
+    if ((hasCalls?.n ?? 0) > 0) {
+      yield* sql.exec(
+        "UPDATE api_tokens SET used = (SELECT MAX(at) FROM tool_calls WHERE credential = api_tokens.id) WHERE used IS NULL",
+      )
+    }
+  }
+
   // The icon an admin picked for a group (model.ts GroupIcon); NULL picks one from its name.
   if (!(yield* rows<{ name: string }>("PRAGMA table_info(groups)")).some((c) => c.name === "icon"))
     yield* sql.exec("ALTER TABLE groups ADD COLUMN icon TEXT")

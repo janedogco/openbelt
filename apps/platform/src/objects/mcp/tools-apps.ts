@@ -1,6 +1,6 @@
 import { can, readerFor } from "../../auth/door.ts"
 import { appUrl, hostProblem } from "@openbelt/model/hosts"
-import { appNameProblem, envNameProblem, Refused } from "@openbelt/model"
+import { appNameProblem, type AppView, envNameProblem, Refused } from "@openbelt/model"
 import { publicUrl } from "../../lib/public.ts"
 import { signedOutWarnings } from "@openbelt/model/rules"
 import * as Runtime from "@openbelt/runtime"
@@ -189,6 +189,7 @@ export const openAppToolHandlers = (ctx: McpContext) => {
         ...widenedSecrets,
         ...(yield* apps.getByName(record.id).exposedFunctions(deployed.version)),
         ...(yield* apps.getByName(record.id).sdkMisuse(deployed.version, deployed.changed)),
+        ...(yield* apps.getByName(record.id).webhookRaces(deployed.version)),
         ...(env !== undefined && outside && !(yield* workspace().previewLive(env))
           ? [
               `in preview ${env}, what its functions send that changes things outside (a fetch other than GET, a connection tool that isn't read-only) is checked and logged, then answered { previewed: true } instead of sent: the servers are the real ones. GETs and read-only tools go out as usual. Live, everything is sent.`,
@@ -359,7 +360,7 @@ export const openAppToolHandlers = (ctx: McpContext) => {
           message: `confirm must be the app's name: app_delete({ app: "${app}", confirm: "${app}" }). Nothing was deleted.`,
         })
 
-      yield* appOf(app)
+      yield* appOf(app, { allowAdminSealed: true })
 
       const { name } = yield* remote(
         workspace().deleteApp(app, { email: caller().user, name: caller().user }, trace),
@@ -584,13 +585,15 @@ export const openAppToolHandlers = (ctx: McpContext) => {
     app_info: Effect.fn("tool.app_info")(function* ({
       app,
     }: typeof AppInfoTool.parametersSchema.Type) {
-      const { record, target, me } = yield* appOf(app)
+      const { record, view, target, me } = yield* appOf(app)
       // The owner and admins see everything; anyone else, the samples their read rules allow and only their own uploads.
       const reads = can(me, "read", "live")
       const owns = can(me, "inspect", "live").allow
 
       const info = yield* target.info(
-        reads.allow ? readerFor(me, reads) : { audience: "workspace", me: me.user },
+        reads.allow
+          ? readerFor(me, reads)
+          : { audience: "workspace", me: me.user, groups: me.groups },
       )
 
       const rawEnvs = yield* workspace().environments(record.id)
@@ -616,10 +619,14 @@ export const openAppToolHandlers = (ctx: McpContext) => {
 
       const workspaceBytes = (yield* workspace().filesUsage()).reduce((n, row) => n + row.bytes, 0)
 
+      const pub = info.version === null ? null : publicOf(app, yield* target.config(info.version))
+      const effectiveView: AppView = pub !== null ? "public" : view
+
       const answer = {
         app,
         url: url(app),
-        public: info.version === null ? null : publicOf(app, yield* target.config(info.version)),
+        view: effectiveView,
+        public: pub,
         owner: record.owner,
         description: record.description,
         ...info,

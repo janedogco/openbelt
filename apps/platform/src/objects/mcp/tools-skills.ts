@@ -148,7 +148,12 @@ export const openSkillsToolHandlers = (ctx: McpContext) => {
 
     yield* through(
       at.app,
-      { user: caller().user, standing: found.standing, level: caller().level },
+      {
+        user: caller().user,
+        standing: found.standing,
+        level: caller().level,
+        groups: found.groups,
+      },
       "open",
       undefined,
       "read its skills",

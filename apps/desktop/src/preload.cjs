@@ -185,6 +185,17 @@ contextBridge.exposeInMainWorld("openbeltDesktop", {
     },
   },
   requestPermissions: () => ipcRenderer.invoke("ob:requestPermissions"),
+  auth: {
+    /** @param {{ provider?: string; next?: string }} options */
+    signInInBrowser: (options) => ipcRenderer.invoke("ob:desktopBrowserSignIn", options),
+  },
+  studio: {
+    status: () => ipcRenderer.invoke("ob:studioStatus"),
+    /** @param {"claude" | "codex" | "auto"} provider */
+    setProvider: (provider) => ipcRenderer.invoke("ob:studioSetProvider", provider),
+    probe: () => ipcRenderer.invoke("ob:studioProbe"),
+    runs: () => ipcRenderer.invoke("ob:studioRuns"),
+  },
   /** @param {(actionId: string) => void} handler */
   onTrayAction: (handler) => {
     if (typeof handler !== "function") return () => {}

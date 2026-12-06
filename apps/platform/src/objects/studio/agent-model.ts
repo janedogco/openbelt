@@ -21,7 +21,7 @@ import {
 } from "../../ai/pi.ts"
 import { aiProviderMeta, createSafeCustomFetch } from "../../ai/providers.ts"
 import type { Reach } from "../../connections/upstream.ts"
-import { createDeployHtmlExtractor } from "./stream.ts"
+import { createDeployHtmlExtractor, formatBytes, toolStreamLabel } from "./stream.ts"
 
 export type AgentAuthResult =
   | {
@@ -313,20 +313,6 @@ export type AgentStreamActivity = {
 }
 
 const DRAFT_THROTTLE_MS = 150
-
-const formatBytes = (n: number): string => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`)
-
-const toolStreamLabel = (name: string, file: string | null): string => {
-  if (name === "deploy_app") return file !== null ? `Writing ${file}` : "Writing draft"
-
-  if (name === "check_app") return "Preparing browser check"
-
-  if (name === "app_files") return "Reading app files"
-
-  if (name === "docs" || name === "skills") return "Reading docs"
-
-  return `Preparing ${name}`
-}
 
 const resolveCompletionsModel = (id: string, baseUrl: string): Model<"openai-completions"> =>
   buildCompletionsModel(id, baseUrl, "openai-compatible")

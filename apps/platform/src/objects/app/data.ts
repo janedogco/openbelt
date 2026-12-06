@@ -1,5 +1,5 @@
 import { openAggregates } from "./aggregates.ts"
-import { openIndexes } from "./indexes.ts"
+import { matchesWhere, openIndexes } from "./indexes.ts"
 import type { DurableObjectStorage, HoldingTurn } from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import {
@@ -66,6 +66,9 @@ const withAgentColumn = Effect.fnUntraced(function* (
     yield* sql.exec(`ALTER TABLE ${table} ADD COLUMN agent TEXT`)
 })
 
+/** A run's list with where is checked against at most this many documents written since; more, and it runs again. */
+const FILTERED_SCAN = 500
+
 type Hooks = {
   readonly log: (
     level: LogLine["level"],
@@ -84,6 +87,7 @@ type Hooks = {
     chain: ReadonlyArray<string>,
     origin: RunAuthority,
     tree: Tree | undefined,
+    aiDbOnly?: boolean,
   ) => Effect.Effect<void, never, HoldingTurn>
 }
 
@@ -361,6 +365,7 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
       readonly chain: ReadonlyArray<string>
       readonly origin: RunAuthority
       readonly tree: Tree
+      readonly aiDbOnly?: boolean | undefined
       readonly check?: () => Effect.Effect<string | undefined, never, HoldingTurn>
       readonly inside: (
         changes: ReadonlyArray<Committed>,
@@ -391,6 +396,33 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
             if ((row?.v ?? 0) !== read.version) {
               return {
                 stale: `${read.collection} changed since the run listed it (a document there was written)`,
+              } as const
+            }
+          }
+
+          for (const read of run.reads.filtered) {
+            const rows = yield* (yield* sql.exec<Row & { gone: number }>(
+              `SELECT ${COLUMNS}, gone FROM ${docs} WHERE collection = ? AND seq > ? ORDER BY seq LIMIT ?`,
+              read.collection,
+              read.version,
+              FILTERED_SCAN + 1,
+            )).toArray()
+
+            if (rows.length > FILTERED_SCAN) {
+              return {
+                stale: `over ${FILTERED_SCAN} documents in ${read.collection} changed since the run listed it`,
+              } as const
+            }
+
+            const moved = rows.find(
+              (row) =>
+                read.ids.includes(row.id) ||
+                (row.gone === 0 && matchesWhere(toDoc(row).data, read.where)),
+            )
+
+            if (moved !== undefined) {
+              return {
+                stale: `${read.collection}/${moved.id} changed since the run listed ${read.collection} with where (seq ${read.version}, now ${moved.seq})`,
               } as const
             }
           }
@@ -451,7 +483,7 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
           yield* run.inside(done)
 
           if (hooks.committed !== undefined)
-            yield* hooks.committed(done, run.trace, run.chain, run.origin, run.tree)
+            yield* hooks.committed(done, run.trace, run.chain, run.origin, run.tree, run.aiDbOnly)
 
           const moved: Moved = {
             docs: done.map(({ change, before }) => ({

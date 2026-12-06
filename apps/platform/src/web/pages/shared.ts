@@ -746,3 +746,7 @@ export const pairHtml = (
   </div>`
 
 export const isLoopback = (host: string) => /^(localhost|127\.0\.0\.1|\[::1\])(:|$)/.test(host)
+
+/** A token as its row and pages name it: its label, capitalized. */
+export const tokenName = (label: string) =>
+  label === "" ? "No label" : label.charAt(0).toUpperCase() + label.slice(1)

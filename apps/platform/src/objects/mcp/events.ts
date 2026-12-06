@@ -84,6 +84,7 @@ export const openMcpEvents = (ctx: McpContext) => {
       standing: found.standing,
       level: who.level,
       agent: who.agent,
+      groups: found.groups,
     }
 
     const verdict = can(me, "read", "live")

@@ -323,6 +323,8 @@ export type WorkspaceData = {
   readonly groups: ReadonlyArray<Group>
   readonly connections: ReadonlyArray<{
     readonly connection: string
+    readonly url: string
+    readonly provider?: string
     readonly credential: CredentialOwner
     readonly everyone: Level
     readonly groups: Readonly<Record<string, Level>>

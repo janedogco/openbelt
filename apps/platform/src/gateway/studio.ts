@@ -1,7 +1,8 @@
 // Studio gateway routes: /build and /_studio/* (build, view, say, stop, save, ws, debug).
 // Accepts either a signed-in workspace browser session (with same-origin + form token on POSTs)
 // or a workspace Bearer API token (`Authorization: Bearer ...`) so CLI tools can drive every step.
-import AgentDO, { agentActorId, studioPreviewOf } from "../objects/studio/agent.ts"
+import AgentDO from "../objects/studio/agent.ts"
+import { agentActorId, studioPreviewOf } from "../lib/studio.ts"
 import { cappedBody } from "../objects/app/index.ts"
 import { appOrigin, appUrl, frameUrl } from "@openbelt/model/hosts"
 import { crossOrigin, json } from "../lib/http.ts"
@@ -53,6 +54,16 @@ export const openGatewayStudio = (ctx: GatewayContext) => {
 
     if (path === "/_studio/sessions" && request.method === "GET")
       return yield* sessionsRoute(workspace, url, trace)
+
+    if (path === "/_studio/runner" && request.method === "GET") {
+      const auth = yield* authMember(workspace, url, trace)
+
+      if (!auth.ok) return auth.response
+
+      const runner = yield* workspaces.getByName(workspace.id).studioRunnerStatus(auth.person.id)
+
+      return json({ ...runner, trace })
+    }
 
     const match =
       /^\/_studio\/([^/]+)(?:\/(say|stop|save|discard|archive|restore|delete|ws|ws-ticket|debug))?$/.exec(
@@ -181,17 +192,18 @@ export const openGatewayStudio = (ctx: GatewayContext) => {
     }
 
     if (action === undefined && request.method === "GET") {
-      const [view, aiResolved, archived] = yield* Effect.all(
+      const [view, aiResolved, archived, runner] = yield* Effect.all(
         [
           stub.view(),
           holder.aiResolveAgent(
             auth.person.email,
             workspaceOrigin,
-            `/a/${encodeURIComponent(appName)}?edit=1`,
+            `/d/${encodeURIComponent(appName)}`,
           ),
           holder.studioIsArchived(auth.person.id, appName),
+          holder.studioRunnerStatus(auth.person.id),
         ],
-        { concurrency: 3 },
+        { concurrency: 4 },
       )
 
       let liveVersion: string | null = null
@@ -231,23 +243,31 @@ export const openGatewayStudio = (ctx: GatewayContext) => {
             ? null
             : `${appOrigin(workspaceOrigin, appName)}/_preview/${encodeURIComponent(activePreview)}/`,
         liveUrl: frameUrl(workspaceOrigin, appName),
-        aiConnected: aiResolved.ok,
+        aiConnected: aiResolved.ok || runner.connected,
         connectUrl: aiResolved.connectUrl,
+        runner: runner.connected
+          ? {
+              deviceId: runner.deviceId,
+              deviceName: runner.deviceName,
+              defaultProvider: runner.defaultProvider,
+            }
+          : null,
         trace,
       })
     }
 
     if (action === "debug" && request.method === "GET") {
-      const [dbg, aiResolved] = yield* Effect.all(
+      const [dbg, aiResolved, runner] = yield* Effect.all(
         [
           stub.debug(),
           holder.aiResolveAgent(
             auth.person.email,
             workspaceOrigin,
-            `/a/${encodeURIComponent(appName)}?edit=1`,
+            `/d/${encodeURIComponent(appName)}`,
           ),
+          holder.studioRunnerStatus(auth.person.id),
         ],
-        { concurrency: 2 },
+        { concurrency: 3 },
       )
 
       let liveVersion: string | null = null
@@ -282,6 +302,7 @@ export const openGatewayStudio = (ctx: GatewayContext) => {
               api: aiResolved.api,
             }
           : { ok: false, code: aiResolved.code, connectUrl: aiResolved.connectUrl },
+        runner,
         agent: dbg,
         trace,
       })
@@ -431,7 +452,7 @@ export const openGatewayStudio = (ctx: GatewayContext) => {
 
       if (description !== undefined) yield* holder.describe(appName, description)
 
-      yield* appStub.shootSoon(appUrl(workspaceOrigin, appName))
+      yield* appStub.shootNow(appUrl(workspaceOrigin, appName))
       yield* holder.studioClear(auth.person.id, appName)
       yield* holder.studioClearArchived(appName)
 
@@ -497,12 +518,9 @@ export const openGatewayStudio = (ctx: GatewayContext) => {
 
       if (csrfErr !== undefined) return csrfErr
 
-      const [hasSession, draftMeta] = yield* Effect.all(
-        [holder.studioHasSession(auth.person.id, appName), stub.meta()],
-        { concurrency: 2 },
-      )
+      const draftMeta = yield* stub.meta()
 
-      if (!hasSession && draftMeta === null) {
+      if (draftMeta === null) {
         return json(
           {
             ok: false,
@@ -553,7 +571,7 @@ export const openGatewayStudio = (ctx: GatewayContext) => {
       return json({
         ok: true,
         restored: appName,
-        url: `/a/${encodeURIComponent(appName)}?edit=1`,
+        url: `/d/${encodeURIComponent(appName)}`,
         trace,
       })
     }

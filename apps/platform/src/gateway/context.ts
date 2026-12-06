@@ -5,7 +5,11 @@ import { htmlOf, parseHeadlessOrigins, pathOf } from "../lib/http.ts"
 import { type WorkspaceChoice } from "../web/home/index.ts"
 import {
   emailOf,
+  HOLDS_ALL,
   isSlug,
+  operationRequest,
+  type OperationName,
+  type OperationParams,
   type Viewer,
   type Workspace,
   WorkspaceId,
@@ -30,7 +34,7 @@ import {
 } from "../auth/session.ts"
 import { outcomePage, type SettingsTop, viewAsBand } from "../web/pages/index.ts"
 import { STARTERS } from "../objects/workspace/starters.ts"
-import { STUDIO_CONFIG, studioAnyEnabled, studioEnabledFor } from "../objects/studio/config.ts"
+import { STUDIO_CONFIG, studioAnyEnabled, studioEnabledFor } from "../lib/studio.ts"
 import { studioDockSlot } from "../web/studio/dock.ts"
 import { UPLOADS } from "../lib/files.ts"
 import { REACH } from "../connections/upstream.ts"
@@ -58,6 +62,7 @@ export {
   FLASH_COOKIE,
   flashCookie,
   FRAME_SENT,
+  DRAFTED,
   FRAMED,
   HOOK_ROUTE,
   iconResponse,
@@ -498,7 +503,7 @@ export const openGatewayContext = Effect.fn("gateway.openContext")(function* () 
         checked: true,
         checkedBy: opened.kind === "shot" ? "" : (opened.by ?? ""),
         readonly: opened.kind === "shot" || opened.readonly === true,
-        env: opened.kind === "shot" ? undefined : opened.env,
+        env: opened.env,
         scope,
         session: null,
       }
@@ -761,11 +766,37 @@ export const openGatewayContext = Effect.fn("gateway.openContext")(function* () 
     if (parent !== null) yield* apex.browserVisitParent(parent, workspace.id)
   })
 
+  const runOperation = <K extends OperationName>(
+    workspace: Workspace,
+    viewer: Viewer,
+    name: K,
+    params: OperationParams<K>,
+    trace: string,
+    origin: string,
+  ) =>
+    operationRequest(name, params).pipe(
+      Effect.flatMap((req) =>
+        workspaces
+          .getByName(workspace.id)
+          .management(
+            workspace.name,
+            viewer.email,
+            req.route,
+            req.method,
+            req.text,
+            trace,
+            origin,
+            HOLDS_ALL,
+          ),
+      ),
+    )
+
   return {
     apps,
     workspaces,
     apex,
     mcps,
+    runOperation,
     host,
     baseHost,
     defaultWorkspace,

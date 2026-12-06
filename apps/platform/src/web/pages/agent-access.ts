@@ -11,8 +11,11 @@ import type { EventSplit, EventsData } from "../../activity/events.ts"
 import { connectionLabel, headingHtml, icon, sub, tiles, toolSaid } from "../home/index.ts"
 import { html, rawHtml, type SafeHtml } from "../ui/html.ts"
 import {
+  type AgentApps,
+  type AgentConnections,
   type AgentLevel,
   AgentLevel as Levels,
+  type ApiToken,
   type ConnectionView,
   grantFor,
   LEVELS,
@@ -31,11 +34,13 @@ import {
   agentMarkHtml,
   ago,
   crumbs,
+  day,
   form,
   isLoopback,
   markHtml,
   navOf,
   saidHtml,
+  tokenName,
 } from "./shared.ts"
 import type { AccountData, Notice, SettingsTop } from "./types.ts"
 
@@ -103,7 +108,34 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`
 
 const count = (n: number) => n.toLocaleString("en-US")
 
-const base = (g: SignedIn) => `/agents/${encodeURIComponent(g.id)}`
+type Agent =
+  | { readonly kind: "signin"; readonly signIn: SignedIn }
+  | { readonly kind: "token"; readonly token: ApiToken }
+
+const agentId = (a: Agent) => (a.kind === "signin" ? a.signIn.id : a.token.id)
+
+const agentName = (a: Agent) =>
+  a.kind === "signin" ? a.signIn.clientName : tokenName(a.token.label)
+
+const agentApps = (a: Agent): AgentApps => (a.kind === "signin" ? a.signIn.apps : a.token.apps)
+
+const agentLevel = (a: Agent): AgentLevel => (a.kind === "signin" ? a.signIn.level : a.token.level)
+
+const agentConnections = (a: Agent): AgentConnections =>
+  a.kind === "signin" ? a.signIn.connections : a.token.connections
+
+const agentUsed = (a: Agent): string | null => (a.kind === "signin" ? a.signIn.used : a.token.used)
+
+const agentMark = (a: Agent): SafeHtml =>
+  a.kind === "signin"
+    ? agentMarkHtml(a.signIn.clientName, icon("bot"))
+    : html`<span class="agent-mark key" aria-hidden="true">${icon("key")}</span>`
+
+const base = (a: Agent) => `/agents/${encodeURIComponent(agentId(a))}`
+
+const usedLine = (used: string | null) => (used === null ? "Never used" : `Used ${ago(used)}`)
+
+const usedLower = (used: string | null) => (used === null ? "never used" : `used ${ago(used)}`)
 
 /** Where an agent signed in: on this computer, with a sign-in code in a terminal, or from its own web address. */
 const signedInFrom = (g: SignedIn): SafeHtml =>
@@ -112,6 +144,48 @@ const signedInFrom = (g: SignedIn): SafeHtml =>
     : g.redirectHost === DEVICE_HOST
       ? html`With a sign-in code`
       : html`From <code>${g.redirectHost}</code>`
+
+const agentSubtitle = (a: Agent): SafeHtml =>
+  a.kind === "signin"
+    ? html`${signedInFrom(a.signIn)} · used ${ago(a.signIn.used)}`
+    : html`Token · ${a.token.expires === null ? "never expires" : `expires ${day(a.token.expires)}`}
+      · ${usedLower(a.token.used)}`
+
+const agentAction = (a: Agent, formToken: string): SafeHtml =>
+  a.kind === "signin"
+    ? form(
+        "signins/revoke",
+        formToken,
+        { id: a.signIn.id, name: a.signIn.clientName },
+        html`<button class="btn btn-secondary" type="submit">${icon("logOut")}Sign out</button>`,
+        "",
+      )
+    : html`<button class="btn btn-secondary" type="button" data-open="revoke">
+        ${icon("x")}Revoke
+      </button>`
+
+const revokeDialog = (a: Agent, formToken: string): SafeHtml =>
+  a.kind === "signin"
+    ? html``
+    : html`<dialog class="confirm overlay" id="revoke" aria-labelledby="revoke-title">
+        ${headingHtml("h2", "Revoke token?", sub("Requests using it stop working right away."), {
+          id: "revoke-title",
+        })}
+        <dl class="facts">
+          <dt>Token</dt>
+          <dd>${tokenName(a.token.label)}</dd>
+        </dl>
+        ${form(
+          "tokens/revoke",
+          formToken,
+          { id: a.token.id },
+          html`<button type="button" class="btn btn-secondary" data-close>Cancel</button
+            ><button type="submit" class="btn btn-delete">
+              <span class="spin"></span>${icon("x")}Revoke
+            </button>`,
+          "btns",
+        )}
+      </dialog>`
 
 /** A row that opens a page: its name, a line under it, what it holds as small tiles, and a chevron. */
 const linkRow = (href: string, name: string, line: string, marks: SafeHtml = html``): SafeHtml =>
@@ -144,16 +218,16 @@ const appTile = (app: PickedApp | undefined, name: string): SafeHtml =>
   >`
 
 /** The apps an agent may use, by name: every one the person can use, the ones they own, or the ones picked. */
-const appsOf = (g: SignedIn, apps: ReadonlyArray<PickedApp>) =>
-  onApps(g.apps, {
-    every: () => apps.map((a) => a.name),
-    yours: () => apps.flatMap((a) => (a.mine ? [a.name] : [])),
+const appsOf = (a: Agent, apps: ReadonlyArray<PickedApp>) =>
+  onApps(agentApps(a), {
+    every: () => apps.map((app) => app.name),
+    yours: () => apps.flatMap((app) => (app.mine ? [app.name] : [])),
     some: (names) => [...names],
   })
 
 /** The connections an agent may use (any but Off), in the order the person's Connections lists them. */
-const connectionsOn = (g: SignedIn, views: ReadonlyArray<ConnectionView>) =>
-  views.filter((v) => grantFor(g.connections, g.level, v.connection) !== "off")
+const connectionsOn = (a: Agent, views: ReadonlyArray<ConnectionView>) =>
+  views.filter((v) => grantFor(agentConnections(a), agentLevel(a), v.connection) !== "off")
 
 /** A form that saves itself when one of its radios changes (client/pages-agent-access.browser.js). */
 const autosave = (
@@ -198,17 +272,18 @@ const findBar = (placeholder: string, chips: SafeHtml): SafeHtml =>
     <div class="chips" role="group" aria-label="Show">${chips}</div>
   </div>`
 
-/** The agent's page: its apps and its connections (each a row to its page), Activity, and Sign out. */
+/** The agent's or token's page: its apps and its connections (each a row to its page), Activity, and Sign out / Revoke. */
 const agentBody = (
-  g: SignedIn,
+  a: Agent,
   data: AccountData,
   apps: ReadonlyArray<PickedApp>,
   formToken: string,
 ): SafeHtml => {
-  const byName = new Map(apps.map((a) => [a.name, a]))
-  const appsShown = summary(appsOf(g, apps), (name) => appTile(byName.get(name), name))
+  const name = agentName(a)
+  const byName = new Map(apps.map((app) => [app.name, app]))
+  const appsShown = summary(appsOf(a, apps), (appName) => appTile(byName.get(appName), appName))
 
-  const on = connectionsOn(g, data.connections)
+  const on = connectionsOn(a, data.connections)
 
   const connectionsShown = summary(
     on.map((v) => connectionLabel(v.connection)),
@@ -222,23 +297,21 @@ const agentBody = (
   return html`<div class="top">
       ${crumbs([
         ["Agents", "/agents"],
-        [g.clientName, null],
+        [name, null],
       ])}
       <div class="head head-act">
         <div class="pp-head">
-          ${agentMarkHtml(g.clientName, icon("bot"))}
-          <div>
-            ${headingHtml("h1", g.clientName, sub(html`${signedInFrom(g)} · used ${ago(g.used)}`))}
-          </div>
+          ${agentMark(a)}
+          <div>${headingHtml("h1", name, sub(agentSubtitle(a)))}</div>
         </div>
-        ${form("signins/revoke", formToken, { id: g.id, name: g.clientName }, html`<button class="btn btn-secondary" type="submit">${icon("logOut")}Sign out</button>`, "")}
+        ${agentAction(a, formToken)}
       </div>
     </div>
     <section id="access">
       <header class="sect"><h2>Access</h2></header>
       <div class="list">
-        ${linkRow(`${base(g)}/apps`, "Apps", appsShown.line, appsShown.tiles)}${linkRow(
-          `${base(g)}/connections`,
+        ${linkRow(`${base(a)}/apps`, "Apps", appsShown.line, appsShown.tiles)}${linkRow(
+          `${base(a)}/connections`,
           "Connections",
           connectionsShown.line,
           connectionsShown.tiles,
@@ -246,36 +319,37 @@ const agentBody = (
       </div>
     </section>
     <section id="activity">
-      <div class="list">${linkRow(`${base(g)}/activity`, "Activity", `Used ${ago(g.used)}`)}</div>
-    </section>`
+      <div class="list">${linkRow(`${base(a)}/activity`, "Activity", usedLine(agentUsed(a)))}</div>
+    </section>
+    ${revokeDialog(a, formToken)}`
 }
 
 /** Apps: what it can do, which apps, and under Some apps a row to pick them. */
-const appsBody = (g: SignedIn, apps: ReadonlyArray<PickedApp>, formToken: string): SafeHtml => {
-  const kind = onApps(g.apps, {
+const appsBody = (a: Agent, apps: ReadonlyArray<PickedApp>, formToken: string): SafeHtml => {
+  const kind = onApps(agentApps(a), {
     every: () => "every" as const,
     yours: () => "yours" as const,
     some: () => "some" as const,
   })
 
-  const now = appsOf(g, apps)
+  const now = appsOf(a, apps)
 
   return html`<div class="top">
       ${crumbs([
         ["Agents", "/agents"],
-        [g.clientName, base(g)],
+        [agentName(a), base(a)],
         ["Apps", null],
       ])}
       <div class="head"><h1>Apps</h1></div>
     </div>
     ${autosave(
-      "signins/change",
+      a.kind === "signin" ? "signins/change" : "tokens/change",
       formToken,
       // Its picks when it has some; else picking Some apps starts from the person's own (the server finds them: no list of
       // every app rides in the form).
       {
-        id: g.id,
-        return: `${base(g)}/apps`,
+        id: agentId(a),
+        return: `${base(a)}/apps`,
         picked: kind === "some" ? now.join("\n") : "",
         start: kind,
       },
@@ -287,7 +361,7 @@ const appsBody = (g: SignedIn, apps: ReadonlyArray<PickedApp>, formToken: string
               choiceRow(
                 "level",
                 level,
-                level === g.level,
+                level === agentLevel(a),
                 level === "draft" ? "Drafts" : LEVELS[level].name,
                 LEVEL_LINES[level],
                 LEVEL_ICONS[level],
@@ -303,7 +377,7 @@ const appsBody = (g: SignedIn, apps: ReadonlyArray<PickedApp>, formToken: string
               "yours",
               kind === "yours",
               "Your apps",
-              `Your ${count(apps.filter((a) => a.mine).length)}, and ones you make later`,
+              `Your ${count(apps.filter((app) => app.mine).length)}, and ones you make later`,
               icon("user"),
             )}${choiceRow("apps", "some", kind === "some", "Some apps", "You pick them", icon("list"))}
           </div>
@@ -311,7 +385,7 @@ const appsBody = (g: SignedIn, apps: ReadonlyArray<PickedApp>, formToken: string
         ${
           kind === "some"
             ? html`<div class="list">
-                ${linkRow(`${base(g)}/apps/pick`, "Apps", `${count(now.length)} of ${count(apps.length)} on`)}
+                ${linkRow(`${base(a)}/apps/pick`, "Apps", `${count(now.length)} of ${count(apps.length)} on`)}
               </div>`
             : ""
         }
@@ -324,13 +398,14 @@ const PICK_ROWS = 200
 
 /** Pick apps: Find an app and All / On / Yours (asked of the server, so it holds however many apps), a switch per app, A to Z. */
 const pickBody = (
-  g: SignedIn,
+  a: Agent,
   apps: ReadonlyArray<PickedApp>,
   ask: { readonly q: string; readonly show: PickShow },
   formToken: string,
 ): SafeHtml => {
-  const picked = new Set(appsOf(g, apps))
-  const some = Array.isArray(g.apps)
+  const currentApps = agentApps(a)
+  const picked = new Set(appsOf(a, apps))
+  const some = Array.isArray(currentApps)
   const q = ask.q.trim().toLowerCase()
 
   const here = (show: PickShow) => {
@@ -338,16 +413,16 @@ const pickBody = (
 
     if (q !== "") params.set("q", ask.q)
 
-    return `${base(g)}/apps/pick?${params.toString()}`
+    return `${base(a)}/apps/pick?${params.toString()}`
   }
 
   const matching = apps
     .filter(
-      (a) =>
-        (ask.show === "all" || (ask.show === "on" ? picked.has(a.name) : a.mine)) &&
-        (q === "" || a.name.includes(q)),
+      (app) =>
+        (ask.show === "all" || (ask.show === "on" ? picked.has(app.name) : app.mine)) &&
+        (q === "" || app.name.includes(q)),
     )
-    .toSorted((a, b) => a.name.localeCompare(b.name))
+    .toSorted((x, y) => x.name.localeCompare(y.name))
 
   const shown = matching.slice(0, PICK_ROWS)
 
@@ -359,8 +434,8 @@ const pickBody = (
   return html`<div class="top">
       ${crumbs([
         ["Agents", "/agents"],
-        [g.clientName, base(g)],
-        ["Apps", `${base(g)}/apps`],
+        [agentName(a), base(a)],
+        ["Apps", `${base(a)}/apps`],
         ["Pick apps", null],
       ])}
       <div class="head">
@@ -371,13 +446,13 @@ const pickBody = (
       some
         ? ""
         : html`<p class="muted">
-            It uses ${g.apps === "every" ? "every app" : "your apps"}. Pick Some apps on
-            <a href="${base(g)}/apps">Apps</a> to choose them one by one.
+            It uses ${currentApps === "every" ? "every app" : "your apps"}. Pick Some apps on
+            <a href="${base(a)}/apps">Apps</a> to choose them one by one.
           </p>`
     }
     <section id="agent-pick" class="agent-list">
       <div class="tbar">
-        <form class="find" method="get" action="${base(g)}/apps/pick" role="search">
+        <form class="find" method="get" action="${base(a)}/apps/pick" role="search">
           ${icon("search")}<input
             class="input"
             type="search"
@@ -389,7 +464,7 @@ const pickBody = (
           /><input type="hidden" name="show" value="${ask.show}" />
         </form>
         <nav class="chips" aria-label="Show">
-          ${link("all", "All", apps.length)}${link("on", "On", picked.size)}${link("yours", "Yours", apps.filter((a) => a.mine).length)}
+          ${link("all", "All", apps.length)}${link("on", "On", picked.size)}${link("yours", "Yours", apps.filter((app) => app.mine).length)}
         </nav>
       </div>
       ${
@@ -397,25 +472,25 @@ const pickBody = (
           ? html`<p class="muted">No app matches.</p>`
           : html`<div class="list trows">
               ${shown.map(
-                (a) =>
+                (app) =>
                   html`<div class="trow">
-                    ${appTile(a, a.name)}
-                    <div class="about"><span class="tname">${a.name}</span></div>
+                    ${appTile(app, app.name)}
+                    <div class="about"><span class="tname">${app.name}</span></div>
                     ${form(
                       "signins/app",
                       formToken,
                       {
-                        id: g.id,
-                        app: a.name,
-                        on: picked.has(a.name) ? "false" : "true",
+                        id: agentId(a),
+                        app: app.name,
+                        on: picked.has(app.name) ? "false" : "true",
                         return: here(ask.show),
                       },
                       html`<button
                         class="switch"
                         type="submit"
                         role="switch"
-                        aria-checked="${picked.has(a.name) ? "true" : "false"}"
-                        aria-label="${a.name}"
+                        aria-checked="${picked.has(app.name) ? "true" : "false"}"
+                        aria-label="${app.name}"
                         ${some ? "" : html` disabled`}
                       ></button>`,
                       "",
@@ -435,11 +510,11 @@ const pickBody = (
 }
 
 /** Connections: each one, with what the agent may do with it. */
-const connectionsBody = (g: SignedIn, data: AccountData): SafeHtml =>
+const connectionsBody = (a: Agent, data: AccountData): SafeHtml =>
   html`<div class="top">
       ${crumbs([
         ["Agents", "/agents"],
-        [g.clientName, base(g)],
+        [agentName(a), base(a)],
         ["Connections", null],
       ])}
       <div class="head"><h1>Connections</h1></div>
@@ -450,11 +525,11 @@ const connectionsBody = (g: SignedIn, data: AccountData): SafeHtml =>
         : html`<section>
             <div class="list">
               ${data.connections.map((v) => {
-                const grant = grantFor(g.connections, g.level, v.connection)
+                const grant = grantFor(agentConnections(a), agentLevel(a), v.connection)
                 const choice = choiceOf(grant)
                 const label = connectionLabel(v.connection)
 
-                return html`<a class="crow" href="${base(g)}/connections/${v.connection}"
+                return html`<a class="crow" href="${base(a)}/connections/${v.connection}"
                   >${markHtml(v, label, data.icons[v.connection])}<span class="name"
                     ><b>${label}</b
                     ><small
@@ -479,14 +554,14 @@ const counts = (tools: ReadonlyArray<ToolInfo>) => {
 
 /** One connection: Off, Read only, Read and edit or Custom, and a row to its tools (but when it's off). */
 const connectionBody = (
-  g: SignedIn,
+  a: Agent,
   data: AccountData,
   view: ConnectionView,
   formToken: string,
 ): SafeHtml => {
   const label = connectionLabel(view.connection)
   const tools = toolInfoOf(view)
-  const grant = grantFor(g.connections, g.level, view.connection)
+  const grant = grantFor(agentConnections(a), agentLevel(a), view.connection)
   const choice = choiceOf(grant)
   const n = counts(tools)
   const onNow = toolsOn(grant, tools).size
@@ -494,8 +569,8 @@ const connectionBody = (
   return html`<div class="top">
       ${crumbs([
         ["Agents", "/agents"],
-        [g.clientName, base(g)],
-        ["Connections", `${base(g)}/connections`],
+        [agentName(a), base(a)],
+        ["Connections", `${base(a)}/connections`],
         [label, null],
       ])}
       <div class="head connection-head">
@@ -507,9 +582,9 @@ const connectionBody = (
       "signins/connection",
       formToken,
       {
-        id: g.id,
+        id: agentId(a),
         connection: view.connection,
-        return: `${base(g)}/connections/${view.connection}`,
+        return: `${base(a)}/connections/${view.connection}`,
       },
       html`<section class="agent-level">
         <fieldset class="field">
@@ -536,7 +611,7 @@ const connectionBody = (
           choice === "off"
             ? ""
             : html`<div class="list">
-                ${linkRow(`${base(g)}/connections/${view.connection}/tools`, "Tools", `${onNow} of ${n.usable} on`)}
+                ${linkRow(`${base(a)}/connections/${view.connection}/tools`, "Tools", `${onNow} of ${n.usable} on`)}
               </div>`
         }
       </section>`,
@@ -545,17 +620,17 @@ const connectionBody = (
 
 /** Tools: Read and Edit, A to Z, each with Turn all on (or off) and a switch per tool; an admin's disabled ones locked. */
 const toolsBody = (
-  g: SignedIn,
+  a: Agent,
   data: AccountData,
   view: ConnectionView,
   formToken: string,
 ): SafeHtml => {
   const label = connectionLabel(view.connection)
   const tools = toolInfoOf(view)
-  const grant = grantFor(g.connections, g.level, view.connection)
+  const grant = grantFor(agentConnections(a), agentLevel(a), view.connection)
   const on = toolsOn(grant, tools)
   const n = counts(tools)
-  const back = `${base(g)}/connections/${view.connection}/tools`
+  const back = `${base(a)}/connections/${view.connection}/tools`
 
   const named = view.tools
     .map((t) => ({
@@ -566,7 +641,7 @@ const toolsBody = (
       } satisfies ToolInfo,
       shown: toolSaid(t.tool, t.description).name,
     }))
-    .toSorted((a, b) => a.shown.localeCompare(b.shown))
+    .toSorted((x, y) => x.shown.localeCompare(y.shown))
 
   const group = (kind: "read" | "edit", title: string) => {
     const its = named.filter((t) => t.info.read === (kind === "read"))
@@ -585,7 +660,7 @@ const toolsBody = (
                     "signins/tools",
                     formToken,
                     {
-                      id: g.id,
+                      id: agentId(a),
                       connection: view.connection,
                       group: kind,
                       on: allOn ? "false" : "true",
@@ -618,7 +693,7 @@ const toolsBody = (
                   "signins/tool",
                   formToken,
                   {
-                    id: g.id,
+                    id: agentId(a),
                     connection: view.connection,
                     tool: info.name,
                     on: isOn ? "false" : "true",
@@ -643,9 +718,9 @@ const toolsBody = (
   return html`<div class="top">
       ${crumbs([
         ["Agents", "/agents"],
-        [g.clientName, base(g)],
-        ["Connections", `${base(g)}/connections`],
-        [label, `${base(g)}/connections/${view.connection}`],
+        [agentName(a), base(a)],
+        ["Connections", `${base(a)}/connections`],
+        [label, `${base(a)}/connections/${view.connection}`],
         ["Tools", null],
       ])}
       <div class="head tools-head">
@@ -671,8 +746,13 @@ const compactOrigin = (g: SignedIn): SafeHtml =>
       ? html`With a sign-in code`
       : html`<code>${g.redirectHost}</code>`
 
-const activityOptions = (g: SignedIn): EventsFeedOptions => ({
-  basePath: `${base(g)}/activity`,
+const activitySubtitle = (a: Agent): SafeHtml =>
+  a.kind === "signin"
+    ? html`<b>${a.signIn.clientName}</b> · ${compactOrigin(a.signIn)} · used ${ago(a.signIn.used)}`
+    : html`<b>${tokenName(a.token.label)}</b> · Token · ${usedLower(a.token.used)}`
+
+const activityOptions = (a: Agent): EventsFeedOptions => ({
+  basePath: `${base(a)}/activity`,
   filters: AGENT_EVENT_FILTERS,
   splits: AGENT_EVENT_SPLITS,
   columns: ["app"],
@@ -680,12 +760,13 @@ const activityOptions = (g: SignedIn): EventsFeedOptions => ({
   inlinePreview: true,
 })
 
-const activityBody = (g: SignedIn, events: EventsData): SafeHtml => {
-  const options = activityOptions(g)
+const activityBody = (a: Agent, events: EventsData): SafeHtml => {
+  const name = agentName(a)
+  const options = activityOptions(a)
 
   const nav = crumbs([
     ["Agents", "/agents"],
-    [g.clientName, base(g)],
+    [name, base(a)],
     ["Activity", null],
   ])
 
@@ -693,14 +774,8 @@ const activityBody = (g: SignedIn, events: EventsData): SafeHtml => {
     ${nav}
     <div class="head">
       <div class="act-lockup">
-        ${agentMarkHtml(g.clientName, icon("bot"))}
-        <div>
-          ${headingHtml(
-            "h1",
-            "Activity",
-            sub(html`<b>${g.clientName}</b> · ${compactOrigin(g)} · used ${ago(g.used)}`),
-          )}
-        </div>
+        ${agentMark(a)}
+        <div>${headingHtml("h1", "Activity", sub(activitySubtitle(a)))}</div>
       </div>
     </div>
   </div>`
@@ -709,7 +784,7 @@ const activityBody = (g: SignedIn, events: EventsData): SafeHtml => {
     return html`${head}
       <section class="empty boxed">
         ${tiles(icon("activity"))}<b>No events yet</b>
-        <p>Every tool call ${g.clientName} makes shows here.</p>
+        <p>Every tool call ${name} makes shows here.</p>
       </section>`
 
   return html`${head}${eventsFeed(events, options)}`
@@ -733,7 +808,17 @@ const notFound = (workspace: string, top: SettingsTop, data: AccountData, what: 
   status: 404,
 })
 
-/** One of an agent's pages, or 404 when the agent (or the connection) isn't one of the person's. */
+const findAgent = (data: AccountData, id: string): Agent | undefined => {
+  const signIn = data.signedIn.find((s) => s.id === id)
+
+  if (signIn !== undefined) return { kind: "signin", signIn }
+
+  const token = data.tokens.find((t) => t.id === id)
+
+  return token === undefined ? undefined : { kind: "token", token }
+}
+
+/** One of an agent's or token's pages, or 404 when it (or the connection) isn't one of the person's. */
 export const agentPage = (
   workspace: string,
   top: SettingsTop,
@@ -745,9 +830,9 @@ export const agentPage = (
   formToken: string,
   notice: Notice | null,
 ) => {
-  const g = data.signedIn.find((s) => s.id === id)
+  const a = findAgent(data, id)
 
-  if (g === undefined) return notFound(workspace, top, data, "No such agent")
+  if (a === undefined) return notFound(workspace, top, data, "No such agent")
 
   const connection =
     view.kind === "connection" || view.kind === "tools"
@@ -759,20 +844,20 @@ export const agentPage = (
 
   const body = Match.value(view).pipe(
     Match.discriminatorsExhaustive("kind")({
-      agent: () => agentBody(g, data, apps, formToken),
-      activity: () => (events === null ? html`` : activityBody(g, events)),
-      apps: () => appsBody(g, apps, formToken),
-      pick: (ask) => pickBody(g, apps, ask, formToken),
-      connections: () => connectionsBody(g, data),
+      agent: () => agentBody(a, data, apps, formToken),
+      activity: () => (events === null ? html`` : activityBody(a, events)),
+      apps: () => appsBody(a, apps, formToken),
+      pick: (ask) => pickBody(a, apps, ask, formToken),
+      connections: () => connectionsBody(a, data),
       connection: () =>
-        connection === undefined ? html`` : connectionBody(g, data, connection, formToken),
-      tools: () => (connection === undefined ? html`` : toolsBody(g, data, connection, formToken)),
+        connection === undefined ? html`` : connectionBody(a, data, connection, formToken),
+      tools: () => (connection === undefined ? html`` : toolsBody(a, data, connection, formToken)),
     }),
   )
 
   const returnTo =
     view.kind === "activity" && events !== null
-      ? eventsHref(`${base(g)}/activity`, events.shown, AGENT_EVENT_FILTERS)
+      ? eventsHref(`${base(a)}/activity`, events.shown, AGENT_EVENT_FILTERS)
       : undefined
 
   return {

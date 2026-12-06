@@ -16,7 +16,7 @@ import {
   type Read,
   withToken,
 } from "./apis-shared.ts"
-import { type Reach, redact } from "./upstream-egress.ts"
+import { type Reach, redact, withoutToken } from "./upstream-egress.ts"
 
 export { callApi, inputProblem } from "./apis-call.ts"
 
@@ -128,7 +128,10 @@ const readPicked = Effect.fnUntraced(function* (
         reach,
         { method: "POST", headers, body: JSON.stringify(body) },
         "the GraphQL schema",
-      ).pipe(Effect.map((t) => redact(t, token)))
+      ).pipe(
+        Effect.map((t) => redact(t, token)),
+        Effect.mapError(withoutToken(token)),
+      )
 
     const answer = yield* ask({ query: INTROSPECTION })
 

@@ -298,6 +298,27 @@ pub fn validate_auth_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks that `target` has the exact same scheme and authority (host + port) as `base`.
+pub fn same_origin(base: &str, target: &str) -> Result<(), String> {
+    validate_auth_url(base)?;
+    validate_auth_url(target)?;
+    let origin_of = |url: &str| -> Result<(String, String), String> {
+        let (scheme, rest) = url
+            .split_once("://")
+            .ok_or_else(|| format!("{url} isn't an http(s) URL"))?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        Ok((scheme.to_ascii_lowercase(), authority.to_ascii_lowercase()))
+    };
+    let a = origin_of(base)?;
+    let b = origin_of(target)?;
+    if a != b {
+        return Err(format!(
+            "refusing secret upload to {target}: must match workspace origin {base}"
+        ));
+    }
+    Ok(())
+}
+
 fn validate_endpoint(workspace_origin: &str, url: &str) -> Result<(), String> {
     validate_auth_url(url)?;
     if workspace_origin

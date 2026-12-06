@@ -21,9 +21,13 @@ import {
   ratioBox,
 } from "./ui.js"
 import { projectDuration } from "./model.js"
+import { dropzone, picker } from "../kit/kit.js"
+import { SAMPLE, sampleDuration, sampleFiles, layOutSample } from "./sample.js"
 
 const root = document.getElementById("app")
 let closeEditor = null
+let stopHomeDrop = null
+const loading = () => h("div", { class: "loader-page" }, h("div", { class: "loader" }))
 
 function route() {
   const id = new URLSearchParams(location.search).get("p")
@@ -55,6 +59,8 @@ function go(id) {
 }
 
 async function leaveEditor() {
+  stopHomeDrop?.()
+  stopHomeDrop = null
   if (state.project) await saveNow().catch(() => {})
   closeEditor?.()
 }
@@ -62,7 +68,7 @@ async function leaveEditor() {
 async function showEditor(id, then) {
   await leaveEditor()
   closeEditor = null
-  root.replaceChildren(h("div", { class: "loading-screen" }, h("div", { class: "spinner" })))
+  root.replaceChildren(loading())
   try {
     const doc = await projects.get(id)
     if (!doc) {
@@ -84,7 +90,7 @@ async function showEditor(id, then) {
     root.replaceChildren(
       h(
         "div",
-        { class: "loading-screen" },
+        { class: "loader-page" },
         h("p", {}, "Couldn't open this project: " + e.message),
         btn("All projects", () => go(null)),
       ),
@@ -117,64 +123,86 @@ async function createProject(name, w, h_, files) {
   })
 }
 
+// The sample project, made as the person's own: its files imported, then laid on the timeline.
+async function createSample() {
+  stopHomeDrop?.()
+  stopHomeDrop = null
+  root.replaceChildren(loading())
+  let list
+  try {
+    list = await sampleFiles()
+  } catch (e) {
+    toast("Couldn't load the sample: " + e.message, "error")
+    return showHome()
+  }
+  const id = uid("p")
+  const p = newProject(SAMPLE.name, SAMPLE.width, SAMPLE.height)
+  p.sceneSet = true
+  await projects.set(id, p)
+  history.pushState(null, "", "?p=" + id)
+  await showEditor(id, async () => {
+    try {
+      layOutSample(await importFiles(list, id))
+    } catch (e) {
+      toast("Couldn't set up the sample: " + e.message, "error")
+    }
+  })
+}
+
 async function showHome() {
   await leaveEditor()
   closeEditor = null
   state.id = null
   state.project = null
   document.title = "Cut"
-  const grid = h("div", { class: "proj-grid" })
-  const fileIn = h("input", {
-    type: "file",
-    multiple: true,
-    accept: "video/*,audio/*,image/*,.mov,.mkv",
-    hidden: true,
-    onchange: () => startWith([...fileIn.files]),
-  })
+  const grid = h("div", { class: "gal projects" })
   const newBtn = h(
     "button",
-    { class: "btn primary", type: "button", onclick: () => newDialog() },
-    icon("plus", 16),
-    "New project",
+    { class: "btn btn-primary", type: "button", onclick: () => newDialog() },
+    icon("plus"),
+    h("span", {}, "New project"),
   )
   const promptBtn = h(
     "button",
-    { class: "btn", type: "button", id: "prompt-btn", onclick: () => showPrompt() },
+    { class: "btn btn-secondary", type: "button", id: "prompt-btn", onclick: () => showPrompt() },
     "Prompt",
   )
   const hero = h(
-    "button",
-    { class: "hero-drop", type: "button", onclick: () => fileIn.click() },
-    h("div", { class: "hero-icon" }, icon("upload", 30)),
+    "label",
+    { class: "pick pick-big" },
+    h("input", {
+      type: "file",
+      multiple: true,
+      accept: "video/*,audio/*,image/*,.mov,.mkv",
+      class: "visually-hidden",
+    }),
+    icon("upload", 28),
     h("b", {}, "Drop a video to start editing"),
     h("span", {}, "or click to choose files. Everything stays in your workspace."),
   )
+  picker(hero, (_, list) => startWith(list))
   const page = h(
-    "div",
+    "main",
     { class: "home" },
+    hero,
     h(
-      "header",
-      { class: "home-top" },
-      h("div", { class: "logo" }, h("span", { class: "logo-mark" }, icon("split", 18)), "Cut"),
-      h("div", { class: "grow" }),
+      "div",
+      { class: "tool-grid rows size-row", style: { "--cols": 4 } },
+      SIZES.slice(0, 4).map((s) => sizeCard(s)),
+    ),
+    h(
+      "div",
+      { class: "home-head" },
+      h("h2", {}, "Projects"),
+      h("span", { class: "sp" }),
       promptBtn,
       newBtn,
     ),
-    h(
-      "main",
-      { class: "home-main" },
-      hero,
-      h(
-        "div",
-        { class: "size-row" },
-        SIZES.slice(0, 4).map((s) => sizeCard(s)),
-      ),
-      h("h2", { class: "home-h" }, "Projects"),
-      grid,
-    ),
-    fileIn,
+    grid,
   )
   root.replaceChildren(page)
+  stopHomeDrop?.()
+  stopHomeDrop = dropzone((list) => startWith(list), { text: "Drop to start editing" })
 
   function sizeCard(s) {
     return h(
@@ -184,8 +212,9 @@ async function showHome() {
         type: "button",
         onclick: (e) => busy(e.currentTarget, () => createProject("Untitled", s.w, s.h)),
       },
-      h("span", { class: "ratio-wrap" }, ratioBox(s.w, s.h)),
-      h("span", {}, h("b", {}, s.label), h("small", {}, s.sub)),
+      h("span", { class: "art ratio-wrap" }, ratioBox(s.w, s.h)),
+      h("b", {}, s.label),
+      h("small", {}, s.sub),
     )
   }
 
@@ -196,23 +225,7 @@ async function showHome() {
     createProject(name, 1920, 1080, media)
   }
 
-  // drop anywhere on the home page
-  page.addEventListener("dragover", (e) => {
-    if ([...(e.dataTransfer?.types || [])].includes("Files")) {
-      e.preventDefault()
-      hero.classList.add("over")
-    }
-  })
-  page.addEventListener("dragleave", (e) => {
-    if (e.target === page || !page.contains(e.relatedTarget)) hero.classList.remove("over")
-  })
-  page.addEventListener("drop", (e) => {
-    e.preventDefault()
-    hero.classList.remove("over")
-    if (e.dataTransfer.files?.length) startWith([...e.dataTransfer.files])
-  })
-
-  grid.replaceChildren(h("div", { class: "spinner small" }))
+  grid.replaceChildren(h("div", { class: "loader" }))
   let docs = []
   try {
     let cursor = null
@@ -222,12 +235,43 @@ async function showHome() {
       cursor = pg.cursor
     } while (cursor && docs.length < 1000)
   } catch (e) {
-    grid.replaceChildren(h("p", { class: "muted" }, "Couldn't load projects: " + e.message))
+    grid.replaceChildren(
+      h(
+        "div",
+        { class: "status err" },
+        icon("x"),
+        h("span", {}, "Couldn't load projects: " + e.message),
+      ),
+    )
     return
   }
   docs.sort((a, b) => (b.data.updated || 0) - (a.data.updated || 0))
   if (!docs.length) {
-    grid.replaceChildren(h("p", { class: "muted empty" }, "No projects yet"))
+    // Nothing made yet: a sample to open and play with, where the projects will be.
+    grid.replaceChildren(
+      h(
+        "div",
+        {
+          class: "gal-item",
+          tabindex: 0,
+          role: "link",
+          "aria-label": `${SAMPLE.name}, a sample project`,
+          onclick: createSample,
+          onkeydown: (e) => e.key === "Enter" && createSample(),
+        },
+        h(
+          "div",
+          { class: "gal-thumb" },
+          h("img", { src: SAMPLE.cover, alt: "" }),
+          h("span", { class: "gal-badge" }, fmtDur(sampleDuration)),
+        ),
+        h(
+          "div",
+          { class: "gal-meta" },
+          h("span", {}, h("b", {}, SAMPLE.name), h("small", {}, "Sample")),
+        ),
+      ),
+    )
     return
   }
   grid.replaceChildren(
@@ -236,33 +280,31 @@ async function showHome() {
       const card = h(
         "div",
         {
-          class: "proj-card",
+          class: "gal-item",
           tabindex: 0,
           role: "link",
+          "aria-label": p.name,
           onclick: () => go(d.id),
-          onkeydown: (e) => e.key === "Enter" && go(d.id),
+          onkeydown: (e) => e.target === e.currentTarget && e.key === "Enter" && go(d.id),
         },
         h(
           "div",
-          { class: "proj-thumb" },
-          p.thumb
-            ? h("img", { src: p.thumb, alt: "" })
-            : h("div", { class: "proj-empty" }, icon("film", 28)),
-          h("span", { class: "mdur" }, fmtDur(projectDuration(p))),
+          { class: "gal-thumb fit" },
+          p.thumb ? h("img", { src: p.thumb, alt: "" }) : icon("film", 24),
+          h("span", { class: "gal-badge" }, fmtDur(projectDuration(p))),
         ),
         h(
           "div",
-          { class: "proj-meta" },
+          { class: "gal-meta" },
           h(
-            "div",
+            "span",
             {},
             h("b", {}, p.name),
             h("small", {}, `${p.scene.width}×${p.scene.height} · ${ago(p.updated || d.updated)}`),
           ),
           iconBtn("more", "Project options", (e) => {
             e.stopPropagation()
-            const r = e.currentTarget.getBoundingClientRect()
-            menu(r.left - 140, r.bottom + 4, [
+            menu(e.currentTarget, null, [
               { label: "Open", icon: "folder", onClick: () => go(d.id) },
               { label: "Rename", icon: "text", onClick: () => rename(d) },
               { label: "Duplicate", icon: "copy", onClick: () => duplicate(d) },
@@ -277,16 +319,19 @@ async function showHome() {
   )
 
   async function rename(d) {
-    const input = h("input", { class: "text-in", value: d.data.name })
+    let save
+    const input = h("input", { class: "input", value: d.data.name, "aria-label": "Name" })
     const m = modal(
       "Rename project",
       h(
         "form",
         {
-          class: "stack",
+          class: "rename",
           onsubmit: async (e) => {
             e.preventDefault()
-            await projects.update(d.id, { name: input.value.trim() || "Untitled" })
+            await busy(e.submitter || save, () =>
+              projects.update(d.id, { name: input.value.trim() || "Untitled" }),
+            )
             m.close()
             showHome()
           },
@@ -294,8 +339,8 @@ async function showHome() {
         input,
         h(
           "div",
-          { class: "row end" },
-          h("button", { class: "btn primary", type: "submit" }, "Save"),
+          { class: "sheet-foot" },
+          (save = h("button", { class: "btn btn-primary", type: "submit" }, "Save")),
         ),
       ),
     )
@@ -360,7 +405,7 @@ function newDialog() {
     "New project",
     h(
       "div",
-      { class: "new-grid" },
+      { class: "tool-grid rows new-grid", style: { "--cols": 3 } },
       SIZES.map((s) =>
         h(
           "button",
@@ -373,8 +418,9 @@ function newDialog() {
                 m.close()
               }),
           },
-          h("span", { class: "ratio-wrap" }, ratioBox(s.w, s.h)),
-          h("span", {}, h("b", {}, s.label), h("small", {}, s.sub)),
+          h("span", { class: "art ratio-wrap" }, ratioBox(s.w, s.h)),
+          h("b", {}, s.label),
+          h("small", {}, s.sub),
         ),
       ),
     ),

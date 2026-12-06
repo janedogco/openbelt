@@ -34,6 +34,8 @@ async function readRequestBody(req, maxBytes) {
  *   toggleAppCapability: (origin: string, cap: string) => { ok: boolean; [key: string]: unknown }
  *   togglePopover: (origin: string, forceShow?: boolean | null) => boolean
  *   quitBackgroundApp: (origin: string) => boolean
+ *   studioMgr: import("./types.d.ts").StudioAgentManager
+ *   openWorkspaceWindow: (url: string) => Promise<{ ok: boolean; url: string; origin?: string; error?: string }>
  * }} deps
  */
 function createDebugServer(state, deps) {
@@ -179,6 +181,7 @@ function createDebugServer(state, deps) {
         uptimeSec: Math.round(process.uptime()),
         configDir: state.configDir,
         logFile: state.events.file,
+        studioLogFile: deps.studioMgr.logFile,
         debugAct: state.debugAct,
       },
       displays: screen.getAllDisplays().map((d) => ({
@@ -239,6 +242,11 @@ function createDebugServer(state, deps) {
           startAtLoginEnabled: state.store.getApp(origin)?.startAtLoginEnabled ?? false,
         })),
       },
+      studio: {
+        logFile: deps.studioMgr.logFile,
+        providers: deps.studioMgr.getCachedProviders(),
+        runs: deps.studioMgr.listRuns().slice(0, 10),
+      },
       crashDumps: { dir: crashDir, files: crashDir ? listCrashDumps(crashDir) : [] },
       installTimings: state.events
         .recent(500)
@@ -255,6 +263,12 @@ function createDebugServer(state, deps) {
   function findWindow(which) {
     if (which === "intro") {
       return state.introWindow && !state.introWindow.isDestroyed() ? state.introWindow : null
+    }
+
+    if (which === "workspace") {
+      return state.workspaceWindow && !state.workspaceWindow.isDestroyed()
+        ? state.workspaceWindow
+        : null
     }
 
     if (which === "sheet") {
@@ -499,6 +513,183 @@ function createDebugServer(state, deps) {
 
       info.webContents.send("ob:shortcutFired", accelerator)
       send(200, { ok: true, accelerator, origin: info.origin })
+
+      return
+    }
+
+    if (req.method === "GET" && url.pathname === "/debug/studio") {
+      const providers = await deps.studioMgr.getProviders()
+
+      send(200, {
+        ok: true,
+        logFile: deps.studioMgr.logFile,
+        providerOverride: deps.studioMgr.getProviderOverride(),
+        providers,
+        runners: Array.from(state.studioRunners.values(), (r) => r.status()),
+        runs: deps.studioMgr.listRuns(),
+        workspaceWindow:
+          state.workspaceWindow && !state.workspaceWindow.isDestroyed()
+            ? {
+                url: state.workspaceWindow.webContents.getURL(),
+                origin: state.workspaceWindowOrigin,
+                bounds: state.workspaceWindow.getBounds(),
+              }
+            : null,
+      })
+
+      return
+    }
+
+    if (req.method === "POST" && url.pathname === "/debug/studio/provider") {
+      const body = await readRequestBody(req, 4096)
+
+      /** @type {{ provider?: unknown } | null} */
+      let parsed = null
+
+      try {
+        parsed = JSON.parse(body)
+      } catch {
+        send(400, { ok: false, error: "INVALID_JSON" })
+
+        return
+      }
+
+      const next =
+        parsed?.provider === "claude" || parsed?.provider === "codex" ? parsed.provider : "auto"
+
+      send(200, { ok: true, ...deps.studioMgr.setProviderOverride(next) })
+
+      return
+    }
+
+    if (req.method === "GET" && url.pathname === "/debug/studio/log") {
+      const rawN = Number(url.searchParams.get("n") || 50)
+      const n = Number.isFinite(rawN) ? Math.max(1, Math.min(500, Math.round(rawN))) : 50
+
+      send(200, {
+        ok: true,
+        file: deps.studioMgr.logFile,
+        entries: deps.studioMgr.recentLogs(n),
+      })
+
+      return
+    }
+
+    if (req.method === "POST" && url.pathname === "/debug/studio/probe") {
+      const providers = await deps.studioMgr.refreshProviders()
+
+      send(200, { ok: true, providers })
+
+      return
+    }
+
+    if (req.method === "POST" && url.pathname === "/debug/studio/prompt") {
+      if (!state.debugAct) {
+        send(403, { ok: false, error: "DEBUG_ACT_DISABLED" })
+
+        return
+      }
+
+      const body = await readRequestBody(req, 65_536)
+
+      /** @type {{ prompt?: unknown; app?: unknown; preview?: unknown; instructions?: unknown; provider?: unknown; mcpUrl?: unknown; mcpToken?: unknown; model?: unknown } | null} */
+      let parsed = null
+
+      try {
+        parsed = JSON.parse(body)
+      } catch {
+        send(400, { ok: false, error: "INVALID_JSON" })
+
+        return
+      }
+
+      const prompt = typeof parsed?.prompt === "string" ? parsed.prompt.trim() : ""
+
+      if (!prompt) {
+        send(400, { ok: false, error: "PROMPT_REQUIRED" })
+
+        return
+      }
+
+      try {
+        /** @type {Parameters<typeof deps.studioMgr.runPrompt>[0]} */
+        const studioReq = { prompt }
+
+        if (typeof parsed?.app === "string") studioReq.app = parsed.app
+
+        if (typeof parsed?.preview === "string") studioReq.preview = parsed.preview
+
+        if (typeof parsed?.instructions === "string") studioReq.instructions = parsed.instructions
+
+        if (
+          parsed?.provider === "claude" ||
+          parsed?.provider === "codex" ||
+          parsed?.provider === "auto"
+        ) {
+          studioReq.provider = parsed.provider
+        }
+
+        if (typeof parsed?.mcpUrl === "string") studioReq.mcpUrl = parsed.mcpUrl
+
+        if (typeof parsed?.mcpToken === "string") studioReq.mcpToken = parsed.mcpToken
+
+        if (typeof parsed?.model === "string") studioReq.model = parsed.model
+
+        const run = await deps.studioMgr.runPrompt(studioReq)
+
+        send(run.status === "error" ? 500 : 200, { ok: run.status === "done", run })
+      } catch (err) {
+        send(500, { ok: false, error: err instanceof Error ? err.message : String(err) })
+      }
+
+      return
+    }
+
+    if (req.method === "POST" && url.pathname === "/debug/studio/stop") {
+      if (!state.debugAct) {
+        send(403, { ok: false, error: "DEBUG_ACT_DISABLED" })
+
+        return
+      }
+
+      const body = await readRequestBody(req, 4096)
+
+      /** @type {{ runId?: unknown } | null} */
+      let parsed = null
+
+      try {
+        parsed = JSON.parse(body)
+      } catch {}
+
+      const stopped = deps.studioMgr.stopRun(
+        typeof parsed?.runId === "string" ? parsed.runId : undefined,
+      )
+
+      send(200, { ok: true, stopped })
+
+      return
+    }
+
+    if (req.method === "POST" && url.pathname === "/debug/open-workspace") {
+      if (!state.debugAct) {
+        send(403, { ok: false, error: "DEBUG_ACT_DISABLED" })
+
+        return
+      }
+
+      const body = await readRequestBody(req, 4096)
+
+      /** @type {{ url?: unknown } | null} */
+      let parsed = null
+
+      try {
+        parsed = JSON.parse(body)
+      } catch {}
+
+      const target = typeof parsed?.url === "string" ? parsed.url : ""
+      const result = await deps.openWorkspaceWindow(target)
+
+      send(result.ok ? 200 : 400, result)
 
       return
     }

@@ -45,29 +45,33 @@ export const STUDIO_CSS = `
 
 .st-banner-slot { flex: none; }
 .st-banner-slot:empty { display: none; }
-.ob-app-shell .ob-canvas:has(#st-draft-strip) { background: repeating-linear-gradient(-45deg, transparent 0 7px, color-mix(in srgb, var(--openbelt-color-warning) 5%, transparent) 7px 14px), color-mix(in srgb, var(--openbelt-color-warning) 7%, var(--openbelt-color-neutral)); }
-.ob-app-shell .ob-canvas:has(#st-draft-strip) > .stage { border-radius: var(--openbelt-radius-lg) var(--openbelt-radius-lg) 0 0; overflow: hidden; background: var(--openbelt-color-neutral); box-shadow: 0 -0.5px 0 var(--openbelt-color-border), 0 -2px 8px rgb(0 0 0 / 0.035); }
-.ob-app-shell .ob-canvas:has(#st-draft-strip) > .stage.studio-narrow { background: var(--openbelt-color-subtle); }
-.st-draft-strip { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 32px; padding: 4px 10px 4px 14px; background: transparent; color: var(--openbelt-color-warning); font: 550 12px/1.25 var(--openbelt-font-body); }
-.st-draft-strip-l { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
-.st-draft-strip-r { display: inline-flex; align-items: center; gap: 8px; flex: none; }
-.st-draft-dot { width: 7px; height: 7px; border-radius: 50%; corner-shape: round; background: var(--openbelt-color-warning); flex: none; }
-.st-draft-strip-sub { font-weight: 450; opacity: 0.84; }
-.st-hood-sep { opacity: 0.42; }
-.st-hood-action { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--openbelt-color-warning) 14%, transparent); color: var(--openbelt-color-warning); font: 550 11.5px/1 var(--openbelt-font-body); cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
-.st-hood-action .icon { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
-.st-hood-action:hover, .st-hood-action:focus-visible { background: color-mix(in srgb, var(--openbelt-color-warning) 22%, transparent); }
-.st-hood-action:disabled { opacity: 0.5; cursor: default; }
-.st-hood-cancel { height: 24px; padding: 0 9px; border: 0; border-radius: 999px; background: transparent; color: color-mix(in srgb, var(--openbelt-color-warning) 85%, var(--openbelt-color-primary)); font: 500 11.5px/1 var(--openbelt-font-body); cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease); }
-.st-hood-cancel:hover, .st-hood-cancel:focus-visible { background: color-mix(in srgb, var(--openbelt-color-warning) 14%, transparent); }
-.st-hood-confirm { height: 24px; padding: 0 10px; border: 0; border-radius: 999px; background: var(--openbelt-color-error); color: var(--openbelt-color-on-primary); font: 600 11.5px/1 var(--openbelt-font-body); cursor: pointer; transition: opacity var(--openbelt-duration) var(--openbelt-ease); }
-.st-hood-confirm:hover, .st-hood-confirm:focus-visible { opacity: 0.9; }
-.st-hood-cancel:disabled, .st-hood-confirm:disabled { opacity: 0.55; cursor: default; }
+.st-mob-bar { display: none; }
+.st-ctl-l { display: inline-flex; align-items: center; gap: 8px; flex: none; min-width: 0; }
+.st-ctl-r { display: inline-flex; align-items: center; gap: 8px; flex: none; min-width: 0; }
+.st-ver-seg > button { gap: 6px; padding: 0 10px; }
+.st-ver-seg .seg-ic { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; opacity: 0.72; transition: opacity var(--openbelt-duration) var(--openbelt-ease); }
+.st-ver-seg button[aria-pressed="true"] .seg-ic { opacity: 1; }
+.st-dev-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--openbelt-radius-full); background: transparent; color: var(--openbelt-color-muted); cursor: pointer; flex: none; transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease), transform 70ms ease; }
+.st-dev-btn:hover, .st-dev-btn:focus-visible { background: var(--openbelt-color-sidebar-selected); color: var(--openbelt-color-primary); }
+.st-dev-btn:active { transform: scale(0.95); }
+.st-dev-btn[aria-pressed="true"] { background: var(--openbelt-color-sidebar-selected); color: var(--openbelt-color-primary); }
+.st-ghost-act { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 11px; border: 0; border-radius: var(--openbelt-radius-full); background: transparent; color: var(--openbelt-color-muted); font: var(--openbelt-type-label); cursor: pointer; flex: none; transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease), transform 70ms ease; }
+.st-ghost-act .icon { width: 14px; height: 14px; flex: none; }
+.st-ghost-act:hover, .st-ghost-act:focus-visible { background: color-mix(in srgb, var(--openbelt-color-error) 10%, transparent); color: var(--openbelt-color-error); }
+.st-ghost-act:active { transform: scale(0.97); }
+.st-ghost-act:disabled { opacity: 0.45; cursor: default; }
+.st-confirm-label { font: 550 12.5px/1 var(--openbelt-font-body); color: var(--openbelt-color-muted); white-space: nowrap; }
+.st-confirm-cancel { height: 32px; padding: 0 11px; border: 0; border-radius: var(--openbelt-radius-full); background: transparent; color: var(--openbelt-color-muted); font: var(--openbelt-type-label); cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
+.st-confirm-cancel:hover, .st-confirm-cancel:focus-visible { background: var(--openbelt-color-sidebar-selected); color: var(--openbelt-color-primary); }
+.st-confirm-cancel:disabled { opacity: 0.5; cursor: default; }
+.st-confirm-go { height: 32px; padding: 0 12px; border: 0; border-radius: var(--openbelt-radius-full); background: var(--openbelt-color-error); color: var(--openbelt-color-on-primary); font: var(--openbelt-type-label); cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease), transform 70ms ease; }
+.st-confirm-go:hover, .st-confirm-go:focus-visible { background: color-mix(in srgb, var(--openbelt-color-error) 88%, var(--openbelt-color-neutral)); }
+.st-confirm-go:active { transform: scale(0.97); }
+.st-confirm-go:disabled { opacity: 0.55; cursor: default; }
 
 .st-feed { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--openbelt-space-md); padding: var(--openbelt-space-xs) 2px var(--openbelt-space-md); scrollbar-width: none; }
 .st-feed > * { flex: none; }
 .st-feed-pad { flex: none; }
-.st-empty { margin: auto 0; text-align: center; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-md); padding: var(--openbelt-space-lg) var(--openbelt-space-sm); }
 .st-connect-card { display: grid; gap: var(--openbelt-space-xs); padding: var(--openbelt-space-md); border-radius: var(--openbelt-radius-lg); clip-path: var(--openbelt-squircle-lg); background: var(--openbelt-color-subtle); }
 .st-connect-title { margin: 0; font: var(--openbelt-type-label); }
 .st-connect-sub { margin: 0; font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); }
@@ -160,9 +164,13 @@ export const STUDIO_CSS = `
   .st-box { padding: 8px var(--openbelt-space-sm); }
   .st-box textarea { min-height: 24px; font-size: 16px; line-height: 1.4; }
   .bp .st-box textarea { font-size: 16px; line-height: 1.45; }
-  .st-ctl .seg { display: none; }
-  .st-draft-strip { padding: 6px 12px; }
-  .st-draft-hide-sm { display: none; }
+  .st-ctl-l { display: none; }
+  .st-ctl-r { gap: 4px; }
+  .st-ghost-act:has(.icon) { width: 32px; padding: 0; justify-content: center; }
+  .st-ghost-act:has(.icon) span { display: none; }
+  .st-confirm-label { display: none; }
+  .st-mob-bar { display: flex; align-items: center; justify-content: center; padding: 6px 12px; background: var(--openbelt-color-sidebar); box-shadow: inset 0 -0.5px 0 var(--openbelt-color-border); }
+  .st-mob-bar .st-ver-seg > button { height: 26px; padding: 0 12px; font-size: 12.5px; }
   .stage.studio-narrow { padding: 0; background: var(--openbelt-color-neutral); container-type: normal; }
   .stage.studio-narrow .frame { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
 }
@@ -204,27 +212,9 @@ export const buildPage = (p: {
   readonly workspace: string
   readonly admin: boolean
   readonly form: string
-  readonly aiConnected: boolean
-  readonly connectUrl: string | null
 }) => {
-  const connectBanner = p.aiConnected
-    ? ""
-    : p.connectUrl === null
-      ? html`<div class="st-connect-card">
-          <p class="st-connect-title">AI is not configured</p>
-          <p class="st-connect-sub">Ask an operator to set OPENBELT_AI_API_KEY to build apps.</p>
-        </div>`
-      : html`<div class="st-connect-card">
-          <p class="st-connect-title">Connect AI to build</p>
-          <p class="st-connect-sub">
-            Connect OpenRouter or paste an API key once to build and edit apps.
-          </p>
-          <a class="btn btn-primary" id="build-connect" href="${p.connectUrl}">Connect AI</a>
-        </div>`
-
   const content = html`<main class="page bp">
     <div class="bp-wrap">
-      ${connectBanner}
       <div class="st-box">
         <textarea
           id="build-prompt"

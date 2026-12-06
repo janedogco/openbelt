@@ -7,7 +7,7 @@
 // (sandbox-globals.ts): no network of its own (its fetch is a call out to the platform, capabilities.ts), no files, no processes, no
 // host environment. A run past its CPU budget is interrupted where it is; one past its wall time, or whose caller gives up, is
 // stopped, and a process that doesn't stop it is ended.
-import { writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
@@ -70,6 +70,23 @@ const MACHINE_PROCESSES = positive("OPENBELT_SANDBOX_MACHINE_PROCESSES", 16)
  * process after the run (WASM memory doesn't shrink), and a process per workspace kept each one's.
  */
 const RECYCLE_BYTES = positive("OPENBELT_SANDBOX_RECYCLE_MB", 160) * 1024 * 1024
+
+/**
+ * Linux keeps a process's maxRSS across fork and exec, so a sandbox's rusage starts at the peak of the process that started it:
+ * each one read the supervisor's and ended as large after every run. The kernel's count for the process alone is its VmHWM.
+ */
+const KERNEL_COUNTS = process.platform === "linux"
+
+/** The most memory the process `pid` has held, in bytes, from the kernel; undefined once it has gone. */
+const peakOf = (pid: number) => {
+  try {
+    const kb = /^VmHWM:\s+(\d+) kB$/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1]
+
+    return kb === undefined ? undefined : Number(kb) * 1024
+  } catch {
+    return undefined
+  }
+}
 
 /** CPU time a run may use (its waits on the platform don't count), a third of the 30 s wall limit. */
 const CPU_MS = 10_000
@@ -295,11 +312,19 @@ const startProcess = (tenant: string): SandboxProcess => {
 
   let errors = ""
 
+  /** Its peak as the kernel has it now, where the kernel counts it; `said` (its rusage) elsewhere. */
+  const measure = (said: number) => {
+    sandbox.peakBytes = KERNEL_COUNTS ? (peakOf(child.pid) ?? sandbox.peakBytes) : said
+  }
+
   const sandbox: SandboxProcess = {
     send: (message) => {
       void Promise.resolve(child.stdin.write(`${JSON.stringify(message)}\n`)).catch(() => undefined)
     },
-    kill: () => child.kill("SIGKILL"),
+    kill: () => {
+      measure(sandbox.peakBytes)
+      child.kill("SIGKILL")
+    },
     ready,
     down: (error) => down(error),
     tenant,
@@ -353,7 +378,7 @@ const startProcess = (tenant: string): SandboxProcess => {
 
       case "usage": {
         usedCpu(sandbox, message.cpuMs)
-        sandbox.peakBytes = message.peakKb * 1024
+        measure(message.peakKb * 1024)
         sandbox.wasmBytes = message.wasmBytes
         recount()
 
@@ -413,7 +438,8 @@ const startProcess = (tenant: string): SandboxProcess => {
 
     usedCpu(sandbox, Math.round((micros(final.cpuTime.user) + micros(final.cpuTime.system)) / 1000))
 
-    const peakBytes = Math.max(sandbox.peakBytes, final.maxRSS)
+    const peakBytes = KERNEL_COUNTS ? sandbox.peakBytes : Math.max(sandbox.peakBytes, final.maxRSS)
+
     const cpuSeconds = Math.round(sandbox.cpuMs / 100) / 10
     const peakMb = Math.round(peakBytes / 1024 / 1024)
 

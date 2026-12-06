@@ -1,19 +1,19 @@
 {
   // A form being sent is busy until the next page: its fields and buttons dim and stop taking input, its button says so.
   // After the browser has read the form (a task later), so disabled fields are still sent.
-  document.addEventListener("submit", (e) => {
+  on(document, "submit", (e) => {
     const form = e.target
 
     if (e.defaultPrevented || !(form instanceof HTMLFormElement) || form.method === "dialog") return
 
     setTimeout(() => {
       form.setAttribute("aria-busy", "true")
-      ;(
-        e.submitter ?? form.querySelector("button:not([type=button]), select[data-save]")
+      ;(/** @type {SubmitEvent} */
+        (e).submitter ?? form.querySelector("button:not([type=button]), select[data-save]")
       )?.setAttribute("aria-busy", "true")
     })
   })
-  addEventListener("pageshow", () => {
+  on(window, "pageshow", () => {
     for (const b of document.querySelectorAll("form[aria-busy], form [aria-busy]")) {
       b.removeAttribute("aria-busy")
     }
@@ -131,6 +131,7 @@
     toast.addEventListener("pointerleave", start)
     toast.addEventListener("focusin", pause)
     toast.addEventListener("focusout", start)
+    life.addEventListener("abort", pause, { once: true })
     start()
   }
 
@@ -153,14 +154,34 @@
     setWsnavOpen(Boolean(wsnavMenu?.hidden))
   })
 
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && wsnavMenu && !wsnavMenu.hidden) {
+  on(document, "keydown", (e) => {
+    if (/** @type {KeyboardEvent} */ (e).key === "Escape" && wsnavMenu && !wsnavMenu.hidden) {
       setWsnavOpen(false)
       wsnavBtn?.focus()
     }
   })
 
-  document.addEventListener("click", (e) => {
+  on(document, "change", (e) => {
+    const target = e.target
+
+    if (!(target instanceof HTMLInputElement) || target.name !== "credential") return
+
+    const form = target.closest(".addform")
+
+    if (!form) return
+
+    const isWorkspace = target.value !== "person"
+
+    for (const block of form.querySelectorAll("[data-ws-only]")) {
+      if (!(block instanceof HTMLElement)) continue
+
+      block.hidden = !isWorkspace
+
+      for (const input of block.querySelectorAll("input")) input.disabled = !isWorkspace
+    }
+  })
+
+  on(document, "click", (e) => {
     const target = e.target
 
     if (!(target instanceof Element)) return

@@ -493,6 +493,13 @@ export default class Gateway extends Runtime.Worker(
           if (own === undefined && path === "/_desktop/redeem" && request.method === "POST")
             return yield* deviceRoutes.desktopRedeem(workspace, url, trace)
 
+          if (
+            own === undefined &&
+            path === "/_desktop/signin" &&
+            (request.method === "GET" || request.method === "HEAD")
+          )
+            return yield* deviceRoutes.desktopSignIn(workspace, workspaceOrigin, url, trace)
+
           const signedFile =
             own !== undefined &&
             (request.method === "GET" || request.method === "HEAD") &&
@@ -670,6 +677,20 @@ export default class Gateway extends Runtime.Worker(
 
           if (own === undefined && path === "/_desktop/connect" && request.method === "POST")
             return yield* deviceRoutes.desktopConnect(workspace, workspaceOrigin, url, trace)
+
+          if (
+            own === undefined &&
+            path === "/_desktop/studio-runner/ticket" &&
+            request.method === "POST"
+          )
+            return yield* deviceRoutes.desktopStudioRunnerTicket(workspace, url, trace)
+
+          if (
+            own === undefined &&
+            path === "/_desktop/studio-runner/ws" &&
+            request.method === "GET"
+          )
+            return yield* deviceRoutes.desktopStudioRunnerWs(workspace, url, trace)
 
           const desktopDevice =
             own === undefined ? /^\/_desktop\/devices\/([^/]+)$/.exec(path)?.[1] : undefined

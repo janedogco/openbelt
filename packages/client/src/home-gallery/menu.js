@@ -9,8 +9,9 @@
  * @param {HTMLElement | null} grid
  * @param {(from: number) => Promise<void>} load
  * @param {PageListener} on
+ * @param {() => void} [clearCache]
  */
-export const bindAppMenu = (data, grid, load, on) => {
+export const bindAppMenu = (data, grid, load, on, clearCache) => {
   const confirmBox = /** @type {HTMLDialogElement | null} */ (
     document.getElementById("confirm-delete")
   )
@@ -125,6 +126,7 @@ export const bindAppMenu = (data, grid, load, on) => {
           el.remove()
         }
 
+        clearCache?.()
         window.openbeltRefreshSidebar?.().catch(() => {})
         load(0).catch(() => {})
       } catch (failed) {

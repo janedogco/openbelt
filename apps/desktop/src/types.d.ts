@@ -145,6 +145,12 @@ export interface InspectedApp {
   } | null
 }
 
+export interface EventLogOptions {
+  mirror?: boolean
+  mirrorFilter?: (event: string) => boolean
+  prefix?: string
+}
+
 export interface EventLog {
   log: LogFn
   recent: (n?: number) => Array<EventEntry>
@@ -343,16 +349,21 @@ export interface DesktopState {
   readonly pendingOpenPaths: Map<string, string>
   readonly openSheets: Map<number, OpenSheetEntry>
   readonly deviceSyncs: Map<string, DeviceSyncHandle>
+  readonly studioRunners: Map<string, StudioRunnerHandle>
   readonly wiredSessions: WeakSet<Session>
   systemLocked: boolean
   sheetQueue: Promise<unknown>
   queuedInstalls: number
   warmSheet: WarmSheetEntry | null
   introWindow: BrowserWindow | null
+  workspaceWindow: BrowserWindow | null
+  workspaceWindowOrigin: string | null
   introFinishHandler: ((reason: string) => void) | null
   introProtocolRegistered: boolean
+  startupComplete: boolean
   appQuitting: boolean
   hostTray: Tray | null
+  updateReady: string | null
   helperServer: http.Server | null
   helperPort: number | null
   debugToken: string | null
@@ -390,4 +401,182 @@ export interface RunInstallOptions {
   center?: Point | null
   fx?: { clickAt?: number | null; center?: Point | null } | null
   onShown?: ((ok: boolean) => void) | null
+}
+
+export interface ClaudeModelInfo {
+  value: string
+  displayName: string
+}
+
+export interface ClaudeProviderStatus {
+  available: boolean
+  executable: string | null
+  email: string | null
+  subscriptionType: string | null
+  apiProvider: string | null
+  models: Array<ClaudeModelInfo>
+  latencyMs: number
+  error: string | null
+}
+
+export interface CodexProviderStatus {
+  available: boolean
+  executable: string | null
+  email: string | null
+  planType: string | null
+  latencyMs: number
+  error: string | null
+}
+
+export interface StudioProviderSnapshot {
+  probedAt: string
+  defaultProvider: "claude" | "codex" | null
+  claude: ClaudeProviderStatus
+  codex: CodexProviderStatus
+}
+
+export interface StudioRunStep {
+  label: string
+  tool: string
+  ok: boolean
+  files?: Array<string>
+}
+
+export interface StudioRunnerConnectionState {
+  workspace: string
+  deviceId: string
+  state:
+    | "idle"
+    | "connecting"
+    | "connected"
+    | "disconnected"
+    | "signed_out"
+    | "no_providers"
+    | "error"
+    | "stopped"
+  connectedAt: string | null
+  lastHelloAt: string | null
+  lastError: string | null
+  lastCloseCode: number | null
+  runsDispatched: number
+}
+
+export interface StudioRunnerHandle {
+  readonly workspace: string
+  readonly wake: () => void
+  readonly announceProviders: () => void
+  readonly status: () => StudioRunnerConnectionState
+  readonly stop: () => void
+}
+
+export type StudioRunnerEvent =
+  | {
+      kind: "meta"
+      provider: string
+      model: string | null
+      sessionId: string | null
+      apiKeySource?: string | null
+      subscriptionType?: string | null
+      toolsCount?: number
+    }
+  | { kind: "thinking_start" }
+  | { kind: "thinking_delta"; text: string }
+  | { kind: "tool_stream_start"; tool: string }
+  | { kind: "tool_stream_delta"; partialJson: string }
+  | { kind: "tool_stream_end" }
+  | { kind: "text_delta"; text: string }
+  | { kind: "tool_use"; toolUseId: string; tool: string; files?: Array<string> }
+  | { kind: "tool_result"; toolUseId: string; tool: string; isError: boolean }
+  | {
+      kind: "done"
+      status: "done" | "error" | "stopped"
+      text: string
+      error: string | null
+      sessionId: string | null
+      ttftMs?: number | null
+      durationMs?: number | null
+      numTurns?: number | null
+      costUsd?: number | null
+    }
+
+export interface StudioMcpServerStatus {
+  name: string
+  status: string
+  source?: string | null
+}
+
+export interface StudioUsageSummary {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+}
+
+export interface StudioRunRecord {
+  id: string
+  app: string | null
+  prompt: string
+  provider: string
+  executable: string | null
+  account: {
+    email: string | null
+    subscriptionType: string | null
+    apiProvider: string | null
+  } | null
+  requestedModel: string | null
+  model: string | null
+  apiKeySource: string | null
+  claudeCodeVersion: string | null
+  permissionMode: string | null
+  cwd: string | null
+  tools: Array<string>
+  mcpServers: Array<StudioMcpServerStatus>
+  status: "running" | "done" | "error" | "stopped"
+  startedAt: string
+  ttftMs: number | null
+  durationMs: number | null
+  durationApiMs: number | null
+  numTurns: number | null
+  stopReason: string | null
+  costUsd: number | null
+  usage: StudioUsageSummary | null
+  modelUsage: Record<string, Record<string, number>> | null
+  text: string
+  steps: Array<StudioRunStep>
+  stderr: Array<string>
+  sessionId: string | null
+  error: string | null
+}
+
+export interface StudioAgentManager {
+  logFile: string
+  recentLogs: (n?: number) => Array<EventEntry>
+  recordUiLog: (level: string, message: string) => void
+  recordRunnerLog: (event: string, fields?: Record<string, EventFieldValue>) => void
+  getEffectiveDefaultProvider: (snap?: StudioProviderSnapshot | null) => "claude" | "codex" | null
+  getProviderOverride: () => "auto" | "claude" | "codex"
+  setProviderOverride: (next: "auto" | "claude" | "codex") => {
+    override: "auto" | "claude" | "codex"
+    defaultProvider: "claude" | "codex" | null
+  }
+  refreshProviders: () => Promise<StudioProviderSnapshot>
+  getProviders: () => Promise<StudioProviderSnapshot>
+  getCachedProviders: () => StudioProviderSnapshot | null
+  listRuns: () => Array<StudioRunRecord>
+  runPrompt: (opts: {
+    runId?: string
+    prompt: string
+    app?: string
+    preview?: string
+    instructions?: string
+    provider?: "claude" | "codex" | "auto"
+    resumeSessionId?: string
+    workspaceOrigin?: string
+    mcpUrl?: string
+    mcpToken?: string
+    model?: string
+    onEvent?: (ev: StudioRunnerEvent) => void
+  }) => Promise<StudioRunRecord>
+  stopRun: (runId?: string) => boolean
+  dispose: () => void
 }

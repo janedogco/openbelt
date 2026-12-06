@@ -30,9 +30,14 @@ export type PushMessage = {
   readonly navigate: string
 }
 
-/** The push services browsers subscribe through. Any other host is refused: a subscription is a URL OpenBelt will POST to. */
+/**
+ * The push services browsers subscribe through. Any other host is refused: a subscription is a URL OpenBelt will POST to. Chromium's
+ * two are in components/push_messaging/push_messaging_constants.cc: fcm.googleapis.com on Stable, jmt17.google.com on every other
+ * channel (Beta, Dev, Canary, unbranded Chromium).
+ */
 const PUSH_HOSTS = [
   /^fcm\.googleapis\.com$/,
+  /^jmt17\.google\.com$/,
   /^web\.push\.apple\.com$/,
   /^updates\.push\.services\.mozilla\.com$/,
   /^[a-z0-9-]+\.notify\.windows\.com$/,

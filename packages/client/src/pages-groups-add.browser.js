@@ -141,6 +141,8 @@
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timer
 
+    life.addEventListener("abort", () => clearTimeout(timer), { once: true })
+
     q.addEventListener("input", () => {
       clearTimeout(timer)
       timer = setTimeout(() => {

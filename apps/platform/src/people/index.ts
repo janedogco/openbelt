@@ -97,6 +97,7 @@ export const openPeople = Effect.fn("People.open")(function* (
     ) => tokens.mint(person, days, label, apps, level),
     setTokenApps: tokens.setTokenApps,
     setTokenLevel: tokens.setTokenLevel,
+    setTokenConnections: tokens.setTokenConnections,
     revokeToken: (person: Person, id: string) =>
       tokens.revoke(id, `${person.email} revoked it`, person.id),
     active: store.active,

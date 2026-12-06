@@ -11,7 +11,7 @@
     const mine = ++asked
     const html = await (await fetch(url, { headers: { accept: "text/html" }, signal: life })).text()
 
-    if (mine !== asked || !rows) return
+    if (mine !== asked || life.aborted || !rows) return
 
     const page = new DOMParser().parseFromString(html, "text/html")
     const got = [...(page.getElementById("member-rows")?.children ?? [])]
@@ -23,7 +23,7 @@
 
     if (nextFoot) document.getElementById("members-foot")?.replaceWith(nextFoot)
 
-    history.replaceState(null, "", url)
+    history.replaceState(history.state, "", url)
   }
 
   section?.addEventListener(
@@ -40,7 +40,7 @@
       e.preventDefault()
       more.setAttribute("aria-busy", "true")
       load(more.href, true).catch(() => {
-        location.href = more.href
+        if (!life.aborted) location.href = more.href
       })
     },
     { signal: life },
@@ -61,6 +61,8 @@
 
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timer
+
+    life.addEventListener("abort", () => clearTimeout(timer), { once: true })
 
     find.addEventListener(
       "input",

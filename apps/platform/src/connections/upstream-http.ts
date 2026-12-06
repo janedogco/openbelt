@@ -7,7 +7,7 @@ import type { HttpClientError } from "effect/http"
 import { type Json, Refused } from "@openbelt/model"
 import { type Answer, exchange, firstWords, textUpTo } from "../lib/outbound.ts"
 import { bearerChallenge, LIMITED } from "./signins/oauth-wire.ts"
-import { correlation, redact } from "./upstream-egress.ts"
+import { correlation, pinned, redact } from "./upstream-egress.ts"
 import {
   type Attempt,
   CLIENT_INFO,
@@ -156,6 +156,7 @@ export const send = Effect.fnUntraced(function* (
     {
       kind: "mcp",
       url: upstream.url,
+      at: yield* pinned(upstream.url),
       method: "POST",
       headers,
       body: JSON.stringify(request ? { ...message, id } : message),

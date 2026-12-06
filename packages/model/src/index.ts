@@ -1,3 +1,7 @@
+export { AiKeyProvider, AiPickerProviderIdSchema, AiProviderIdSchema, AiScopeSchema } from "./ai.ts"
+
+export type { AiPickerProviderId, AiProviderId, AiScope } from "./ai.ts"
+
 export {
   Conflict,
   ConnectLink,
@@ -44,6 +48,7 @@ export {
   TRIGGERS,
   authorityOf,
   bookedAuthority,
+  laterAuthority,
   writeAuthority,
 } from "./docs.ts"
 
@@ -72,6 +77,7 @@ export {
   AgentApps,
   AgentLevel,
   ApiToken,
+  CONNECTIONS_LIMITED_CANT_MANAGE,
   DEFAULT_LEVEL,
   HOLDS_ALL,
   LEVELS,
@@ -86,6 +92,8 @@ export {
   grantFor,
   grantRefusal,
   heldFromForm,
+  holdsEveryConnection,
+  holdsEverything,
   levelOf,
   levelRefusal,
   narrowApps,
@@ -99,10 +107,14 @@ export {
 export type { AgentConnections, AppCounts, ConnectionGrant, Held } from "./agents.ts"
 
 export {
+  CapWindow,
+  CatalogAdd,
+  ConnectionLimitsBody,
   ConnectionView,
   CredentialOwner,
   Fix,
   Level,
+  NOTE_MAX,
   Want,
   connectionNameProblem,
 } from "./connections.ts"
@@ -124,6 +136,9 @@ export {
   collectionSchemaOf,
   collectionSearchOf,
   contractOf,
+  isOwnerSchedule,
+  ownerScheduleAiOf,
+  ownerScheduleToolsOf,
   secretsOf,
 } from "./config.ts"
 
@@ -135,7 +150,9 @@ export type {
   FunctionContract,
   HttpRouteMethod,
   HttpRouteSpec,
+  OwnerScheduleAi,
   PublicOp,
+  Schedule,
   SecretDeclared,
   ToolBinding,
   Webhook,
@@ -148,11 +165,13 @@ export {
   AppView,
   Deployed,
   FileContent,
+  HookRefusals,
   Inventory,
   LineRange,
   LogLine,
   PublicView,
   RunView,
+  StoredView,
   privateApp,
 } from "./apps.ts"
 
@@ -165,7 +184,6 @@ export type {
   FunctionDetail,
   FunctionSummary,
   ScheduleView,
-  StoredView,
   VersionEntry,
 } from "./apps.ts"
 
@@ -186,7 +204,11 @@ export {
 } from "./check.ts"
 
 export {
+  ADMIN_ACTIONS,
   AUTO_UPDATE_HEADER,
+  OWN_ACTIONS,
+  PaidPlan,
+  SETTINGS_ACTIONS,
   SettingsAction,
   THEME_HEADER,
   Theme,
@@ -196,3 +218,31 @@ export {
 } from "./settings.ts"
 
 export type { AdminAction } from "./settings.ts"
+
+export { OPERATION_NAMES, OPERATIONS, operationRequest } from "./operations/index.ts"
+
+export type {
+  AnyOperationSpec,
+  OperationMethod,
+  OperationName,
+  OperationParams,
+} from "./operations/index.ts"
+
+export {
+  GatewayMutatingRoutes,
+  LEGACY_GAP_BASELINE,
+  MANAGEMENT_ROUTE_EXEMPTIONS,
+  PanelChangeParity,
+  SettingsActionParity,
+  matchDashboardControl,
+} from "./operations/parity.ts"
+
+export type {
+  DashboardControlMatch,
+  GatewayInfraKind,
+  GatewayRouteParity,
+  HumanOnlyKind,
+  PanelMutableField,
+  ParityEntry,
+  ParityMcpToolName,
+} from "./operations/parity.ts"

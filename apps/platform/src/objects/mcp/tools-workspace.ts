@@ -7,6 +7,7 @@ import {
   AgentApps,
   AgentLevel,
   appsMay,
+  CONNECTIONS_LIMITED_CANT_MANAGE,
   type ErrorCode,
   HOLDS_ALL,
   levelRefusal,
@@ -90,7 +91,7 @@ export const FeedbackSubmit = Tool.make("feedback_submit", {
 
 export const Docs = Tool.make("docs", {
   description:
-    "How to build and deploy an app or manage workspace settings, a page at a time. With no arguments, the index: each page with a line on what it covers and its sections. page returns one page; page and section one section of it. Read apps and sdk before your first deploy; workspace covers people, groups, connections and personal settings.",
+    "How to build and deploy an app or manage workspace settings, a page at a time. With no arguments, the index: each page with a line on what it covers and its sections. page returns one page; page and section one section of it. Read apps and sdk before your first deploy; functions covers server code, webhooks, long jobs (work that takes minutes at an outside service) and Stripe payments; workspace covers people, groups, connections and personal settings.",
   parameters: Schema.Struct({
     page: Schema.optionalKey(Schema.Literals(DOC_PAGES)).annotate({
       description: "One page of the index, whole (check_app's actions and examples: debugging)",
@@ -143,6 +144,13 @@ const FOUND_FUNCTIONS = 4
 const SEARCH_DESCRIPTION =
   'Search first, for anything on OpenBelt. search({ query: "<the task or its data: deploy an app, set a secret, expense reports, pokemon>" }) gives the operations that do it (each with its input schema: run one with call({ tool, args })), the few apps the workspace already has that match (yours and the ones many people use first; each function with its input schema and the exact call_function call; collections; skills, read with call({ tool: "skills", args: { uri } })), and the few connections, and starters (ready apps; starter_add adds one). search({ query: "" }) lists every operation. Before building, use an app that fits instead of making it again; if nothing fits, build without it.'
 
+const refusedResult = (cause: Refused) =>
+  new McpSchema.CallToolResult({
+    isError: true,
+    structuredContent: { error: cause.message, code: "refused" },
+    content: [{ type: "text", text: JSON.stringify({ error: cause.message, code: "refused" }) }],
+  })
+
 export const openWorkspaceToolHandlers = (ctx: McpContext) => {
   const {
     workspaces,
@@ -159,7 +167,13 @@ export const openWorkspaceToolHandlers = (ctx: McpContext) => {
   } = ctx
 
   const { answerSkills, skillTemplate, skills: skillsHandler } = openSkillsToolHandlers(ctx)
-  const { connectionCallTool, connections: connectionsHandler } = openConnectionToolHandlers(ctx)
+
+  const {
+    connectionCallTool,
+    connections: connectionsHandler,
+    elicitConnectionToken,
+    elicitConnectionConnect,
+  } = openConnectionToolHandlers(ctx)
 
   const createWorkspace = Effect.fnUntraced(function* (text: string) {
     const trace = newTrace()
@@ -180,6 +194,16 @@ export const openWorkspaceToolHandlers = (ctx: McpContext) => {
         status: 403,
         body: {
           error: levelRefusal(me.level, "all", "make a workspace", me.user),
+          code: "not_allowed" as const,
+          trace,
+        },
+      }
+
+    if (me.connections !== "level")
+      return {
+        status: 403,
+        body: {
+          error: CONNECTIONS_LIMITED_CANT_MANAGE,
           code: "not_allowed" as const,
           trace,
         },
@@ -329,6 +353,20 @@ export const openWorkspaceToolHandlers = (ctx: McpContext) => {
         ),
   )
 
+  const ConnectionOnly = Schema.decodeUnknownOption(
+    Schema.Struct({
+      connection: Schema.String,
+      token: Schema.optionalKey(Schema.Undefined),
+    }),
+  )
+
+  const ConnectAsk = Schema.decodeUnknownOption(
+    Schema.Struct({
+      connection: Schema.String,
+      scope: Schema.optionalKey(Schema.String),
+    }),
+  )
+
   const managementTools = Layer.effectDiscard(
     Effect.gen(function* () {
       const registry = yield* McpServer.McpServer
@@ -336,12 +374,67 @@ export const openWorkspaceToolHandlers = (ctx: McpContext) => {
       for (const entry of management) {
         if (entry.emailSignIn && signIn !== "email") continue
 
+        const isTokenSet =
+          entry.tool.name === "connection_token_set" ||
+          entry.tool.name === "connection_workspace_token_set"
+
+        const isConnect =
+          entry.tool.name === "connection_connect" ||
+          entry.tool.name === "connection_workspace_connect"
+
+        const whose: "mine" | "workspace" =
+          entry.tool.name === "connection_workspace_token_set" ||
+          entry.tool.name === "connection_workspace_connect"
+            ? "workspace"
+            : "mine"
+
         yield* registry.addTool({
           tool: entry.tool,
           annotations: entry.admin
             ? Context.make(McpSchema.EnabledWhen, () => isWorkspaceAdmin())
             : Context.empty(),
-          handle: entry.handle,
+          handle: isTokenSet
+            ? (payload) =>
+                Effect.gen(function* () {
+                  const omitted = ConnectionOnly(payload ?? {})
+
+                  if (Option.isSome(omitted)) {
+                    const trace = newTrace()
+
+                    return yield* elicitConnectionToken(
+                      omitted.value.connection,
+                      whose,
+                      trace,
+                    ).pipe(
+                      Effect.catchTag("Refused", (cause) => Effect.succeed(refusedResult(cause))),
+                    )
+                  }
+
+                  return yield* entry.handle(payload)
+                })
+            : isConnect
+              ? (payload) =>
+                  Effect.gen(function* () {
+                    const asked = ConnectAsk(payload ?? {})
+
+                    if (Option.isSome(asked)) {
+                      const trace = newTrace()
+
+                      const elicited = yield* elicitConnectionConnect(
+                        asked.value.connection,
+                        whose,
+                        asked.value.scope,
+                        trace,
+                      ).pipe(
+                        Effect.catchTag("Refused", (cause) => Effect.succeed(refusedResult(cause))),
+                      )
+
+                      if (elicited !== undefined) return elicited
+                    }
+
+                    return yield* entry.handle(payload)
+                  })
+              : entry.handle,
         })
       }
     }),

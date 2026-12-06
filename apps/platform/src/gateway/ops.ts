@@ -13,6 +13,8 @@ import { isAdminBearer } from "../auth/session.ts"
 import { type GatewayContext, signInFirst } from "./context.ts"
 import { openGatewayOpsAdmin } from "./ops-admin.ts"
 import { openGatewayOpsIntegrations } from "./ops-integrations.ts"
+import { openMcpEventStream } from "./mcp-events-stream.ts"
+import { eventStreamRpcOf } from "../connections/mcp-events.ts"
 import * as Effect from "effect/Effect"
 import * as Headers from "effect/http/Headers"
 import { fromWeb, HttpServerRequest } from "effect/http/HttpServerRequest"
@@ -102,6 +104,7 @@ export const openGatewayOps = (ctx: GatewayContext) => {
 
   const opsAdmin = openGatewayOpsAdmin(ctx)
   const opsIntegrations = openGatewayOpsIntegrations(ctx)
+  const mcpEventStream = openMcpEventStream(ctx)
 
   const mcp = Effect.fn("gateway.mcp")(function* (
     workspace: Workspace,
@@ -125,8 +128,10 @@ export const openGatewayOps = (ctx: GatewayContext) => {
         : yield* refusedOverLimit(address, over, url.pathname, trace)
     })
 
+    const mcpPath = url.pathname === "/mcp/directory" ? "/mcp/directory" : "/mcp"
+
     if (token === undefined)
-      return (yield* anonymousRate) ?? signInFirst(workspace.name, url.origin, trace)
+      return (yield* anonymousRate) ?? signInFirst(workspace.name, url.origin, trace, mcpPath)
 
     const check = yield* workspaces.getByName(workspace.id).checkToken(token)
 
@@ -146,7 +151,6 @@ export const openGatewayOps = (ctx: GatewayContext) => {
       yield* probe ? line.pipe(Effect.annotateLogs("probe", "true")) : line
 
       const why = tokenRefusal(workspace.name, check) ?? ""
-      const mcpPath = url.pathname === "/mcp/directory" ? "/mcp/directory" : "/mcp"
 
       return HttpServerResponse.setHeader(
         json({ error: why, code: "unauthorized", trace }, 401),
@@ -224,6 +228,13 @@ export const openGatewayOps = (ctx: GatewayContext) => {
         .requestLimit(check.person.id, mcpRequestIsWrite(request.method, body))
 
       if (over !== null) return yield* refusedOverLimit("person", over, url.pathname, trace)
+
+      if (!directory && request.method === "POST") {
+        const streamRpc = eventStreamRpcOf(body)
+
+        if (streamRpc !== undefined)
+          return yield* mcpEventStream.streamEvents(workspace, token, check, streamRpc, trace)
+      }
 
       const theirs = mcps.getByName(mcpNameOf(workspace.id, check))
       const forwardUrl = directory ? new URL(`/mcp${url.search}`, url.origin).href : url.href

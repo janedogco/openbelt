@@ -166,10 +166,17 @@ export const openGatewayAppHost = (ctx: GatewayContext) => {
         ? crossOrigin(request.headers, origin)
         : undefined
 
-    if (sessionEnv !== undefined && env !== undefined && env !== sessionEnv) {
+    if (
+      env !== undefined &&
+      ((sessionEnv !== undefined && env !== sessionEnv) ||
+        (sessionScope?.kind === "shot" && sessionEnv !== env))
+    ) {
       return json(
         {
-          error: `this check session is scoped to preview "${sessionEnv}", so it cannot reach preview "${env}"`,
+          error:
+            sessionEnv === undefined
+              ? `this gallery picture session cannot reach preview "${env}"`
+              : `this check session is scoped to preview "${sessionEnv}", so it cannot reach preview "${env}"`,
           code: "not_allowed",
           trace,
         },

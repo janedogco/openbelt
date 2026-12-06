@@ -347,7 +347,7 @@
       pick.open = false
       sync()
     })
-    document.addEventListener("click", (e) => {
+    on(document, "click", (e) => {
       if (pick !== null && pick.open && e.target instanceof Node && !pick.contains(e.target)) {
         pick.open = false
       }
@@ -364,21 +364,23 @@
     }
 
     // Leaving sends what's decided first: a link waits for it, so the next page already shows it.
-    document.addEventListener("click", (e) => {
+    on(document, "click", (e) => {
       const target = e.target
 
       if (!(target instanceof Element)) return
 
       const a = /** @type {HTMLAnchorElement | null} */ (target.closest("a[href]"))
 
+      const m = /** @type {MouseEvent} */ (e)
+
       if (
         a === null ||
         pending.size === 0 ||
-        e.defaultPrevented ||
-        e.metaKey ||
-        e.ctrlKey ||
-        e.shiftKey ||
-        e.altKey ||
+        m.defaultPrevented ||
+        m.metaKey ||
+        m.ctrlKey ||
+        m.shiftKey ||
+        m.altKey ||
         a.target !== ""
       ) {
         return
@@ -398,10 +400,11 @@
       for (const batch of Array.from(pending)) send(batch).catch(() => {})
     }
 
-    addEventListener("pagehide", flush)
-    document.addEventListener("visibilitychange", () => {
+    on(window, "pagehide", flush)
+    on(document, "visibilitychange", () => {
       if (document.visibilityState === "hidden") flush()
     })
+    life.addEventListener("abort", flush, { once: true })
     sync()
   }
 }

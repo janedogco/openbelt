@@ -40,41 +40,49 @@ import {
   confirmDialog,
   busy,
 } from "./ui.js"
+import { choose, dropzone, split } from "../kit/kit.js"
 
 export function openEditor(root, { onHome }) {
   resetHistory()
   const offs = []
   let mediaGrid = null
   const nameInput = h("input", {
-    class: "proj-name",
+    class: "input input-bare ed-title",
     value: state.project.name,
     "aria-label": "Project name",
+    autocomplete: "off",
+    spellcheck: "false",
+    enterkeyhint: "done",
     onchange: () => commit((p) => (p.name = nameInput.value.trim() || "Untitled")),
     onkeydown: (e) => {
       e.stopPropagation()
       if (e.key === "Enter") nameInput.blur()
     },
   })
-  const saveEl = h("span", { class: "save-state" })
+  const saveEl = h("span", { class: "ed-save", role: "status" })
   const undoBtn = iconBtn("undo", `Undo (${mod}Z)`, () => undo())
   const redoBtn = iconBtn("redo", `Redo (${isMac ? "⇧⌘Z" : "Ctrl+Y"})`, () => redo())
   const exportBtn = h(
     "button",
-    { class: "btn primary", type: "button", onclick: () => openExport(player) },
-    icon("download", 16),
+    {
+      class: "btn btn-primary",
+      type: "button",
+      "aria-label": "Export",
+      onclick: () => openExport(player),
+    },
+    icon("download"),
     h("span", {}, "Export"),
   )
   const top = h(
     "header",
-    { class: "topbar" },
+    { class: "ed-head" },
     iconBtn("back", "All projects", async () => {
       await saveNow()
       onHome()
     }),
-    h("div", { class: "brand-dot" }),
     nameInput,
     saveEl,
-    h("div", { class: "grow" }),
+    h("span", { class: "sp" }),
     undoBtn,
     redoBtn,
     iconBtn("keyboard", "Keyboard shortcuts (?)", () => shortcuts(), { class: "hide-phone" }),
@@ -83,43 +91,68 @@ export function openEditor(root, { onHome }) {
 
   // panels
   const leftTabs = ["media", "text", "elements"]
+  const TAB = { media: "Media", text: "Text", elements: "Elements" }
   let leftTab = "media"
-  const leftBody = h("div", { class: "panel-body" })
-  const tabBtns = leftTabs.map((t) =>
-    h(
-      "button",
-      { class: "tab", type: "button", onclick: () => setLeft(t) },
-      icon({ media: "film", text: "text", elements: "shape" }[t], 16),
-      h("span", {}, { media: "Media", text: "Text", elements: "Elements" }[t]),
+  const leftBody = h("div", { class: "ed-panel-body" })
+  const tabSeg = h(
+    "div",
+    { class: "seg", role: "group", "aria-label": "Panel" },
+    leftTabs.map((t) =>
+      h(
+        "button",
+        { type: "button", "data-value": t },
+        icon({ media: "film", text: "text", elements: "shape" }[t], 15),
+        h("span", {}, TAB[t]),
+      ),
     ),
   )
-  const left = h("aside", { class: "panel left" }, h("div", { class: "tabs" }, tabBtns), leftBody)
+  const showTab = choose(tabSeg, (t) => setLeft(t))
+  const sheetHead = (title) => {
+    const h2 = h("h2", {}, title)
+    return [
+      h(
+        "div",
+        { class: "ed-sheet-head" },
+        h2,
+        iconBtn("x", "Close", () => setSheet(null), { class: "ed-sheet-close" }),
+      ),
+      h2,
+    ]
+  }
+  const [leftHead, leftTitle] = sheetHead("Media")
+  const left = h(
+    "aside",
+    { class: "ed-panel left", "aria-label": "Media, text and elements" },
+    leftHead,
+    h("div", { class: "ed-panel-head" }, tabSeg),
+    leftBody,
+  )
   function setLeft(t) {
     leftTab = t
-    tabBtns.forEach((b, i) => b.classList.toggle("on", leftTabs[i] === t))
+    showTab(t)
+    leftTitle.textContent = TAB[t]
     leftBody.replaceChildren(
       t === "media" ? mediaPanel() : t === "text" ? textPanel() : elementsPanel(),
     )
+    leftBody.scrollTop = 0
   }
 
   const stage = h("div", { class: "stage" })
-  const timeEl = h("span", { class: "tc" })
-  const playBtn = iconBtn("play", "Play (Space)", () => player.toggle(), {
-    class: "play",
-    size: 20,
-  })
+  const timeEl = h("span", { class: "timecode" })
+  const playBtn = iconBtn("play", "Play (Space)", () => player.toggle(), { class: "btn-play" })
   const loopBtn = iconBtn("loop", `Loop (${mod}L)`, () => {
     state.loop = !state.loop
-    loopBtn.classList.toggle("on", state.loop)
+    loopBtn.setAttribute("aria-pressed", String(state.loop))
   })
+  loopBtn.setAttribute("aria-pressed", String(!!state.loop))
   const fps = () => state.project.scene.fps
   const transport = h(
     "div",
     { class: "transport" },
-    h("div", { class: "tp-left" }, timeEl),
+    timeEl,
     h(
       "div",
-      { class: "tp-mid" },
+      { class: "mid" },
       iconBtn("start", "Go to start (Home)", () => seek(0)),
       iconBtn("stepBack", "Previous frame (←)", () => seek(state.time - 1 / fps())),
       playBtn,
@@ -128,26 +161,38 @@ export function openEditor(root, { onHome }) {
     ),
     h(
       "div",
-      { class: "tp-right" },
+      { class: "end" },
       loopBtn,
-      iconBtn("camera", "Save frame as PNG", () => screenshot()),
+      iconBtn("camera", "Save frame as PNG", () => screenshot(), { class: "hide-phone" }),
       iconBtn("full", "Full screen", () =>
         document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen?.(),
       ),
     ),
   )
-  const center = h("div", { class: "center" }, stage, transport)
-  const inspEl = h("div", { class: "panel-body insp-scroll" })
-  const right = h("aside", { class: "panel right" }, inspEl)
-  const tlEl = h("div", { class: "timeline" })
-  const resizer = h("div", { class: "tl-resizer", title: "Drag to resize" })
+  const center = h("div", { class: "ed-center" }, stage, transport)
+  const inspEl = h("div", { class: "ed-panel-body" })
+  const [rightHead] = sheetHead("Edit")
+  const right = h(
+    "aside",
+    { class: "ed-panel right", "aria-label": "Inspector" },
+    rightHead,
+    inspEl,
+  )
+  const tlEl = h("section", { class: "ed-dock", "aria-label": "Timeline" })
+  const resizer = h("div", {
+    class: "ed-split",
+    role: "separator",
+    "aria-orientation": "horizontal",
+    "aria-label": "Timeline height",
+    title: "Drag to resize",
+    tabindex: 0,
+  })
 
   // phone navigation
-  const sheetClose = iconBtn("x", "Close", () => setSheet(null), { class: "sheet-close" })
   const navBtns = {}
   const nav = h(
     "nav",
-    { class: "mobile-nav" },
+    { class: "tabbar nav", "aria-label": "Panels" },
     [
       ["media", "film", "Media"],
       ["text", "text", "Text"],
@@ -157,60 +202,39 @@ export function openEditor(root, { onHome }) {
       ([id, ic, label]) =>
         (navBtns[id] = h(
           "button",
-          { class: "mnav", type: "button", onclick: () => setSheet(id) },
-          icon(ic, 20),
+          { type: "button", "aria-pressed": "false", onclick: () => setSheet(id) },
+          icon(ic, 22),
           h("span", {}, label),
         )),
     ),
   )
+  const barBtn = (ic, label, onclick) =>
+    h("button", { type: "button", onclick }, icon(ic, 22), h("span", {}, label))
   const clipBar = h(
     "nav",
-    { class: "mobile-clipbar" },
-    h(
-      "button",
-      { class: "mnav", type: "button", onclick: () => A.split() },
-      icon("split", 20),
-      h("span", {}, "Split"),
-    ),
-    h(
-      "button",
-      { class: "mnav", type: "button", onclick: () => setSheet("edit") },
-      icon("settings", 20),
-      h("span", {}, "Edit"),
-    ),
-    h(
-      "button",
-      { class: "mnav", type: "button", onclick: () => A.duplicate() },
-      icon("copy", 20),
-      h("span", {}, "Copy"),
-    ),
-    h(
-      "button",
-      { class: "mnav", type: "button", onclick: () => A.remove() },
-      icon("trash", 20),
-      h("span", {}, "Delete"),
-    ),
-    h(
-      "button",
-      { class: "mnav", type: "button", onclick: () => select([]) },
-      icon("check", 20),
-      h("span", {}, "Done"),
-    ),
+    { class: "tabbar clipbar", "aria-label": "Clip" },
+    barBtn("split", "Split", () => A.split()),
+    barBtn("settings", "Edit", () => setSheet("edit")),
+    barBtn("copy", "Copy", () => A.duplicate()),
+    barBtn("trash", "Delete", () => A.remove()),
+    barBtn("check", "Done", () => select([])),
   )
   let sheet = null
   function setSheet(id) {
     sheet = sheet === id ? null : id
-    root.classList.toggle("sheet-open", !!sheet)
-    root.dataset.sheet = sheet || ""
-    for (const [k, b] of Object.entries(navBtns)) b.classList.toggle("on", k === sheet)
+    shell.dataset.sheet = sheet || ""
+    left.classList.toggle("is-open", !!sheet && sheet !== "edit")
+    right.classList.toggle("is-open", sheet === "edit")
+    for (const [k, b] of Object.entries(navBtns))
+      b.setAttribute("aria-pressed", String(k === sheet))
     if (sheet && sheet !== "edit") setLeft(sheet)
   }
 
   const shell = h(
     "div",
-    { class: "editor" },
+    { class: "ed" },
     top,
-    h("div", { class: "main" }, left, center, right, sheetClose),
+    h("div", { class: "ed-main" }, left, center, right),
     resizer,
     tlEl,
     nav,
@@ -222,13 +246,13 @@ export function openEditor(root, { onHome }) {
   const player = new Player(stage)
   const emptyHint = h(
     "button",
-    { class: "stage-empty", type: "button", onclick: () => fileInput.click() },
-    icon("upload", 26),
+    { class: "pick pick-big stage-empty", type: "button", onclick: () => fileInput.click() },
+    icon("upload", 28),
     h("b", {}, "Add videos, music or images"),
     h("span", {}, "Drop files here or click to browse"),
   )
   stage.append(emptyHint)
-  const syncEmpty = () => emptyHint.classList.toggle("on", !state.project.clips.length)
+  const syncEmpty = () => (emptyHint.hidden = !!state.project.clips.length)
   offs.push(on("project", syncEmpty))
   requestAnimationFrame(syncEmpty)
   const timeline = new Timeline(tlEl, { player })
@@ -237,29 +261,7 @@ export function openEditor(root, { onHome }) {
   setLeft("media")
 
   // resize the timeline
-  resizer.addEventListener("pointerdown", (e) => {
-    e.preventDefault()
-    resizer.setPointerCapture(e.pointerId)
-    const y0 = e.clientY
-    const h0 = tlEl.getBoundingClientRect().height
-    const move = (ev) => {
-      const nh = Math.max(140, Math.min(innerHeight - 260, h0 - (ev.clientY - y0)))
-      shell.style.setProperty("--tl-h", nh + "px")
-    }
-    const up = () => {
-      resizer.removeEventListener("pointermove", move)
-      resizer.removeEventListener("pointerup", up)
-      try {
-        localStorage.setItem("cut.tlh", shell.style.getPropertyValue("--tl-h"))
-      } catch {}
-    }
-    resizer.addEventListener("pointermove", move)
-    resizer.addEventListener("pointerup", up)
-  })
-  try {
-    const v = localStorage.getItem("cut.tlh")
-    if (v) shell.style.setProperty("--tl-h", v)
-  } catch {}
+  split(resizer, shell, { prop: "--ed-dock", key: "cut.tlh" })
 
   // status
   const syncTop = () => {
@@ -272,10 +274,15 @@ export function openEditor(root, { onHome }) {
       state.save
     ]
     saveEl.dataset.s = state.save
+    saveEl.classList.toggle("status", state.save === "error")
+    saveEl.classList.toggle("err", state.save === "error")
   }
   const syncTime = () => (timeEl.textContent = fmtTime(state.time, fps()))
-  const syncPlay = () => playBtn.replaceChildren(icon(state.playing ? "pause" : "play", 20))
-  const syncSel = () => root.classList.toggle("has-sel", state.sel.size > 0)
+  const syncPlay = () => {
+    playBtn.replaceChildren(icon(state.playing ? "pause" : "play"))
+    playBtn.title = playBtn.ariaLabel = state.playing ? "Pause (Space)" : "Play (Space)"
+  }
+  const syncSel = () => shell.classList.toggle("has-sel", state.sel.size > 0)
   offs.push(
     on("project", syncTop),
     on("save", syncSave),
@@ -315,31 +322,30 @@ export function openEditor(root, { onHome }) {
   }
 
   function mediaPanel() {
-    mediaGrid = h("div", { class: "media-grid" })
+    mediaGrid = h("div", { class: "gal media-grid" })
     renderMedia()
     return h(
       "div",
-      { class: "media-panel" },
+      { class: "panel-pad media-panel" },
       h(
         "div",
         { class: "panel-actions" },
         h(
           "button",
-          { class: "btn primary block", type: "button", onclick: () => fileInput.click() },
-          icon("upload", 16),
+          { class: "btn btn-secondary", type: "button", onclick: () => fileInput.click() },
+          icon("upload"),
           "Import",
         ),
         iconBtn(
           "record",
           "Record camera or screen",
           (e) => {
-            const r = e.currentTarget.getBoundingClientRect()
-            menu(r.left, r.bottom + 4, [
+            menu(e.currentTarget, null, [
               { label: "Record screen", icon: "monitor", onClick: () => startRecording("screen") },
               { label: "Record camera", icon: "camera", onClick: () => startRecording("camera") },
             ])
           },
-          { class: "rec" },
+          { kind: "btn-secondary", class: "rec" },
         ),
       ),
       mediaGrid,
@@ -353,8 +359,8 @@ export function openEditor(root, { onHome }) {
       mediaGrid.replaceChildren(
         h(
           "button",
-          { class: "drop-hint", type: "button", onclick: () => fileInput.click() },
-          icon("upload", 28),
+          { class: "pick pick-big drop-hint", type: "button", onclick: () => fileInput.click() },
+          icon("upload", 24),
           h("b", {}, "Drop videos, music or images"),
           h("span", {}, "or click to browse"),
         ),
@@ -368,10 +374,11 @@ export function openEditor(root, { onHome }) {
           "div",
           {
             class:
-              "mcard k-" +
+              "gal-item k-" +
               m.kind +
-              (used.has(m.id) ? " used" : "") +
-              (m.status === "error" ? " error" : ""),
+              (used.has(m.id) ? " is-marked" : "") +
+              (m.status === "error" ? " is-error" : ""),
+            tabindex: 0,
             draggable: "true",
             title: m.name,
             ondragstart: (e) => {
@@ -385,9 +392,11 @@ export function openEditor(root, { onHome }) {
               state.mediaSel = m.id
               emit("media-select")
               for (const c of mediaGrid.children)
-                c.classList?.toggle("picked", c.dataset.id === m.id)
-              if (root.dataset.sheet === "media") setSheet("edit")
+                c.classList?.toggle("is-picked", c.dataset.id === m.id)
+              if (shell.dataset.sheet === "media") setSheet("edit")
             },
+            onkeydown: (e) =>
+              e.target === e.currentTarget && e.key === "Enter" && e.currentTarget.click(),
             oncontextmenu: (e) => {
               e.preventDefault()
               mediaMenu(e.clientX, e.clientY, m)
@@ -395,40 +404,37 @@ export function openEditor(root, { onHome }) {
           },
           h(
             "div",
-            { class: "mthumb" },
+            { class: "gal-thumb" },
             m.thumb
               ? h("img", { src: m.thumb, alt: "", draggable: "false" })
-              : h(
-                  "div",
-                  { class: "mthumb-icon" },
-                  icon(m.kind === "audio" ? "music" : m.kind === "image" ? "image" : "film", 26),
-                ),
+              : icon(m.kind === "audio" ? "music" : m.kind === "image" ? "image" : "film", 24),
             m.kind !== "image" && m.duration
-              ? h("span", { class: "mdur" }, fmtDur(m.duration))
+              ? h("span", { class: "gal-badge" }, fmtDur(m.duration))
               : null,
             m.status === "uploading"
-              ? h(
-                  "div",
-                  { class: "mprog" },
-                  h("div", { style: { width: (m.progress || 0) * 100 + "%" } }),
-                )
+              ? h("progress", {
+                  class: "progress",
+                  max: 1,
+                  value: m.progress || 0,
+                  "aria-label": "Uploading",
+                })
               : null,
             h(
               "button",
               {
-                class: "madd",
+                class: "btn btn-primary btn-square gal-add",
                 type: "button",
                 title: "Add to timeline",
                 "aria-label": "Add to timeline",
                 onclick: (e) => (e.stopPropagation(), A.addMediaClip(m)),
               },
-              icon("plus", 18),
+              icon("plus"),
             ),
           ),
-          h("div", { class: "mname" }, m.name),
+          h("div", { class: "gal-name" }, m.name),
         )
         card.dataset.id = m.id
-        if (state.mediaSel === m.id) card.classList.add("picked")
+        if (state.mediaSel === m.id) card.classList.add("is-picked")
         return card
       }),
     )
@@ -436,8 +442,8 @@ export function openEditor(root, { onHome }) {
   offs.push(
     on("media", () => leftTab === "media" && renderMedia()),
     on("media-progress", (m) => {
-      const bar = mediaGrid?.querySelector(`.mcard[data-id="${m.id}"] .mprog > div`)
-      if (bar) bar.style.width = (m.progress || 0) * 100 + "%"
+      const bar = mediaGrid?.querySelector(`.gal-item[data-id="${m.id}"] progress`)
+      if (bar) bar.value = m.progress || 0
     }),
     on("project", () => leftTab === "media" && renderMedia()),
   )
@@ -522,7 +528,7 @@ export function openEditor(root, { onHome }) {
     }
     const stopBtn = h(
       "button",
-      { class: "btn danger big", type: "button", onclick: stop },
+      { class: "btn btn-delete btn-lg", type: "button", onclick: stop },
       icon("record", 14),
       "Stop recording",
     )
@@ -532,7 +538,7 @@ export function openEditor(root, { onHome }) {
         "div",
         { class: "rec" },
         video,
-        h("div", { class: "row between" }, h("span", { class: "rec-dot" }, time), stopBtn),
+        h("div", { class: "rec-foot" }, h("span", { class: "rec-dot" }, time), stopBtn),
       ),
       {
         onClose: () => !stopped && stop(),
@@ -546,15 +552,15 @@ export function openEditor(root, { onHome }) {
   function textPanel() {
     return h(
       "div",
-      { class: "text-panel" },
+      { class: "panel-pad text-panel" },
       h(
         "div",
-        { class: "text-styles" },
+        { class: "tool-grid text-styles", style: { "--cols": 2 } },
         TEXT_STYLES.map((s) =>
           h(
             "button",
             {
-              class: "text-style",
+              class: "style-tile",
               type: "button",
               onclick: () => {
                 const sc = state.project.scene.height / 1080
@@ -602,14 +608,14 @@ export function openEditor(root, { onHome }) {
       ),
       h(
         "button",
-        { class: "btn primary block", type: "button", onclick: () => openCaptions() },
-        icon("sparkles", 16),
+        { class: "btn btn-secondary", type: "button", onclick: () => openCaptions() },
+        icon("sparkles"),
         "Auto captions",
       ),
       h(
         "button",
         {
-          class: "btn block",
+          class: "btn btn-secondary",
           type: "button",
           onclick: () => {
             const i = h("input", {
@@ -620,7 +626,7 @@ export function openEditor(root, { onHome }) {
             i.click()
           },
         },
-        icon("captions", 16),
+        icon("captions"),
         "Import captions (.srt)",
       ),
     )
@@ -648,11 +654,11 @@ export function openEditor(root, { onHome }) {
     ]
     return h(
       "div",
-      { class: "el-panel" },
-      h("h4", {}, "Shapes"),
+      { class: "panel-pad el-panel" },
+      h("h3", {}, "Shapes"),
       h(
         "div",
-        { class: "shape-grid" },
+        { class: "tool-grid shape-grid", style: { "--cols": 4 } },
         shapes.map(([label, s]) =>
           h(
             "button",
@@ -682,10 +688,10 @@ export function openEditor(root, { onHome }) {
           ),
         ),
       ),
-      h("h4", {}, "Emoji"),
+      h("h3", {}, "Emoji"),
       h(
         "div",
-        { class: "emoji-grid" },
+        { class: "tool-grid emoji-grid", style: { "--cols": 5 } },
         [
           "😂",
           "❤️",
@@ -732,16 +738,16 @@ export function openEditor(root, { onHome }) {
           ),
         ),
       ),
-      h("h4", {}, "Color backgrounds"),
+      h("h3", {}, "Color backgrounds"),
       h(
         "div",
-        { class: "color-grid" },
+        { class: "swatches color-grid" },
         colors.map((c) =>
           h("button", {
-            class: "color-btn",
             type: "button",
             title: "Add a " + c + " background",
-            style: { background: c },
+            "aria-label": "Add a " + c + " background",
+            style: { "--c": c },
             onclick: () => {
               const clip = A.addClip("color", { duration: 5 })
               commit(
@@ -775,36 +781,8 @@ export function openEditor(root, { onHome }) {
 
   // --- drag & drop files anywhere --------------------------------------------------
 
-  const dropMask = h(
-    "div",
-    { class: "drop-mask" },
-    h("div", {}, icon("upload", 36), h("b", {}, "Drop to import")),
-  )
-  shell.append(dropMask)
-  let dragDepth = 0
-  const isFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files")
-  const onEnter = (e) => {
-    if (!isFiles(e)) return
-    dragDepth++
-    dropMask.classList.add("on")
-  }
-  const onLeave = (e) => {
-    if (!isFiles(e)) return
-    dragDepth = Math.max(0, dragDepth - 1)
-    if (!dragDepth) dropMask.classList.remove("on")
-  }
-  const onOver = (e) => isFiles(e) && e.preventDefault()
-  const onDrop = async (e) => {
-    dragDepth = 0
-    dropMask.classList.remove("on")
-    if (!isFiles(e) || e.cutHandled) return
-    e.preventDefault()
-    await importAny([...e.dataTransfer.files])
-  }
-  shell.addEventListener("dragenter", onEnter)
-  shell.addEventListener("dragleave", onLeave)
-  shell.addEventListener("dragover", onOver)
-  shell.addEventListener("drop", onDrop)
+  // Files dropped anywhere are imported; the timeline takes those dropped on it itself, where they land.
+  const stopDrop = dropzone((list) => importAny(list), { text: "Drop to import" })
 
   // --- shortcuts -------------------------------------------------------------------
 
@@ -821,7 +799,7 @@ export function openEditor(root, { onHome }) {
   const onKey = (e) => {
     const t = e.target
     if (t.closest?.("input, textarea, select, [contenteditable]") && !(t.type === "range")) return
-    if (document.querySelector(".modal-back")) return
+    if (document.querySelector("dialog[open]")) return
     const cmd = e.metaKey || e.ctrlKey
     const k = e.key
     const K = k.toLowerCase()
@@ -892,7 +870,8 @@ export function openEditor(root, { onHome }) {
     timeline.destroy()
     inspector.destroy()
     setThumbProvider(null)
-    root.classList.remove("in-editor", "sheet-open", "has-sel")
+    stopDrop()
+    root.classList.remove("in-editor")
   }
 }
 
@@ -948,10 +927,12 @@ export function shortcuts() {
       { class: "shortcuts" },
       groups.map(([title, rows]) =>
         h(
-          "div",
-          { class: "sc-group" },
-          h("h4", {}, title),
-          rows.map(([k, d]) => h("div", { class: "sc-row" }, h("span", {}, d), h("kbd", {}, k))),
+          "section",
+          { class: "kvs" },
+          h("h3", {}, title),
+          rows.map(([k, d]) =>
+            h("div", { class: "kv" }, h("span", {}, d), h("kbd", { class: "kbd" }, k)),
+          ),
         ),
       ),
     ),

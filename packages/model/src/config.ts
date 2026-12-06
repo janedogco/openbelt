@@ -85,24 +85,114 @@ const atMost = (max: number, what: string) =>
     ),
   )
 
+const OwnerScheduleTool = Schema.String.check(
+  Schema.makeFilter(
+    (tool: string) =>
+      QUALIFIED_TOOL.test(tool) ||
+      `"${tool.slice(0, 80)}" is not an exact "<connection>.<tool>" name (wildcards like "*" are not allowed on owner schedules)`,
+  ),
+)
+
+const OwnerScheduleTools = Schema.Array(OwnerScheduleTool).check(
+  Schema.makeFilter((tools: ReadonlyArray<string>) => {
+    if (tools.length > 50) return `an owner schedule lists at most 50 tools (got ${tools.length})`
+
+    return (
+      new Set(tools).size === tools.length ||
+      "an owner schedule cannot repeat the same tool in tools"
+    )
+  }),
+)
+
+const OwnerScheduleAi = Schema.Struct({
+  enabled: Schema.Boolean,
+  functions: Schema.optionalKey(
+    Schema.Array(FunctionName).check(
+      Schema.makeFilter((fns: ReadonlyArray<string>) => {
+        if (fns.length > 20)
+          return `schedule ai.functions lists at most 20 functions (got ${fns.length})`
+
+        return (
+          new Set(fns).size === fns.length ||
+          "schedule ai.functions cannot repeat the same function"
+        )
+      }),
+    ),
+  ),
+})
+
+export type OwnerScheduleAi = typeof OwnerScheduleAi.Type
+
 const Schedule = Schema.Struct({
   cron: Schema.String,
   timezone: Schema.optionalKey(Schema.String),
   input: Schema.optionalKey(Schema.Json),
+  as: Schema.optionalKey(Schema.Literals(["workspace", "owner"])),
+  tools: Schema.optionalKey(OwnerScheduleTools),
+  ai: Schema.optionalKey(OwnerScheduleAi),
 }).check(
   Schema.makeFilter(
-    (schedule: { readonly cron: string; readonly timezone?: string }) =>
-      cronProblem(schedule.cron, schedule.timezone) ?? true,
+    (schedule: {
+      readonly cron: string
+      readonly timezone?: string
+      readonly as?: "workspace" | "owner"
+      readonly tools?: ReadonlyArray<string>
+      readonly ai?: OwnerScheduleAi
+    }) => {
+      const problem = cronProblem(schedule.cron, schedule.timezone)
+
+      if (problem !== undefined) return problem
+
+      if (schedule.as !== "owner") {
+        if (schedule.tools !== undefined || schedule.ai !== undefined)
+          return 'only schedules with "as": "owner" may declare "tools" or "ai"'
+
+        return true
+      }
+
+      const hasTools = (schedule.tools?.length ?? 0) > 0
+      const hasAi = schedule.ai?.enabled === true
+
+      if (!hasTools && !hasAi)
+        return 'an "as": "owner" schedule must declare at least one exact tool in "tools" or set "ai": { "enabled": true }'
+
+      if (!hasAi && (schedule.ai?.functions?.length ?? 0) > 0)
+        return 'schedule "ai.functions" requires "ai": { "enabled": true }'
+
+      return true
+    },
   ),
 )
 
+export type Schedule = typeof Schedule.Type
+
+export const isOwnerSchedule = (schedule: Schedule | undefined): boolean => schedule?.as === "owner"
+
+export const ownerScheduleToolsOf = (schedule: Schedule | undefined): ReadonlyArray<string> =>
+  schedule?.as === "owner" ? [...(schedule.tools ?? [])].toSorted() : []
+
+export const ownerScheduleAiOf = (
+  schedule: Schedule | undefined,
+): { readonly enabled: boolean; readonly functions: ReadonlyArray<string> } =>
+  schedule?.as === "owner" && schedule.ai?.enabled === true
+    ? { enabled: true, functions: [...(schedule.ai.functions ?? [])].toSorted() }
+    : { enabled: false, functions: [] }
+
 const Webhook = Schema.Struct({
-  verify: Schema.Literals(["hmac-sha256", "github", "stripe", "token", "none"]),
+  verify: Schema.Literals(["hmac-sha256", "github", "stripe", "token", "callback", "none"]),
   header: Schema.optionalKey(Schema.String),
   prefix: Schema.optionalKey(Schema.String),
   encoding: Schema.optionalKey(Schema.Literals(["hex", "base64"])),
   key: Schema.optionalKey(Schema.String),
-})
+  secret: Schema.optionalKey(SecretName),
+}).check(
+  Schema.makeFilter(
+    (hook: { readonly verify: string; readonly secret?: string }) =>
+      hook.secret === undefined ||
+      ["hmac-sha256", "github", "stripe"].includes(hook.verify) ||
+      `a webhook's "secret" names the app secret holding the signing secret its sender made, so it goes with "verify": "stripe", "github" or "hmac-sha256", not "${hook.verify}"`,
+  ),
+)
 
 export type Webhook = typeof Webhook.Type
 

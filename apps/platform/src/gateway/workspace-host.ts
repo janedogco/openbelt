@@ -4,6 +4,7 @@ import type { openGatewayAppHost } from "./app-host.ts"
 import { CLAIM_PATH, type openGatewayAuth } from "./auth.ts"
 import {
   catalogIconResponse,
+  DRAFTED,
   FRAMED,
   type GatewayContext,
   OLD_ADDRESS,
@@ -11,6 +12,7 @@ import {
 } from "./context.ts"
 import type { openGatewayHome } from "./home.ts"
 import { OAUTH_ROUTE, openGatewayOAuth } from "./oauth.ts"
+import { openGatewayOwnerSchedules } from "./owner-schedules.ts"
 import { OBSERVE_ROUTE, type openGatewayOps } from "./ops.ts"
 import { openGatewayPanel } from "./panel.ts"
 import type { openGatewaySettings } from "./settings.ts"
@@ -18,6 +20,7 @@ import { openGatewayStudio } from "./studio.ts"
 import * as Effect from "effect/Effect"
 import { HttpServerRequest } from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
+import * as Option from "effect/Option"
 
 type WorkspaceHostDeps = {
   readonly auth: ReturnType<typeof openGatewayAuth>
@@ -31,6 +34,7 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
   const { workspaces, studioEnabled, signIn, viewerOf } = ctx
   const { auth, ops, settingsRoutes, homeRoutes, appHost } = deps
   const oauth = openGatewayOAuth(ctx)
+  const ownerScheduleRoutes = openGatewayOwnerSchedules(ctx)
   const panelRoutes = openGatewayPanel(ctx)
   const studioRoutes = openGatewayStudio(ctx)
 
@@ -100,7 +104,8 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
 
     if (OBSERVE_ROUTE.test(path)) return yield* ops.observe(path, url, trace)
 
-    if (managed !== undefined) return yield* ops.manage(workspace, origin, managed, trace)
+    if (managed !== undefined)
+      return yield* ops.manage(workspace, origin, managed, trace, url.search)
 
     if (path === "/") return yield* homeRoutes.home(workspace, origin, workspaceOrigin, url, trace)
 
@@ -162,6 +167,29 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
         trace,
       )
 
+    const ownerSchedAt = /^\/owner-schedules\/([^/]+)\/([^/]+)$/.exec(path)
+
+    if (
+      ownerSchedAt !== null &&
+      isSlug(ownerSchedAt[1] ?? "") &&
+      (request.method === "GET" || request.method === "POST")
+    ) {
+      const fn = Option.liftThrowable(decodeURIComponent)(ownerSchedAt[2] ?? "")
+
+      if (Option.isNone(fn)) return HttpServerResponse.text("Bad request.\n", { status: 400 })
+
+      return yield* ownerScheduleRoutes.route(
+        workspace,
+        workspaceOrigin,
+        url,
+        {
+          app: ownerSchedAt[1] ?? "",
+          fn: fn.value,
+        },
+        trace,
+      )
+    }
+
     const secretAt = /^\/secrets\/([^/]+)\/([^/]+)$/.exec(path)
 
     if (
@@ -197,8 +225,12 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
     if (path === "/_feedback" && request.method === "POST")
       return yield* homeRoutes.feedbackPost(workspace, url, trace)
 
+    const drafted = DRAFTED.exec(path)
+
     const framed =
-      FRAMED.exec(path) ?? /^\/a\/([^/]+)(\/_panel|\/_delete|\/_pin|\/_classify)$/.exec(path)
+      drafted ??
+      FRAMED.exec(path) ??
+      /^\/a\/([^/]+)(\/_panel|\/_delete|\/_pin|\/_classify)$/.exec(path)
 
     if (framed !== null && isSlug(framed[1] ?? "")) {
       const framedAnswer = yield* panelRoutes.framedRoute(
@@ -208,6 +240,7 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
         url,
         path,
         framed,
+        drafted !== null,
         trace,
       )
 

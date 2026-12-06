@@ -4,23 +4,22 @@ import type { ConversationView } from "@earendil-works/pi-durable"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
-import { type Json, WorkspaceId, WorkspaceName } from "@openbelt/model"
+import { type Json } from "@openbelt/model"
+import {
+  type AgentAbout,
+  AgentAboutSchema,
+  type StudioItem,
+  type StudioView,
+} from "../../lib/studio.ts"
+
+export type { AgentAbout, StudioItem, StudioView }
 
 export const MAX_TURNS = 30
 
 const ITEMS = 80
 
-const About = Schema.Struct({
-  workspace: Schema.Struct({ id: WorkspaceId, name: WorkspaceName }),
-  app: Schema.String,
-  person: Schema.Struct({ id: Schema.String, email: Schema.String }),
-  origin: Schema.String,
-})
-
-export type AgentAbout = typeof About.Type
-
 export const Kept = Schema.fromJsonString(
-  Schema.Struct({ ...About.fields, preview: Schema.String }),
+  Schema.Struct({ ...AgentAboutSchema.fields, preview: Schema.String }),
 )
 
 export type ConnectState = {
@@ -43,36 +42,6 @@ type MutableStepItem = {
   failed: boolean
   version?: string
   files?: ReadonlyArray<string>
-}
-
-type StudioItem =
-  | { readonly kind: "you"; readonly id: string; readonly text: string }
-  | { readonly kind: "thought"; readonly id: string; readonly text: string }
-  | { readonly kind: "agent"; readonly id: string; readonly text: string }
-  | {
-      readonly kind: "step"
-      readonly id: string
-      readonly tool: string
-      readonly label: string
-      readonly failed: boolean
-      readonly version?: string
-      readonly files?: ReadonlyArray<string>
-    }
-
-export type StudioView = {
-  readonly app: string
-  readonly preview: string | null
-  readonly state: "idle" | "working"
-  readonly step: string | null
-  readonly runningTool: string | null
-  readonly startedAt: number | null
-  readonly text: string
-  readonly queued: ReadonlyArray<string>
-  readonly items: ReadonlyArray<StudioItem>
-  readonly draftVersion: string | null
-  readonly ended: string | null
-  readonly needsConnect: boolean
-  readonly connectUrl: string | null
 }
 
 const RpcReply = Schema.Struct({

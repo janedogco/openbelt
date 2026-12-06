@@ -1,4 +1,11 @@
-const { BrowserWindow, globalShortcut, ipcMain, Notification, powerMonitor } = require("electron")
+const {
+  BrowserWindow,
+  globalShortcut,
+  ipcMain,
+  Notification,
+  powerMonitor,
+  shell,
+} = require("electron")
 
 const {
   captureRegion,
@@ -29,6 +36,31 @@ const ANY_DESKTOP_CAPS = [
 ]
 
 /**
+ * Unwrap `/start/carry?workspace=...&next=...` to the workspace-relative target path.
+ * @param {unknown} rawNext
+ * @returns {string}
+ */
+function extractWorkspaceNextPath(rawNext) {
+  if (typeof rawNext !== "string" || !rawNext.startsWith("/") || rawNext.startsWith("//")) {
+    return "/"
+  }
+
+  try {
+    const u = new URL(rawNext, "https://openbelt.invalid")
+
+    if (u.pathname === "/start/carry") {
+      const inner = u.searchParams.get("next") || "/"
+
+      if (inner.startsWith("/") && !inner.startsWith("//")) return inner
+    }
+
+    return `${u.pathname}${u.search}`
+  } catch {
+    return "/"
+  }
+}
+
+/**
  * @param {import("./types.d.ts").DesktopState} state
  * @param {{
  *   refreshAppTrayMenu: (origin: string) => void
@@ -36,6 +68,7 @@ const ANY_DESKTOP_CAPS = [
  *   togglePopover: (origin: string, forceShow?: boolean | null) => boolean
  *   placePopover: (entry: import("./types.d.ts").PopoverEntry) => void
  *   launchInstalledApp: (origin: string, opts?: { path?: string }) => Promise<BrowserWindow | null>
+ *   studioMgr: import("./types.d.ts").StudioAgentManager
  * }} deps
  */
 function wireDesktopIpc(state, deps) {
@@ -622,6 +655,156 @@ function wireDesktopIpc(state, deps) {
       return { ok: false, error: String(err) }
     }
   })
+
+  /**
+   * Local Studio IPC is exclusively trusted for OpenBelt's own workspace window,
+   * never for untrusted user-app windows or cross-origin frames.
+   * @param {import("electron").IpcMainInvokeEvent} event
+   * @returns {boolean}
+   */
+  function isWorkspaceWindowSender(event) {
+    if (!state.workspaceWindow || state.workspaceWindow.isDestroyed()) return false
+
+    if (state.workspaceWindow.webContents.id !== event.sender.id) return false
+
+    const frameUrl = event.senderFrame && event.senderFrame.url
+
+    if (!frameUrl || !state.workspaceWindowOrigin) return false
+
+    try {
+      return new URL(frameUrl).origin === state.workspaceWindowOrigin
+    } catch {
+      return false
+    }
+  }
+
+  ipcMain.handle("ob:studioStatus", async (event) => {
+    if (!isWorkspaceWindowSender(event)) return { ok: false, error: "PERMISSION_DENIED" }
+
+    const snap = await deps.studioMgr.getProviders()
+
+    return {
+      ok: true,
+      providerOverride: deps.studioMgr.getProviderOverride(),
+      providers: snap,
+      runners: Array.from(state.studioRunners.values(), (r) => r.status()),
+    }
+  })
+
+  ipcMain.handle("ob:studioSetProvider", (event, /** @type {unknown} */ next) => {
+    if (!isWorkspaceWindowSender(event)) return { ok: false, error: "PERMISSION_DENIED" }
+
+    const pref = next === "claude" || next === "codex" ? next : "auto"
+
+    return { ok: true, ...deps.studioMgr.setProviderOverride(pref) }
+  })
+
+  ipcMain.handle("ob:studioProbe", async (event) => {
+    if (!isWorkspaceWindowSender(event)) return { ok: false, error: "PERMISSION_DENIED" }
+
+    const snap = await deps.studioMgr.refreshProviders()
+
+    return { ok: true, ...snap }
+  })
+
+  ipcMain.handle("ob:studioRuns", (event) => {
+    if (!isWorkspaceWindowSender(event)) return { ok: false, error: "PERMISSION_DENIED" }
+
+    return { ok: true, runs: deps.studioMgr.listRuns() }
+  })
+
+  /**
+   * True when `event` comes from the workspace window on either its workspace origin
+   * or the matching apex sign-in host (e.g. openbelt.com for *.openbelt.app, localhost for *.localhost).
+   * @param {import("electron").IpcMainInvokeEvent} event
+   * @returns {boolean}
+   */
+  function isWorkspaceSignInSender(event) {
+    if (!state.workspaceWindow || state.workspaceWindow.isDestroyed()) return false
+
+    if (state.workspaceWindow.webContents.id !== event.sender.id) return false
+
+    const frameUrl = event.senderFrame && event.senderFrame.url
+
+    if (!frameUrl || !state.workspaceWindowOrigin) return false
+
+    try {
+      const frame = new URL(frameUrl)
+      const ws = new URL(state.workspaceWindowOrigin)
+
+      if (frame.origin === ws.origin) return true
+
+      if (frame.protocol !== ws.protocol || frame.port !== ws.port) return false
+
+      if (ws.hostname.endsWith(".openbelt.app") && frame.hostname === "openbelt.com") return true
+
+      if (
+        (ws.hostname.endsWith(".localhost") || ws.hostname === "localhost") &&
+        (frame.hostname === "localhost" || frame.hostname === "127.0.0.1")
+      ) {
+        return true
+      }
+
+      return false
+    } catch {
+      return false
+    }
+  }
+
+  ipcMain.handle(
+    "ob:desktopBrowserSignIn",
+    async (event, /** @type {{ provider?: unknown; next?: unknown } | null} */ opts) => {
+      if (!isWorkspaceSignInSender(event) || !state.workspaceWindowOrigin) {
+        return { ok: false, error: "PERMISSION_DENIED" }
+      }
+
+      const provider =
+        typeof opts?.provider === "string" && /^[a-z]{1,24}$/.test(opts.provider)
+          ? opts.provider
+          : ""
+
+      if (!provider) return { ok: false, error: "INVALID_PROVIDER" }
+
+      const ws = new URL(state.workspaceWindowOrigin)
+      const nextPath = extractWorkspaceNextPath(opts?.next)
+
+      const params = new URLSearchParams({
+        device: state.hostDevice.id,
+        provider,
+        next: nextPath,
+      })
+
+      if (
+        (ws.hostname === "localhost" ||
+          ws.hostname === "127.0.0.1" ||
+          ws.hostname.endsWith(".localhost")) &&
+        state.helperPort !== 47821
+      ) {
+        params.set("port", String(state.helperPort))
+      }
+
+      const handoffUrl = `${ws.origin}/_desktop/signin?${params.toString()}`
+
+      state.log("auth.browser_signin.open", {
+        workspace: ws.origin,
+        provider,
+        next: nextPath,
+      })
+
+      try {
+        await shell.openExternal(handoffUrl)
+
+        return { ok: true, url: handoffUrl }
+      } catch (err) {
+        state.log("auth.browser_signin.error", {
+          workspace: ws.origin,
+          ...errorFields(err),
+        })
+
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+  )
 }
 
 module.exports = { wireDesktopIpc }

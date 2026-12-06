@@ -298,7 +298,10 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
         message: `there's no aggregate "${aggregateName}" on the public host: it counts ${definition.collection}, which openbelt.json "public".collections doesn't let anyone read`,
       })
 
-    const scope = aggregateReadScope(stored.config.rules, definition.collection, viewer)
+    const scope = yield* aggregateReadScope(stored.config.rules, definition.collection, {
+      me: viewer,
+      groups: reader.audience === "public" ? [] : reader.groups,
+    })
 
     if (scope === undefined)
       return yield* new Refused({
@@ -346,6 +349,7 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
 
     return yield* judge(stored.config.rules, collection, op, {
       me: reader.audience === "public" ? null : reader.me,
+      groups: reader.audience === "public" ? [] : reader.groups,
       id,
       doc,
       newDoc,
@@ -608,7 +612,7 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
       asked,
       actor.rules === "public"
         ? { audience: "public" }
-        : { audience: "workspace", me: meOf(actor.writer) },
+        : { audience: "workspace", me: meOf(actor.writer), groups: actor.groups },
     )
 
     if (denial === undefined) return
@@ -679,7 +683,11 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
     }
 
     const viewer = reader.audience === "public" ? null : reader.me
-    const pushdown = queryReadPushdown(stored.config.rules, collection, viewer)
+
+    const pushdown = yield* queryReadPushdown(stored.config.rules, collection, {
+      me: viewer,
+      groups: reader.audience === "public" ? [] : reader.groups,
+    })
 
     if (pushdown.kind === "none") return { docs: [], cursor: null }
 

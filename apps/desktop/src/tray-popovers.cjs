@@ -68,7 +68,7 @@ function isTrayBoundsVisible(bounds) {
  *   attachNavigationGuard: (win: BrowserWindow, origin: string) => void
  *   getLoginItemEnabled: () => boolean
  *   setLoginItemEnabled: (enabled: boolean) => boolean
- *   openWorkspace: (source?: string) => Promise<{ ok: boolean; url: string; skipped?: boolean }>
+ *   openWorkspace: (source?: string, options?: { focusExisting?: boolean }) => Promise<{ ok: boolean; url: string; skipped?: boolean }>
  *   syncForOrigin: (origin: string | null | undefined) => import("./types.d.ts").DeviceSyncHandle | null
  *   showPermissionSheet: (options: {
  *     meta: import("./types.d.ts").AppMeta

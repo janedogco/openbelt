@@ -35,6 +35,8 @@ import {
 } from "./versions-config.ts"
 import { COLUMNS, encodeFiles, openVersionStore } from "./versions-store.ts"
 import { openVersionFiles, type Review } from "./versions-files.ts"
+import { bumpEpoch } from "./owner-schedules.ts"
+import { functionPath } from "./functions-protocol.ts"
 
 export { fromLaterOpenBelt, settingsOf, type StoredConfig }
 
@@ -110,6 +112,25 @@ export const openVersions = Effect.fn("Versions.open")(function* (
   } = store
 
   const { reviewDiff, conflict, contents, diff, patch } = openVersionFiles(store, hooks.log)
+
+  const codeDigestOf = Effect.fnUntraced(function* (ver: string | undefined) {
+    if (ver === undefined) return null
+
+    const stored = yield* get(ver)
+    const openbelt = yield* config(ver)
+
+    if (stored === undefined || openbelt.kind === "unreadable") return null
+
+    const configHash = stored.files.get(CONFIG)?.hash ?? "none"
+    const fns = Object.keys(openbelt.config.functions ?? {}).toSorted()
+    const lines = [`config:${configHash}`]
+
+    for (const fn of fns) {
+      lines.push(`fn:${fn}:${stored.files.get(functionPath(fn))?.hash ?? "none"}`)
+    }
+
+    return yield* sha256(new TextEncoder().encode(lines.join("\n")))
+  })
 
   const deploy = Effect.fn("Versions.deploy")(function* (request: DeployRequest) {
     const { remove, edits, trace } = request
@@ -390,6 +411,8 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     const now = new Date().toISOString()
     const kind: VersionEntry["kind"] = keepOthers ? "patch" : "full"
 
+    const previousCodeDigest = preview ? null : yield* codeDigestOf(current?.version)
+
     const uploaded = yield* storage.transaction(
       Effect.gen(function* () {
         const used = Effect.flatMap(
@@ -436,7 +459,13 @@ export const openVersions = Effect.fn("Versions.open")(function* (
         )
         yield* forget
 
-        if (!preview) kv.put("live", version)
+        if (!preview) {
+          kv.put("live", version)
+
+          const nextCodeDigest = yield* codeDigestOf(version)
+
+          if (previousCodeDigest !== nextCodeDigest) bumpEpoch(kv)
+        }
 
         yield* prune()
 
@@ -567,6 +596,7 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     }
 
     const previous = liveName() ?? null
+    const previousCodeDigest = yield* codeDigestOf(previous ?? undefined)
     const now = new Date().toISOString()
 
     yield* sql.exec(
@@ -578,6 +608,10 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     )
     yield* forget
     kv.put("live", version)
+
+    const nextCodeDigest = yield* codeDigestOf(version)
+
+    if (previousCodeDigest !== nextCodeDigest) bumpEpoch(kv)
     yield* hooks.log(
       "info",
       trace,
@@ -604,8 +638,14 @@ export const openVersions = Effect.fn("Versions.open")(function* (
       yield* forget
     }
 
+    const beforeRestoreDigest = yield* codeDigestOf(liveName())
+
     if (previous === null) kv.delete("live")
     else kv.put("live", previous)
+
+    const afterRestoreDigest = yield* codeDigestOf(previous ?? undefined)
+
+    if (beforeRestoreDigest !== afterRestoreDigest) bumpEpoch(kv)
 
     yield* hooks.log(
       "warn",

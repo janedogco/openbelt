@@ -55,6 +55,15 @@ export const NOT_SAVED_HEADER = "x-openbelt-not-saved"
 /** Per-app PWA manifest and touch icon links injected into every app page's <head>. */
 export const APP_PWA_HEAD = `<link rel="manifest" href="/_pwa/manifest.webmanifest" crossorigin="use-credentials"><link rel="apple-touch-icon" href="/_pwa/icon-180.png">`
 
+/** An app's own web app manifest, at the root of its files: the app host's /_pwa/manifest.webmanifest starts from it (app-pwa.ts). */
+export const OWN_MANIFEST = "manifest.webmanifest"
+
+/** The largest own manifest the install manifest starts from; a bigger one is ignored. */
+export const OWN_MANIFEST_BYTES = 64 * 1024
+
+/** Fallback 180px touch icon link injected into public app pages that don't declare their own, so iOS uses it instead of upscaling 32px /favicon.ico. */
+export const PUBLIC_TOUCH_ICON_HEAD = `<link rel="apple-touch-icon" href="/apple-touch-icon.png">`
+
 export const audienceOf = (said: string | undefined): Audience =>
   said === "workspace" ? "workspace" : "public"
 

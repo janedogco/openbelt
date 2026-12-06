@@ -389,6 +389,8 @@ const DEVICES_CSS = `
 .dv-dot.off { background: var(--openbelt-color-border-strong); }
 .dv-act { display: inline-flex; gap: 8px; align-items: center; justify-content: flex-end; }
 .dv-act form { margin: 0; }
+.dv-del { color: var(--openbelt-color-muted); }
+.dv-del:hover, .dv-del:focus-visible { color: var(--openbelt-color-error); background: color-mix(in srgb, var(--openbelt-color-error) 10%, transparent); }
 .dv-foot { margin: var(--openbelt-space-xs) 0 0; }
 .dv-pop { margin: 0; inset: auto; width: 300px; max-width: calc(100vw - 32px); max-height: min(420px, 70vh); overflow: auto; padding: 6px; border: 1px solid var(--openbelt-color-border-strong); border-radius: 12px; background: var(--openbelt-color-surface); color: var(--openbelt-color-primary); box-shadow: 0 12px 32px rgb(0 0 0 / 0.28); }
 .dv-pop:popover-open { display: grid; gap: 2px; }
@@ -403,14 +405,11 @@ const DEVICES_CSS = `
 .dv-pop .it .app-tile { --size: 22px; border-radius: 6px; }
 .dv-pop .it .grow { flex: 1; overflow-wrap: anywhere; }
 .dv-pop .it .small { color: var(--openbelt-color-muted); font-weight: 400; }
-.dv-pop .it.danger { color: var(--openbelt-color-error); }
-.dv-pop hr { margin: 6px 4px; border: 0; border-top: 1px solid var(--openbelt-color-border); }
 .dv-pop .dv-empty { padding: 7px 8px; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
 @media (max-width: 600px) {
-  .dv-list .dv-head .dv-ic { display: none; }
-  .dv-list .setting.dv-head { grid-template-columns: minmax(0, 1fr) auto; }
-  .dv-list .setting.dv-get { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
-  .dv-list .setting.dv-get .dv-act { grid-column: 1 / -1; justify-content: flex-start; }
+  .dv-list .setting.dv-head, .dv-list .setting.dv-get { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+  .dv-list .setting.dv-head .dv-act, .dv-list .setting.dv-get .dv-act { grid-column: 1 / -1; justify-content: flex-start; }
+  .dv-list .setting.dv-head .dv-act { justify-content: space-between; }
   .dv-list .setting { gap: var(--openbelt-space-sm); }
 }
 `
@@ -470,14 +469,6 @@ const devicesList = (data: DevicesData, now = Date.now()): SafeHtml => {
             /></label>`
           : ""
       }${items.length === 0 ? html`<p class="dv-empty">Every app is on it.</p>` : items}
-      <hr />
-      ${post(
-        { device: d.id },
-        "devices/forget",
-        html`<button class="it danger" type="submit">
-          <span class="grow">Forget this computer</span>
-        </button>`,
-      )}
     </div>`
 
     const row = (i: DeviceInstall): SafeHtml => {
@@ -529,7 +520,18 @@ const devicesList = (data: DevicesData, now = Date.now()): SafeHtml => {
             aria-haspopup="menu"
           >
             ${icon("plus")}Add app</button
-          >${menu}</span
+          >${menu}${post(
+            { device: d.id },
+            "devices/forget",
+            html`<button
+              class="btn btn-ghost btn-square dv-del"
+              type="submit"
+              aria-label="Remove ${d.name}"
+              title="Remove device"
+            >
+              ${icon("trash")}
+            </button>`,
+          )}</span
         >
       </div>
       ${d.installs.map(row)}
@@ -654,7 +656,15 @@ export const aiConnectPage = (workspace: string, view: AiConnectView) => {
   const where = isWorkspace ? workspace : view.app !== "" ? view.app : workspace
   const defaultBack = "/connections?tab=ai"
   const backHref = view.returnTo !== "/_ai/connect" ? view.returnTo : defaultBack
-  const doneLabel = view.returnTo !== "/_ai/connect" ? "Return to app" : "Done"
+  const dismissHref = view.returnTo === "/build" ? "/" : backHref
+
+  let doneLabel = "Done"
+
+  if (view.returnTo === "/build") {
+    doneLabel = "Start building"
+  } else if (view.returnTo !== "/_ai/connect") {
+    doneLabel = "Return to app"
+  }
 
   const active = isWorkspace ? view.workspace : view.personal
 
@@ -813,7 +823,7 @@ export const aiConnectPage = (workspace: string, view: AiConnectView) => {
                       Sign in with ChatGPT
                     </button>`
                   : ""
-              }<a class="btn btn-ghost" href="${backHref}">Not now</a>
+              }<a class="btn btn-ghost" href="${dismissHref}">Not now</a>
             </div>
           </div>
 

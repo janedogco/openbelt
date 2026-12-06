@@ -4,7 +4,7 @@ import * as Match from "effect/Match"
 import * as Option from "effect/Option"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
-import { asMap, choose, flipGroup, flipTool, toolInfoOf } from "./agent-grants.ts"
+import { type SignInGrantChange, updateSignInConnectionGrant } from "./signins-grants.ts"
 import { connectionLabel } from "../../connections/labels.ts"
 import {
   type AdminAction,
@@ -297,16 +297,26 @@ export const openWorkspacePagesAccount = (base: WorkspaceBase, deps: PagesAccoun
     const run: Effect.Effect<Notice, Refused, Runtime.HoldingTurn> = Match.value(action)
       .pipe(
         Match.when("token", () =>
-          Effect.as(
-            connections.setOwnToken(person, connection, field("token"), log, origin),
-            doneNotice(`Your ${connectionLabel(connection)} token is set.`),
-          ),
+          field("whose") === "workspace"
+            ? Effect.as(
+                connections.setWorkspaceToken(person, connection, field("token"), log, origin),
+                doneNotice(`The workspace's ${connectionLabel(connection)} API key is set.`),
+              )
+            : Effect.as(
+                connections.setOwnToken(person, connection, field("token"), log, origin),
+                doneNotice(`Your ${connectionLabel(connection)} token is set.`),
+              ),
         ),
         Match.when("token/clear", () =>
-          Effect.as(
-            connections.setOwnToken(person, connection, undefined, log, origin),
-            doneNotice(`Your ${connectionLabel(connection)} token is removed.`),
-          ),
+          field("whose") === "workspace"
+            ? Effect.as(
+                connections.setWorkspaceToken(person, connection, undefined, log, origin),
+                doneNotice(`The workspace's ${connectionLabel(connection)} API key is removed.`),
+              )
+            : Effect.as(
+                connections.setOwnToken(person, connection, undefined, log, origin),
+                doneNotice(`Your ${connectionLabel(connection)} token is removed.`),
+              ),
         ),
         Match.when("connect", () =>
           Effect.map(
@@ -526,7 +536,10 @@ export const openWorkspacePagesAccount = (base: WorkspaceBase, deps: PagesAccoun
             yield* people.setTokenLevel(person.id, field("id"), held.level)
             yield* log(`set token ${field("id")} to ${dialsLine(held.apps, held.level)}`)
 
-            return doneNotice(`Saved: ${dialsLine(held.apps, held.level)}.`)
+            if (field("return") === "")
+              return doneNotice(`Saved: ${dialsLine(held.apps, held.level)}.`)
+
+            return { ...doneNotice("Saved"), go: backOf(field("return")) }
           }),
         ),
         Match.when("signins/change", () =>
@@ -549,56 +562,51 @@ export const openWorkspacePagesAccount = (base: WorkspaceBase, deps: PagesAccoun
         ),
         Match.when(Match.is("signins/connection", "signins/tool", "signins/tools"), (asked) =>
           Effect.gen(function* () {
-            const signIn = (yield* oauth.signedIn(person.id)).find((g) => g.id === field("id"))
+            const change: SignInGrantChange | undefined = Match.value(asked).pipe(
+              Match.when("signins/connection", (): SignInGrantChange | undefined => {
+                const choice = Schema.decodeUnknownOption(
+                  Schema.Literals(["off", "read", "all", "custom"]),
+                )(field("choice"))
 
-            if (signIn === undefined)
-              return yield* new Refused({
-                message: `there's no agent "${field("id")}" signed in as you: reload the page to see the ones there are`,
-              })
-
-            const views = yield* connections.view(person, directory, origin, undefined)
-            const view = views.find((v) => v.connection === connection)
-
-            if (view === undefined)
-              return yield* new Refused({
-                message: `there's no connection "${connection}" you can use: reload the page to see the ones there are`,
-              })
-
-            const tools = toolInfoOf(view)
-
-            const map = asMap(
-              signIn.connections,
-              signIn.level,
-              views.map((v) => v.connection),
-            )
-
-            const choice = Schema.decodeUnknownOption(
-              Schema.Literals(["off", "read", "all", "custom"]),
-            )(field("choice"))
-
-            const next = Match.value(asked).pipe(
-              Match.when("signins/connection", () =>
-                Option.isSome(choice) ? choose(map, connection, choice.value, tools) : undefined,
-              ),
-              Match.when("signins/tool", () =>
-                flipTool(map, connection, field("tool"), field("on") === "true", tools),
-              ),
-              Match.when("signins/tools", () => {
+                return Option.isSome(choice)
+                  ? {
+                      kind: "connection",
+                      id: field("id"),
+                      connection,
+                      choice: choice.value,
+                    }
+                  : undefined
+              }),
+              Match.when("signins/tool", (): SignInGrantChange => ({
+                kind: "tool",
+                id: field("id"),
+                connection,
+                tool: field("tool"),
+                on: field("on") === "true",
+              })),
+              Match.when("signins/tools", (): SignInGrantChange | undefined => {
                 const group = field("group")
 
                 return group === "read" || group === "edit"
-                  ? flipGroup(map, connection, group, field("on") === "true", tools)
+                  ? {
+                      kind: "tools",
+                      id: field("id"),
+                      connection,
+                      group,
+                      on: field("on") === "true",
+                    }
                   : undefined
               }),
               Match.exhaustive,
             )
 
-            if (next === undefined)
+            if (change === undefined)
               return yield* new Refused({ message: "pick what the agent can do, then save again" })
 
-            yield* oauth.setConnections(person.id, signIn.id, next)
+            const updated = yield* updateSignInConnectionGrant(base, person, origin, change)
+
             yield* log(
-              `set sign-in ${signIn.id}'s ${connection} to ${JSON.stringify(next[connection] ?? "off")}`,
+              `set sign-in ${updated.id}'s ${connection} to ${JSON.stringify(updated.grant)}`,
             )
 
             return { ...doneNotice("Saved"), go: backOf(field("return")) }
@@ -608,16 +616,23 @@ export const openWorkspacePagesAccount = (base: WorkspaceBase, deps: PagesAccoun
           Effect.gen(function* () {
             const signIn = (yield* oauth.signedIn(person.id)).find((g) => g.id === field("id"))
 
-            const picked =
+            const token =
               signIn === undefined
+                ? (yield* people.tokensOf(person.id)).find((t) => t.id === field("id"))
+                : undefined
+
+            const target = signIn ?? token
+
+            const picked =
+              target === undefined
                 ? undefined
-                : onApps(signIn.apps, {
+                : onApps(target.apps, {
                     every: () => undefined,
                     yours: () => undefined,
                     some: (names) => names,
                   })
 
-            if (signIn === undefined || picked === undefined)
+            if (target === undefined || picked === undefined)
               return yield* new Refused({
                 message: `there's no agent "${field("id")}" on some apps signed in as you: reload the page`,
               })
@@ -630,13 +645,18 @@ export const openWorkspacePagesAccount = (base: WorkspaceBase, deps: PagesAccoun
                 : picked.filter((name) => name !== named)
 
             const held = yield* heldFromForm({
-              level: signIn.level,
+              level: target.level,
               apps: "some",
               picked: apps.join("\n"),
             })
 
-            yield* oauth.setHeld(person.id, signIn.id, held)
-            yield* log(`set sign-in ${signIn.id} to ${dialsLine(held.apps, held.level)}`)
+            if (signIn !== undefined) {
+              yield* oauth.setHeld(person.id, signIn.id, held)
+              yield* log(`set sign-in ${signIn.id} to ${dialsLine(held.apps, held.level)}`)
+            } else {
+              yield* people.setTokenApps(person.id, target.id, held.apps)
+              yield* log(`set token ${target.id} to ${dialsLine(held.apps, held.level)}`)
+            }
 
             return { ...doneNotice("Saved"), go: backOf(field("return")) }
           }),
@@ -719,7 +739,7 @@ export const openWorkspacePagesAccount = (base: WorkspaceBase, deps: PagesAccoun
             yield* devices.forget(person.email, field("device"))
             yield* log(`forgot device ${field("device")}`)
 
-            return { ...doneNotice("Forgotten."), go: "/settings/devices" }
+            return { ...doneNotice("Device removed."), go: "/settings/devices" }
           }),
         ),
         Match.exhaustive,

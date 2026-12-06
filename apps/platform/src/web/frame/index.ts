@@ -6,13 +6,14 @@ import framePublicHostSource from "@openbelt/client/frame-public-host.browser.js
 import framePublicMenuSource from "@openbelt/client/frame-public-menu.browser.js" with { type: "text" }
 import frameRemixedSource from "@openbelt/client/frame-remixed.browser.js" with { type: "text" }
 import studioLoaderSource from "@openbelt/client/studio-loader.browser.js" with { type: "text" }
-import { FAVICON_URL } from "../ui/favicon.ts"
+import { APPLE_TOUCH_ICON_URL, FAVICON_URL } from "../ui/favicon.ts"
 import { PWA_HEAD, STUDIO_SCRIPT_URL } from "../ui/pwa.ts"
 import { STUDIO_CSS } from "../studio/page.ts"
 import { DEVICE_SCRIPT } from "./device.ts"
 import markSvg from "../../../../../brand/logo/tile-light.svg" with { type: "text" }
 import { THEME_SCRIPT } from "../ui/theme.ts"
 import baseCss from "../../../../../brand/css/base.css" with { type: "text" }
+import componentsCss from "../../../../../brand/css/components.css" with { type: "text" }
 import tokensCss from "../../../../../brand/css/tokens.css" with { type: "text" }
 import { TINT_STYLE_JS } from "../../lib/colors.ts"
 import {
@@ -25,7 +26,6 @@ import {
   icon,
   MAIN_CSS,
   MAIN_SCRIPT,
-  NAV_PREFETCH,
   TAB_SWITCH,
   switcherPreconnect,
   workspaceShell,
@@ -295,7 +295,7 @@ button.row:disabled, .op:disabled { cursor: default; }
 .pvbtn { height: 32px; padding: 0 12px; border: 0; border-radius: var(--openbelt-radius-sm); background: var(--openbelt-color-neutral); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--preview) 25%, transparent); color: inherit; font: 550 13px/1 var(--openbelt-font-body); cursor: pointer; flex: none; }
 .pvbtn:hover, .pvbtn:focus-visible { background: var(--openbelt-color-subtle); }
 .pvbtn:active { transform: translateY(1px); }
-.pvbtn.primary { background: var(--openbelt-color-action); color: var(--openbelt-color-on-action); box-shadow: none; }
+.pvbtn.primary { background: var(--openbelt-color-accent); color: var(--openbelt-color-on-accent); box-shadow: none; }
 .pvbtn.primary:hover, .pvbtn.primary:focus-visible { opacity: 0.88; }
 .pvbtn:disabled { opacity: 0.6; cursor: default; }
 @media (max-width: 820px) {
@@ -385,7 +385,7 @@ const NAME_MENU_SCRIPT = frameNameMenuSource
 const toastIcon = (name: "circleCheck" | "key") => renderHtml(icon(name, "toast-icon"))
 
 /**
- * A remix just made (the remix page lands on /a/<app>?remixed=<the secrets it still needs, comma separated>). With nothing
+ * A remix just made (the remix page lands on /a/<app>?_ob_remixed=<the secrets it still needs, comma separated>). With nothing
  * missing, a one-line status toast says it's ready. Otherwise an ask, like the notification and device asks, names the
  * secrets its functions need, with Add secret, which opens the first one's page (settings.ts secretPage; that page leads
  * to the next). The address loses the query.
@@ -461,7 +461,6 @@ export const appFrame = (name: string, src: string, panel: FramePanel, shell: Fr
         </script>
         ${switcherPreconnect(shell.top.switcher)}
         <link rel="preconnect" href="${new URL(src).origin}" />
-        ${NAV_PREFETCH}
         <script>
           ${rawHtml(TAB_SWITCH)}
         </script>
@@ -546,6 +545,7 @@ export const publicFrame = (name: string, home: string, remix: string) =>
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <title>${name}</title>
         <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+        <link rel="apple-touch-icon" href="${APPLE_TOUCH_ICON_URL}" />
         <style>
           ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(PUBLIC_MENU_KIT_CSS)}${rawHtml(PUBLIC_FRAME_CSS)}${rawHtml(NAME_MENU_CSS)}
         </style>
@@ -601,24 +601,39 @@ const PUBLIC_FRAME_SCRIPT = renderClient(framePublicHostSource, {
   __FRAMED_QUERY__: JSON.stringify(FRAMED_QUERY),
 })
 
+const FRAME_SIGNIN_CSS = `
+html, body { height: 100%; }
+body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: var(--openbelt-space-xl) var(--openbelt-space-md) calc(var(--openbelt-space-xl) + 4vh); text-align: center; background: var(--openbelt-color-neutral); color: var(--openbelt-color-primary); }
+main { width: 100%; max-width: 24rem; display: flex; flex-direction: column; align-items: center; gap: var(--openbelt-space-xs); }
+.mark { width: 44px; height: 44px; margin-bottom: var(--openbelt-space-xs); border-radius: var(--openbelt-radius-full); corner-shape: round; display: grid; place-items: center; color: var(--openbelt-color-muted); background: var(--openbelt-color-subtle); }
+.mark .icon { width: 20px; height: 20px; stroke-width: 1.75; vertical-align: 0; }
+h1 { font: var(--openbelt-type-h4); letter-spacing: var(--openbelt-tracking-h4); }
+.actions { margin-top: var(--openbelt-space-sm); display: flex; justify-content: center; width: 100%; }
+.actions .btn { min-width: 196px; }
+@media (max-width: 820px) { .actions .btn { width: 100%; max-width: 300px; } }
+`
+
 export const frameSignIn = (url: string) =>
   renderHtml(html`<!doctype html>
     <html lang="en" data-theme="system">
       <head>
         <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <title>Sign in · OpenBelt</title>
         <script>
           ${rawHtml(THEME_SCRIPT)}
         </script>
         <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}body {
-            padding: 24px;
-          }
+          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(FRAME_SIGNIN_CSS)}
         </style>
       </head>
       <body>
-        <p>Your session ended.</p>
-        <a href="${url}" target="_top">Sign in to continue</a>
+        <main>
+          <div class="mark" aria-hidden="true">${icon("lock")}</div>
+          <h1>Your session ended</h1>
+          <div class="actions">
+            <a class="btn btn-primary btn-lg" href="${url}" target="_top">Sign in to continue</a>
+          </div>
+        </main>
       </body>
     </html>`)

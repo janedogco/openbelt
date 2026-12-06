@@ -4,7 +4,7 @@
 //! tool call.
 
 use crate::auth;
-use crate::mcp::{Failure, Session};
+use crate::mcp::{self, Failure, Session};
 use crate::output;
 use serde_json::{Map, Value, json};
 use std::{
@@ -21,6 +21,7 @@ pub struct Command {
     pub description: String,
     pub schema: Value,
     pub workspace: bool,
+    pub secret_endpoint: Option<String>,
     slots: Vec<Slot>,
 }
 
@@ -87,6 +88,7 @@ fn parse_list(list: &Value) -> Vec<Command> {
             };
             let mut command = parse_usage(u, c["summary"].as_str().unwrap_or(""), name, t);
             command.workspace = c["workspace"].as_bool().unwrap_or(false);
+            command.secret_endpoint = c["secretEndpoint"].as_str().map(str::to_string);
             if command.workspace {
                 command.usage.push_str(" --workspace");
             }
@@ -141,6 +143,7 @@ fn parse_usage(usage: &str, summary: &str, tool: &str, t: &Value) -> Command {
         description: t["description"].as_str().unwrap_or("").to_string(),
         schema: t["inputSchema"].clone(),
         workspace: false,
+        secret_endpoint: None,
         slots,
     }
 }
@@ -274,7 +277,7 @@ fn parse_args(cmd: &Command, words: &[String]) -> Result<Parsed, Error> {
         .as_object()
         .cloned()
         .unwrap_or_default();
-    let local = local_flags(&cmd.tool);
+    let local = local_flags(cmd);
     let mut p = Parsed {
         pos: vec![],
         flags: Map::new(),
@@ -310,15 +313,15 @@ fn parse_args(cmd: &Command, words: &[String]) -> Result<Parsed, Error> {
                 continue;
             }
             if inline.is_none()
-                && resolve_flag(&name, &props, local).is_none()
+                && resolve_flag(&name, &props, &local).is_none()
                 && let Some(pos) = name.strip_prefix("no-")
-                && let Some((key, schema)) = resolve_flag(pos, &props, local)
+                && let Some((key, schema)) = resolve_flag(pos, &props, &local)
                 && kinds(&schema).iter().all(|k| k == "boolean")
             {
                 p.flags.insert(key, Value::Bool(false));
                 continue;
             }
-            let Some((key, schema)) = resolve_flag(&name, &props, local) else {
+            let Some((key, schema)) = resolve_flag(&name, &props, &local) else {
                 let mut known: Vec<String> = props
                     .keys()
                     .filter(|k| !cmd.slots.iter().any(|s| s.names.contains(k)))
@@ -360,21 +363,29 @@ fn parse_args(cmd: &Command, words: &[String]) -> Result<Parsed, Error> {
 }
 
 /// Flags a command takes here that its tool doesn't: (name, type, what it does).
-fn local_flags(tool: &str) -> &'static [(&'static str, &'static str, &'static str)] {
-    match tool {
-        "deploy_app" => &[("app", "string", "the app's name (default: the folder's)")],
-        "collection_list" => &[(
+fn local_flags(cmd: &Command) -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut flags: Vec<(&'static str, &'static str, &'static str)> = match cmd.tool.as_str() {
+        "deploy_app" => vec![("app", "string", "the app's name (default: the folder's)")],
+        "collection_list" => vec![(
             "all",
             "boolean",
             "every document: follows the cursor page by page",
         )],
-        "collection_changes" => &[(
+        "collection_changes" => vec![(
             "follow",
             "boolean",
             "keep going: print each change as one JSON line as it happens, until stopped",
         )],
-        _ => &[],
+        _ => vec![],
+    };
+    if cmd.secret_endpoint.is_some() {
+        flags.push((
+            "from-env",
+            "string",
+            "read the secret value from this environment variable and send it directly",
+        ));
     }
+    flags
 }
 
 fn build_input(cmd: &Command, p: &Parsed) -> Result<Map<String, Value>, Error> {
@@ -457,6 +468,32 @@ pub fn run(
         "collection_changes" if p.flags.contains_key("follow") => return follow(session, cmd, &p),
         tool => {
             let mut input = build_input(cmd, &p)?;
+            if let Some(template) = cmd.secret_endpoint.as_deref() {
+                let from_env = input
+                    .remove("from-env")
+                    .and_then(|v| v.as_str().map(str::to_string));
+                let secret = match from_env {
+                    Some(var) => {
+                        let val = std::env::var(&var)
+                            .map_err(|_| usage(format!("environment variable {var} is not set")))?;
+                        if val.trim().is_empty() {
+                            return Err(usage(format!("environment variable {var} is empty")));
+                        }
+                        Some(val)
+                    }
+                    None if !output::stdin_is_tty() && input.get("value") != Some(&Value::Null) => {
+                        let piped = read_stdin();
+                        (!piped.trim().is_empty()).then_some(piped)
+                    }
+                    None => None,
+                };
+                if let Some(secret) = secret {
+                    let path = mcp::secret_path(template, &input).map_err(usage)?;
+                    let answer = session.post_secret(&path, &secret)?;
+                    output::show(&answer, json, cmds);
+                    return Ok(());
+                }
+            }
             match tool {
                 "connection_token_set" | "connection_workspace_token_set" => {
                     if !input.contains_key("token")
@@ -827,7 +864,8 @@ pub fn help_one(cmds: &[Command], c: &Command) {
     let workspace_variant = cmds
         .iter()
         .any(|other| other.path == c.path && other.workspace);
-    if !flags.is_empty() || !local_flags(&c.tool).is_empty() || workspace_variant {
+    let local = local_flags(c);
+    if !flags.is_empty() || !local.is_empty() || workspace_variant {
         println!("{}", output::bold("Flags"));
     }
     if workspace_variant {
@@ -842,7 +880,7 @@ pub fn help_one(cmds: &[Command], c: &Command) {
             }
         );
     }
-    for (k, t, about) in local_flags(&c.tool) {
+    for (k, t, about) in local {
         println!("  --{:<18} {:<14} {}", k, output::dim(t), about);
     }
     for (k, s) in flags {

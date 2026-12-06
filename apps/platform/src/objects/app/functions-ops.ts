@@ -95,6 +95,7 @@ export const openFunctionsOps = (base: AppBase, deps: FunctionsOpsDeps) => {
     functionsOf: catalog.functionsOf,
     functionDetails: catalog.functionDetails,
     functionCode: catalog.functionCode,
+    exposedFunctions: catalog.exposedFunctions,
     execute,
     executeHttp,
     runQuery,

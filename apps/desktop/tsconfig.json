@@ -10,7 +10,10 @@
     "verbatimModuleSyntax": false,
     "allowImportingTsExtensions": false,
     "isolatedModules": false,
-    "types": ["bun"]
+    "types": ["bun"],
+    "paths": {
+      "electron": ["./src/electron.d.ts"]
+    }
   },
   "include": ["src/**/*.cjs", "src/**/*.d.ts"]
 }

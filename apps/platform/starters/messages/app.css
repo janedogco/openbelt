@@ -1,3 +1,55 @@
+#roster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+#roster[hidden] {
+  display: none;
+}
+.roster-label {
+  color: var(--muted);
+  font-size: 13px;
+  margin-right: 2px;
+}
+.agent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  cursor: pointer;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+.agent-pill:hover {
+  background: var(--subtle);
+}
+.agent-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+  flex: none;
+}
+.via {
+  color: var(--muted);
+  font-size: 12px;
+  background: var(--subtle);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.mention {
+  color: #7c5cd6;
+  font-weight: 600;
+}
 #compose {
   margin-bottom: 24px;
 }

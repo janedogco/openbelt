@@ -30,6 +30,7 @@ import {
   testName,
 } from "@openbelt/model"
 import { PUBLIC_HOST, publicUrl, reachesOf } from "../../lib/public.ts"
+import { STUDIO_CONFIG } from "../../lib/studio.ts"
 import * as Runtime from "@openbelt/runtime"
 import { SIGNIN } from "../../auth/session.ts"
 import { type SkillEntry } from "../../lib/skills.ts"
@@ -86,8 +87,8 @@ export const openMcpOuter = Effect.fn("McpDO.openOuter")(function* () {
     Effect.orDie,
   )
 
-  /** One workspace's share of the machine's browsers, so a busy one leaves the others theirs. */
-  const checksPerWorkspace = Math.max(1, Math.floor(checksAtOnce / 2))
+  /** One workspace's share of the machine's browsers: all but two, so a busy one (a fleet of agents) leaves the others theirs. */
+  const checksPerWorkspace = Math.max(1, checksAtOnce - 2)
 
   const tryTakeCheckSlot = (workspaceSlot: string) => {
     const ours = Runtime.takeSlot(workspaceSlot, checksPerWorkspace)
@@ -113,6 +114,7 @@ export const openMcpOuter = Effect.fn("McpDO.openOuter")(function* () {
   const signIn = yield* SIGNIN.pipe(Effect.orDie)
   const publicHost = yield* PUBLIC_HOST.pipe(Effect.orDie)
   const uploads = (yield* UPLOADS.pipe(Effect.orDie)) === "on"
+  const studioConfig = yield* STUDIO_CONFIG.pipe(Effect.orDie)
   const urlReach = yield* REACH.pipe(Effect.orDie)
 
   const secretsKey = Redacted.value(
@@ -136,6 +138,7 @@ export const openMcpOuter = Effect.fn("McpDO.openOuter")(function* () {
     signIn,
     publicHost,
     uploads,
+    studioConfig,
     urlReach,
     secretsKey,
     guide,
@@ -226,7 +229,11 @@ export const openMcpContext = Effect.fn("McpDO.openContext")(function* (outer: M
   const caller = () => pinnedCaller ?? readCaller()
 
   /** What the calling sign-in or token holds, for the workspace's own routes. */
-  const held = (): Held => ({ apps: caller().apps, level: caller().level })
+  const held = (): Held => ({
+    apps: caller().apps,
+    level: caller().level,
+    connections: caller().connections,
+  })
 
   /** What the calling sign-in may do with the connection a tool (<connection>.<tool>) is of. */
   const grantOf = (qualified: string) =>
@@ -375,29 +382,44 @@ export const openMcpContext = Effect.fn("McpDO.openContext")(function* (outer: M
    * App `app`, and the caller as they stand to it (`me`): every tool that takes an app starts here, so a private app is
    * refused to anyone it's private from whatever the tool.
    */
-  const appOf = Effect.fn("McpDO.appOf")(function* (app: string) {
+  const appOf = Effect.fn("McpDO.appOf")(function* (
+    app: string,
+    opts?: { readonly allowAdminSealed?: boolean },
+  ) {
     if (unlisted(app)) return yield* outsideApps(app)
 
     const found = yield* workspace().appStanding(app, caller().person, caller().apps)
 
     if (found === null) {
       return yield* new Refused({
-        message: `there's no app "${app}" in ${caller().workspaceName}. search({ query }) finds the ones that exist by what they do; deploy_app creates one.`,
+        message:
+          getHeader("mcpSurface") === "directory"
+            ? `there's no app "${app}" in ${caller().workspaceName}. app_list lists the apps that exist; deploy_app creates one.`
+            : `there's no app "${app}" in ${caller().workspaceName}. search({ query }) finds the ones that exist by what they do; deploy_app creates one.`,
       })
     }
 
     if (!found.reached) return yield* outsideApps(app)
 
+    let standing = found.standing
+
+    if (opts?.allowAdminSealed === true && standing === "none" && found.sealed) {
+      const who = yield* remote(workspace().whoami(caller().workspaceName, caller().person))
+
+      if (who.person.role === "admin") standing = "manage"
+    }
+
     const me: Caller = {
       user: caller().user,
-      standing: found.standing,
+      standing,
       level: caller().level,
       agent: caller().agent,
+      groups: found.groups,
     }
 
     yield* through(app, me, "open", undefined, "open it")
 
-    return { record: found.record, target: apps.getByName(found.record.id), me }
+    return { record: found.record, view: found.view, target: apps.getByName(found.record.id), me }
   })
 
   /**

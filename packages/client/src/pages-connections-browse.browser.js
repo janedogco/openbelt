@@ -18,7 +18,7 @@
     }
 
     if (form) {
-      document.addEventListener("click", (e) => {
+      on(document, "click", (e) => {
         const target = e.target
 
         if (!(target instanceof Element)) return
@@ -89,9 +89,12 @@
      */
     const load = async (url, append) => {
       const mine = ++asked
-      const html = await (await fetch(url, { headers: { accept: "text/html" } })).text()
 
-      if (mine !== asked) return
+      const html = await (
+        await fetch(url, { headers: { accept: "text/html" }, signal: life })
+      ).text()
+
+      if (mine !== asked || life.aborted) return
 
       const page = new DOMParser().parseFromString(html, "text/html")
       const cards = [...(page.getElementById("browse")?.children ?? [])]
@@ -103,10 +106,10 @@
 
       if (nextFoot) document.getElementById("browse-foot")?.replaceWith(nextFoot)
 
-      history.replaceState(null, "", url)
+      history.replaceState(history.state, "", url)
     }
 
-    document.addEventListener("click", (e) => {
+    on(document, "click", (e) => {
       const target = e.target
 
       if (!(target instanceof Element)) return
@@ -118,7 +121,7 @@
       e.preventDefault()
       more.setAttribute("aria-busy", "true")
       load(more.href, true).catch(() => {
-        location.href = more.href
+        if (!life.aborted) location.href = more.href
       })
     })
 
@@ -140,6 +143,8 @@
       /** @type {ReturnType<typeof setTimeout> | undefined} */
       let timer
 
+      life.addEventListener("abort", () => clearTimeout(timer), { once: true })
+
       find.addEventListener("input", () => {
         clearTimeout(timer)
         timer = setTimeout(() => {
@@ -151,9 +156,9 @@
         clearTimeout(timer)
         load(url(), false).catch(() => {})
       })
-      addEventListener("keydown", (e) => {
+      on(window, "keydown", (e) => {
         if (
-          e.key !== "/" ||
+          /** @type {KeyboardEvent} */ (e).key !== "/" ||
           (e.target instanceof Element && e.target.closest("input, textarea, select"))
         ) {
           return

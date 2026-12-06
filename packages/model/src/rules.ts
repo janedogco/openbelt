@@ -22,12 +22,18 @@ const DOC_FIELDS = ["id", "author", "updatedBy", "data"] as const
 
 type Node =
   | { readonly kind: "value"; readonly value: Json }
-  | { readonly kind: "me" | "signedIn" | "id" | "doc" | "newDoc" }
+  | { readonly kind: "me" | "signedIn" | "groups" | "id" | "doc" | "newDoc" }
   | { readonly kind: "get"; readonly collection: string; readonly id: Node }
   | { readonly kind: "field"; readonly of: Node; readonly name: string }
   | { readonly kind: "not"; readonly of: Node }
   | { readonly kind: "&&" | "||"; readonly left: Node; readonly right: Node }
-  | { readonly kind: "==" | "!=" | "+"; readonly left: Node; readonly right: Node }
+  | {
+      readonly kind: "==" | "!=" | "+" | Compare | "in"
+      readonly left: Node
+      readonly right: Node
+    }
+
+type Compare = "<" | "<=" | ">" | ">="
 
 type Holds = "doc" | "data" | "plain"
 
@@ -39,7 +45,7 @@ type Token = { readonly start: number; readonly end: number } & (
 )
 
 const VOCABULARY =
-  "anyone, nobody, signedIn, me, id, doc, newDoc, get('collection', id), 'text', numbers, true, false, null, with == != && || ! + and ( )"
+  "anyone, nobody, signedIn, me, groups, id, doc, newDoc, get('collection', id), 'text', numbers, true, false, null, with == != < <= > >= in && || ! + and ( )"
 
 const COLLECTION_NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/
 
@@ -50,7 +56,7 @@ class RuleError extends Error {
 }
 
 const TOKEN =
-  /\s+|([A-Za-z_][A-Za-z0-9_]*)|(\d+(?:\.\d+)?)|'([^']*)'|"([^"]*)"|(==|!=|&&|\|\||[!+().,])/y
+  /\s+|([A-Za-z_][A-Za-z0-9_]*)|(\d+(?:\.\d+)?)|'([^']*)'|"([^"]*)"|(==|!=|<=|>=|&&|\|\||[!+().,<>])/y
 
 const tokenize = (source: string) => {
   const tokens: Array<Token> = []
@@ -66,9 +72,11 @@ const tokenize = (source: string) => {
       throw new RuleError(
         rest.startsWith("'") || rest.startsWith('"')
           ? `the text starting ${rest.slice(0, 20)} isn't closed`
-          : rest.startsWith("=")
-            ? "compare with == (one = is not a comparison)"
-            : `"${rest.slice(0, 10)}" isn't part of a rule: use ${VOCABULARY}`,
+          : rest.startsWith("=>") || rest.startsWith("=<")
+            ? `write ${rest[1]}= (not =${rest[1]})`
+            : rest.startsWith("=")
+              ? "compare with == (one = is not a comparison)"
+              : `"${rest.slice(0, 10)}" isn't part of a rule: use ${VOCABULARY}`,
       )
     }
 
@@ -109,7 +117,10 @@ const parse = (source: string, op: RuleOp) => {
   const isOp = (text: string) => {
     const token = peek()
 
-    return token?.kind === "op" && token.text === text
+    // "in" is a name too, so a field may be called in (doc.data.in).
+    return (
+      (token?.kind === "op" || (token?.kind === "name" && text === "in")) && token.text === text
+    )
   }
 
   const expect = (text: string, after: string) => {
@@ -119,7 +130,7 @@ const parse = (source: string, op: RuleOp) => {
   }
 
   const binary = (
-    ops: ReadonlyArray<"==" | "!=" | "&&" | "||" | "+">,
+    ops: ReadonlyArray<"==" | "!=" | "&&" | "||" | "+" | Compare | "in">,
     next: () => Parsed,
     once: boolean,
   ): Parsed => {
@@ -179,6 +190,8 @@ const parse = (source: string, op: RuleOp) => {
         return { node: { kind: "me" }, holds: "plain" }
       case "signedIn":
         return { node: { kind: "signedIn" }, holds: "plain" }
+      case "groups":
+        return { node: { kind: "groups" }, holds: "plain" }
       case "id":
         return { node: { kind: "id" }, holds: "plain" }
       case "doc":
@@ -274,7 +287,8 @@ const parse = (source: string, op: RuleOp) => {
   }
 
   const sum = () => binary(["+"], unary, false)
-  const equality = () => binary(["==", "!="], sum, true)
+  const relation = () => binary(["<", "<=", ">", ">=", "in"], sum, true)
+  const equality = () => binary(["==", "!="], relation, true)
   const and = () => binary(["&&"], equality, false)
   const or = (): Parsed => binary(["||"], and, false)
 
@@ -313,6 +327,11 @@ const walk = (node: Node, visit: (node: Node) => void) => {
       return walk(node.of, visit)
     case "==":
     case "!=":
+    case "<":
+    case "<=":
+    case ">":
+    case ">=":
+    case "in":
     case "&&":
     case "||":
     case "+":
@@ -329,6 +348,7 @@ const usesViewer = (op: RuleOp, source: string) => {
     if (
       node.kind === "me" ||
       node.kind === "signedIn" ||
+      node.kind === "groups" ||
       (node.kind === "field" && (node.name === "author" || node.name === "updatedBy"))
     ) {
       uses = true
@@ -407,11 +427,37 @@ const plus = (a: Json, b: Json): Json => {
   return left === undefined || right === undefined ? null : left + right
 }
 
+const asList = Schema.decodeUnknownOption(Schema.Array(Schema.Json))
+
+/** < <= > >= hold only between two numbers or two strings; anything else (a missing field, "5" against 5) is false. */
+const orderOf = (a: Json, b: Json) => {
+  if (Predicate.isNumber(a) && Predicate.isNumber(b)) return a < b ? -1 : a > b ? 1 : 0
+
+  if (Predicate.isString(a) && Predicate.isString(b)) return a < b ? -1 : a > b ? 1 : 0
+
+  return undefined
+}
+
+const HOLDS = {
+  "<": (order) => order < 0,
+  "<=": (order) => order <= 0,
+  ">": (order) => order > 0,
+  ">=": (order) => order >= 0,
+} satisfies { readonly [kind in Compare]: (order: number) => boolean }
+
+const holdsOrder = (kind: Compare, a: Json, b: Json) => {
+  const order = orderOf(a, b)
+
+  return order !== undefined && HOLDS[kind](order)
+}
+
 const asJson = (doc: RuleDoc | null): Json =>
   doc === null ? null : { id: doc.id, author: doc.author, updatedBy: doc.updatedBy, data: doc.data }
 
 type RuleContext<R> = {
   readonly me: string | null
+  /** The viewer's workspace groups: none when nobody is signed in, or on the public host. */
+  readonly groups: ReadonlyArray<string>
   readonly id: string
   readonly doc: RuleDoc | null
   readonly newDoc: RuleDoc | null
@@ -426,6 +472,8 @@ const evaluate = <R>(node: Node, ctx: RuleContext<R>): Effect.Effect<Json, never
       return Effect.succeed(ctx.me)
     case "signedIn":
       return Effect.succeed(ctx.me !== null)
+    case "groups":
+      return Effect.succeed([...ctx.groups])
     case "id":
       return Effect.succeed(ctx.id)
     case "doc":
@@ -454,9 +502,23 @@ const evaluate = <R>(node: Node, ctx: RuleContext<R>): Effect.Effect<Json, never
 
   const { kind, left, right } = node
 
-  return Effect.map(Effect.all([evaluate(left, ctx), evaluate(right, ctx)]), ([a, b]) =>
-    kind === "+" ? plus(a, b) : same(a, b) === (kind === "=="),
-  )
+  return Effect.map(Effect.all([evaluate(left, ctx), evaluate(right, ctx)]), ([a, b]): Json => {
+    switch (kind) {
+      case "+":
+        return plus(a, b)
+      case "==":
+        return same(a, b)
+      case "!=":
+        return !same(a, b)
+      case "in":
+        return Option.match(asList(b), {
+          onNone: () => false,
+          onSome: (items) => items.some((item) => same(a, item)),
+        })
+      default:
+        return holdsOrder(kind, a, b)
+    }
+  })
 }
 
 type Denial = {
@@ -624,11 +686,25 @@ export type ReadPushdown =
   | { readonly kind: "none" }
   | { readonly kind: "judge" }
 
-export const queryReadPushdown = (
+/** Who a rule is judged for, when nothing about the document is asked yet. */
+export type Viewer = { readonly me: string | null; readonly groups: ReadonlyArray<string> }
+
+const readsDocument = (node: Node) => {
+  let reads = false
+
+  walk(node, (one) => {
+    if (one.kind === "doc" || one.kind === "id" || one.kind === "get") reads = true
+  })
+
+  return reads
+}
+
+export const queryReadPushdown = Effect.fnUntraced(function* (
   rules: Readonly<Record<string, RuleSet>> | undefined,
   collection: string,
-  me: string | null,
-): ReadPushdown => {
+  viewer: Viewer,
+): Effect.fn.Return<ReadPushdown> {
+  const { me } = viewer
   const source = rules === undefined ? undefined : matchKey(rules, collection)?.value.read
 
   if (source === undefined) return { kind: "all" }
@@ -637,31 +713,39 @@ export const queryReadPushdown = (
   if (Option.isNone(parsed)) return { kind: "judge" }
   const node = parsed.value
 
-  if (node.kind === "value" && (node.value === true || node.value === false))
-    return node.value ? { kind: "all" } : { kind: "none" }
+  // A rule about the viewer alone (anyone, signedIn, 'staff' in groups) holds for every document or for none.
+  if (!readsDocument(node)) {
+    const holds = yield* evaluate(node, {
+      ...viewer,
+      id: "",
+      doc: null,
+      newDoc: null,
+      lookup: () => Effect.succeed(null),
+    })
 
-  if (node.kind === "signedIn") return me === null ? { kind: "none" } : { kind: "all" }
+    return truthy(holds) ? { kind: "all" } : { kind: "none" }
+  }
 
   if (node.kind === "==") {
-    const owner = (field: Node, viewer: Node) =>
+    const owner = (field: Node, who: Node) =>
       field.kind === "field" &&
       field.of.kind === "doc" &&
       field.name === "author" &&
-      viewer.kind === "me"
+      who.kind === "me"
 
     if (owner(node.left, node.right) || owner(node.right, node.left))
       return me === null ? { kind: "none" } : { kind: "owner", author: me }
   }
 
   return { kind: "judge" }
-}
+})
 
-export const aggregateReadScope = (
+export const aggregateReadScope = Effect.fnUntraced(function* (
   rules: Readonly<Record<string, RuleSet>> | undefined,
   collection: string,
-  me: string | null,
-): "all" | "owner" | "none" | undefined => {
-  const pushdown = queryReadPushdown(rules, collection, me)
+  viewer: Viewer,
+): Effect.fn.Return<"all" | "owner" | "none" | undefined> {
+  const pushdown = yield* queryReadPushdown(rules, collection, viewer)
 
   return pushdown.kind === "judge" ? undefined : pushdown.kind
-}
+})

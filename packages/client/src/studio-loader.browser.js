@@ -1,5 +1,5 @@
 // Lazy loader for OpenBelt Studio: zero Solid JS is downloaded until the owner clicks Edit,
-// presses Cmd/Ctrl+E, or arrives with ?edit=1.
+// presses Cmd/Ctrl+E, or arrives on /d/<app>.
 {
   const STUDIO_URL = __STUDIO_SCRIPT_URL__
   const shell = document.querySelector(".ob-shell")

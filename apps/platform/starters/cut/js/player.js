@@ -12,7 +12,7 @@ export class Player {
     this.stage = stage
     this.canvas = h("canvas", { class: "preview" })
     this.ctx = this.canvas.getContext("2d")
-    this.overlay = h("div", { class: "overlay" })
+    this.overlay = h("div", { class: "sel-layer" })
     this.guideV = h("div", { class: "guide v" })
     this.guideH = h("div", { class: "guide h" })
     this.frame = h(
@@ -269,8 +269,11 @@ export class Player {
       const audible = !layer?.muted
       const g = audible ? gainAt(clip, t - clip.start) : 0
       if (e.gain) {
+        // The gain node carries the level now: the element plays at full volume, whatever the branch below left it at
+        // before there was an audio context (0, for a clip that starts on a fade or on a muted layer).
         e.gain.gain.value = g
         el.muted = false
+        if (el.volume !== 1) el.volume = 1
       } else {
         el.volume = clamp(g, 0, 1)
         el.muted = g === 0

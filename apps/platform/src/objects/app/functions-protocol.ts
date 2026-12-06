@@ -1,6 +1,8 @@
 import type * as Runtime from "@openbelt/runtime"
 import type * as Effect from "effect/Effect"
 import * as Match from "effect/Match"
+import * as Option from "effect/Option"
+import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import { OUTBOUND_LIMITS } from "./capabilities.ts"
 import { type InputReads, InputReadsCodec } from "@openbelt/model/contracts"
@@ -208,7 +210,50 @@ const Op = Schema.Union([
 
 export type Op = typeof Op.Type
 
-export const decodeOp = Schema.decodeUnknownOption(Op)
+const opResult = Schema.decodeUnknownResult(Op)
+
+/** Which call a sandbox message is, read even when the rest of it doesn't fit its op. */
+const headOf = Schema.decodeUnknownOption(
+  Schema.Struct({ op: Schema.String, collection: Schema.optionalKey(Schema.String) }),
+)
+
+const DB_OPS = new Set(["list", "get", "add", "set", "update", "delete"])
+
+const CALLED = new Map([
+  ["laterCancel", "later.cancel(…)"],
+  ["laterList", "later.list(…)"],
+  ["fileRead", "files.read(…)"],
+  ["fileUrl", "files.url(…)"],
+  ["fileFromUrl", "files.fromUrl(…)"],
+  ["webhookUrl", "webhooks.url(…)"],
+  ["cacheCheck", "cache(…)"],
+  ["cachePut", "cache(…)"],
+  ["cacheAbort", "cache(…)"],
+  ["cacheInvalidate", "cache.invalidate(…)"],
+  ["tool", "connections.<connection>.<tool>(…)"],
+  ["aiStatus", "ai.status()"],
+])
+
+/** What the function's code called, as it wrote it (`db.collection("jobs").get(…)`), for a refusal that points at its line. */
+const calledAs = (sent: Json) =>
+  Option.match(headOf(sent), {
+    onNone: () => "a call",
+    onSome: ({ op, collection }) =>
+      DB_OPS.has(op)
+        ? `db.collection(${JSON.stringify(collection ?? "?")}).${op}(…)`
+        : (CALLED.get(op) ?? `${op}(…)`),
+  })
+
+/**
+ * The call a function's code made, or why it can't run in words its author can act on: an argument that was undefined (a
+ * missing input key, a typo) leaves its field out, and "Missing key at ["id"]" names it.
+ */
+export const decodeOp = (sent: Json): Result.Result<Op, string> =>
+  Result.mapError(
+    opResult(sent),
+    (error) =>
+      `${calledAs(sent)} got an argument it can't use (${error.message.replace(/\s*\n\s*/g, " ")}): check the value passed there isn't undefined (a missing input key, a typo) or of another type`,
+  )
 
 export const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))
 

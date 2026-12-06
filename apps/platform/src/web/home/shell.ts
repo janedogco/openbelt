@@ -8,7 +8,7 @@ import { OPT_FRAME_CSS } from "../ui/frame-css.ts"
 import { html, rawHtml, renderHtml, type SafeHtml } from "../ui/html.ts"
 import { PALETTE_ICONS, paletteJs, type PaletteApp } from "../ui/palette.ts"
 import { headingHtml, icon, LOGO_WORDMARK, sub } from "./icons.ts"
-import { initials, initialsOf } from "./labels.ts"
+import { initials, initialsOf, PERSONAL_PAGES, workspacePages } from "./labels.ts"
 import type { Home, Place, Top, WorkspaceChoice } from "./types.ts"
 
 const THEMES = [
@@ -518,15 +518,33 @@ const TOP_SCRIPT = renderClient(homeTopSource, {
   __ICON_ALERT__: JSON.stringify(renderHtml(icon("alert", "toast-icon"))),
 })
 
+const SETTINGS_SUB_EXACT = [
+  "/admin/groups",
+  "/admin/sync",
+  "/admin/connections/add",
+  "/admin/connections/import",
+  "/admin/connections/address",
+] as const
+
+const TAB_SWITCH_SETTINGS = [
+  ...new Set([
+    ...PERSONAL_PAGES.map((p) => p.href),
+    ...workspacePages(true).map((p) => p.href),
+    ...SETTINGS_SUB_EXACT,
+  ]),
+]
+
 /**
- * Apps tabs and framed apps (/a/<app>) switch without a full page reload: app cards preconnect to the app's host and prefetch
- * /a/<app> on touchstart/pointerdown, and a tap opens the app shell and starts loading the app iframe immediately in parallel
- * while hydrating the full frame chrome in place.
+ * Apps tabs, Settings pages, App info, and framed apps (/a/<app>) switch without a full page reload: visible in-page tabs
+ * and sidebar links warm in the background and on hover/focus/press, and app cards preconnect on hover and open the optimistic
+ * app shell immediately while hydrating full frame chrome in place.
  */
 export const TAB_SWITCH = renderClient(homeTabSwitchSource, {
   __OPT_FRAME_CSS__: JSON.stringify(OPT_FRAME_CSS),
+  __SETTINGS_EXACT__: JSON.stringify(TAB_SWITCH_SETTINGS),
 })
 
+/** Speculation Rules for pages without TAB_SWITCH (Studio /build). */
 export const NAV_PREFETCH: SafeHtml = html`<script type="speculationrules">
   ${rawHtml(
     JSON.stringify({
@@ -534,23 +552,7 @@ export const NAV_PREFETCH: SafeHtml = html`<script type="speculationrules">
         {
           source: "document",
           where: {
-            selector_matches: [
-              "/",
-              "/?mine=1",
-              "/?tab=starters",
-              "/connections",
-              "/settings",
-              "/settings/devices",
-              "/settings/appearance",
-              "/agents",
-              "/admin/people",
-              "/admin/groups",
-              "/admin/requests",
-              "/admin/events",
-              "/admin/billing",
-              "/admin/connections/add",
-              "/admin/workspace",
-            ]
+            selector_matches: ["/", "/?mine=1", "/?tab=starters", ...TAB_SWITCH_SETTINGS]
               .map((path) => `a[href="${path}"]`)
               .concat("a[data-app]", "[data-app] > a.cover", "[data-app] a.btn-secondary")
               .join(", "),

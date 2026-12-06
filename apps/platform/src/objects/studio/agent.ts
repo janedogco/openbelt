@@ -11,7 +11,6 @@ import {
   type Wake,
 } from "@earendil-works/pi-durable"
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite"
-import { createHash } from "node:crypto"
 import * as Effect from "effect/Effect"
 import { fromWeb, HttpServerRequest } from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
@@ -33,22 +32,17 @@ import {
   viewOf,
 } from "./agent-protocol.ts"
 import { agentDatabase } from "./agent-storage.ts"
+import type { StudioRunnerEvent } from "../workspace/studio-runner-protocol.ts"
+import { createAgentRunnerState } from "./runner-state.ts"
 import { callerSaid, mcpNameOf } from "../../auth/door.ts"
 import AppDO from "../app/index.ts"
 import McpDO from "../mcp/index.ts"
 import { type Json, newTrace, Refused } from "@openbelt/model"
+import { appUrl } from "@openbelt/model/hosts"
 import * as Runtime from "@openbelt/runtime"
 import { REACH } from "../../connections/upstream.ts"
+import { type StudioAgentRpc, agentActorId, studioPreviewOf } from "../../lib/studio.ts"
 import WorkspaceDO from "../workspace/index.ts"
-
-export const agentActorId = (workspaceId: string, personId: string, app: string) =>
-  `${workspaceId}/${personId}/${app}`
-
-export const studioPreviewOf = (personId: string, app: string) => {
-  const hash = createHash("sha256").update(`${personId}/${app}`).digest("hex").slice(0, 10)
-
-  return `agent-${hash}`
-}
 
 const StudioSocketTag = Schema.Struct({
   grant: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -102,6 +96,38 @@ export default class AgentDO extends Runtime.DurableObject(
       let liveActivity: AgentStreamActivity | null = null
       let appSnapshot: StudioAppSnapshot = EMPTY_SNAPSHOT
 
+      const sendSockets = async (eventName: string, message: string) => {
+        await run(
+          state.ownEvent(
+            eventName,
+            Effect.gen(function* () {
+              const sockets = yield* state.getWebSockets()
+
+              for (const socket of sockets) yield* socket.send(message).pipe(Effect.ignore)
+            }),
+          ),
+        )
+      }
+
+      const broadcastDraft = (html: string | null) => {
+        if (html === liveDraftHtml) return
+        liveDraftHtml = html
+        void sendSockets("pi.draft", JSON.stringify({ type: "draft", html })).catch(() => undefined)
+      }
+
+      const broadcastActivity = (activity: AgentStreamActivity | null) => {
+        liveActivity = activity
+        void sendSockets("pi.activity", JSON.stringify({ type: "activity", activity })).catch(
+          () => undefined,
+        )
+      }
+
+      const runnerState = createAgentRunnerState({
+        kv,
+        onDraftHtml: broadcastDraft,
+        onActivity: broadcastActivity,
+      })
+
       const refreshAppSnapshot = async (
         about: AgentAbout,
         preview: string,
@@ -126,29 +152,22 @@ export default class AgentDO extends Runtime.DurableObject(
         return snap
       }
 
-      const sendSockets = async (eventName: string, message: string) => {
+      const preShootDraft = async (about: AgentAbout & { readonly preview: string }) => {
+        if (appSnapshot.liveVersion !== null || appSnapshot.previewVersion === null) return
+
+        const record = await run(workspaces.getByName(about.workspace.id).app(about.app))
+
+        if (record === null) return
+
         await run(
-          state.ownEvent(
-            eventName,
-            Effect.gen(function* () {
-              const sockets = yield* state.getWebSockets()
-
-              for (const socket of sockets) yield* socket.send(message).pipe(Effect.ignore)
-            }),
-          ),
-        )
-      }
-
-      const broadcastDraft = (html: string | null) => {
-        if (html === liveDraftHtml) return
-        liveDraftHtml = html
-        void sendSockets("pi.draft", JSON.stringify({ type: "draft", html })).catch(() => undefined)
-      }
-
-      const broadcastActivity = (activity: AgentStreamActivity | null) => {
-        liveActivity = activity
-        void sendSockets("pi.activity", JSON.stringify({ type: "activity", activity })).catch(
-          () => undefined,
+          apps
+            .getByName(record.id)
+            .shootDraft(appUrl(about.origin, about.app), about.preview)
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("AgentDO.preShootDraft failed", cause),
+              ),
+            ),
         )
       }
 
@@ -313,7 +332,7 @@ export default class AgentDO extends Runtime.DurableObject(
           workspace.aiResolveAgent(
             about.person.email,
             about.origin,
-            `/a/${encodeURIComponent(about.app)}?edit=1`,
+            `/d/${encodeURIComponent(about.app)}`,
           ),
         )
 
@@ -362,7 +381,15 @@ export default class AgentDO extends Runtime.DurableObject(
         if (!activeRun) runStartedAt = null
         else if (runStartedAt === null) runStartedAt = live?.run?.startedAt ?? Date.now()
 
-        return viewOf(about?.app ?? "", about?.preview ?? null, latest, connectState, runStartedAt)
+        const piView = viewOf(
+          about?.app ?? "",
+          about?.preview ?? null,
+          latest,
+          connectState,
+          runStartedAt,
+        )
+
+        return runnerState.project(piView, appSnapshot.previewVersion)
       }
 
       let shown = ""
@@ -425,8 +452,20 @@ export default class AgentDO extends Runtime.DurableObject(
 
           watch.start(async (call) => {
             if (call.kind !== "value") return
+
+            const wasActive = shownView.state !== "idle"
+
             latest = call.value
             await broadcast()
+
+            if (wasActive && shownView.state === "idle") {
+              const about = kept()
+
+              if (about !== undefined) {
+                await refreshAppSnapshot(about, about.preview)
+                await preShootDraft(about)
+              }
+            }
           })
 
           opened.resume()
@@ -459,7 +498,7 @@ export default class AgentDO extends Runtime.DurableObject(
         }),
       )
 
-      return {
+      const rpc: StudioAgentRpc<Runtime.HoldingTurn> = {
         view: Effect.fn("AgentDO.view")(function* () {
           if (kept() !== undefined) yield* Runtime.idle(Effect.promise(ensureOpen))
 
@@ -468,39 +507,6 @@ export default class AgentDO extends Runtime.DurableObject(
 
         meta: Effect.fn("AgentDO.meta")(function* () {
           return yield* Effect.sync(() => kept() ?? null)
-        }),
-
-        debug: Effect.fn("AgentDO.debug")(function* () {
-          const currentAbout = kept()
-
-          if (currentAbout !== undefined) {
-            yield* Runtime.idle(
-              Effect.promise(async () => {
-                await ensureOpen()
-                await refreshAppSnapshot(currentAbout, currentAbout.preview)
-              }),
-            )
-          }
-
-          return yield* Effect.sync(() => ({
-            about: kept() ?? null,
-            appSnapshot,
-            instructions:
-              currentAbout === undefined
-                ? null
-                : studioInstructions(currentAbout, currentAbout.preview, appSnapshot),
-            view: viewNow(),
-            lastModel: lastModelDebug,
-            mcpSession: session ?? null,
-            live: latest?.docs["pi.live"] ?? null,
-            inbox: latest?.docs["pi.inbox"] ?? null,
-            entriesCount: latest?.entries.length ?? 0,
-            entryKinds: (latest?.entries ?? []).slice(-20).map((e) => ({
-              id: String(e.id),
-              kind: e.kind,
-              role: e.model?.[0]?.role ?? null,
-            })),
-          }))
         }),
 
         say: Effect.fn("AgentDO.say")(function* (
@@ -520,22 +526,109 @@ export default class AgentDO extends Runtime.DurableObject(
           const preview = before?.preview ?? studioPreviewOf(about.person.id, about.app)
           const nextAbout: AgentAbout & { readonly preview: string } = { ...about, preview }
 
-          const { root } = yield* Runtime.idle(Effect.promise(ensureOpen))
-
           cachedAbout = nextAbout
           kv.put("about", JSON.stringify(nextAbout))
-
-          if (
-            installed === undefined ||
-            before?.origin !== about.origin ||
-            before.workspace.name !== about.workspace.name
-          ) {
-            yield* Runtime.idle(Effect.promise(() => install(nextAbout, preview)))
-          }
 
           const asked = yield* Runtime.idle(Effect.promise(askAuth))
 
           if (!asked.ok) {
+            if (asked.code === "needs_token") {
+              const holder = workspaces.getByName(about.workspace.id)
+              const runner = yield* holder.studioRunnerStatus(about.person.id)
+
+              if (runner.connected) {
+                const prevRunId = runnerState.activeRunId()
+
+                if (prevRunId !== null) {
+                  if (busy === "steer") {
+                    runnerState.stopActive()
+                    yield* holder.studioRunnerStop(about.person.id, prevRunId)
+                  } else {
+                    return {
+                      ok: false as const,
+                      code: "denied" as const,
+                      message: "Wait for the current turn to finish or click Stop first.",
+                      connectUrl: null,
+                      view: viewNow(),
+                    }
+                  }
+                }
+
+                const chosenProvider =
+                  runner.defaultProvider ?? (runner.claude?.available === true ? "claude" : "codex")
+
+                const lease = yield* holder.studioMcpLease(about.person.id, about.app)
+                const record = yield* holder.app(about.app)
+
+                const snap =
+                  record === null
+                    ? EMPTY_SNAPSHOT
+                    : yield* apps
+                        .getByName(record.id)
+                        .studioSnapshot(preview)
+                        .pipe(Effect.orElseSucceed(() => EMPTY_SNAPSHOT))
+
+                appSnapshot = snap
+
+                const baseInstructions = studioInstructions(nextAbout, preview, snap)
+
+                const seedNote =
+                  snap.previewVersion === null && snap.liveVersion !== null
+                    ? `\nOn your first deploy_app call into preview "${preview}", pass seed: "live" so the draft starts with a copy of live data.`
+                    : ""
+
+                const mcpNote = `\nUse the connected OpenBelt MCP tools (app_files, app_info, deploy_app, check_app, app_logs, docs, collection_*, call_function); never look for local project files on disk.`
+
+                const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+                const actorId = agentActorId(about.workspace.id, about.person.id, about.app)
+                const resumeSessionId = runnerState.sessionFor(chosenProvider)
+
+                const dispatched = yield* holder.studioRunnerDispatch(about.person.id, {
+                  runId,
+                  actorId,
+                  app: about.app,
+                  preview,
+                  prompt: text,
+                  instructions: `${baseInstructions}${seedNote}${mcpNote}`,
+                  mcpUrl: `${about.origin}/mcp/directory`,
+                  mcpToken: lease.token,
+                  provider: chosenProvider,
+                  resumeSessionId,
+                })
+
+                if (dispatched.ok) {
+                  connectState = { needsConnect: false, connectUrl: asked.connectUrl ?? null }
+                  runnerState.beginTurn(
+                    runId,
+                    text,
+                    requestId,
+                    dispatched.provider,
+                    dispatched.deviceId,
+                  )
+
+                  yield* Effect.logInfo("AgentDO.runnerDispatch").pipe(
+                    Effect.annotateLogs({
+                      actorId,
+                      app: about.app,
+                      runId,
+                      provider: dispatched.provider,
+                      deviceId: dispatched.deviceId,
+                      hasResume: resumeSessionId !== null,
+                    }),
+                  )
+
+                  yield* Runtime.idle(Effect.promise(broadcast))
+
+                  return {
+                    ok: true as const,
+                    submission: runId,
+                    preview,
+                    view: viewNow(),
+                  }
+                }
+              }
+            }
+
             yield* Runtime.idle(Effect.promise(broadcast))
 
             return {
@@ -545,6 +638,16 @@ export default class AgentDO extends Runtime.DurableObject(
               connectUrl: asked.connectUrl ?? null,
               view: viewNow(),
             }
+          }
+
+          const { root } = yield* Runtime.idle(Effect.promise(ensureOpen))
+
+          if (
+            installed === undefined ||
+            before?.origin !== about.origin ||
+            before.workspace.name !== about.workspace.name
+          ) {
+            yield* Runtime.idle(Effect.promise(() => install(nextAbout, preview)))
           }
 
           const extension = installed
@@ -588,7 +691,19 @@ export default class AgentDO extends Runtime.DurableObject(
         }),
 
         stop: Effect.fn("AgentDO.stop")(function* () {
-          if (kept() !== undefined) {
+          const about = kept()
+          const stoppedRunId = runnerState.stopActive()
+
+          if (stoppedRunId !== null && about !== undefined) {
+            yield* workspaces
+              .getByName(about.workspace.id)
+              .studioRunnerStop(about.person.id, stoppedRunId)
+            yield* Runtime.idle(Effect.promise(broadcast))
+
+            return viewNow()
+          }
+
+          if (about !== undefined) {
             const { root } = yield* Runtime.idle(Effect.promise(ensureOpen))
 
             yield* Runtime.idle(Effect.promise(() => root.abort(context)))
@@ -598,11 +713,22 @@ export default class AgentDO extends Runtime.DurableObject(
         }),
 
         archive: Effect.fn("AgentDO.archive")(function* () {
-          if (kept() !== undefined) {
+          const about = kept()
+          const stoppedRunId = runnerState.stopActive()
+
+          if (stoppedRunId !== null && about !== undefined) {
+            yield* workspaces
+              .getByName(about.workspace.id)
+              .studioRunnerStop(about.person.id, stoppedRunId)
+          }
+
+          if (about !== undefined) {
             const { root } = yield* Runtime.idle(Effect.promise(ensureOpen))
 
             yield* Runtime.idle(Effect.promise(() => root.abort(context)))
           }
+
+          runnerState.reset()
 
           const current = harness
           const currentDb = db
@@ -649,6 +775,130 @@ export default class AgentDO extends Runtime.DurableObject(
           shownView = viewNow()
 
           return { ok: true as const }
+        }),
+      }
+
+      return {
+        ...rpc,
+
+        runnerEvent: Effect.fn("AgentDO.runnerEvent")(function* (
+          runId: string,
+          event: StudioRunnerEvent,
+        ) {
+          const about = kept()
+          const outcome = runnerState.handleEvent(runId, event)
+
+          if (outcome.modelDebug !== undefined) {
+            lastModelDebug = outcome.modelDebug
+          }
+
+          if (event.kind === "meta") {
+            yield* Effect.logInfo("AgentDO.runner.meta").pipe(
+              Effect.annotateLogs({
+                actorId: state.id.toString(),
+                app: about?.app ?? "",
+                runId,
+                provider: event.provider,
+                model: event.model ?? "",
+              }),
+            )
+          } else if (event.kind === "tool_use") {
+            yield* Effect.logInfo("AgentDO.runner.tool_use").pipe(
+              Effect.annotateLogs({
+                actorId: state.id.toString(),
+                app: about?.app ?? "",
+                runId,
+                tool: event.tool,
+              }),
+            )
+          } else if (event.kind === "tool_result") {
+            yield* Effect.logInfo("AgentDO.runner.tool_result").pipe(
+              Effect.annotateLogs({
+                actorId: state.id.toString(),
+                app: about?.app ?? "",
+                runId,
+                tool: event.tool,
+                isError: event.isError,
+              }),
+            )
+          } else if (event.kind === "done") {
+            yield* Effect.logInfo("AgentDO.runner.done").pipe(
+              Effect.annotateLogs({
+                actorId: state.id.toString(),
+                app: about?.app ?? "",
+                runId,
+                status: event.status,
+                durationMs: event.durationMs ?? null,
+                ttftMs: event.ttftMs ?? null,
+                turns: event.numTurns ?? null,
+              }),
+            )
+          }
+
+          if (outcome.needsRefreshSnapshot && about !== undefined) {
+            yield* Runtime.idle(Effect.promise(() => refreshAppSnapshot(about, about.preview)))
+
+            if (
+              event.kind === "done" &&
+              appSnapshot.liveVersion === null &&
+              appSnapshot.previewVersion !== null
+            ) {
+              yield* Runtime.idle(Effect.promise(() => preShootDraft(about)))
+            }
+          }
+
+          if (outcome.needsBroadcast) {
+            yield* Runtime.idle(Effect.promise(broadcast))
+          }
+        }),
+
+        runnerDisconnected: Effect.fn("AgentDO.runnerDisconnected")(function* (runId: string) {
+          const about = kept()
+
+          if (runnerState.handleDisconnected(runId)) {
+            yield* Effect.logWarning("AgentDO.runnerDisconnected").pipe(
+              Effect.annotateLogs({
+                actorId: state.id.toString(),
+                app: about?.app ?? "",
+                runId,
+              }),
+            )
+            yield* Runtime.idle(Effect.promise(broadcast))
+          }
+        }),
+
+        debug: Effect.fn("AgentDO.debug")(function* () {
+          const currentAbout = kept()
+
+          if (currentAbout !== undefined) {
+            yield* Runtime.idle(
+              Effect.promise(async () => {
+                await ensureOpen()
+                await refreshAppSnapshot(currentAbout, currentAbout.preview)
+              }),
+            )
+          }
+
+          return yield* Effect.sync(() => ({
+            about: kept() ?? null,
+            appSnapshot,
+            instructions:
+              currentAbout === undefined
+                ? null
+                : studioInstructions(currentAbout, currentAbout.preview, appSnapshot),
+            view: viewNow(),
+            lastModel: lastModelDebug,
+            runner: runnerState.debugInfo(),
+            mcpSession: session ?? null,
+            live: latest?.docs["pi.live"] ?? null,
+            inbox: latest?.docs["pi.inbox"] ?? null,
+            entriesCount: latest?.entries.length ?? 0,
+            entryKinds: (latest?.entries ?? []).slice(-20).map((e) => ({
+              id: String(e.id),
+              kind: e.kind,
+              role: e.model?.[0]?.role ?? null,
+            })),
+          }))
         }),
 
         disconnectGrant: Effect.fn("AgentDO.disconnectGrant")(function* (

@@ -379,7 +379,7 @@ function buildPermissionSheetCard(payload) {
  * @param {import("./types.d.ts").SheetPayload} payload
  * @param {{ title?: string }} [opts]
  */
-function buildPermissionSheetHtml(payload, { title = "OpenBelt Desktop" } = {}) {
+function buildPermissionSheetHtml(payload, { title = "OpenBelt" } = {}) {
   const card = buildPermissionSheetCard(payload)
 
   return `<!doctype html>

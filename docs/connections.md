@@ -5,11 +5,11 @@ group: Workspaces & connections
 order: 1
 ---
 
-# Connections
+# MCP Gateway & Connections
 
 For setup, access changes, and personal connection settings through MCP or the `openbelt` CLI, see [Workspace automation](./workspace.md). Admin operations appear only for workspace admins.
 
-A connection is an external MCP server (like DeepWiki or Linear), an HTTP API from an OpenAPI spec (each operation becomes a tool), or a GraphQL endpoint (each Query and Mutation field becomes a tool). Agents and app pages call connection tools through OpenBelt, which holds the credentials, enforces access policies, and logs every call:
+OpenBelt acts as a single MCP gateway and proxy for your workspace's connections: external MCP servers (like DeepWiki or Linear), HTTP APIs from OpenAPI specs (each operation becomes a tool), and GraphQL endpoints (each Query and Mutation field becomes a tool). Agents and app pages call connection tools through OpenBelt, which holds the OAuth and token credentials, enforces per-tool access policies, and logs every call:
 
 - `connections({ search: "pokemon" })` finds matching connections and tools across a large workspace. Search before building an app.
 - `connections()` lists connections you can see with credential state, your effective level (`none`, `read`, or `all`), the rule that set it, and each tool's status. Workspaces with more than 25 connections return a count and prompt you to search.
@@ -18,7 +18,7 @@ A connection is an external MCP server (like DeepWiki or Linear), an HTTP API fr
 
 OpenBelt's own MCP tool list never grows as connections are added; every connection tool runs through `connection_call` by `<connection>.<tool>`.
 
-### Finding one
+## Finding one
 
 Search by topic or service before building an app:
 
@@ -32,7 +32,7 @@ connections({ search: "a team lunch poll" }) // none: build without a connection
 - Matching splits identifiers into whole words (`pet` matches `addPet` and `pet_list`, not `competitor`) and weights rare words higher than common verbs like `list` or `get`.
 - When nothing in the workspace matches, `notAdded` lists relevant providers from OpenBelt's catalog that a workspace admin can add in **Settings > Connections**. Ask the user rather than inventing mock data.
 
-### Skills from connections
+## Skills from connections
 
 When an MCP server advertises the MCP skills extension (`io.modelcontextprotocol/skills`), OpenBelt snapshots up to 50 skills (2 MB total per connection) on add and `refresh`. Each skill is namespaced as `<connection>-<name>` at `skill://_connection/<connection>/<connection>-<name>/SKILL.md` with content-hashed digests.
 
@@ -51,7 +51,7 @@ Each connection declares who supplies credentials:
 
 When both tokens exist, `connection_call` refuses calls that omit `as` and names both options.
 
-For token-based services (not OAuth), members paste their token on `<workspace host>/connections/<name>` or pipe it via CLI/HTTP (`setYourToken` shows the exact command):
+For token-based services (not OAuth), members paste their token on `<workspace host>/connections/<name>/token` (or `?for=workspace` for admins), or pipe it via CLI/HTTP (`setYourToken` shows the exact command). On MCP `2026-07-28` clients supporting URL elicitation (and MCP `2025-11-25` via `-32042`), `connection_call`, `connection_connect`, and `connection_token_set` (with `token` omitted) prompt the client to open the focused token entry page and continue automatically after saving:
 
 ```sh
 openbelt connection token linear < token.txt
@@ -59,13 +59,13 @@ curl -X POST https://acme.example.com/_me/connections/linear/token \
   -H "Authorization: Bearer $OPENBELT_TOKEN" --data-binary @-
 ```
 
-Never paste a token into agent chat, and agents must never ask for one. OpenBelt strips tokens from results, errors, lists, and logs, replacing any echoed token with `***`.
+Never paste a token into agent chat, and agents must never ask for one. OpenBelt strips tokens from results, errors, lists, and logs, replacing any echoed token with `***` in every form it sends one: as set, as HTTP Basic's base64, and percent-encoded in a query.
 
 ### Signing in with OAuth
 
 Most catalog services (Linear, Notion, GitHub, Gmail, Jira, Confluence) use OAuth (`signIn: "oauth"` in `connections`):
 
-- **Connecting.** When a connection is not yet linked, send the user the `connect` URL from `connections` or the refusal. On MCP `2026-07-28` clients supporting URL elicitation, `connection_call` prompts the client to open the link and retries automatically after sign-in. Each link is single-user and valid for 10 minutes.
+- **Connecting.** When a connection is not yet linked, call `connection_connect` (or `connection_workspace_connect` for workspace credentials) or send the user the `connect` URL from `connections` or the refusal. On MCP `2026-07-28` clients supporting URL elicitation (and MCP `2025-11-25` via `-32042`), `connection_call` and `connection_connect` prompt the client to open the link and continue automatically after sign-in. Each link is single-user and valid for 10 minutes.
 - **Tasks extension.** Upstream MCP `2026-07-28` servers that advertise `io.modelcontextprotocol/tasks` are polled automatically via `tasks/get` until completion.
 - **Automatic refresh and reconnect.** OpenBelt refreshes tokens automatically. Transient upstream outages only delay calls. If a provider revokes the grant or the user changes their password, `connections` reports `reconnect` and calls return a fresh link to reconnect.
 - **Granular scopes.** If a user unchecks optional permissions (such as individual Google services), `scopes` lists what is missing and tools needing that scope return a link requesting it.
@@ -118,7 +118,7 @@ Admins can upload a custom icon (PNG, JPEG, GIF, WebP, SVG, or ICO up to 64 KB) 
 `<workspace host>/connections` lives under **Settings > Connections**, with inline tabs across the top:
 
 - **Yours:** connections available to you as a 2-column card grid, with explicit account labels (`Workspace account` / `No sign-in`) and direct **Connect** / **Reconnect** actions.
-- **Workspace** (`?tab=workspace`, admins): all workspace connections, setup status, shared sign-in health, and **Add a connection** (catalog or custom URL).
+- **Workspace** (`?tab=workspace`, admins): all workspace connections, setup status, shared sign-in health, **Add a connection** (catalog or custom URL), and **Import from agents** (`/admin/connections/import`).
 - **Browse** (`?tab=browse`, members): workspace connections currently set to `none` for you, with an **Add** button to request access.
 - **Allowed apps** (`?tab=apps`, shown when you have consented to apps): apps you have allowed to use your personal connections, with **Revoke**.
 - **Needs you** (`?tab=needs`, shown only when action is pending): expired personal sign-ins and pending app consent requests.
@@ -147,6 +147,14 @@ bun run workspace connections add linear-eng --provider linear
 bun run workspace connections add pokeapi
 bun run providers list
 ```
+
+### From your agents
+
+When OpenBelt Desktop is running, **Settings > Connections > Workspace** detects unimported HTTP MCP servers configured in Claude Code (`~/.claude.json`), Codex (`~/.codex/config.toml`), Cursor (`~/.cursor/mcp.json`), OpenCode (`~/.config/opencode/opencode.json`), Windsurf, and Antigravity.
+
+- **Read-only, secrets stay local:** OpenBelt Desktop reads agent config files without editing them and strips literal header values, bearer tokens, and environment values before returning discovered servers. A server's URL is returned without its user and password and without query parameters that carry a key (by name, like `api_key` or `token`, or a value of 32 or more characters); a local server is returned as its program alone, without its arguments.
+- **Connect in place:** `/admin/connections/import` lists each new server with one **Connect** button (OAuth sign-in in a new tab) or **Add key** (a pasted API key). Each one is added with each person signing in and read and edit access; change both later on the connection's page. One line names what was skipped: local `stdio` servers and connections already in the workspace.
+- **Without OpenBelt Desktop:** `/admin/connections/import` shows **Download for Mac** and **Open Desktop**, and updates by itself once Desktop starts.
 
 ### Signing in: what admins set up
 
@@ -183,7 +191,7 @@ bun run workspace activity --connection linear --person bob@acme.com
 
 Key operational rules:
 
-- **Names and egress.** Connection names are 1 to 30 lowercase letters, digits, and dashes starting with a letter. Upstream URLs must use HTTPS on a public host (loopback, RFC1918, link-local, `*.internal`, `*.ts.net`, and OpenBelt's own hosts are refused unless `OPENBELT_ALLOW_LOCAL_CONNECTIONS=1` is set in local dev).
+- **Names and egress.** Connection names are 1 to 30 lowercase letters, digits, and dashes starting with a letter. Upstream URLs must use HTTPS on a public host (loopback, RFC1918, link-local, `*.internal`, `*.ts.net`, and OpenBelt's own hosts are refused unless `OPENBELT_ALLOW_LOCAL_CONNECTIONS=1` is set in local dev). Every request goes to the address the host was checked at (looked up once a minute), so a name that points at a private address later reaches nothing: the next lookup refuses it.
 - **Safe tool refreshes.** The first tool list on add is enabled immediately for review. Any tool newly added on a later `refresh` (or whose HTTP method changed, or that newly claims `readOnlyHint`) starts **disabled** until an admin explicitly enables it (`bun run workspace access <conn> enable <tool>`).
 - **Tokens and offboarding.** Tokens are read from stdin or `--from-env`, never CLI arguments (`--clear` removes them). Removing a workspace member deletes all of their connection credentials ([People & groups](./people.md#removing-someone)).
 - **Events and access requests.** **Settings > Activity** (`/admin/events`) combines the latest 5,000 MCP tool calls and 500 connection calls with search and filter chips ([Self-hosting](./running.md#agents-tool-calls)). **Settings > Requests** (`/admin/requests`) groups pending access requests by connection and desired level so admins can approve or dismiss individually or in bulk (requests auto-close once satisfied or after 30 days).

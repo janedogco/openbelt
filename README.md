@@ -49,7 +49,7 @@ Runs the server at `http://acme.localhost:1337`. Connect local agents with `curl
 
 ## Docs & source
 
-[Quickstart](docs/quickstart.md) · [Apps](docs/apps.md) · [SDK](docs/sdk.md) · [AI](docs/ai.md) · [Functions](docs/functions.md) · [Connections](docs/connections.md) · [MCP](docs/mcp.md) · [CLI](docs/cli.md) · [Self-hosting](docs/running.md) · [Architecture](docs/architecture.md) · [Vision](VISION.md)
+[Quickstart](docs/quickstart.md) · [Apps](docs/apps.md) · [SDK](docs/sdk.md) · [AI](docs/ai.md) · [Functions](docs/functions.md) · [Connections](docs/connections.md) · [MCP](docs/mcp.md) · [CLI](docs/cli.md) · [Self-hosting](docs/running.md) · [Architecture](docs/architecture.md)
 
 ```sh
 bun install --frozen-lockfile && bun run dev

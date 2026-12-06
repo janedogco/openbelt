@@ -202,8 +202,13 @@ export const openHttpDataHandlers = (base: AppBase, deps: HttpDataDeps) => {
 
     const actor: Actor =
       asker.audience === "public"
-        ? { writer: ANONYMOUS, rules: "public", testFor: null }
-        : { writer: asker.writer, rules: "apply", testFor: asker.testFor ?? null }
+        ? { writer: ANONYMOUS, rules: "public", testFor: null, groups: [] }
+        : {
+            writer: asker.writer,
+            rules: "apply",
+            testFor: asker.testFor ?? null,
+            groups: asker.groups,
+          }
 
     const reader = readerOf(asker)
     const shown = asker.audience === "public" ? masked : <D extends Doc>(doc: D) => doc

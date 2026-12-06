@@ -16,7 +16,15 @@ import {
   withToken,
 } from "./apis-shared.ts"
 import { bearerChallenge } from "./signins/oauth-wire.ts"
-import { correlation, lookedUp, type Reach, redact, urlProblem } from "./upstream-egress.ts"
+import {
+  correlation,
+  lookedUp,
+  pinned,
+  type Reach,
+  redact,
+  urlProblem,
+  withoutToken,
+} from "./upstream-egress.ts"
 import type { ToolResult } from "./upstream-wire.ts"
 
 /** An API call's method and body, filled in by its kind (REST or GraphQL) before it is sent. */
@@ -224,7 +232,7 @@ export const callApi = Effect.fn("apis.call")(function* <R = never>(
 
   const first = url
 
-  const send = Effect.fnUntraced(function* (token: string | undefined) {
+  const sendWith = Effect.fnUntraced(function* (token: string | undefined) {
     let at = new URL(first)
     const sent = new Headers(headers)
 
@@ -238,7 +246,14 @@ export const callApi = Effect.fn("apis.call")(function* <R = never>(
       const target = at
 
       const answer = yield* exchange(
-        { kind: "api", url: target.href, ...init, headers: sent, timeoutMs: CALL_MS },
+        {
+          kind: "api",
+          url: target.href,
+          at: yield* pinned(target.href),
+          ...init,
+          headers: sent,
+          timeoutMs: CALL_MS,
+        },
         (got) =>
           Effect.map(textUpTo(got, MAX_ANSWER_BYTES), (body) => ({
             status: got.status,
@@ -284,6 +299,9 @@ export const callApi = Effect.fn("apis.call")(function* <R = never>(
       at = moved
     }
   })
+
+  // A token in the query comes back in what the server says of the request (a redirect's address, an error): none is quoted with it.
+  const send = (token: string | undefined) => Effect.mapError(sendWith(token), withoutToken(token))
 
   let token = credential?.token
   let answer = yield* send(token)

@@ -60,18 +60,42 @@
           preview.textContent = prompt || "Describe what you want above to generate your prompt.";
         }
       };
+      const hasChoosePane = newApp.querySelector('[data-pane="choose"]') !== null;
+      const setNewAppPane = (name) => {
+        for (const pane of newApp.querySelectorAll("[data-pane]")) {
+          if (pane instanceof HTMLElement)
+            pane.hidden = pane.dataset.pane !== name;
+        }
+        if (name === "agent") {
+          syncNewApp();
+          what?.focus();
+        }
+      };
       for (const opener of document.querySelectorAll('[data-open="new-app"]')) {
         opener.addEventListener("click", () => {
-          syncNewApp();
-          newApp.showModal();
-          what?.focus();
+          if (hasChoosePane) {
+            setNewAppPane("choose");
+            newApp.showModal();
+          } else {
+            syncNewApp();
+            newApp.showModal();
+            what?.focus();
+          }
         });
+      }
+      if (hasChoosePane) {
+        newApp.addEventListener("close", () => setNewAppPane("choose"));
       }
       newApp.addEventListener("click", (e) => {
         const box = newApp.getBoundingClientRect();
         const outside = e.target === newApp && (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
         if (outside || e.target instanceof Element && e.target.closest("[data-close]")) {
           newApp.close();
+          return;
+        }
+        const paneBtn = e.target instanceof Element ? e.target.closest("[data-new-app-pane]") : null;
+        if (paneBtn instanceof HTMLElement && paneBtn.dataset.newAppPane) {
+          setNewAppPane(paneBtn.dataset.newAppPane);
         }
       });
       if (what && copy && label) {
@@ -185,7 +209,7 @@
   };
 
   // packages/client/src/home-gallery/menu.js
-  var bindAppMenu = (data, grid, load, on) => {
+  var bindAppMenu = (data, grid, load, on, clearCache) => {
     const confirmBox = document.getElementById("confirm-delete");
     if (!confirmBox)
       return;
@@ -253,6 +277,7 @@
           for (const el of document.querySelectorAll('.app[data-app="' + CSS.escape(name) + '"]')) {
             el.remove();
           }
+          clearCache?.();
           window.openbeltRefreshSidebar?.().catch(() => {});
           load(0).catch(() => {});
         } catch (failed) {
@@ -275,9 +300,11 @@
     const i = q ? text.toLowerCase().indexOf(q) : -1;
     return i < 0 ? esc(text) : esc(text.slice(0, i)) + "<mark>" + esc(text.slice(i, i + q.length)) + "</mark>" + esc(text.slice(i + q.length));
   };
-  var createGallery = (data, state, grid) => {
+  var createGallery = (data, state, grid, life) => {
     const now = Date.now();
     const categoryLabels = data.categoryLabels ?? {};
+    const GRID_TTL = 30000;
+    const gridCache = new Map;
     const ago = (iso) => {
       if (!iso)
         return "not live";
@@ -307,33 +334,77 @@
           continue;
         const waitApp = el.dataset.wait ?? "";
         let tries = 0;
+        let timer = null;
+        const stop = () => {
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+        };
+        life?.addEventListener("abort", stop, { once: true });
         const look = () => {
-          fetch("/a/" + waitApp + "/_shot", { cache: "no-store" }).then((r) => {
+          timer = null;
+          if (life?.aborted)
+            return;
+          fetch("/a/" + waitApp + "/_shot", { cache: "no-store", signal: life ?? null }).then((r) => {
+            if (life?.aborted)
+              return;
             if (r.ok) {
               el.innerHTML = __SHOT_HTML__.replaceAll("APP", waitApp).replaceAll("NOW", String(Date.now()));
               return;
             }
             if (++tries < 40)
-              setTimeout(look, 4000);
+              timer = setTimeout(look, 4000);
             return;
           }, () => {
             return;
           });
         };
-        setTimeout(look, 4000);
+        timer = setTimeout(look, 4000);
       }
     };
-    const asked = () => {
+    const paramsFor = (category = state.category, sort = state.sort, q = state.q) => {
       const p = new URLSearchParams;
       if (data.mine)
         p.set("mine", "1");
-      if (state.category)
-        p.set("category", state.category);
-      if (state.q.trim())
-        p.set("q", state.q.trim());
-      if (state.sort !== "people")
-        p.set("sort", state.sort);
+      if (category)
+        p.set("category", category);
+      if (q.trim())
+        p.set("q", q.trim());
+      if (sort !== "people")
+        p.set("sort", sort);
       return p;
+    };
+    const asked = () => paramsFor();
+    const fetchGrid = (p, cacheable) => {
+      const key = p.toString();
+      if (cacheable) {
+        const hit = gridCache.get(key);
+        if (hit && Date.now() - hit.at < GRID_TTL)
+          return hit.page;
+      }
+      const page = fetch("/?" + key, { cache: "no-store", signal: life ?? null }).then((r) => {
+        if (!r.ok)
+          throw new Error("grid fetch failed");
+        return r.json();
+      });
+      if (cacheable) {
+        gridCache.set(key, { at: Date.now(), page });
+        page.catch(() => {
+          gridCache.delete(key);
+        });
+      }
+      return page;
+    };
+    const warm = (category, sort) => {
+      if (state.q.trim() !== "")
+        return;
+      const p = paramsFor(category, sort, "");
+      p.set("grid", "1");
+      fetchGrid(p, true).catch(() => {});
+    };
+    const clearCache = () => {
+      gridCache.clear();
     };
     let asking = 0;
     const busy = (active) => {
@@ -384,6 +455,19 @@
           btn.setAttribute("aria-current", active ? "true" : "false");
         }
       }
+      const sortLabel = document.getElementById("sort-label");
+      for (const btn of document.querySelectorAll("[data-sort-pick]")) {
+        if (!(btn instanceof HTMLElement))
+          continue;
+        const active = btn.dataset.sortPick === state.sort;
+        btn.setAttribute("aria-checked", active ? "true" : "false");
+        btn.classList.toggle("is-active", active);
+        if (active && sortLabel) {
+          const label = btn.querySelector(".sort-lbl")?.textContent;
+          if (label)
+            sortLabel.textContent = label;
+        }
+      }
       const spotlightApps = new Set([...spotlight?.querySelectorAll(".app[data-app]") ?? []].map((el) => el.dataset.app ?? ""));
       const dedup = showSpotlight && spotlightApps.size > 0 && state.total > spotlightApps.size;
       let visibleInGrid = 0;
@@ -397,8 +481,15 @@
       }
       const allShownInSpotlight = showSpotlight && spotlightApps.size > 0 && visibleInGrid === 0 && state.next === null;
       grid.hidden = allShownInSpotlight;
+      const canSort = visibleInGrid > 1 || state.next !== null;
+      const sortWrap = document.getElementById("sort-wrap");
+      if (sortWrap)
+        sortWrap.hidden = !canSort;
+      const showSectionTitle = showSpotlight || categorized;
+      if (sectionTitle)
+        sectionTitle.hidden = !showSectionTitle;
       if (sectionHead) {
-        sectionHead.hidden = !showSpotlight && !categorized || allShownInSpotlight;
+        sectionHead.hidden = allShownInSpotlight || !showSectionTitle && !canSort;
         sectionHead.classList.toggle("sh-desk", categorized);
       }
       const rail = document.querySelector(".starters-rail");
@@ -428,7 +519,7 @@
       p.set("grid", "1");
       if (from)
         p.set("from", String(from));
-      return fetch("/?" + p, { cache: "no-store" }).then((r) => r.json()).then((page) => {
+      return fetchGrid(p, from === 0 && state.q.trim() === "").then((page) => {
         if (mine !== asking || !grid)
           return;
         if (page.total === 0 && !state.q && !state.category) {
@@ -476,7 +567,7 @@
       if (q)
         q.value = "";
     };
-    return { dated, marked, waits, render, load, changed, copied, reset };
+    return { dated, marked, waits, render, load, changed, copied, reset, warm, clearCache };
   };
 
   // packages/client/src/home-gallery/index.js
@@ -491,18 +582,67 @@
     next: data.next ?? null
   };
   var grid = document.getElementById("grid");
-  var gallery = createGallery(data, state, grid);
+  var gallery = createGallery(data, state, grid, life);
   var scopeBtn = document.getElementById("scope-btn");
   var scopeMenu = document.getElementById("scope-menu");
+  var sortBtn = document.getElementById("sort-btn");
+  var sortMenu = document.getElementById("sort-menu");
   var setScopeOpen = (open) => {
     if (!scopeBtn || !scopeMenu)
       return;
+    if (open)
+      setSortOpen(false);
     scopeMenu.hidden = !open;
     scopeBtn.setAttribute("aria-expanded", String(open));
+  };
+  var menuItems = (menu) => [...menu.querySelectorAll('[role="menuitemradio"]')].filter((el) => el instanceof HTMLElement && !el.hidden);
+  var setSortOpen = (open, focusAt) => {
+    if (!sortBtn || !sortMenu)
+      return;
+    if (open && scopeMenu && !scopeMenu.hidden) {
+      scopeMenu.hidden = true;
+      scopeBtn?.setAttribute("aria-expanded", "false");
+    }
+    sortMenu.hidden = !open;
+    sortBtn.setAttribute("aria-expanded", String(open));
+    if (!open || !focusAt)
+      return;
+    const items = menuItems(sortMenu);
+    const target = focusAt === "last" ? items.at(-1) : focusAt === "checked" ? items.find((el) => el.getAttribute("aria-checked") === "true") ?? items[0] : items[0];
+    target?.focus();
   };
   scopeBtn?.addEventListener("click", (e) => {
     e.stopPropagation();
     setScopeOpen(Boolean(scopeMenu?.hidden));
+  });
+  sortBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setSortOpen(Boolean(sortMenu?.hidden), e.detail === 0 ? "checked" : undefined);
+  });
+  sortBtn?.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      setSortOpen(true, e.key === "ArrowUp" ? "last" : "first");
+    }
+  });
+  sortMenu?.addEventListener("keydown", (e) => {
+    const items = menuItems(sortMenu);
+    if (items.length === 0)
+      return;
+    const index = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(index + 1) % items.length]?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(index - 1 + items.length) % items.length]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items.at(-1)?.focus();
+    }
   });
   on(document, "click", (e) => {
     const target = e.target;
@@ -511,14 +651,29 @@
     if (scopeMenu && !scopeMenu.hidden && !scopeMenu.contains(target) && !scopeBtn?.contains(target)) {
       setScopeOpen(false);
     }
-    const t = target.closest("[data-copy], [data-cat-pick], #clear, #clear-none, #more");
+    if (sortMenu && !sortMenu.hidden && !sortMenu.contains(target) && !sortBtn?.contains(target)) {
+      setSortOpen(false);
+    }
+    const t = target.closest("[data-copy], [data-cat-pick], [data-sort-pick], #clear, #clear-none, #more");
     if (!t)
       return;
+    if (t.dataset.sortPick !== undefined) {
+      setSortOpen(false);
+      const nextSort = t.dataset.sortPick;
+      if (!nextSort || state.sort === nextSort)
+        return;
+      state.sort = nextSort;
+      gallery.render();
+      gallery.changed();
+      return;
+    }
     if (t.dataset.catPick !== undefined) {
       setScopeOpen(false);
       const nextCat = t.dataset.catPick || null;
       if (data.mine) {
-        location.href = nextCat ? "/?category=" + encodeURIComponent(nextCat) : "/";
+        const href = nextCat ? "/?category=" + encodeURIComponent(nextCat) : "/";
+        if (!window.openbeltNav?.(href))
+          location.href = href;
         return;
       }
       if (state.category === nextCat)
@@ -541,6 +696,27 @@
     gallery.reset();
     gallery.changed();
   });
+  var warmFilter = (e) => {
+    if (data.mine || !grid)
+      return;
+    const target = e.target;
+    if (!(target instanceof Element))
+      return;
+    const btn = target.closest("[data-cat-pick], [data-sort-pick]");
+    if (!btn)
+      return;
+    if (btn.dataset.catPick !== undefined) {
+      const nextCat = btn.dataset.catPick || null;
+      if (nextCat !== state.category)
+        gallery.warm(nextCat, state.sort);
+    } else if (btn.dataset.sortPick) {
+      const nextSort = btn.dataset.sortPick;
+      if (nextSort !== state.sort)
+        gallery.warm(state.category, nextSort);
+    }
+  };
+  on(document, "mouseover", warmFilter, { passive: true });
+  on(document, "focusin", warmFilter);
   on(document, "touchstart", () => {}, { passive: true });
   on(window, "resize", () => gallery.render());
   {
@@ -587,6 +763,11 @@
       box.focus();
     }
     if (event.key === "Escape") {
+      if (sortMenu && !sortMenu.hidden) {
+        setSortOpen(false);
+        sortBtn?.focus();
+        return;
+      }
       if (scopeMenu && !scopeMenu.hidden) {
         setScopeOpen(false);
         scopeBtn?.focus();
@@ -621,6 +802,6 @@
     };
     setTimeout(poll, 3000);
   }
-  bindAppMenu(data, grid, gallery.load, on);
+  bindAppMenu(data, grid, gallery.load, on, gallery.clearCache);
   gallery.render();
 })();

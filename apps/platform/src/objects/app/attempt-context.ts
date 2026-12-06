@@ -10,7 +10,7 @@ import {
 } from "../../lib/files.ts"
 import { type Caller, FUNCTION_LIMITS, type Op } from "./functions.ts"
 import { CALLBACK_URL_MS, callbackUrlQuery } from "./hooks.ts"
-import { fetchPublicFile, putReservedFile } from "./uploads.ts"
+import { fetchPublicFile, HOLD_MS, putReservedFile } from "./uploads.ts"
 import { appOrigin } from "@openbelt/model/hosts"
 import {
   type AppConfig,
@@ -43,6 +43,7 @@ export type AttemptRun = {
   readonly chain: ReadonlyArray<string>
   readonly sendsForReal: boolean
   readonly readonly: boolean
+  readonly aiDbOnly?: boolean | undefined
   readonly unseen: Unseen
   readonly turn: boolean
   readonly seat: Seat | undefined
@@ -259,10 +260,13 @@ export const createAttemptHostOps = (
         run.caller?.email ??
         (run.authority.kind === "person" ? run.authority.email : `app:${name()}`)
 
+      // Not renewed: a fetch slower than HOLD_MS just stops holding room, and still settles below.
       const room = yield* workspaceStub(workspace).filesReserve(
         state.id.toString(),
+        fileId,
         fetched.length,
         Runtime.fileLimits.workspace,
+        HOLD_MS,
       )
 
       if (!room.ok) {
@@ -280,7 +284,7 @@ export const createAttemptHostOps = (
       const stored = yield* Runtime.away(putReservedFile(key, fetched.body, type, fetched.length))
 
       if (!stored.ok) {
-        yield* workspaceStub(workspace).filesRelease(state.id.toString(), fetched.length)
+        yield* workspaceStub(workspace).filesUnhold(fileId)
 
         return yield* new Refused({
           message: `ctx.files.fromUrl: ${stored.error}`,
@@ -298,6 +302,7 @@ export const createAttemptHostOps = (
         author,
         new Date().toISOString(),
       )
+      yield* workspaceStub(workspace).filesSettle(fileId, stored.size)
       yield* bookSweep()
 
       const path = `/a/${name()}${fileEnv === "" ? "" : `/_preview/${encodeURIComponent(fileEnv)}`}/_files/${fileId}`

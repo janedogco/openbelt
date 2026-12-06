@@ -54,6 +54,28 @@ const extractField = (data: Json, field: string): Json | undefined => {
   return cur
 }
 
+/** Strings in SQLite's order (UTF-8 bytes, which is code points), not JS's (UTF-16 units: an emoji sorts below U+E000-U+FFFF). */
+const textOrder = (a: string, b: string): number => {
+  if (a === b) return 0
+
+  const left = a[Symbol.iterator]()
+  const right = b[Symbol.iterator]()
+
+  for (;;) {
+    const x = left.next()
+    const y = right.next()
+
+    if (x.done === true) return y.done === true ? 0 : -1
+
+    if (y.done === true) return 1
+
+    const cx = x.value.codePointAt(0) ?? 0
+    const cy = y.value.codePointAt(0) ?? 0
+
+    if (cx !== cy) return cx < cy ? -1 : 1
+  }
+}
+
 export const matchesWhere = (data: Json, conditions: ReadonlyArray<FieldCondition>): boolean => {
   for (const cond of conditions) {
     const val = extractField(data, cond.field)
@@ -88,13 +110,13 @@ export const matchesWhere = (data: Json, conditions: ReadonlyArray<FieldConditio
 
     if (!Predicate.isString(val)) return false
 
-    if (Predicate.isString(cond.gt) && !(val > cond.gt)) return false
+    if (Predicate.isString(cond.gt) && !(textOrder(val, cond.gt) > 0)) return false
 
-    if (Predicate.isString(cond.gte) && !(val >= cond.gte)) return false
+    if (Predicate.isString(cond.gte) && !(textOrder(val, cond.gte) >= 0)) return false
 
-    if (Predicate.isString(cond.lt) && !(val < cond.lt)) return false
+    if (Predicate.isString(cond.lt) && !(textOrder(val, cond.lt) < 0)) return false
 
-    if (Predicate.isString(cond.lte) && !(val <= cond.lte)) return false
+    if (Predicate.isString(cond.lte) && !(textOrder(val, cond.lte) <= 0)) return false
   }
 
   return true
@@ -133,7 +155,7 @@ const compareSqliteValues = (a: Json | undefined, b: Json | undefined): number =
     return na < nb ? -1 : na > nb ? 1 : 0
   }
 
-  if (ra === 2 && Predicate.isString(a) && Predicate.isString(b)) return a < b ? -1 : a > b ? 1 : 0
+  if (ra === 2 && Predicate.isString(a) && Predicate.isString(b)) return textOrder(a, b)
 
   return 0
 }

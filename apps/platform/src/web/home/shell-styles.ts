@@ -51,8 +51,7 @@ body:has(.ob-shell) { --toast-offset: 0px; }
 .ws-mark.lg { --size: 44px; margin: 0; }
 .ob-bar .btn-ghost:hover { background: var(--openbelt-color-sidebar-selected); }
 .ob-bar .btn-square .icon { width: 15px; height: 15px; vertical-align: 0; }
-.ob-bar-gear { position: relative; color: var(--openbelt-color-muted); text-decoration: none; }
-.ob-bar-gear:hover, .ob-bar-gear.is-on { color: var(--openbelt-color-primary); }
+.ob-bar-gear { position: relative; text-decoration: none; }
 .ob-bar-gear.is-on { background: var(--openbelt-color-sidebar-selected); }
 .ob-bar-gear .gear-badge { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; corner-shape: round; background: var(--openbelt-color-primary); box-shadow: 0 0 0 2px var(--openbelt-color-sidebar); }
 .avatar-btn { display: inline-grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: var(--openbelt-radius-full); corner-shape: round; background: transparent; cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease), transform 70ms ease; }
@@ -85,7 +84,8 @@ body:has(.ob-shell) { --toast-offset: 0px; }
 .fb-attach { display: inline-flex; align-items: center; gap: 6px; height: var(--openbelt-control-height); padding: 0 10px; border: 0; border-radius: var(--openbelt-radius-full); background: transparent; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); font-weight: 550; cursor: pointer; transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }
 .fb-attach:hover { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
 .fb-attach .icon { width: 14px; height: 14px; }
-.fb-send .kbd { margin-left: 4px; padding: 0 4px; background: color-mix(in srgb, var(--openbelt-color-on-action) 16%, transparent); color: var(--openbelt-color-on-action); font-size: 11px; }
+.fb-send .kbd { margin-left: 4px; padding: 0 4px; background: color-mix(in srgb, var(--openbelt-color-on-accent) 16%, transparent); color: var(--openbelt-color-on-accent); font-size: 11px; }
+.fb-send:disabled .kbd { background: color-mix(in srgb, var(--openbelt-color-primary) 8%, transparent); color: inherit; }
 .fb-send[aria-busy="true"] { opacity: 0.7; cursor: progress; }
 .ob-canvas-wrap { flex: 1; padding: 0 10px 10px; min-width: 0; display: flex; }
 .ob-canvas { flex: 1; min-width: 0; background: var(--openbelt-color-neutral); border-radius: var(--openbelt-radius-lg); clip-path: var(--openbelt-squircle-lg); min-height: calc(100dvh - 64px); display: flex; flex-direction: column; }

@@ -33,7 +33,7 @@
     }
 
     connect.addEventListener("close", () => step("pick"))
-    document.addEventListener("click", (e) => {
+    on(document, "click", (e) => {
       const target = e.target
 
       if (!(target instanceof Element)) return
@@ -49,6 +49,17 @@
       const firstInput = connect.querySelector("[data-step]:not([hidden]) input")
 
       if (firstInput instanceof HTMLElement) firstInput.focus()
+    })
+  }
+
+  for (const f of document.querySelectorAll("form.make")) {
+    f.addEventListener("submit", () => {
+      const b = /** @type {HTMLButtonElement | null} */ (f.querySelector("button[type=submit]"))
+
+      if (!b) return
+
+      b.disabled = true
+      b.setAttribute("aria-busy", "true")
     })
   }
 }

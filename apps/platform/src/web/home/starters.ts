@@ -222,12 +222,12 @@ export const starterDetail = (
     <div class="frows">${starters.filter((other) => other.name !== s.name).map(starterRow)}</div>`
 
 export const start = (origin: string): SafeHtml =>
-  html`<div class="empty boxed start">
+  html`<div class="empty start">
     ${STACK}<b>No apps yet</b>
     <ol class="steps">
       <li class="step" id="step-connect">
         <span class="n">1</span><span class="what"><b>Connect your agent</b></span
-        ><button type="button" class="btn btn-plain" data-open="connect">
+        ><button type="button" class="btn btn-secondary" data-open="connect">
           ${icon("bot")}Connect
         </button>
       </li>
@@ -235,7 +235,7 @@ export const start = (origin: string): SafeHtml =>
         <span class="n">2</span><span class="what"><b>Build your first app</b></span
         ><button
           type="button"
-          class="btn btn-plain"
+          class="btn btn-secondary"
           data-copy="${`Build me ${IDEA} on OpenBelt (${new URL(origin).host})`}"
         >
           ${icon("copy")}Copy prompt

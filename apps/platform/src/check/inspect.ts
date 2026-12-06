@@ -32,6 +32,8 @@ export const checkTimeLimit = (people: number, tools: boolean) =>
 
 const READ_LIMIT_MS = 5000
 
+const COMMIT_TIMEOUT_MS = 6000
+
 const MAX_TEXT = 3000
 
 const MAX_CONTROLS = 40
@@ -311,15 +313,23 @@ export const inspect = async (browser: Browser, target: Sealed, started: number,
   }
 
   const load = async (tab: Tab) => {
+    const loadStarted = Date.now()
+
     try {
-      const response = await within(LOAD_TIMEOUT_MS + 1000, "loading the page", () =>
+      const response = await within(COMMIT_TIMEOUT_MS + 1000, "loading the page", () =>
         tab.page.goto(target.root + target.path.replace(/^\//, ""), {
-          waitUntil: "load",
-          timeout: LOAD_TIMEOUT_MS,
+          waitUntil: "commit",
+          timeout: COMMIT_TIMEOUT_MS,
         }),
       )
 
       if (!stop.signal.aborted) status ??= response?.status() ?? tab.document.status ?? null
+
+      const remaining = Math.max(LOAD_TIMEOUT_MS - (Date.now() - loadStarted), 1000)
+
+      await within(remaining + 1000, "loading the page", () =>
+        tab.page.waitForLoadState("load", { timeout: remaining }),
+      )
 
       return true
     } catch (cause) {
@@ -505,14 +515,23 @@ export const inspect = async (browser: Browser, target: Sealed, started: number,
 
     lap("steps")
 
-    const summaries = await Promise.all(
-      tabs.map((tab) =>
-        within(READ_LIMIT_MS, "reading the page", () => tab.page.evaluate(SUMMARY)).then(
-          (raw) => Option.getOrElse(decodeSummary(String(raw)), () => EMPTY),
-          () => EMPTY,
-        ),
-      ),
-    )
+    // When no tab ever received a document response (e.g. a wedged remote browser stuck on about:blank),
+    // skip reading the DOM and taking screenshots rather than burning two more 5s timeouts on a dead page.
+    const nothingLoaded =
+      status === null &&
+      seen.errors.length > 0 &&
+      tabs.every((tab) => tab.document.status === undefined && tab.requests.length === 0)
+
+    const summaries = nothingLoaded
+      ? tabs.map(() => EMPTY)
+      : await Promise.all(
+          tabs.map((tab) =>
+            within(READ_LIMIT_MS, "reading the page", () => tab.page.evaluate(SUMMARY)).then(
+              (raw) => Option.getOrElse(decodeSummary(String(raw)), () => EMPTY),
+              () => EMPTY,
+            ),
+          ),
+        )
 
     lap("read")
 
@@ -548,7 +567,7 @@ export const inspect = async (browser: Browser, target: Sealed, started: number,
       )
 
     const screenshot =
-      target.screenshot === "none" || current === undefined
+      nothingLoaded || target.screenshot === "none" || current === undefined
         ? undefined
         : target.screenshot === "gallery"
           ? await gallery(current.page)

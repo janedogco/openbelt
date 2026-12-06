@@ -2,7 +2,13 @@ import type * as Runtime from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import type { Caller } from "./functions.ts"
 import type { Charge, LiveRan, Spec as LiveSpec } from "./live.ts"
-import { type Json, type Missing, newTrace, type RunAuthority } from "@openbelt/model"
+import {
+  bookedAuthority,
+  type Json,
+  type Missing,
+  newTrace,
+  type RunAuthority,
+} from "@openbelt/model"
 import { publicFunction } from "../../lib/public.ts"
 import { settingsOf } from "./versions.ts"
 import type { AppBase, AppDataAccess } from "./context.ts"
@@ -34,7 +40,7 @@ export const openFunctionsQuery = (
         input: args.input,
         caller: args.caller,
         via: "cache",
-        origin: args.authority,
+        origin: bookedAuthority(args.authority),
         trace: newTrace(),
         readonly: true,
         forceRefreshKey: args.flightKey,
@@ -69,7 +75,7 @@ export const openFunctionsQuery = (
               ok: true,
               result: ran.result,
               reads: {
-                ...(ran.read ?? { docs: [], collections: [], everything: true }),
+                ...(ran.read ?? { docs: [], collections: [], filtered: [], everything: true }),
                 clock: ran.clock,
               },
             }

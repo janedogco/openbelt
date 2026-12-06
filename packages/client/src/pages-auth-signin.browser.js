@@ -10,6 +10,65 @@
         emailInput.value = field.value
       }
 
+      const desktopAuth =
+        /** @type {{ openbeltDesktop?: { auth?: { signInInBrowser?: (opts: { provider: string; next: string }) => Promise<{ ok?: boolean }> } } }} */ (
+          /** @type {unknown} */ (globalThis)
+        ).openbeltDesktop?.auth
+
+      if (
+        form.classList.contains("provider-form") &&
+        typeof desktopAuth?.signInInBrowser === "function"
+      ) {
+        const action = form.getAttribute("action") ?? ""
+        const match = /^\/_signin\/([a-z]+)$/.exec(action)
+
+        if (match && match[1]) {
+          event.preventDefault()
+
+          const nextInput = /** @type {HTMLInputElement | null} */ (form.elements.namedItem("next"))
+          const nextVal = nextInput?.value ?? "/"
+          const button = event.submitter
+
+          if (button instanceof HTMLElement) {
+            button.setAttribute("aria-busy", "true")
+          }
+
+          let notice = document.getElementById("ob-desktop-browser-signin-note")
+
+          if (!(notice instanceof HTMLElement)) {
+            notice = document.createElement("p")
+            notice.id = "ob-desktop-browser-signin-note"
+            notice.className = "small"
+            notice.style.textAlign = "center"
+            form.insertAdjacentElement("afterend", notice)
+          }
+
+          notice.textContent = "Opening your browser to finish signing in…"
+
+          void desktopAuth
+            .signInInBrowser({ provider: match[1], next: nextVal })
+            .then((res) => {
+              if (res && res.ok === true) {
+                notice.textContent =
+                  "Finish signing in in your browser. You'll return here automatically."
+
+                if (button instanceof HTMLElement) button.removeAttribute("aria-busy")
+              } else {
+                notice.textContent = ""
+                form.submit()
+              }
+
+              return undefined
+            })
+            .catch(() => {
+              notice.textContent = ""
+              form.submit()
+            })
+
+          return
+        }
+      }
+
       const button = event.submitter
 
       if (button) setTimeout(() => button.setAttribute("aria-busy", "true"))

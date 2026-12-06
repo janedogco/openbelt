@@ -45,7 +45,7 @@ const archivedRow = (item: ArchivedDraft): SafeHtml => {
     data-archived-app="${item.app}"
     data-find="${`${item.app} ${label}`.toLowerCase()}"
   >
-    <a class="archived-main" href="${`/a/${encodeURIComponent(item.app)}?edit=1`}">
+    <a class="archived-main" href="${`/d/${encodeURIComponent(item.app)}`}">
       <span class="app-tile" style="--tile:${item.color};--size:42px" aria-hidden="true"
         >${label.charAt(0).toUpperCase()}</span
       >

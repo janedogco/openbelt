@@ -6,6 +6,10 @@
   --openbelt-color-on-primary: #0c0b0a;
   --openbelt-color-action: #35332e;
   --openbelt-color-on-action: #f8f7f3;
+  --openbelt-color-accent: #3f66f0;
+  --openbelt-color-on-accent: #ffffff;
+  --openbelt-color-danger: #d93a35;
+  --openbelt-color-on-danger: #ffffff;
   --openbelt-color-neutral: #0c0b0a;
   --openbelt-color-backdrop: #000000;
   --openbelt-color-surface: #181714;
@@ -79,6 +83,10 @@
   --openbelt-color-on-primary: #fffefb;
   --openbelt-color-action: #0c0b0a;
   --openbelt-color-on-action: #fffefb;
+  --openbelt-color-accent: #2447d6;
+  --openbelt-color-on-accent: #ffffff;
+  --openbelt-color-danger: #c62a22;
+  --openbelt-color-on-danger: #ffffff;
   --openbelt-color-neutral: #fffefb;
   --openbelt-color-backdrop: #fffefb;
   --openbelt-color-surface: #f8f7f3;
@@ -105,6 +113,10 @@
     --openbelt-color-on-primary: #fffefb;
     --openbelt-color-action: #0c0b0a;
     --openbelt-color-on-action: #fffefb;
+    --openbelt-color-accent: #2447d6;
+    --openbelt-color-on-accent: #ffffff;
+    --openbelt-color-danger: #c62a22;
+    --openbelt-color-on-danger: #ffffff;
     --openbelt-color-neutral: #fffefb;
     --openbelt-color-backdrop: #fffefb;
     --openbelt-color-surface: #f8f7f3;

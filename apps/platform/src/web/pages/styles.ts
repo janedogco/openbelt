@@ -105,26 +105,22 @@ export const AGENTS_CSS = `${AGENT_CONNECT_CSS}
 .made-tabs .seg { display: flex; }
 .made-tabs .seg > button { flex: 1; }
 .made-panel { display: grid; gap: var(--openbelt-space-sm); }
-#agents .crow { padding: var(--openbelt-space-xs) var(--openbelt-space-xs) var(--openbelt-space-xs) var(--openbelt-space-md); min-height: 52px; }
-#agents a.crow { padding-right: var(--openbelt-space-md); }
+#agents .crow { padding: var(--openbelt-space-xs) var(--openbelt-space-md); min-height: 52px; }
 #agents .crow .agent-mark { --size: 36px; border-radius: var(--openbelt-tile-radius); }
-#agents .crow .acts { flex: none; display: flex; align-items: center; gap: 2px; }
-#agents .crow .acts form { display: contents; }
-#agents div.crow:hover { background: none; }
-#agents div.crow:hover .name { text-decoration: none; }
 @media (max-width: 560px) {
   .agent-connect .make .two { grid-template-columns: minmax(0, 1fr); }
 }
 .pp-head > .agent-mark { --size: 56px; }
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--openbelt-space-xs) var(--openbelt-space-xl); margin: 0; font: var(--openbelt-type-body-sm); }
+.confirm .facts { margin-top: var(--openbelt-space-md); }
 .facts dt { color: var(--openbelt-color-muted); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 .facts code { font: var(--openbelt-type-mono-sm); }
-.change h2 { margin: 0 0 var(--openbelt-space-lg); font: var(--openbelt-type-h5); letter-spacing: var(--openbelt-tracking-h5); outline: none; }
-.change footer { display: flex; justify-content: flex-end; gap: var(--openbelt-space-xs); margin-top: var(--openbelt-space-md); }
 ${DIALS_CSS}`
 
 export const ALONE = `
+@view-transition { navigation: auto; }
+@media (prefers-reduced-motion: reduce) { @view-transition { navigation: none; } }
 body { background: var(--openbelt-color-neutral); color: var(--openbelt-color-primary); }
 .alone { box-sizing: border-box; max-width: 24rem; min-height: 100dvh; margin: 0 auto; padding: calc(env(safe-area-inset-top) + var(--openbelt-space-xl)) var(--openbelt-space-md) calc(env(safe-area-inset-bottom) + var(--openbelt-space-lg)); display: flex; flex-direction: column; gap: var(--openbelt-space-xs); text-align: center; }
 .alone::before { content: ""; flex: 1 0 0; }

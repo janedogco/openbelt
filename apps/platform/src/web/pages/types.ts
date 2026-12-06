@@ -58,13 +58,17 @@ export type WorkspacePage =
   | { readonly kind: "requests" }
   | { readonly kind: "request"; readonly connection: string; readonly want: Want }
   | { readonly kind: "catalog" }
+  | { readonly kind: "import" }
   | { readonly kind: "provider"; readonly id: string }
   | { readonly kind: "address" }
   | { readonly kind: "billing" }
   | { readonly kind: "settings" }
 
 export const isConnectionsPage = (page: WorkspacePage) =>
-  page.kind === "catalog" || page.kind === "provider" || page.kind === "address"
+  page.kind === "catalog" ||
+  page.kind === "import" ||
+  page.kind === "provider" ||
+  page.kind === "address"
 
 const decodeWant = Schema.decodeUnknownOption(Want)
 
@@ -97,6 +101,7 @@ export const workspacePageAt = (below: string): WorkspacePage | undefined => {
   return Match.value(below).pipe(
     Match.when("requests", () => ({ kind: "requests" as const })),
     Match.when("connections/add", () => ({ kind: "catalog" as const })),
+    Match.when("connections/import", () => ({ kind: "import" as const })),
     Match.when("connections/address", () => ({ kind: "address" as const })),
     Match.when("billing", () => ({ kind: "billing" as const })),
     Match.when("workspace", () => ({ kind: "settings" as const })),
@@ -417,6 +422,8 @@ export type SignInView =
       readonly email: string
       readonly problem: string | null
       readonly inbox: Inbox | null
+      /** Configured in OPENBELT_SIGNIN_FIXED: no email was sent; prompt directly for the static sign-in code. */
+      readonly fixed?: boolean
     } & SignInExtras)
   | {
       readonly step: "link"

@@ -1,13 +1,18 @@
 // Solid 2.0 Studio island: live streaming agent chat, grouped tool steps, draft preview sync,
 // Desktop/Phone width toggle, and one-click Save into live.
-import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, flush, onSettled, Show } from "solid-js"
 import { IconLeft } from "./icons.tsx"
-import { createPreviewHost, type PreviewHost } from "./preview.ts"
+import {
+  createPreviewHost,
+  type LoadDraftOptions,
+  type LoadLiveOptions,
+  type PreviewHost,
+} from "./preview.ts"
 import { attachMobileSheet, type SheetController } from "./sheet.ts"
 import { createStudioActions } from "./StudioActions.ts"
 import { formatElapsed, groupFeed, StudioFeed } from "./StudioFeed.tsx"
-import { StudioComposer, StudioDraftBanner, StudioToolbar } from "./StudioSheet.tsx"
-import type { StudioActivity, StudioBootConfig, StudioView } from "./types.ts"
+import { StudioComposer, StudioMobilePreviewBar, StudioToolbar } from "./StudioSheet.tsx"
+import type { StudioActivity, StudioBootConfig, StudioToast, StudioView } from "./types.ts"
 
 export function StudioApp(props: {
   readonly config: StudioBootConfig
@@ -52,8 +57,9 @@ export function StudioApp(props: {
   const [isArchived, setIsArchived] = createSignal(false)
   const [restoring, setRestoring] = createSignal(false)
   const [widthMode, setWidthMode] = createSignal<"desktop" | "phone">("desktop")
+  const [previewTarget, setPreviewTarget] = createSignal<"draft" | "live">("draft")
   const [errorText, setErrorText] = createSignal<string | null>(null)
-  const [toastText, setToastText] = createSignal<string | null>(null)
+  const [toast, setToast] = createSignal<StudioToast | null>(null)
   const [activity, setActivity] = createSignal<StudioActivity | null>(null)
   const [wsDisconnected, setWsDisconnected] = createSignal(false)
   const [isDesktop, setIsDesktop] = createSignal(!matchMedia("(max-width: 820px)").matches)
@@ -76,6 +82,7 @@ export function StudioApp(props: {
     () => hasDraft() || (view().draftVersion !== null && view().draftVersion !== liveVersion()),
   )
 
+  const canCompareLive = createMemo(() => liveVersion() !== null && hasUnsaved())
   const canSave = createMemo(() => !isWorking() && !saving() && hasUnsaved())
   const blocks = createMemo(() => groupFeed(view().items))
 
@@ -111,10 +118,10 @@ export function StudioApp(props: {
     return act !== null && (act.thinking !== "" || act.detail !== "")
   })
 
-  const showToast = (msg: string) => {
-    setToastText(msg)
+  const showToast = (text: string, icon: StudioToast["icon"] = "check") => {
+    setToast({ text, icon })
     clearTimeout(toastTimer)
-    toastTimer = setTimeout(() => setToastText(null), 4000)
+    toastTimer = setTimeout(() => setToast(null), 4000)
   }
 
   const scrollFeed = () => {
@@ -134,12 +141,40 @@ export function StudioApp(props: {
     return previewHost
   }
 
-  const syncIframeToDraft = (nextDraftUrl: string, version: string | null, force = false) => {
-    ensurePreview().loadDraft(nextDraftUrl, version, force)
+  const syncIframeToDraft = (
+    nextDraftUrl: string,
+    version: string | null,
+    options?: LoadDraftOptions,
+  ) => {
+    ensurePreview().loadDraft(nextDraftUrl, version, options)
   }
 
-  const syncIframeToLive = () => {
-    ensurePreview().loadLive(props.config.liveSrc)
+  const syncIframeToLive = (options?: LoadLiveOptions) => {
+    ensurePreview().loadLive(props.config.liveSrc, options)
+  }
+
+  const resolvedDraftUrl = () =>
+    draftUrl() ??
+    `${props.config.appOrigin}/_preview/${encodeURIComponent(view().preview ?? props.config.preview)}/`
+
+  const handleSetPreviewTarget = (target: "draft" | "live") => {
+    if (target === previewTarget()) return
+
+    if (target === "live" && !canCompareLive()) return
+
+    const beforeSwap = () => {
+      setPreviewTarget(target)
+      flush()
+    }
+
+    if (target === "live") {
+      syncIframeToLive({ animate: true, beforeSwap })
+    } else {
+      const url = resolvedDraftUrl()
+
+      setDraftUrl(url)
+      syncIframeToDraft(url, view().draftVersion, { force: true, animate: true, beforeSwap })
+    }
   }
 
   const actions = createStudioActions({
@@ -173,12 +208,16 @@ export function StudioApp(props: {
     setDiscarding,
     setRestoring,
     setWidthMode,
+    previewTarget,
+    setPreviewTarget,
     setErrorText,
     setActivity,
     setWsDisconnected,
     ensurePreview,
-    syncIframeToDraft,
-    syncIframeToLive,
+    syncIframeToDraft: (nextDraftUrl, version, options) =>
+      syncIframeToDraft(nextDraftUrl, version, options),
+    syncIframeToLive: (forceReload) =>
+      syncIframeToLive(forceReload === true ? { forceReload: true } : undefined),
     onClose: props.onClose,
     showToast,
     focusInput: () => inputEl?.focus(),
@@ -204,13 +243,20 @@ export function StudioApp(props: {
 
       if (ver !== liveVersion()) setHasDraft(true)
 
-      const url =
-        draftUrl() ??
-        `${props.config.appOrigin}/_preview/${encodeURIComponent(view().preview ?? props.config.preview)}/`
+      const url = resolvedDraftUrl()
 
       setDraftUrl(url)
+      setPreviewTarget("draft")
 
-      if (props.isOpen()) syncIframeToDraft(url, ver)
+      if (props.isOpen()) syncIframeToDraft(url, ver, { animate: loaded() })
+    },
+  )
+
+  // Reset previewTarget to draft if Live comparison is no longer available
+  createEffect(
+    () => canCompareLive(),
+    (canCompare) => {
+      if (!canCompare && previewTarget() !== "draft") setPreviewTarget("draft")
     },
   )
 
@@ -220,14 +266,13 @@ export function StudioApp(props: {
     (open) => {
       if (!open) return
 
+      setPreviewTarget("draft")
       const ver = view().draftVersion
 
       if (hasUnsaved() || (liveVersion() === null && ver !== null)) {
-        const url =
-          draftUrl() ??
-          `${props.config.appOrigin}/_preview/${encodeURIComponent(view().preview ?? props.config.preview)}/`
+        const url = resolvedDraftUrl()
 
-        syncIframeToDraft(url, ver, true)
+        syncIframeToDraft(url, ver, { force: true })
       }
 
       if (loaded()) void actions.fetchState()
@@ -329,6 +374,7 @@ export function StudioApp(props: {
       return
     }
 
+    setPreviewTarget("draft")
     setWidthMode("desktop")
     syncIframeToLive()
     props.onClose()
@@ -347,32 +393,37 @@ export function StudioApp(props: {
         backMount={props.backMount}
         headerMount={props.headerMount}
         widthMode={widthMode}
-        canSave={canSave}
-        saving={saving}
-        toastText={toastText}
-        onClose={handleClose}
-        onSetWidthMode={setWidthMode}
-        onSave={() => void actions.saveDraft()}
-      />
-
-      <StudioDraftBanner
-        bannerMount={props.bannerMount}
-        headerMount={props.headerMount}
-        isOpen={props.isOpen}
+        canCompareLive={canCompareLive}
+        previewTarget={previewTarget}
         hasUnsaved={hasUnsaved}
         liveVersion={liveVersion}
         isArchived={isArchived}
         archiveConfirm={archiveConfirm}
         discardConfirm={discardConfirm}
+        canSave={canSave}
         saving={saving}
         archiving={archiving}
         discarding={discarding}
         restoring={restoring}
+        toast={toast}
+        onClose={handleClose}
+        onSetWidthMode={setWidthMode}
+        onSetPreviewTarget={handleSetPreviewTarget}
         onSetArchiveConfirm={setArchiveConfirm}
         onSetDiscardConfirm={setDiscardConfirm}
+        onSave={() => void actions.saveDraft()}
         onArchive={() => void actions.archiveDraft()}
         onDiscard={() => void actions.discardDraft()}
         onRestore={() => void actions.restoreDraft()}
+      />
+
+      <StudioMobilePreviewBar
+        bannerMount={props.bannerMount}
+        headerMount={props.headerMount}
+        isOpen={props.isOpen}
+        canCompareLive={canCompareLive}
+        previewTarget={previewTarget}
+        onSetPreviewTarget={handleSetPreviewTarget}
       />
 
       <div
@@ -418,7 +469,6 @@ export function StudioApp(props: {
         <StudioFeed
           aiConnected={aiConnected}
           connectUrl={connectUrl}
-          loaded={loaded}
           blocks={blocks}
           isWorking={isWorking}
           optimisticMsg={optimisticMsg}

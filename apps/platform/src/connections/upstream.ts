@@ -35,6 +35,7 @@ import {
 export {
   correlation,
   lookedUp,
+  pinned,
   REACH,
   type Reach,
   redact,

@@ -138,7 +138,7 @@ export const createAppBase = Effect.fnUntraced(function* (
           reader:
             tag.audience === "public"
               ? { audience: "public" }
-              : { audience: "workspace", me: tag.viewer },
+              : { audience: "workspace", me: tag.viewer, groups: tag.groups ?? [] },
         })
     }
 

@@ -69,10 +69,11 @@ declare module "electron" {
     getZoomLevel(): number
     setZoomLevel(level: number): void
     executeJavaScript(code: string): Promise<JsEvalResult>
+    insertCSS(css: string): Promise<string>
     capturePage(): Promise<NativeImage>
     startDrag(item: { file: string; icon: NativeImage }): void
     on(
-      event: "will-navigate" | "will-redirect",
+      event: "will-navigate" | "will-redirect" | "did-navigate",
       listener: (event: ElectronEvent, url: string) => void,
     ): this
     on(
@@ -80,7 +81,18 @@ declare module "electron" {
       listener: (event: ElectronEvent, title: string, explicitSet: boolean) => void,
     ): this
     on(event: "will-attach-webview", listener: (event: ElectronEvent) => void): this
-    on(event: "destroyed" | "did-navigate", listener: () => void): this
+    on(
+      event: "console-message",
+      listener: (
+        details: ElectronEvent & {
+          level?: string
+          message?: string
+          lineNumber?: number
+          sourceId?: string
+        },
+      ) => void,
+    ): this
+    on(event: "destroyed" | "dom-ready", listener: () => void): this
     on(event: string, listener: (...args: ReadonlyArray<never>) => void): this
     once(event: "render-process-gone" | "did-finish-load", listener: () => void): this
     once(event: string, listener: (...args: ReadonlyArray<never>) => void): this
@@ -199,6 +211,7 @@ declare module "electron" {
     capturePage(): Promise<NativeImage>
     show(): void
     showInactive(): void
+    restore(): void
     hide(): void
     focus(): void
     close(): void
@@ -361,7 +374,7 @@ declare module "electron" {
     focus(options?: { steal?: boolean }): void
     quit(): void
     setAsDefaultProtocolClient(protocol: string): boolean
-    getLoginItemSettings(): { openAtLogin: boolean }
+    getLoginItemSettings(): { openAtLogin: boolean; wasOpenedAtLogin?: boolean }
     setLoginItemSettings(settings: { openAtLogin: boolean }): void
     startAppShimServer?: (options: { name: string }) => void
     stopAppShimServer?: () => void
@@ -384,6 +397,10 @@ declare module "electron" {
     on(event: "quit", listener: (event: ElectronEvent, exitCode: number) => void): void
     on(event: "open-url", listener: (event: ElectronEvent, url: string) => void): void
     on(
+      event: "activate",
+      listener: (event: ElectronEvent, hasVisibleWindows: boolean) => void,
+    ): void
+    on(
       event: "second-instance",
       listener: (event: ElectronEvent, argv: Array<string>) => void,
     ): void
@@ -394,6 +411,27 @@ declare module "electron" {
     on(
       event: "app-shim-version-mismatch",
       listener: (event: ElectronEvent, bundlePath: string) => void,
+    ): void
+  }
+
+  export const autoUpdater: {
+    setFeedURL(options: { url: string; serverType?: "default" | "json" }): void
+    checkForUpdates(): void
+    quitAndInstall(): void
+    on(event: "error", listener: (error: Error) => void): void
+    on(
+      event: "update-downloaded",
+      listener: (
+        event: ElectronEvent,
+        releaseNotes: string,
+        releaseName: string,
+        releaseDate: Date,
+        updateURL: string,
+      ) => void,
+    ): void
+    on(
+      event: "checking-for-update" | "update-available" | "update-not-available",
+      listener: () => void,
     ): void
   }
 

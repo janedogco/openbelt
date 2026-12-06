@@ -1,9 +1,19 @@
 // WorkspaceDO Studio session persistence (`studio_sessions` table): tracks active & archived
-// Studio drafts per person without waking AgentDOs.
+// Studio drafts per person without waking AgentDOs, plus short-lived single-app draft MCP leases
+// for local OpenBelt Desktop Studio agents.
+import { AppName, PersonId } from "@openbelt/model"
 import * as Effect from "effect/Effect"
+import * as Schema from "effect/Schema"
+import { decodePersonId, hashToken, hex, type TokenCheck } from "../../people/types.ts"
 import type { WorkspaceBase } from "./context.ts"
 
-/** Create/migrate WorkspaceDO's `studio_sessions` table on startup. */
+export const STUDIO_LEASE_PREFIX = "st_"
+
+const STUDIO_LEASE_TTL_MS = 15 * 60_000
+
+const decodeAppName = Schema.decodeUnknownSync(AppName)
+
+/** Create/migrate WorkspaceDO's `studio_sessions` and `studio_mcp_leases` tables on startup. */
 export const initWorkspaceStudioSchema = Effect.fn("WorkspaceDO.initStudioSchema")(function* (
   sql: WorkspaceBase["sql"],
 ) {
@@ -18,6 +28,13 @@ export const initWorkspaceStudioSchema = Effect.fn("WorkspaceDO.initStudioSchema
 
   if (studioArchivedCol?.n === 0)
     yield* sql.exec("ALTER TABLE studio_sessions ADD COLUMN archived_at INTEGER")
+
+  yield* sql.exec(`CREATE TABLE IF NOT EXISTS studio_mcp_leases (
+    hash TEXT PRIMARY KEY,
+    id TEXT NOT NULL,
+    person_id TEXT NOT NULL,
+    app TEXT NOT NULL,
+    expires_at INTEGER NOT NULL)`)
 })
 
 export const openWorkspaceStudio = (base: WorkspaceBase) => {
@@ -194,6 +211,70 @@ export const openWorkspaceStudio = (base: WorkspaceBase) => {
         updatedAt: r.updated_at,
         archivedAt: r.archived_at,
       }))
+    }),
+
+    /** Issue a short-lived, draft-only, single-app MCP lease for OpenBelt Desktop local Studio turns. */
+    studioMcpLease: Effect.fn("WorkspaceDO.studioMcpLease")(function* (
+      personId: string,
+      appName: string,
+    ) {
+      const now = Date.now()
+
+      yield* sql.exec("DELETE FROM studio_mcp_leases WHERE expires_at <= ?", now)
+
+      const token = `${STUDIO_LEASE_PREFIX}${hex(24)}`
+      const id = `stl_${hex(6)}`
+      const expiresAt = now + STUDIO_LEASE_TTL_MS
+
+      yield* sql.exec(
+        "INSERT INTO studio_mcp_leases (hash, id, person_id, app, expires_at) VALUES (?, ?, ?, ?, ?)",
+        yield* hashToken(token),
+        id,
+        personId,
+        appName,
+        expiresAt,
+      )
+
+      return { token, id, expiresAt }
+    }),
+
+    /** Verify a `st_` desktop Studio MCP lease (draft-only, scoped to one app + mcp scope). */
+    checkStudioMcpLease: Effect.fnUntraced(function* (token: string) {
+      const [row] = yield* (yield* sql.exec<{
+        hash: string
+        id: string
+        person_id: string
+        app: string
+        expires_at: number
+      }>(
+        "SELECT hash, id, person_id, app, expires_at FROM studio_mcp_leases WHERE hash = ? LIMIT 1",
+        yield* hashToken(token),
+      )).toArray()
+
+      if (row === undefined) return { kind: "unknown" } satisfies TokenCheck
+
+      if (row.expires_at <= Date.now()) {
+        yield* sql.exec("DELETE FROM studio_mcp_leases WHERE hash = ?", row.hash)
+
+        return {
+          kind: "expired",
+          expired: new Date(row.expires_at).toISOString(),
+        } satisfies TokenCheck
+      }
+
+      const person = Schema.is(PersonId)(row.person_id)
+        ? row.person_id
+        : decodePersonId(row.person_id)
+
+      return yield* people.signedIn(
+        person,
+        "openbelt-desktop-studio",
+        row.id,
+        [decodeAppName(row.app)],
+        "draft",
+        "level",
+        ["mcp"],
+      )
     }),
   }
 }

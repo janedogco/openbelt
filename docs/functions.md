@@ -1,6 +1,6 @@
 ---
 title: Functions
-description: Server-side JavaScript functions (functions/<name>.js) for atomic transactions, live queries, secrets, external APIs, webhooks, schedules, and triggers.
+description: Server-side JavaScript functions for atomic transactions, live queries, secrets, external APIs, webhooks, schedules, triggers, long jobs, and Stripe payments.
 group: Building apps
 order: 3
 ---
@@ -53,7 +53,7 @@ Twenty users RSVPing for the last 8 spots concurrently get exactly 8: every run 
   without `preview_side_effects`, it returns `{ previewed: true, ... }`). Reference the file in a
   document or it is deleted after 24 hours. Each is a `db` call (`fromUrl` counts as an external
   request); another app's file is `missing`, and a query can't make a link or call `fromUrl`.
-- `webhooks`: `await webhooks.url(fn, { key, expiresIn })` mints a signed, time-limited callback URL (`{ url, expires, key }`) for a function in `"webhooks"` without manual `webhook_secret` setup. Deliveries verify signature and expiry, pass `key` in input, and dedupe redeliveries. `expiresIn` defaults to `"1h"` (max `"7d"`). Preview URLs invoke only that preview; queries cannot mint them.
+- `webhooks`: `await webhooks.url(fn, { key, expiresIn })` mints a signed, time-limited callback URL (`{ url, expires, key }`) for a function in `"webhooks"` without manual `webhook_secret` setup. Deliveries verify signature and expiry, pass `key` in input, and run once per body: a redelivery of the same body is answered from its first run, and another body at the same link (progress, then done) runs as its own delivery, so make the function safe to run for each event. `expiresIn` defaults to `"1h"` (max `"7d"`). Preview URLs invoke only that preview; queries cannot mint them.
 - `notify(to, { title, body, path })`: sends push notifications to workspace members (`to`: email or up to 50 emails) who opted in ([Users & auth](./viewers.md)). Tap opens `path` (default `"/"`); `title` 1-120 chars, `body` up to 500. Returns `{ devices, reached, notOptedIn }` (non-opted-in users are prompted once on next open). Outside emails fail. Counts as an external effect (no silent retries); queries cannot notify; previews require `preview_side_effects`.
 
 ```js
@@ -85,9 +85,9 @@ Do not store state or private caller data in module-level variables: sandboxes a
 
 ## Transactions and retries
 
-All `db` writes in a run commit atomically on return; throws and limit errors write nothing. If any read document or listed collection changes before commit, the run retries automatically up to 6 attempts (`ctx.run.attempt`), even if it threw, so errors reflect current data. Competing runs wait up to 2 seconds while a retry commits. Reads (`get`, plain `list`, and `list` with `where` or `orderBy`) see uncommitted writes made earlier in the same run; full-text `search` and paginated `cursor` reads must run before writing to that collection.
+All `db` writes in a run commit atomically on return; throws and limit errors write nothing. If what the run read changes before commit, the run retries automatically up to 6 attempts (`ctx.run.attempt`), even if it threw, so errors reflect current data. Competing runs wait up to 2 seconds while a retry commits. Reads (`get`, plain `list`, and `list` with `where` or `orderBy`) see uncommitted writes made earlier in the same run; full-text `search` and paginated `cursor` reads must run before writing to that collection.
 
-- **Reduce contention:** read by `get(id)` or keep counters in one document rather than listing a whole collection (`list` ties the run to the whole collection; `db.collections()` ties it to the whole app).
+- **Reduce contention:** read by `get(id)`, list with `where`, or keep counters in one document. A `list` with `where` ties the run to the documents it returned and the ones that match it; a plain `list`, a `search`, or a `cursor` page ties it to the whole collection; `db.collections()` ties it to the whole app.
 - **Isolate independent work:** for multi-source syncs that finish within 30s, fan out with `Promise.allSettled` over `"internal": true` helpers via `ctx.call` so each source commits independently; for larger or slower syncs, have the scheduled function only enqueue `ctx.later` jobs (no inline work before queueing) so one failing source never blocks the rest.
 - **Nested `ctx.call`:** read-only sub-calls share read dependencies with the caller; committing sub-calls commit immediately (re-read modified data if needed). Sub-calls cannot see the caller's uncommitted writes and throw if they touch them: pass needed values as input or write after `call` returns. Unawaited fetches and writes are still awaited before commit.
 - **External effects and conflicts:** a run that sent a non-GET/HEAD `fetch`, a non-read-only connection tool, `ctx.ai.run`, or `ctx.notify` cannot retry silently and fails with kind `conflict` on DB contention. Split the atomic DB step into an `"internal": true` helper and `await call(...)` before calling the external API:
@@ -115,7 +115,7 @@ const once = await db.query("attendees", { event })
 db.app("meetups").query("attendees", { event }).watch(render) // another app's query
 ```
 
-- Only watched queries whose read set changed re-run, and identical results are not resent.
+- Only watched queries whose reads a write could change re-run (for a `list` with `where`: a document it returned, or one that matches it), and identical results are not resent.
 - Queries calling `Date.now()` re-run every minute (keeping the app awake while watched); pass cutoffs as input when possible.
 - `db.fn` runs both functions and queries; `db.query` runs queries only.
 
@@ -191,7 +191,7 @@ Functions only reach external hosts, secrets, and connections declared in `openb
 
 ### Network
 
-- `"network"` allowlists public HTTPS hosts (`"api.example.com"`). OpenBelt hosts, private/local IPs, and DNS names resolving to them are blocked (`"localhost:<port>"` works only in `bun run dev` and verify).
+- `"network"` allowlists public HTTPS hosts (`"api.example.com"`). OpenBelt hosts, private/local IPs, and DNS names resolving to them are blocked (`"localhost:<port>"` works only in `bun run dev` and verify). A `fetch` goes to the address its host was checked at, so a name that changes address between the check and the connection reaches nothing private.
 - Identity/proxy headers (`Tailscale-*`, `Cf-*`, `X-Forwarded-*`, `X-OpenBelt-*`, `Host`) are stripped.
 - `fetch` does not follow redirects so secrets never leak across hosts: 3xx responses return as-is with `Location` (logged in `app_logs`); fetch the target yourself if its host is in `"network"`.
 
@@ -227,7 +227,9 @@ In previews, non-GET/HEAD fetches and non-read-only connection calls do not exec
 Background runs execute with `caller: null` and their `via` set. Webhook, trigger, and internal functions cannot be called directly (403 `not_callable`); scheduled functions can (for "refresh now" buttons). Your own functions can reach any of them via `call` or `later`.
 
 - **`schedules`:** 5-field cron (1-minute minimum step), IANA `timezone` (default `"UTC"`), optional `input`. Only live schedules run (`app_info` and page `await db.schedules()` show `next` and `last: { at, ok, ms, error, trace }`). Runs fire at a deterministic per-app offset within the minute; downtime-missed runs fire once. DST spring-forward shifts skipped times forward (collapsing multiple skipped times to one run at the transition); fall-back repeats `*` schedules and runs fixed-time schedules once.
-- **`webhooks`:** `POST https://<app>--<workspace>.openbelt.app/_hook/<function>`. Signatures verify before execution (bad signature -> 401; truncated body -> 400). `verify`: `"hmac-sha256"` (`X-Signature: sha256=<hex>`, customizable via `header`, `prefix`, `encoding`), `"github"`, `"stripe"`, `"token"`, or `"none"`. Optional `key` header (max 200 chars) dedupes identical raw bodies with 200 (different body refused). Use `webhook_secret` to create the secret and URL. Handler receives `{ body, headers, raw }`; return value is the 200 reply, throw is 500, queue saturation is 503 with `Retry-After`.
+- **Owner-authorized personal schedules (`"as": "owner"`):** On a private app (no `"public"`, `"writable"`, or `"webhooks"`), a schedule may set `"as": "owner"` with an explicit list of exact `"tools": ["<connection>.<tool>", ...]` (no `"*"` wildcards) and optional `"ai": { "enabled": true, "functions": [...] }` to run with the owner's personal connection tokens and personal AI provider (no workspace/platform AI fallback; `webSearch` disabled; model-called functions restricted to app-local DB reads/writes). Approval is browser-only at `/owner-schedules/<app>/<fn>` (requires a fresh email sign-in cookie; agents can inspect via `owner_schedule_status` or revoke via `owner_schedule_revoke`), seals the private app to its owner while active, and pins to the SHA-256 digest of `openbelt.json` + functions plus a monotonic epoch bumped on every code or secret change (so any change or rollback fails closed and pauses the schedule).
+  **Zero-token watcher + agent wake:** Check external state deterministically in a scheduled function (0 LLM tokens when nothing changed) and write an alert document to a collection only when something needs attention: any MCP client subscribed to `collection.changed` via [MCP Events](./mcp.md#events) wakes automatically.
+- **`webhooks`:** `POST https://<app>--<workspace>.openbelt.app/_hook/<function>`. Signatures verify before execution (bad signature -> 401; truncated body -> 400). `verify`: `"hmac-sha256"` (`X-Signature: sha256=<hex>`, customizable via `header`, `prefix`, `encoding`), `"github"`, `"stripe"`, `"token"`, `"callback"` (only links your function made with `webhooks.url`; see [Long jobs](#long-jobs-work-that-takes-minutes)), or `"none"` (anyone may POST). Optional `key` header (max 200 chars) dedupes identical raw bodies with 200 (different body refused); a `"stripe"` webhook with no `key` dedupes by the event's `id`. Use `webhook_secret` to create the secret and URL. A sender that makes its own signing secret (Stripe) gets `"secret": "<NAME>"`: the delivery is checked with that app secret, declared in `"secrets"` and pasted by a person through `set_secret` (see [Payments with Stripe](#payments-with-stripe)). Handler receives `{ body, headers, raw }`; return value is the 200 reply, throw is 500, queue saturation is 503 with `Retry-After`. A refused delivery (401) runs nothing and isn't a run: `app_info`'s `webhooks` counts them with the last reason and `trace`.
   **Reply fast:** external senders time out quickly (GitHub after 10s). Store the payload and enqueue slow work with `ctx.later`:
 
 ```js
@@ -251,10 +253,200 @@ export default async ({ event }, { db }) => {
 }
 ```
 
+## Long jobs: work that takes minutes
+
+A run stops after 30 s and each `fetch` after 10 s, so a job that takes minutes (image or video generation, transcription, an export) runs at an outside service's queue API, and your app keeps a document per job:
+
+1. **Start** (a function a page calls): add a `jobs` document, make a callback link for it with `webhooks.url("done", { key: jobId, expiresIn: "2h" })`, send the job with that link to the service, mark the document `status: "running"` with a `deadline`, and book a poll with `later("poll", { jobId }, { in: "10s", key: jobId })`. If the service refuses, throw: the run commits nothing.
+2. **Finish** (`done`, a webhook with `"verify": "callback"`): look the job up by `key`, and write the result only if it isn't finished yet (a function run is one transaction, so a second delivery, or a poll that won, changes nothing). Cancel the poll with `later.cancel(key)`.
+3. **Poll** (`poll`, `"internal": true`): the fallback when a webhook is lost. Ask the service for the status; if it's done, finish the job as `done` does; past `deadline`, cancel at the service and write `status: "failed"`; otherwise book itself again (a running `later` function may re-book its own key).
+4. **Page**: watch `jobs` live (`db.collection("jobs").watch`) and give `jobs` rules a page can't write.
+
+```json
+{
+  "functions": {
+    "start": "starts a generation. input { prompt }; returns { jobId }",
+    "done": "the service's callback: finishes the job",
+    "poll": { "description": "checks a job the callback hasn't finished", "internal": true }
+  },
+  "webhooks": { "done": { "verify": "callback" } },
+  "secrets": { "FAL_KEY": { "for": "fal's API key", "hosts": ["queue.fal.run"] } },
+  "network": ["queue.fal.run"],
+  "rules": {
+    "jobs": { "read": "signedIn", "create": "nobody", "update": "nobody", "delete": "nobody" }
+  }
+}
+```
+
+```js
+// functions/start.js
+export default async ({ prompt }, { db, later, webhooks, secrets }) => {
+  const { id: jobId } = await db.collection("jobs").add({ prompt, status: "starting" })
+  const { url } = await webhooks.url("done", { key: jobId, expiresIn: "2h" })
+  const r = await fetch(
+    `https://queue.fal.run/fal-ai/flux/dev?fal_webhook=${encodeURIComponent(url)}`,
+    {
+      method: "POST",
+      headers: { authorization: `Key ${secrets.FAL_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ prompt }),
+    },
+  )
+  if (!r.ok) throw new Error(`fal refused the job: ${r.status}`)
+  const fal = await r.json() // { request_id, status_url, response_url, cancel_url }
+  await db.collection("jobs").update(jobId, {
+    status_url: fal.status_url,
+    response_url: fal.response_url,
+    cancel_url: fal.cancel_url,
+    status: "running",
+    deadline: Date.now() + 15 * 60_000,
+  })
+  await later("poll", { jobId }, { in: "10s", key: jobId })
+  return { jobId }
+}
+```
+
+```js
+// functions/done.js: fal POSTs { request_id, status: "OK" | "ERROR", payload, error }
+export default async ({ key, body }, { db, later }) => {
+  const job = await db.collection("jobs").get(key)
+  if (job === null || job.data.status === "done" || job.data.status === "failed")
+    return { ok: true }
+  await db
+    .collection("jobs")
+    .update(
+      key,
+      body.status === "OK"
+        ? { status: "done", result: body.payload }
+        : { status: "failed", error: String(body.error ?? "the service failed") },
+    )
+  await later.cancel(key)
+  return { ok: true }
+}
+```
+
+```js
+// functions/poll.js
+export default async ({ jobId }, { db, later, secrets }) => {
+  const job = await db.collection("jobs").get(jobId)
+  if (job === null || job.data.status !== "running") return
+  const auth = { authorization: `Key ${secrets.FAL_KEY}` }
+  if (Date.now() > job.data.deadline) {
+    await fetch(job.data.cancel_url, { method: "PUT", headers: auth })
+    await db.collection("jobs").update(jobId, { status: "failed", error: "timed out" })
+    return
+  }
+  const { status } = await (await fetch(job.data.status_url, { headers: auth })).json()
+  if (status === "COMPLETED") {
+    const result = await (await fetch(job.data.response_url, { headers: auth })).json()
+    await db.collection("jobs").update(jobId, { status: "done", result })
+    return
+  }
+  await later("poll", { jobId }, { in: "10s", key: jobId })
+}
+```
+
+- **`"verify": "callback"`:** only a link the app made runs `done` (it carries `key`, `expires` and `sig`); any other POST, a changed `key` or an expired link is a 401 and runs nothing, so nobody can finish a job they didn't start. A link survives a redeploy and a restart; a delivery while OpenBelt is down is retried by the sender, and the poll finishes the job if none arrives.
+- **App secret or connection:** call the service with an app secret (`secrets.FAL_KEY` in `fetch`) when the poll must work alone: `later`, `schedules` and webhooks run with no signed-in person, and a connection then runs only with a workspace credential. A connection that each person signs in to (`connections.fal...`, per-person) works in `start`, which a person calls, but not in `poll`.
+- **Costs:** each poll is a run, so poll every 10-30 s, not every second; the app keeps 1000 run records and 1000 pending `later` runs. Copy a result you keep with `files.fromUrl` before the service's link expires.
+
+## Payments with Stripe
+
+Bring your own Stripe account: a function starts a Checkout, Stripe's webhook stores the plan, and pages read it but can't write it.
+
+```json
+{
+  "functions": {
+    "checkout": "starts a Stripe Checkout for the caller. returns { url }",
+    "cancel": "cancels the caller's subscription at Stripe",
+    "stripe": "Stripe's webhook: stores the payer's plan"
+  },
+  "webhooks": { "stripe": { "verify": "stripe", "secret": "STRIPE_WHSEC" } },
+  "secrets": {
+    "STRIPE_KEY": { "for": "Stripe's secret API key", "hosts": ["api.stripe.com"] },
+    "STRIPE_WHSEC": { "for": "the signing secret of Stripe's webhook endpoint", "hosts": [] }
+  },
+  "network": ["api.stripe.com"],
+  "rules": {
+    "plans": { "read": "id == me", "create": "nobody", "update": "nobody", "delete": "nobody" },
+    "customers": { "read": "nobody", "create": "nobody", "update": "nobody", "delete": "nobody" }
+  }
+}
+```
+
+```js
+// functions/checkout.js
+export default async (input, { caller, secrets }) => {
+  if (caller === null) throw new Error("sign in to upgrade")
+  const r = await fetch("https://api.stripe.com/v1/checkout/sessions", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${secrets.STRIPE_KEY}`,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({
+      mode: "subscription",
+      "line_items[0][price]": "price_…",
+      "line_items[0][quantity]": "1",
+      client_reference_id: caller.email,
+      success_url: "https://<app>--<workspace>.openbelt.app/?paid=1",
+      cancel_url: "https://<app>--<workspace>.openbelt.app/",
+    }),
+  })
+  const session = await r.json()
+  if (!r.ok) throw new Error(session.error?.message ?? "Stripe refused the checkout")
+  return { url: session.url }
+}
+```
+
+```js
+// functions/stripe.js
+export default async ({ body }, { db }) => {
+  const s = body.data.object
+  if (body.type === "checkout.session.completed") {
+    await db.collection("plans").set(s.client_reference_id, {
+      plan: "pro",
+      customer: s.customer,
+      subscription: s.subscription,
+    })
+    await db.collection("customers").set(s.customer, { email: s.client_reference_id })
+  }
+  if (body.type === "customer.subscription.deleted") {
+    const payer = await db.collection("customers").get(s.customer)
+    if (payer)
+      await db.collection("plans").set(payer.data.email, { plan: "free", customer: s.customer })
+  }
+  return { ok: true }
+}
+```
+
+```js
+// functions/cancel.js: asks Stripe only; the webhook moves the plan to free
+export default async (input, { caller, db, secrets }) => {
+  if (caller === null) throw new Error("sign in to cancel")
+  const plan = await db.collection("plans").get(caller.email)
+  if (plan === null || plan.data.plan !== "pro") return { plan: "free" }
+  const r = await fetch(`https://api.stripe.com/v1/subscriptions/${plan.data.subscription}`, {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${secrets.STRIPE_KEY}` },
+  })
+  if (!r.ok) throw new Error((await r.json()).error?.message ?? "Stripe refused the cancel")
+  return { plan: "cancelling" }
+}
+```
+
+1. Deploy, then `set_secret` for `STRIPE_KEY` and give the person its link.
+2. In Stripe's dashboard, add a webhook endpoint at `webhook_secret`'s `url` (`/_hook/stripe` on the app's workspace host) for the events you handle. Stripe makes the endpoint's signing secret (`whsec_…`).
+3. `set_secret({ app, name: "STRIPE_WHSEC" })`: the person pastes that signing secret. Until then every delivery is a 401.
+
+- OpenBelt checks `Stripe-Signature` with `STRIPE_WHSEC` before the function runs: no, a bad, or a signature more than 300 s old is a 401. `"hosts": []` keeps the signing secret out of every `fetch`.
+- Each event `id` runs once: a replay or Stripe's redelivery is answered from the first run. Ids are kept 24 hours and Stripe retries for 3 days, so write plans with `set` (the same result twice), not by counting.
+- Only the webhook writes `plans`. Stripe can deliver `customer.subscription.deleted` before its answer to `cancel`'s DELETE arrives: a `cancel` that also wrote the plan would find it changed, and a run that already called Stripe isn't run again, so it fails although the cancel worked. The page watches `plans` and shows Free when the webhook lands. `deploy_app` warns when a function that isn't a webhook reads and writes a collection a webhook writes, around a `fetch` that changes something outside.
+- Pages open the Checkout with `location = url` (`window.top.location` inside the OpenBelt frame). A function checks the plan with `await db.collection("plans").get(caller.email)`.
+
 ## Testing functions
 
 - **Simulate triggers:** `call_function` with `as: "schedule" | "webhook" | "data" | "later"` (`as: "data"` takes `{ collection, id }`) runs webhook, trigger, and internal functions immediately in live or preview with realistic connection permissions.
-- **Test webhook signatures:** `webhook_test({ app, function, body, sign: "good" | "bad" | "none" })` tests real signature verification. Both `as` and `webhook_test` (and `webhook_secret`) require app owner or workspace admin (preview functions have real secrets).
+- **Test webhook signatures:** `webhook_test({ app, function, body, sign: "good" | "bad" | "none" })` tests real signature verification; for a `"verify": "callback"` webhook, add `key` and it delivers at a signed link as `webhooks.url` makes one (`call_function` with `as: "webhook"` passes no `key`). Both `as` and `webhook_test` (and `webhook_secret`) require app owner or workspace admin (preview functions have real secrets).
 - **Test contention:** `call_function` with `inputs: [...]` (2-20 raw JSON objects, do not stringify) fires runs concurrently.
 - **Inspect history:** `function_runs({ app, function?, failed?, trace? })` lists runs with trigger, caller, version, attempts, writes, outcome, error `kind`, logs, and `trace` (pass `trace` to see a full `ctx.call` tree).
 

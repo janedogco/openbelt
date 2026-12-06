@@ -217,7 +217,6 @@ export async function createIntroAudio(files) {
   let actx = null
   let master = null
   let bufs = {}
-  let soundOn = true
   let voices = []
 
   async function decodeAll(ctx) {
@@ -261,7 +260,7 @@ export async function createIntroAudio(files) {
       if (!actx) {
         actx = new AudioContext()
         master = connectMaster(actx)
-        master.gain.value = soundOn ? 1 : 0
+        master.gain.value = 1
         bufs = await decodeAll(actx)
       }
 
@@ -274,15 +273,6 @@ export async function createIntroAudio(files) {
         createMixer(actx, master, bufs, (v) => voices.push(v)),
         actx.currentTime + lead,
       )
-    },
-    toggleSound() {
-      soundOn = !soundOn
-
-      if (master && actx) {
-        master.gain.setTargetAtTime(soundOn ? 1 : 0, actx.currentTime, 0.03)
-      }
-
-      return soundOn
     },
     fadeOut() {
       if (actx && master) {

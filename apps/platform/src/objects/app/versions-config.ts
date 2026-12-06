@@ -13,6 +13,9 @@ import {
   CONFIG_LIMITS,
   contractOf,
   AppConfig,
+  isOwnerSchedule,
+  ownerScheduleAiOf,
+  ownerScheduleToolsOf,
   PublicBlock,
   secretsOf,
 } from "@openbelt/model"
@@ -269,6 +272,23 @@ export const reachAdded = (live: AppConfig, next: AppConfig): ReadonlyArray<stri
   ...(next.card === "public" && live.card !== "public" ? ['"card": "public"'] : []),
   ...(!aiEnabledOf(live) && aiEnabledOf(next) ? ['"ai"'] : []),
   ...(!aiWebSearchOf(live) && aiWebSearchOf(next) ? ['"ai" webSearch'] : []),
+  ...Object.entries(next.schedules ?? {})
+    .filter(([, spec]) => isOwnerSchedule(spec))
+    .filter(([fn, spec]) => {
+      const prev = live.schedules?.[fn]
+
+      if (!isOwnerSchedule(prev)) return true
+
+      return (
+        JSON.stringify(ownerScheduleToolsOf(prev)) !== JSON.stringify(ownerScheduleToolsOf(spec)) ||
+        JSON.stringify(ownerScheduleAiOf(prev)) !== JSON.stringify(ownerScheduleAiOf(spec))
+      )
+    })
+    .map(([fn]) =>
+      isOwnerSchedule(live.schedules?.[fn])
+        ? `changed owner schedule "${fn}"`
+        : `owner schedule "${fn}"`,
+    ),
 ]
 
 /** What an agent that may not add reach is told when the version it would make live does. */
@@ -316,6 +336,52 @@ export const functionProblems = Effect.fnUntraced(function* (
   const network = config.network ?? []
   const declared = secretsOf(config)
   const uses = Object.keys(config.uses ?? {})
+
+  for (const [fn, spec] of Object.entries(config.schedules ?? {})) {
+    if (!isOwnerSchedule(spec)) continue
+
+    for (const qualified of ownerScheduleToolsOf(spec)) {
+      const conn = qualified.slice(0, qualified.indexOf("."))
+
+      if (!uses.includes(conn))
+        problems.push(
+          `openbelt.json schedules.${fn} lists tool "${qualified}", whose connection "${conn}" isn't in "uses": add "${conn}" to "uses"`,
+        )
+    }
+
+    const aiSpec = ownerScheduleAiOf(spec)
+
+    if (aiSpec.enabled && !aiEnabledOf(config))
+      problems.push(
+        `openbelt.json schedules.${fn} enables "ai", which requires top-level "ai": true in openbelt.json`,
+      )
+
+    for (const aiFn of aiSpec.functions) {
+      const c = contractOf(config, aiFn)
+
+      if (c === undefined)
+        problems.push(
+          `openbelt.json schedules.${fn}.ai.functions lists "${aiFn}", which isn't declared in "functions"`,
+        )
+      else if (c.http !== undefined)
+        problems.push(
+          `openbelt.json schedules.${fn}.ai.functions lists "${aiFn}", which is an HTTP route and cannot be called by AI`,
+        )
+      else if (
+        Object.hasOwn(config.webhooks ?? {}, aiFn) ||
+        Object.hasOwn(config.triggers ?? {}, aiFn)
+      )
+        problems.push(
+          `openbelt.json schedules.${fn}.ai.functions lists "${aiFn}", which is a webhook or trigger and cannot be called by AI`,
+        )
+    }
+  }
+
+  for (const [hook, spec] of Object.entries(config.webhooks ?? {}))
+    if (spec.secret !== undefined && !declared.has(spec.secret))
+      problems.push(
+        `openbelt.json webhooks.${hook} is checked with the app secret ${spec.secret}, which "secrets" doesn't list: declare it, e.g. "secrets": {"${spec.secret}": {"for": "the signing secret the sender shows", "hosts": []}} (hosts [] keeps it from ever leaving in a fetch), then set it with set_secret`,
+      )
 
   for (const [secret, d] of declared) {
     const outside = (d.hosts ?? []).filter((h) => !network.includes(h))

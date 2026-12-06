@@ -3,7 +3,7 @@
 // through it; no object ever holds the bytes. Memory stays bounded either way: Bun's own S3 writer and reader buffer a fast or
 // slow peer's whole file (1 GB: 2.6 GB of RSS), so uploads are multipart here, 8 MB at a time, and downloads ranges, 4 ahead.
 import { AwsClient } from "aws4fetch"
-import { mkdir, readdir, rename, rm, stat, statfs } from "node:fs/promises"
+import { mkdir, readdir, rename, rm, stat, statfs, utimes } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { hostNamespace } from "./actor.ts"
 import { wallNow } from "./clock.ts"
@@ -39,6 +39,9 @@ export type FileStore = {
 }
 
 const MB = 1024 * 1024
+
+/** How often a disk upload touches its temporary file; one idle ten times as long belongs to no live upload. */
+const DISK_TOUCH_MS = 60_000
 
 /** Why an upload kept nothing: the client stopped sending, it sent more than allowed, or the store failed. */
 export type FileFailed = "cut_off" | "too_large" | "store_error"
@@ -160,6 +163,15 @@ const disk = (): FileStore => {
       const hasher = new Bun.CryptoHasher("sha256")
       let size = 0
 
+      // The temporary file touched while this upload lives, however slowly its bytes come: the sweep takes only idle ones.
+      const alive = setInterval(() => {
+        const now = new Date()
+
+        void utimes(temp, now, now).catch(() => {})
+      }, DISK_TOUCH_MS)
+
+      alive.unref()
+
       try {
         for await (const chunk of chunksOf(body)) {
           size += chunk.length
@@ -186,6 +198,8 @@ const disk = (): FileStore => {
         await rm(temp, { force: true })
 
         return failure(error)
+      } finally {
+        clearInterval(alive)
       }
     },
     head: (key) => headOf(key),
@@ -564,14 +578,19 @@ export const fileLimits = {
 }
 
 /**
- * Every OPENBELT_FILES_SWEEP_SECONDS (an hour), what uploads left half done more than a day ago goes: a process that died
- * mid-upload leaves a disk's temporary file, or a bucket's multipart upload, that nothing else removes. Each process sweeps; a
- * second sweep of the same leftovers finds them gone.
+ * At start and every OPENBELT_FILES_SWEEP_SECONDS (an hour), what uploads left half done goes: a process that died mid-upload
+ * leaves a disk's temporary file, or a bucket's multipart upload, that nothing else removes. Each process sweeps; a second sweep
+ * of the same leftovers finds them gone.
  */
 export const sweepStoreEvery = () => {
   const every = positive("OPENBELT_FILES_SWEEP_SECONDS", 3600) * 1000
-  // A day: a slow upload (100 MB over a poor link) can run for an hour or more, and must not lose its parts under it.
-  const olderThan = Math.min(86_400_000, fileLimits.orphanMs)
+
+  // A disk upload touches its temporary file while it lives, so one idle ten touches long is dead. A bucket's multipart upload
+  // only says when it began, and a slow one (100 MB over a poor link) can run for an hour or more: a day.
+  const olderThan = Math.min(
+    fileStore.kind === "disk" ? DISK_TOUCH_MS * 10 : 86_400_000,
+    fileLimits.orphanMs,
+  )
 
   const sweep = async () => {
     try {
@@ -589,6 +608,7 @@ export const sweepStoreEvery = () => {
     }
   }
 
+  void sweep()
   setInterval(() => void sweep(), every).unref()
 }
 

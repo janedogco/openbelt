@@ -244,9 +244,10 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
     if ((request.method === "GET" || request.method === "HEAD") && path === "/signin") {
       const next = url.searchParams.get("next") ?? (place.kind === "workspace" ? "/" : "/start")
       const attempt = url.searchParams.get("attempt") ?? ""
+      const reauth = url.searchParams.get("reauth") === "1"
       const who = yield* viewerOf(false, url.host)
 
-      if (who.viewer !== null) return yield* goOn(next, who.session, null, attempt)
+      if (who.viewer !== null && !reauth) return yield* goOn(next, who.session, null, attempt)
 
       if (place.kind === "workspace" && request.headers["sec-fetch-dest"] === "iframe")
         return htmlOf(frameSignIn(url.href), {
@@ -257,13 +258,13 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
           },
         })
 
-      if (place.kind === "workspace") return yield* carryFrom(place.workspace, url)
+      if (place.kind === "workspace") return yield* carryFrom(place.workspace, url, reauth)
 
       const remembered = emailOf(request.cookies[REMEMBERED_COOKIE] ?? "")
       // An agent's sign-in link may say who it expects (OIDC's login_hint on /_oauth/authorize): offer that email, one
       // click from a code. A hint only fills the form: the code still goes to that address, and "Use another email" stays.
       const hinted = hintedEmail(next, url.origin)
-      const offered = hinted ?? remembered
+      const offered = (reauth ? who.viewer?.email : undefined) ?? hinted ?? remembered
       const inspected = yield* session.inspect(request.cookies[COOKIE], url.host)
 
       // Why this browser has to sign in (again): a session lost with the email still remembered is one cookie gone; both gone is
@@ -284,7 +285,7 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
         attempt,
         email: shown ?? "",
         welcome: shown !== undefined && shown === remembered,
-        problem: null,
+        problem: reauth && who.viewer !== null ? "Sign in again to confirm your identity." : null,
         ...(yield* extrasOf(next)),
       })
 
@@ -642,7 +643,7 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
         )
       }
 
-      const [, inbox] = yield* Effect.all(
+      const [started, inbox] = yield* Effect.all(
         [login.loginStart(workspace, email, trace), inboxOf(email)],
         { concurrency: "unbounded" },
       )
@@ -656,7 +657,8 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
         attempt,
         email,
         problem: null,
-        inbox,
+        inbox: started.fixed ? null : inbox,
+        fixed: started.fixed,
         agent: allow ? ((yield* agentOf(next))?.shown ?? null) : null,
       })
     }
@@ -666,6 +668,8 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
     if (finished.kind === "wrong") {
       yield* funnel("code_failed", undefined, trace, { email, detail: finished.reason })
 
+      const isFixed = finished.fixed === true
+
       return page(
         {
           step: "code",
@@ -673,8 +677,11 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
           next,
           attempt,
           email,
-          problem: "That code didn't work. Check it, or send another.",
-          inbox: yield* inboxOf(email),
+          problem: isFixed
+            ? "That code didn't work. Check it and try again."
+            : "That code didn't work. Check it, or send another.",
+          inbox: isFixed ? null : yield* inboxOf(email),
+          fixed: isFixed,
           agent: allow ? ((yield* agentOf(next))?.shown ?? null) : null,
         },
         400,
@@ -756,11 +763,15 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
    * The workspace's host starting to take a sign-in from the base host (Start building, base.ts): this browser gets a nonce, and the
    * base host is asked for a ticket made for it, so a ticket nobody's browser started here can't sign anyone in.
    */
-  const carryFrom = Effect.fn("gateway.carryFrom")(function* (workspace: Workspace, url: URL) {
+  const carryFrom = Effect.fn("gateway.carryFrom")(function* (
+    workspace: Workspace,
+    url: URL,
+    reauth = false,
+  ) {
     const next = url.searchParams.get("next") ?? "/"
     const who = yield* viewerOf(false, url.host)
 
-    if (who.viewer !== null) {
+    if (who.viewer !== null && !reauth) {
       yield* rememberVisit(workspace, who.session)
 
       return yield* goOnInWorkspace(
@@ -785,6 +796,8 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
       next,
       appAttempt: url.searchParams.get("attempt") ?? "",
     })
+
+    if (reauth) asks.set("reauth", "1")
 
     return HttpServerResponse.redirect(
       `${url.protocol}//${baseOf(url.hostname)}${port}/start/carry?${asks.toString()}`,

@@ -9,7 +9,14 @@ import type * as Semaphore from "effect/Semaphore"
 import { forget, forgetJson, scrub, scrubJson } from "./capabilities.ts"
 import { misfit, normalizeInput, unreadOf } from "@openbelt/model/contracts"
 import { FUNCTION_LIMITS, type Ran } from "./functions.ts"
-import { ANONYMOUS, authorityOf, Missing, type Writer } from "@openbelt/model"
+import {
+  ANONYMOUS,
+  authorityOf,
+  bookedAuthority,
+  laterAuthority,
+  Missing,
+  type Writer,
+} from "@openbelt/model"
 import { grantedNow } from "../../lib/public.ts"
 import { hashOf, newRunId } from "./runs.ts"
 import type { Tree } from "./trees.ts"
@@ -373,6 +380,7 @@ export const openFunctionsExecute = (
           chain,
           sendsForReal,
           readonly: spec.readonly === true,
+          aiDbOnly: spec.aiDbOnly === true,
           unseen: spec.unseen ?? NONE_UNSEEN,
           turn,
           seat,
@@ -469,7 +477,7 @@ export const openFunctionsExecute = (
             by: writer,
             trace,
             chain: [],
-            origin: authority,
+            origin: bookedAuthority(authority),
             tree,
             inside: () => Effect.void,
           })
@@ -552,8 +560,9 @@ export const openFunctionsExecute = (
             by: writer,
             trace,
             chain,
-            origin: authority,
+            origin: bookedAuthority(authority),
             tree,
+            aiDbOnly: spec.aiDbOnly === true,
             check: () => laterTaken(env, buffer.laters, buffer.cancels, spec.laterBooking),
             inside: Effect.fnUntraced(function* () {
               if (keyed !== undefined)
@@ -572,7 +581,7 @@ export const openFunctionsExecute = (
                 trace,
                 env,
                 chain,
-                authority,
+                laterAuthority(authority),
               )
             }),
           }),
@@ -757,7 +766,7 @@ export const openFunctionsExecute = (
       const tries = n > 1 ? ` after ${n} attempts` : ""
 
       yield* log(
-        outcome.ok ? "info" : "error",
+        outcome.ok || outcome.kind === "check_readonly" ? "info" : "error",
         trace,
         outcome.ok
           ? `${kind} ${fn}${where} ran in ${ms}ms ${who}${tries}, ${ran.calls} db calls, ${ran.requests} ${ran.requests === 1 ? "request" : "requests"}, ${outcome.writes} documents written (run ${id})`

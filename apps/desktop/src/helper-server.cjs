@@ -2,6 +2,8 @@ const http = require("node:http")
 
 const { app } = require("electron")
 
+const { scanAgentMcpServers } = require("./agent-mcp-servers.cjs")
+
 const { errorFields } = require("./debug.cjs")
 
 const {
@@ -40,6 +42,8 @@ async function readBody(req, maxBytes) {
  *   prefetchDesktopMetadata: (origin: string) => Promise<import("./types.d.ts").FetchedDesktopMetadata>
  *   ensureWorkspaceSync: (workspaceUrl: string) => import("./types.d.ts").DeviceSyncHandle
  *   runInstallFlow: (origin: string, opts?: import("./types.d.ts").RunInstallOptions) => Promise<import("./types.d.ts").InstallFlowResult>
+ *   onWorkspaceConnected: (workspaceOrigin: string, nextPath?: string) => void
+ *   studioMgr: import("./types.d.ts").StudioAgentManager
  * }} deps
  */
 function createHelperServer(state, deps) {
@@ -99,6 +103,8 @@ function createHelperServer(state, deps) {
     }
 
     if (req.method === "GET" && url.pathname === "/health") {
+      const cachedStudio = deps.studioMgr.getCachedProviders()
+
       res.writeHead(200, { "content-type": "application/json" })
       res.end(
         JSON.stringify({
@@ -111,8 +117,63 @@ function createHelperServer(state, deps) {
           device: state.hostDevice.id,
           deviceName: state.hostDevice.name,
           workspaces: [...state.deviceSyncs.keys()],
+          studio: {
+            probed: cachedStudio !== null,
+            defaultProvider: cachedStudio?.defaultProvider ?? null,
+            claudeAvailable: cachedStudio?.claude.available ?? false,
+            codexAvailable: cachedStudio?.codex.available ?? false,
+          },
         }),
       )
+
+      return
+    }
+
+    if (req.method === "GET" && url.pathname === "/agent-mcp-servers") {
+      if (originHeader === null) {
+        res.writeHead(403, { "content-type": "application/json" })
+        res.end(JSON.stringify({ ok: false, error: "ORIGIN_REQUIRED" }))
+
+        return
+      }
+
+      const servers = scanAgentMcpServers()
+
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+      })
+      res.end(JSON.stringify({ ok: true, servers }))
+
+      return
+    }
+
+    if (req.method === "GET" && url.pathname === "/studio/providers") {
+      if (originHeader === null) {
+        res.writeHead(403, { "content-type": "application/json" })
+        res.end(JSON.stringify({ ok: false, error: "ORIGIN_REQUIRED" }))
+
+        return
+      }
+
+      const snap = await deps.studioMgr.getProviders()
+
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ ok: true, ...snap }))
+
+      return
+    }
+
+    if (req.method === "GET" && url.pathname === "/studio/runs") {
+      if (originHeader === null) {
+        res.writeHead(403, { "content-type": "application/json" })
+        res.end(JSON.stringify({ ok: false, error: "ORIGIN_REQUIRED" }))
+
+        return
+      }
+
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ ok: true, runs: deps.studioMgr.listRuns() }))
 
       return
     }
@@ -128,7 +189,7 @@ function createHelperServer(state, deps) {
     if (req.method === "POST" && url.pathname === "/connect") {
       const body = await readBody(req, 8192)
 
-      /** @type {{ workspace?: unknown; ticket?: unknown } | null} */
+      /** @type {{ workspace?: unknown; ticket?: unknown; next?: unknown } | null} */
       let parsed = null
 
       try {
@@ -157,6 +218,13 @@ function createHelperServer(state, deps) {
       }
 
       const ticket = typeof rawTicket === "string" ? rawTicket.trim() : null
+
+      const nextPath =
+        typeof parsed?.next === "string" &&
+        parsed.next.startsWith("/") &&
+        !parsed.next.startsWith("//")
+          ? parsed.next
+          : "/"
 
       if (
         !workspaceOrigin ||
@@ -235,6 +303,7 @@ function createHelperServer(state, deps) {
       }
 
       state.store.addWorkspace(workspaceOrigin)
+      deps.onWorkspaceConnected(workspaceOrigin, nextPath)
       state.log("connect.done", {
         workspace: workspaceOrigin,
         device: state.hostDevice.id,
@@ -441,6 +510,124 @@ function createHelperServer(state, deps) {
 
       res.writeHead(200, { "content-type": "application/json" })
       res.end(JSON.stringify({ ok }))
+
+      return
+    }
+
+    if (req.method === "POST" && url.pathname === "/studio/providers/probe") {
+      const snap = await deps.studioMgr.refreshProviders()
+
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ ok: true, ...snap }))
+
+      return
+    }
+
+    if (req.method === "POST" && url.pathname === "/studio/prompt") {
+      const body = await readBody(req, 65_536)
+
+      /** @type {{ prompt?: unknown; app?: unknown; preview?: unknown; instructions?: unknown; provider?: unknown; mcpUrl?: unknown; mcpToken?: unknown; model?: unknown } | null} */
+      let parsed = null
+
+      try {
+        parsed = JSON.parse(body)
+      } catch {
+        res.writeHead(400, { "content-type": "application/json" })
+        res.end(JSON.stringify({ ok: false, error: "INVALID_JSON" }))
+
+        return
+      }
+
+      const prompt = typeof parsed?.prompt === "string" ? parsed.prompt.trim() : ""
+
+      if (!prompt) {
+        res.writeHead(400, { "content-type": "application/json" })
+        res.end(JSON.stringify({ ok: false, error: "PROMPT_REQUIRED" }))
+
+        return
+      }
+
+      const useStream = url.searchParams.get("stream") === "1"
+      const resolvedOrigin = originHeader ? safeOrigin(originHeader) : null
+
+      /** @type {Parameters<typeof deps.studioMgr.runPrompt>[0]} */
+      const studioReq = { prompt }
+
+      if (typeof parsed?.app === "string") studioReq.app = parsed.app
+
+      if (typeof parsed?.preview === "string") studioReq.preview = parsed.preview
+
+      if (typeof parsed?.instructions === "string") studioReq.instructions = parsed.instructions
+
+      if (
+        parsed?.provider === "claude" ||
+        parsed?.provider === "codex" ||
+        parsed?.provider === "auto"
+      ) {
+        studioReq.provider = parsed.provider
+      }
+
+      if (resolvedOrigin) studioReq.workspaceOrigin = resolvedOrigin
+
+      if (typeof parsed?.mcpUrl === "string") studioReq.mcpUrl = parsed.mcpUrl
+
+      if (typeof parsed?.mcpToken === "string") studioReq.mcpToken = parsed.mcpToken
+
+      if (typeof parsed?.model === "string") studioReq.model = parsed.model
+
+      if (useStream) {
+        res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8" })
+
+        try {
+          studioReq.onEvent = (ev) => {
+            if (!res.writableEnded) res.write(`${JSON.stringify(ev)}\n`)
+          }
+
+          await deps.studioMgr.runPrompt(studioReq)
+        } catch (err) {
+          if (!res.writableEnded) {
+            res.write(
+              `${JSON.stringify({ type: "error", message: err instanceof Error ? err.message : String(err) })}\n`,
+            )
+          }
+        } finally {
+          if (!res.writableEnded) res.end()
+        }
+
+        return
+      }
+
+      try {
+        const run = await deps.studioMgr.runPrompt(studioReq)
+
+        res.writeHead(run.status === "error" ? 500 : 200, { "content-type": "application/json" })
+        res.end(JSON.stringify({ ok: run.status === "done", run }))
+      } catch (err) {
+        res.writeHead(500, { "content-type": "application/json" })
+        res.end(
+          JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }),
+        )
+      }
+
+      return
+    }
+
+    if (req.method === "POST" && url.pathname === "/studio/stop") {
+      const body = await readBody(req, 4096)
+
+      /** @type {{ runId?: unknown } | null} */
+      let parsed = null
+
+      try {
+        parsed = JSON.parse(body)
+      } catch {}
+
+      const stopped = deps.studioMgr.stopRun(
+        typeof parsed?.runId === "string" ? parsed.runId : undefined,
+      )
+
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ ok: true, stopped }))
 
       return
     }

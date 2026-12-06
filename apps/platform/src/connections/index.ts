@@ -176,6 +176,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
     platformAt: signins.platformAt,
     documents: signins.documents,
     setOwnToken: sa.setOwnToken,
+    setWorkspaceToken: sa.setWorkspaceToken,
     disconnect: sa.disconnect,
     startSignIn: sa.startSignIn,
     finishSignIn: sa.finishSignIn,

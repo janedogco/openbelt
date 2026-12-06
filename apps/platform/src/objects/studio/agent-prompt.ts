@@ -73,6 +73,11 @@ export const studioInstructions = (about: AgentAbout, preview: string, snap: Stu
     return [
       ...base,
       statusLine,
+      ...(snap.liveVersion === null
+        ? []
+        : [
+            `Your draft preview holds a copy of the live data (the newest 5000 documents), so the user sees real data while you iterate. Never add sample data to it; Save promotes code only and live data stays as it is.`,
+          ]),
       `You are MODIFYING this existing app, NOT creating a new app from scratch. Preserve existing features, files, styles, functions, and data unless the user explicitly asks to remove or replace them.`,
       `ALWAYS call app_files({ app: "${about.app}" }) first to inspect the current code before calling deploy_app.`,
       `When calling deploy_app, pass base_version: "${existingVersion}" with edits (preferred) or keep_others: true so untouched files are preserved. NEVER send a partial files array without keep_others: true.`,
@@ -143,7 +148,13 @@ export const buildStudioExtension = async (deps: {
           if (rec === undefined) {
             input = rawInput
           } else if (tool.name === "deploy_app") {
-            input = { ...rec, app: about.app, preview }
+            const snap = await refreshAppSnapshot(about, preview)
+
+            // The draft's first deploy copies live data in, so the draft shows what the app really holds; Save promotes code only.
+            input =
+              snap.previewVersion === null && snap.liveVersion !== null
+                ? { ...rec, app: about.app, preview, seed: "live" }
+                : { ...rec, app: about.app, preview }
           } else if (tool.name === "app_files") {
             const snap = await refreshAppSnapshot(about, preview)
 

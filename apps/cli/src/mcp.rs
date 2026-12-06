@@ -127,22 +127,73 @@ impl Session {
         }
     }
 
-    /// Sends one JSON-RPC message as it is (the stdio bridge): the server's answers, in order.
-    /// None when the server refused the sign-in: the bridge renews it once for every request at
-    /// once (bridge.rs), so a request that started before a renewal never undoes it.
-    pub fn forward(&mut self, message: &Value) -> Result<Option<Vec<Value>>, Failure> {
+    /// Sends one JSON-RPC message as it is (the stdio bridge), streaming SSE events as they
+    /// arrive so long-lived requests like `events/stream` deliver notifications immediately.
+    /// Returns Ok(false) when the server refused the sign-in (401) so the bridge can renew once.
+    pub fn forward_stream<F>(&mut self, message: &Value, mut emit: F) -> Result<bool, Failure>
+    where
+        F: FnMut(&Value) -> bool,
+    {
         let mut res = self.send(message).map_err(Failure::Error)?;
         if res.status() == 401 {
-            return Ok(None);
+            return Ok(false);
         }
         self.remember(&res);
+        let is_sse = res
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+        if is_sse {
+            use std::io::BufRead;
+            let mut reader = std::io::BufReader::new(res.body_mut().as_reader());
+            let mut line = String::new();
+            let mut data = String::new();
+            loop {
+                line.clear();
+                let n = reader
+                    .read_line(&mut line)
+                    .map_err(|e| Failure::Error(e.to_string()))?;
+                if n == 0 {
+                    if !data.is_empty()
+                        && let Ok(v) = serde_json::from_str::<Value>(&data)
+                    {
+                        self.learn_one(&v);
+                        emit(&v);
+                    }
+                    break;
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if let Some(d) = trimmed.strip_prefix("data:") {
+                    data.push_str(d.trim_start());
+                } else if trimmed.is_empty() && !data.is_empty() {
+                    let keep = match serde_json::from_str::<Value>(&data) {
+                        Ok(v) => {
+                            self.learn_one(&v);
+                            emit(&v)
+                        }
+                        Err(_) => true,
+                    };
+                    data.clear();
+                    if !keep {
+                        break;
+                    }
+                }
+            }
+            return Ok(true);
+        }
         let text = res
             .body_mut()
             .read_to_string()
             .map_err(|e| Failure::Error(e.to_string()))?;
         let list = messages(&text);
         self.learn(&list);
-        Ok(Some(list))
+        for m in &list {
+            if !emit(m) {
+                break;
+            }
+        }
+        Ok(true)
     }
 
     fn post(&mut self, body: &Value) -> Result<Posted, Failure> {
@@ -183,10 +234,20 @@ impl Session {
                 "authorization",
                 &format!("Bearer {}", self.credentials.bearer()),
             );
-        if let Some(s) = &self.session {
+        let is_2026 = self.protocol.as_deref() == Some("2026-07-28")
+            || body["method"].as_str() == Some("server/discover");
+        if !is_2026 && let Some(s) = &self.session {
             req = req.header("mcp-session-id", s);
         }
-        if let Some(p) = &self.protocol {
+        if is_2026 {
+            req = req.header("mcp-protocol-version", "2026-07-28");
+            if let Some(m) = body["method"].as_str() {
+                req = req.header("mcp-method", m);
+            }
+            if let Some(name) = Self::routing_name(body) {
+                req = req.header("mcp-name", Self::routing_header(name));
+            }
+        } else if let Some(p) = &self.protocol {
             req = req.header("mcp-protocol-version", p);
         }
         if let Some(a) = crate::agent_name() {
@@ -199,13 +260,42 @@ impl Session {
         Ok(res)
     }
 
-    /// An initialize answer says which protocol version the session speaks.
-    fn learn(&mut self, answers: &[Value]) {
-        if let Some(p) = answers
-            .iter()
-            .find_map(|m| m["result"]["protocolVersion"].as_str())
-        {
+    /// The parameter a stateless request routes on (`mcp-name`), for the methods that carry one.
+    fn routing_name(body: &Value) -> Option<&str> {
+        let key = match body["method"].as_str()? {
+            "tools/call" | "prompts/get" => "name",
+            "resources/read" => "uri",
+            _ => return None,
+        };
+        body["params"][key].as_str()
+    }
+
+    /// A value safe for `mcp-name`: as-is when printable ASCII, else base64 in the sentinels.
+    fn routing_header(value: &str) -> String {
+        if value.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+            return value.to_string();
+        }
+        use base64::Engine;
+        format!(
+            "=?base64?{}?=",
+            base64::engine::general_purpose::STANDARD.encode(value)
+        )
+    }
+
+    /// An initialize or server/discover answer says which protocol version the session speaks.
+    fn learn_one(&mut self, m: &Value) {
+        if let Some(p) = m["result"]["protocolVersion"].as_str() {
             self.protocol = Some(p.to_string());
+        } else if let Some(versions) = m["result"]["supportedVersions"].as_array()
+            && versions.iter().any(|v| v.as_str() == Some("2026-07-28"))
+        {
+            self.protocol = Some("2026-07-28".to_string());
+        }
+    }
+
+    fn learn(&mut self, answers: &[Value]) {
+        for m in answers {
+            self.learn_one(m);
         }
     }
 
@@ -267,6 +357,68 @@ impl Session {
             }
         }
         Ok(result)
+    }
+
+    /// POST a secret directly to a workspace endpoint over Bearer auth (never through MCP tool
+    /// arguments), refreshing an OAuth sign-in once on 401.
+    pub fn post_secret(&mut self, path: &str, value: &str) -> Result<Value, Failure> {
+        let answer = match self.send_secret(path, value)? {
+            Posted::Unauthorized if self.credentials.can_refresh() => {
+                let first = auth::refresh(&mut self.credentials).map_err(Failure::SignedOut)?;
+                match self.send_secret(path, value)? {
+                    Posted::Unauthorized if first == auth::Refreshed::Reloaded => {
+                        auth::refresh(&mut self.credentials).map_err(Failure::SignedOut)?;
+                        match self.send_secret(path, value)? {
+                            Posted::Unauthorized => return Err(signed_out(&self.credentials)),
+                            Posted::Answer(v) => v,
+                        }
+                    }
+                    Posted::Unauthorized => return Err(signed_out(&self.credentials)),
+                    Posted::Answer(v) => v,
+                }
+            }
+            Posted::Unauthorized => return Err(signed_out(&self.credentials)),
+            Posted::Answer(v) => v,
+        };
+        Ok(answer)
+    }
+
+    fn send_secret(&self, path: &str, value: &str) -> Result<Posted, Failure> {
+        validate_secret_path(path).map_err(Failure::Error)?;
+        let endpoint = format!("{}{}", self.credentials.url, path);
+        auth::same_origin(&self.credentials.url, &endpoint).map_err(Failure::Error)?;
+        let mut req = self
+            .agent
+            .post(&endpoint)
+            .header("content-type", "text/plain; charset=utf-8")
+            .header(
+                "authorization",
+                &format!("Bearer {}", self.credentials.bearer()),
+            );
+        if let Some(a) = crate::agent_name() {
+            req = req.header("openbelt-agent", a);
+        }
+        let mut res = req
+            .send(value)
+            .map_err(|e| Failure::Error(format!("can't reach {}: {e}", self.credentials.url)))?;
+        auth::check_no_redirect(&endpoint, &res).map_err(Failure::Error)?;
+        if res.status() == 401 {
+            return Ok(Posted::Unauthorized);
+        }
+        let status = res.status();
+        let text = res
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| Failure::Error(e.to_string()))?;
+        let parsed = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| Value::String(text));
+        if status.as_u16() >= 400 {
+            let msg = parsed["error"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{endpoint} answered {status}"));
+            return Err(Failure::Error(msg));
+        }
+        Ok(Posted::Answer(parsed))
     }
 }
 
@@ -341,6 +493,119 @@ fn save_images(
         paths.push(path.display().to_string());
     }
     Ok(paths)
+}
+
+fn push_url_encoded(out: &mut String, val: &str) {
+    for b in val.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+}
+
+fn validate_secret_path(path: &str) -> Result<(), String> {
+    let base = path.split('?').next().unwrap_or(path);
+    if !(base.starts_with("/_me/") || base.starts_with("/_workspace/"))
+        || base.starts_with("//")
+        || path.contains('#')
+        || path.contains('\\')
+        || path.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!("refusing unsafe secret endpoint path: {path}"));
+    }
+    for segment in base.split('/').skip(1) {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(format!("refusing unsafe secret endpoint path: {path}"));
+        }
+    }
+    Ok(())
+}
+
+/// Interpolates `{key}` placeholders in a secret endpoint template with URL-encoded values,
+/// and appends any remaining string or string-array flags (e.g. `baseUrl`, `model`, `hosts`)
+/// as query parameters. Refuses unsafe paths, path traversal, or unsupported flag types.
+pub fn secret_path(
+    template: &str,
+    input: &serde_json::Map<String, Value>,
+) -> Result<String, String> {
+    if !(template.starts_with("/_me/") || template.starts_with("/_workspace/"))
+        || template.starts_with("//")
+        || template.contains('#')
+        || template.contains('\\')
+        || template.contains("..")
+        || template
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!(
+            "refusing unsafe secret endpoint template: {template}"
+        ));
+    }
+    let mut out = String::with_capacity(template.len());
+    let mut used = std::collections::HashSet::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            return Err(format!("invalid secret endpoint template: {template}"));
+        };
+        let key = &after[..close];
+        let val = input
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("missing {key} for {template}"))?;
+        if val.is_empty() || val == "." || val == ".." || val.chars().any(|c| c.is_control()) {
+            return Err(format!("invalid {key} value for secret endpoint"));
+        }
+        used.insert(key.to_string());
+        push_url_encoded(&mut out, val);
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    validate_secret_path(&out)?;
+    let mut extras: Vec<(&String, String)> = Vec::new();
+    for (k, v) in input {
+        if used.contains(k.as_str()) || k.as_str() == "value" || k.as_str() == "apiKey" {
+            continue;
+        }
+        match v {
+            Value::String(s) => extras.push((k, s.clone())),
+            Value::Array(items) => {
+                let mut parts = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(s) = item.as_str() else {
+                        return Err(format!(
+                            "unsupported non-string element in --{k} for secret upload"
+                        ));
+                    };
+                    parts.push(s);
+                }
+                extras.push((k, parts.join(",")));
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported --{k} flag for secret upload (only string or string list flags are forwarded)"
+                ));
+            }
+        }
+    }
+    extras.sort_by(|a, b| a.0.cmp(b.0));
+    if !extras.is_empty() {
+        out.push(if out.contains('?') { '&' } else { '?' });
+        for (idx, (k, v)) in extras.iter().enumerate() {
+            if idx > 0 {
+                out.push('&');
+            }
+            push_url_encoded(&mut out, k);
+            out.push('=');
+            push_url_encoded(&mut out, v);
+        }
+    }
+    validate_secret_path(&out)?;
+    Ok(out)
 }
 
 pub fn signed_out(c: &Credentials) -> Failure {

@@ -66,7 +66,7 @@ check_app({ app: "standup", preview: "standup-fix", width: 390, steps: [
 - `expect`'s `text` collapses whitespace; `text=Label` targets the innermost matching element. `path` on a status `expect` matches that path or any path beneath it.
 - `eval` truncates results past about 1500 characters. When an `eval` step has `assert`, a thrown error becomes `result` (`{ message, status, rule, code }`) instead of failing the step. A `readonly` 423 fails a status-403 `expect`; reads, sign-in, and error reporting still work under `readonly`.
 - Reports also include `denied`, `expectedDenials`, `blocked`, `refusedTools` (`tools.call` refusals, separate from `failedRequests`), `status`, `url`, and `incomplete` (when stopped early).
-- A check that fails to start (bad step or selector, missing app, busy pool) returns `isError: true` with fix instructions and a `structuredContent` report showing `errors`, `incomplete`, and `not run` steps. Servers run up to `OPENBELT_CHECKS_AT_ONCE` (default 4) browsers concurrently (at most half per workspace) and wait up to 20 seconds for a slot.
+- A check that fails to start (bad step or selector, missing app, busy pool) returns `isError: true` with fix instructions and a `structuredContent` report showing `errors`, `incomplete`, and `not run` steps. Servers run up to `OPENBELT_CHECKS_AT_ONCE` (default 4) browsers concurrently (one workspace gets all but 2) and wait up to 20 seconds for a slot.
 - Each browser page has a 512 MB JS heap cap; exceeding it logs `Page crashed` in `errors` (page through large datasets).
 - `check_app` has no daily limit. On self-hosted servers, set `OPENBELT_CHROME_PATH` if Chrome is in a custom location.
 

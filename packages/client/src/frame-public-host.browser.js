@@ -44,12 +44,64 @@
         }
 
         document.title = doc.title.trim().slice(0, 200) || named
+
+        // Chrome installs from the top page's manifest, and the app's page is in this frame: its manifest counts for the bar too.
+        const theirs = /** @type {HTMLLinkElement | null} */ (
+          doc.querySelector('link[rel="manifest"]')
+        )
+
+        const ours = /** @type {HTMLLinkElement | null} */ (
+          document.querySelector('link[rel="manifest"]')
+        )
+
+        if (theirs !== null && theirs.href !== ours?.href) {
+          const link = ours ?? document.head.appendChild(document.createElement("link"))
+
+          link.rel = "manifest"
+          link.href = theirs.href
+        }
       } catch {}
     }
+
+    // Chrome offers the install to the top page: the app's page, where its Install button listens, gets the offer (and hears of the install).
+    /** @type {(Event & { prompt?: () => Promise<unknown>; userChoice?: Promise<unknown> }) | null} */
+    let offer = null
+
+    const handOffer = () => {
+      const inner = /** @type {(Window & typeof globalThis) | null} */ (frame.contentWindow)
+
+      if (offer === null || inner === null) return
+
+      const held = offer
+
+      try {
+        inner.dispatchEvent(
+          Object.assign(new inner.Event("beforeinstallprompt", { cancelable: true }), {
+            prompt: () => held.prompt?.(),
+            userChoice: held.userChoice,
+          }),
+        )
+      } catch {}
+    }
+
+    addEventListener("beforeinstallprompt", (event) => {
+      event.preventDefault()
+      offer = event
+      handOffer()
+    })
+
+    addEventListener("appinstalled", () => {
+      offer = null
+
+      try {
+        frame.contentWindow?.dispatchEvent(new Event("appinstalled"))
+      } catch {}
+    })
 
     frame.addEventListener("load", () => {
       focus()
       follow()
+      handOffer()
 
       try {
         const inner = /** @type {(Window & typeof globalThis) | null} */ (frame.contentWindow)

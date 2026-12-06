@@ -28,6 +28,34 @@ export const Want = Schema.Literals(["read", "all"])
 
 export type Want = typeof Want.Type
 
+export const NOTE_MAX = 200
+
+export const CatalogAdd = Schema.Struct({
+  provider: Schema.String,
+  name: Schema.optionalKey(Schema.String),
+  url: Schema.optionalKey(Schema.String),
+  spec: Schema.optionalKey(Schema.String),
+  credential: Schema.optionalKey(CredentialOwner),
+  everyone: Schema.optionalKey(Level),
+  signIn: Schema.optionalKey(Schema.Literals(["oauth", "token"])),
+  scopes: Schema.optionalKey(Schema.String),
+  authorizeParams: Schema.optionalKey(Schema.String),
+})
+
+export const CapWindow = Schema.Struct({
+  max: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(1_000_000)),
+  windowSeconds: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(30 * 24 * 3600),
+  ),
+})
+
+export const ConnectionLimitsBody = Schema.Struct({
+  person: Schema.optionalKey(Schema.NullOr(CapWindow)),
+  workspace: Schema.optionalKey(Schema.NullOr(CapWindow)),
+  includeReads: Schema.optionalKey(Schema.Boolean),
+})
+
 const RunsAs = Schema.Literals(["workspace", "me", "none"])
 
 export type RunsAs = typeof RunsAs.Type

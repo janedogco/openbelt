@@ -6,7 +6,7 @@ import reporterSource from "@openbelt/client/reporter.browser.js" with { type: "
 import routeSource from "@openbelt/client/route.browser.js" with { type: "text" }
 import unframedSource from "@openbelt/client/unframed.browser.js" with { type: "text" }
 import type { Theme } from "@openbelt/model"
-import { APP_PWA_HEAD, FRAMED_QUERY } from "../lib/public.ts"
+import { APP_PWA_HEAD, FRAMED_QUERY, PUBLIC_TOUCH_ICON_HEAD } from "../lib/public.ts"
 import { TIMING_JS } from "../lib/timing.ts"
 
 export type Inserted = { readonly line: number; readonly column: number; readonly length: number }
@@ -82,12 +82,16 @@ const headEnd = (html: string) => {
 const servedTo = (html: string, served: PageServed): PageServed =>
   served.base !== null && /<base[\s>]/i.test(html) ? { ...served, base: null } : served
 
-/** A page opened on the public host: the page style and the device's theme, no reporter (the public host takes no /_log) and no frame. */
+/** A page opened on the public host: the page style, fallback 180px touch icon and the device's theme, no reporter (the public host takes no /_log) and no frame. */
 export const withPageStyle = (html: string, base: string | null) => {
   const index = headEnd(html)
   const served = servedTo(html, { theme: "system", base })
 
-  return `${html.slice(0, index)}${baseTag(served.base)}${SDK_PRELOAD}<script>${UNFRAMED_JS};${THEME_JS.replace("__APP_THEME__", () => '"system"')}</script>${PAGE_STYLE}${html.slice(index)}`
+  const touchIcon = /<link\b[^>]*\brel\s*=\s*["']?apple-touch-icon\b/i.test(html)
+    ? ""
+    : PUBLIC_TOUCH_ICON_HEAD
+
+  return `${html.slice(0, index)}${baseTag(served.base)}${touchIcon}${SDK_PRELOAD}<script>${UNFRAMED_JS};${THEME_JS.replace("__APP_THEME__", () => '"system"')}</script>${PAGE_STYLE}${html.slice(index)}`
 }
 
 /** What OpenBelt adds to a page, as a tag for its ETag: a browser holding the page from before a change to them gets the new tags, not a 304. */
@@ -95,6 +99,7 @@ export const PAGE_TAGS_VERSION = createHash("sha256")
   .update(
     [
       APP_PWA_HEAD,
+      PUBLIC_TOUCH_ICON_HEAD,
       SDK_PRELOAD,
       PAGE_STYLE,
       REPORTER_JS,

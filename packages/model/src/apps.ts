@@ -318,6 +318,14 @@ const FunctionDetail = Schema.Struct({
 
 export type FunctionDetail = typeof FunctionDetail.Type
 
+/** A webhook's deliveries refused before its function ran, kept as one count rather than as runs. */
+export const HookRefusals = Schema.Struct({
+  count: Schema.Number,
+  at: Schema.String,
+  error: Schema.String,
+  trace: Schema.String,
+})
+
 const WebhookView = Schema.Struct({
   function: Schema.String,
   url: Schema.String.annotate({
@@ -329,7 +337,12 @@ const WebhookView = Schema.Struct({
     description: "Where the signature goes",
   }),
   secret: Schema.String.annotate({
-    description: "Whether it has one yet: webhook_secret makes it and shows it once",
+    description:
+      'Whether it has one yet: webhook_secret makes it and shows it once (or, with "secret" in openbelt.json, whether that app secret is set)',
+  }),
+  refused: Schema.NullOr(HookRefusals).annotate({
+    description:
+      "Deliveries refused before the function ran (no or a bad signature, a wrong or expired signed link): how many, and the last one's time, reason and trace for app_logs; null: none. They aren't runs, so function_runs doesn't list them",
   }),
 })
 
@@ -359,12 +372,24 @@ const UsageWindow = Schema.Struct({
   failed: Schema.Number.annotate({ description: "Of those runs, how many failed" }),
 })
 
+/**
+ * Who can view an app: only its owner and the workspace's admins ("private"), every member ("workspace"), or anyone on the public
+ * host too ("public"). The workspace keeps private or workspace; public is the live openbelt.json's "public" block, whatever that is.
+ */
+export const AppView = Schema.Literals(["private", "workspace", "public"])
+
+export type AppView = typeof AppView.Type
+
 export const AppInfo = Schema.Struct({
   app: Schema.String,
   title: Schema.NullOr(Schema.String).annotate({
     description: 'The app\'s openbelt.json "title" (display name), or null when unset',
   }),
   url: Schema.String,
+  view: AppView.annotate({
+    description:
+      'Who can open it: "private" (owner and admins only), "workspace" (every workspace member), or "public" (anyone on the public host too)',
+  }),
   public: PublicView,
   owner: Schema.String,
   usage: Schema.Struct({
@@ -531,17 +556,11 @@ const AppRecord = Schema.Struct({
 
 export type AppRecord = typeof AppRecord.Type
 
-/**
- * Who can view an app: only its owner and the workspace's admins ("private"), every member ("workspace"), or anyone on the public
- * host too ("public"). The workspace keeps private or workspace; public is the live openbelt.json's "public" block, whatever that is.
- */
-export const AppView = Schema.Literals(["private", "workspace", "public"])
-
-export type AppView = typeof AppView.Type
-
 /** Why a member may not open a private app: only its owner and the workspace's admins may. */
 export const privateApp = (app: string, workspace: string) =>
   `"${app}" is private: only its owner and admins of ${workspace} can open it. Ask its owner to share it with the workspace.`
 
 /** What the workspace keeps of an app's view: public comes from its openbelt.json. */
-export type StoredView = Exclude<AppView, "public">
+export const StoredView = Schema.Literals(["private", "workspace"])
+
+export type StoredView = typeof StoredView.Type

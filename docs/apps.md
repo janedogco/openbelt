@@ -31,7 +31,7 @@ deploy_app({
 ```
 
 - **Full deploy vs patch:** without `edits` or `keep_others`, `files` replaces the whole app (omitted files are removed). Send `{ path, content }` for text or `{ path, base64 }` for binary or byte-exact files.
-- **Deploy result:** returns the app's `url`, `version`, and `reach` (who can open the URL and who is signed in there). Open pages reload automatically when a new version goes live.
+- **Deploy result:** returns the app's `url`, `version`, and `reach` (who can open the URL and who is signed in there). Open pages that load `/sdk.js` reload automatically when a new version goes live.
 - **Relative links and cross-app links:** reference local assets relatively (`app.js`, not `/app.js`) so previews serve their own copies. Link to other apps with `appUrl("home")` from `/sdk.js` (stays inside the active preview and opens full-window from the frame).
 
 ## Files and names
@@ -52,7 +52,7 @@ deploy_app({
 The workspace frame and the app page work as one page with zero setup (the app's own host gets the same theme and routes outside the frame):
 
 - **Keys:** the app receives keyboard focus immediately on open, so shortcuts work without clicking.
-- **Address and routing:** the address bar syncs with the app, and Back/Forward navigate within it. Use `location.pathname` and `history.pushState` (or hash routes like `#/issue/ENG-12`). Browser requests to extensionless paths (`/issue/ENG-12`) serve the nearest parent `index.html` with an automatic `<base>` tag (unless one is already present) so relative assets and `#` links keep working; `curl` and missing files still return 404.
+- **Address and routing:** the address bar syncs with the app, and Back/Forward navigate within it. Use `location.pathname` and `history.pushState` (or hash routes like `#/issue/ENG-12`). Browser requests to extensionless paths (`/issue/ENG-12`) serve the nearest parent `index.html` with an automatic `<base>` tag (unless one is already present) so relative assets and `#` links keep working; `curl` and missing files still return 404. A folder with its own `index.html` asked for without its slash (`/deals/black-friday`) answers `308` to the slash for every client, crawlers included, so a page meant for search is a real file (`deals/black-friday/index.html`).
 - **Title:** the tab reflects `document.title`. Put unread counts first: `(3) Inbox`.
 - **Theme:** OpenBelt sets `<html data-theme="dark">` or `"light"` before paint (unless the page already sets `data-theme`) and exposes `theme` in `/sdk.js` ([SDK](./sdk.md#theme)). Style dark mode with `:root[data-theme="dark"] { color-scheme: dark; ... }` rather than relying solely on `prefers-color-scheme` (Chrome keeps `prefers-color-scheme` tied to the OS setting).
 
@@ -241,6 +241,49 @@ Add `"public"` to `openbelt.json` to make an app reachable by anyone without sig
 - **Verification:** run `check_app({ app, public: true })` to verify as a signed-out visitor and catch missing assets or blocked calls.
 - **CDN and limits:** behind a CDN, static files, `/sdk.js`, and barred pages cache up to 1 minute and purge immediately on deploy (`"bar": false` pages, data, and functions always hit the platform). Public rate limits: `OPENBELT_PUBLIC_APP_WRITES_PER_MINUTE` (default 6000) writes/functions/queries per app per minute, capped per client address at `OPENBELT_PUBLIC_ADDRESS_SHARE`% (default 2% = 120; refused requests do not count; watched queries recover automatically on `rate_limited`), and public writes stop at `OPENBELT_PUBLIC_DATA_SHARE`% (default 50%, HTTP 507) of the app data cap.
 - **DNS label length:** `<app>--<workspace>` must fit 63 characters (deploy or workspace rename refuses otherwise; renames redirect the old public host with 308). `deploy_app` and `app_info` return a `public` summary with URL and exposed operations.
+
+## Installable apps and notifications
+
+- **Manifest:** put `manifest.webmanifest` at the app's root and link it from your pages (`<link rel="manifest" href="manifest.webmanifest">`). It's served as `application/manifest+json`.
+- **Members install from the workspace:** the app's side panel -> **Devices** -> **This browser** (**This phone**) installs it from its own origin (`<app>--<workspace>`), private apps included. OpenBelt's manifest there takes your names, description, icons (paths read from the app's root), display, orientation, colours, language and direction. Its id and scope stay `/`, and your start page opens through `/_app` (`today.html` becomes `/_app?to=%2Ftoday.html`), so the installed app opens on its own host, outside the frame. Icons must be paths in the app or `https:` URLs; when none is, OpenBelt's icons are used. A manifest over 64 KB, or with a field of another type (a number for `name`), is ignored: the app gets the one OpenBelt makes from `openbelt.json` (`title`, `icon`, `color`).
+- **Anyone installs from the public host:** the OpenBelt bar takes your page's manifest link, so Chrome offers the install, and your page in the bar's frame gets the `beforeinstallprompt` event for its own Install button. The installed app opens under the bar; `"bar": false` in `public` removes it.
+- **Service worker:** register `sw.js` from the root (scope `/`) and answer from the network first, from the cache only offline. A cache-first worker keeps serving the old version after a deploy: two reloads still showed it. Leave OpenBelt's paths (`/_…`) and other origins to the network, except `/_app`: the installed app opens there, so offline the worker answers it with the page its `to` names, or the app launches to the browser's offline page.
+
+```js
+// sw.js
+self.addEventListener("install", () => self.skipWaiting())
+self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()))
+self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url)
+
+  if (event.request.method !== "GET" || url.origin !== location.origin) return
+
+  if (url.pathname === "/_app") {
+    const page = url.searchParams.get("to") ?? "/"
+
+    event.respondWith(fetch(event.request).catch(() => caches.match(page, { ignoreSearch: true })))
+
+    return
+  }
+
+  if (url.pathname.startsWith("/_")) return
+
+  event.respondWith(
+    fetch(event.request)
+      .then((response) => {
+        const copy = response.clone()
+
+        if (response.ok) caches.open("app").then((cache) => cache.put(event.request, copy))
+
+        return response
+      })
+      .catch(() => caches.match(event.request)),
+  )
+})
+```
+
+- **Notifications to members:** a function calls `notify(to, { title, body, path })` ([Functions](./functions.md)). Each member allows the app once; OpenBelt's own worker on the workspace host shows the notification, and a tap opens `/a/<app>/<path>`. Your `sw.js` needs no push code. On iPhone and iPad (iOS 16.4+), members install the workspace to the Home Screen first ([Users & auth](./viewers.md)).
+- **Not supported:** notifications to people outside the workspace, such as public visitors. `notify` refuses an outside email, and a function can't sign Web Push itself.
 
 ## Remix: an app made from another, as your own
 

@@ -4,6 +4,7 @@ import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import {
   AiFunctionBodySchema,
+  type ResolvedAiAuth,
   type ResolvedAttachment,
   aiStatusOf,
   resolveInlineAttachment,
@@ -11,7 +12,14 @@ import {
 } from "../../ai/index.ts"
 import { FILE_READ_BYTES, sizeOf } from "../../lib/files.ts"
 import { FUNCTION_LIMITS, type Op } from "./functions.ts"
-import { aiEnabledOf, aiWebSearchOf, type Json, Missing, Refused } from "@openbelt/model"
+import {
+  aiEnabledOf,
+  aiWebSearchOf,
+  contractOf,
+  type Json,
+  Missing,
+  Refused,
+} from "@openbelt/model"
 import type { AppBase } from "./context.ts"
 import {
   aiCallableTools,
@@ -61,6 +69,22 @@ export const createAttemptAi = (
           })
         }
 
+        if (run.authority.kind === "owner_schedule") {
+          if (env !== undefined) {
+            return aiStatusOf(aiConfig, null, false, undefined, {
+              code: "not_allowed",
+              message: "Owner-authorized schedules cannot use AI in preview environments",
+              fix: "Run on the live version",
+            })
+          }
+
+          return aiStatusOf(aiConfig, null, false, undefined, {
+            code: "not_allowed",
+            message: "Use ctx.ai.run inside an approved owner-authorized schedule",
+            fix: "Enable ai in openbelt.json schedules and approve in your browser",
+          })
+        }
+
         if ((run.authority.kind !== "person" || !run.authority.present) && aiConfig.stub !== "on") {
           return aiStatusOf(aiConfig, null, false, undefined, {
             code: "not_allowed",
@@ -95,7 +119,7 @@ export const createAttemptAi = (
         markBlocked()
 
         return yield* new Refused({
-          message: `check_app is read-only (readonly: true), so "${run.fn}" may not call ctx.ai.run. Test it in a preview environment, or with OPENBELT_AI_STUB=on`,
+          message: `"${run.fn}" runs read-only here (check_app or execute with readonly: true), so it may not call ctx.ai.run. Test it in a preview environment, or with OPENBELT_AI_STUB=on`,
         })
       }
 
@@ -128,13 +152,108 @@ export const createAttemptAi = (
 
       const req = aiDecoded.value
 
+      const isOwnerSched = run.authority.kind === "owner_schedule"
+
+      if (isOwnerSched && req.webSearch === true) {
+        return yield* new Refused({
+          message: `ctx.ai.run: webSearch is not allowed inside owner-authorized schedules`,
+        })
+      }
+
       if (req.webSearch === true && !webSearchAllowed) {
         return yield* new Refused({
           message: `ctx.ai.run: webSearch is disabled for "${name()}". Set "ai": { "webSearch": true } in openbelt.json and deploy`,
         })
       }
 
-      const callable = aiCallableTools(run.config, name())
+      let resolvedAuth: ResolvedAiAuth
+      let resolvedConnectUrl: string | undefined
+      let consentedAiFunctions: ReadonlySet<string> | undefined
+
+      if (isOwnerSched) {
+        if (env !== undefined) {
+          return yield* new Refused({
+            message: `ctx.ai.run: owner-authorized schedules cannot run AI in preview environments`,
+          })
+        }
+
+        const ownerResolved = yield* workspaceStub(workspace).aiResolveOwnerSchedule({
+          appName: name(),
+          scheduleFn: run.authority.scheduleFn,
+          ownerPersonId: run.authority.ownerPersonId,
+          codeDigest: run.authority.codeDigest,
+          epoch: run.authority.epoch,
+          workspaceOrigin: origin,
+        })
+
+        if (!ownerResolved.ok) {
+          if (ownerResolved.code === "needs_token") {
+            return yield* new Refused({
+              code: "needs_token",
+              message: ownerResolved.message,
+              connect: { url: ownerResolved.connectUrl, why: "not_connected", tool: "ai" },
+            })
+          }
+
+          return yield* new Refused({
+            message: `ctx.ai.run: ${ownerResolved.message}`,
+          })
+        }
+
+        resolvedAuth = ownerResolved.auth
+        resolvedConnectUrl = ownerResolved.connectUrl
+        consentedAiFunctions = new Set(ownerResolved.aiFunctions)
+      } else {
+        if ((run.authority.kind !== "person" || !run.authority.present) && aiConfig.stub !== "on") {
+          return yield* new Refused({
+            message: `ctx.ai.run: "${name()}" cannot use a viewer's AI credentials when called via "${run.via}"`,
+          })
+        }
+
+        const viewerEmail = run.caller?.testFor ?? run.caller?.email ?? null
+
+        const resolved = yield* workspaceStub(workspace).aiResolveFunction(
+          name(),
+          viewerEmail,
+          origin,
+        )
+
+        if (resolved.auth === null) {
+          return yield* new Refused({
+            code: "needs_token",
+            message:
+              "Connect an AI provider (or configure OPENBELT_AI_API_KEY) to use AI in this app",
+            connect: { url: resolved.connectUrl, why: "not_connected", tool: "ai" },
+          })
+        }
+
+        resolvedAuth = resolved.auth
+        resolvedConnectUrl = resolved.connectUrl ?? undefined
+      }
+
+      const callable = isOwnerSched
+        ? [...(consentedAiFunctions ?? [])].flatMap((fnName) => {
+            const c = contractOf(run.config, fnName)
+
+            if (
+              c === undefined ||
+              c.http !== undefined ||
+              Object.hasOwn(run.config.webhooks ?? {}, fnName) ||
+              Object.hasOwn(run.config.triggers ?? {}, fnName)
+            )
+              return []
+
+            return [
+              {
+                name: fnName,
+                description: c.about,
+                inputSchema: c.input ?? { type: "object" as const },
+                readOnly: c.kind === "query",
+              },
+            ]
+          })
+        : aiCallableTools(run.config, name())
+
       const byName = new Map(callable.map((t) => [t.name, t]))
 
       const selectedTools = (req.functions ?? []).map((fnName) => {
@@ -147,34 +266,13 @@ export const createAttemptAi = (
 
       if (badFn !== undefined) {
         return yield* new Refused({
-          message: `ctx.ai.run: function "${badFn.fnName}" is not a callable function of "${name()}" (available: ${callable.map((t) => t.name).join(", ") || "none"})`,
+          message: isOwnerSched
+            ? `ctx.ai.run: function "${badFn.fnName}" is not in this owner schedule's approved ai.functions (${callable.map((t) => t.name).join(", ") || "none"})`
+            : `ctx.ai.run: function "${badFn.fnName}" is not a callable function of "${name()}" (available: ${callable.map((t) => t.name).join(", ") || "none"})`,
         })
       }
 
       const tools = selectedTools.flatMap((t) => (t.found === undefined ? [] : [t.found]))
-
-      if ((run.authority.kind !== "person" || !run.authority.present) && aiConfig.stub !== "on") {
-        return yield* new Refused({
-          message: `ctx.ai.run: "${name()}" cannot use a viewer's AI credentials when called via "${run.via}"`,
-        })
-      }
-
-      const viewerEmail = run.caller?.testFor ?? run.caller?.email ?? null
-
-      const resolved = yield* workspaceStub(workspace).aiResolveFunction(
-        name(),
-        viewerEmail,
-        origin,
-      )
-
-      if (resolved.auth === null) {
-        return yield* new Refused({
-          code: "needs_token",
-          message:
-            "Connect an AI provider (or configure OPENBELT_AI_API_KEY) to use AI in this app",
-          connect: { url: resolved.connectUrl, why: "not_connected", tool: "ai" },
-        })
-      }
 
       const firstUserMessage =
         req.files === undefined
@@ -347,15 +445,16 @@ export const createAttemptAi = (
           env,
           fn: toolName,
           input: toolInput,
-          caller: run.caller,
+          caller: isOwnerSched ? null : run.caller,
           via: `ai:${run.fn}`,
           trace: run.trace,
-          origin: run.authority,
+          origin: isOwnerSched ? { kind: "nobody" } : run.authority,
           depth: run.depth + 1,
           tree: run.tree,
           chain: run.chain,
           turn: run.turn,
           readonly: run.readonly,
+          aiDbOnly: isOwnerSched || run.aiDbOnly === true,
         }).pipe(
           Effect.catchTag("Missing", (e) =>
             Effect.succeed<Outcome>({
@@ -384,7 +483,7 @@ export const createAttemptAi = (
       const aiResult = yield* runAiBuffered({
         cfg: aiConfig,
         reach,
-        auth: resolved.auth,
+        auth: resolvedAuth,
         body: req,
         tools,
         attachmentsByMessage,
@@ -396,7 +495,7 @@ export const createAttemptAi = (
         if (aiResult.code === "needs_token") {
           return yield* new Refused({
             code: "needs_token",
-            connect: { url: resolved.connectUrl, why: "reconnect", tool: "ai" },
+            connect: { url: resolvedConnectUrl ?? "", why: "reconnect", tool: "ai" },
             message: `ctx.ai.run (${aiResult.code}): ${aiResult.message}`,
           })
         }

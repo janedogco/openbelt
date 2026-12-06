@@ -26,14 +26,20 @@ export type Standing = "manage" | "view" | "none"
 
 type Someone = { readonly id: string; readonly email: string; readonly role: string }
 
-type Owned = { readonly owner: string; readonly ownedBy: string | null }
+type Owned = {
+  readonly owner: string
+  readonly ownedBy: string | null
+  /** True while the app has an active owner-schedule grant: only its owner manages it (admins keep delete and revoke). */
+  readonly sealed?: boolean | undefined
+}
 
 /** Whether `person` owns the app. An app deployed before people had ids is its owner's by email. */
-const owns = (person: Pick<Someone, "id" | "email">, app: Owned) =>
+export const owns = (person: Pick<Someone, "id" | "email">, app: Owned) =>
   app.ownedBy === null ? person.email === app.owner : person.id === app.ownedBy
 
-/** Whether `person` owns the app or administers the workspace. */
-const manages = (person: Someone, app: Owned) => person.role === "admin" || owns(person, app)
+/** Whether `person` owns the app or administers the workspace (sealed apps allow only their owner). */
+const manages = (person: Someone, app: Owned) =>
+  app.sealed === true ? owns(person, app) : person.role === "admin" || owns(person, app)
 
 /**
  * Whether an agent holding `apps` for `person` may use the app: every app, the ones its person owns, or the ones listed. `app` is
@@ -89,7 +95,11 @@ export const seenBy = (person: Someone | null) =>
   person === null
     ? { where: "a.view != 'private'", bindings: [] }
     : person.role === "admin"
-      ? { where: "1", bindings: [] }
+      ? {
+          where:
+            "(NOT EXISTS (SELECT 1 FROM owner_schedule_grants g WHERE g.app_id = a.id) OR CASE WHEN a.owner_person IS NULL THEN a.owner = ? ELSE a.owner_person = ? END)",
+          bindings: [person.email, person.id],
+        }
       : {
           where:
             "(a.view != 'private' OR CASE WHEN a.owner_person IS NULL THEN a.owner = ? ELSE a.owner_person = ? END)",
@@ -100,6 +110,8 @@ export type Caller = {
   readonly user: string
   readonly standing: Standing
   readonly level: AgentLevel
+  /** The person's workspace groups, for the rules of an app they read or write as their page would. */
+  readonly groups: ReadonlyArray<string>
   /** The agent acting for `user` on this call (model.ts Writer), if it named one or its client is one OpenBelt knows. */
   readonly agent?: string | undefined
 }
@@ -159,12 +171,15 @@ type Allowed = Verdict & { readonly allow: true }
 export const actorFor = (caller: Caller, verdict: Allowed): Actor => ({
   writer: { author: caller.user, name: caller.user, agent: caller.agent },
   rules: verdict.as === "owner" ? "bypass" : "apply",
+  groups: caller.groups,
   testFor: null,
 })
 
 /** Who an allowed read is made as: null reads everything, else the collection's read rule filters it for this person. */
 export const readerFor = (caller: Caller, verdict: Allowed) =>
-  verdict.as === "owner" ? null : ({ audience: "workspace", me: caller.user } as const)
+  verdict.as === "owner"
+    ? null
+    : ({ audience: "workspace", me: caller.user, groups: caller.groups } as const)
 
 /**
  * The way in to McpDO for a credential the workspace checked (a token, an OAuth sign-in, the built-in agent's own): which object

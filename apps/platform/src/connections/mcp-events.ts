@@ -82,13 +82,145 @@ export const decodeCollectionChangedArgs = Schema.decodeUnknownOption(Collection
 export const ARGS_HINT =
   'arguments: { app, collection } (both required), ops: ["add" | "update" | "delete"], where: { field: string | number | boolean | null }, includeOwn: boolean'
 
-/** What events/list answers: the event catalog with webhook delivery and JSON Schemas. */
+export const PUSH_HEARTBEAT_MS = 30_000
+
+export const MAX_PUSH_STREAMS_PER_PERSON = 20
+
+export const MAX_PUSH_STREAMS_PER_WORKSPACE = 100
+
+const PUSH_SUBSCRIPTION_ID_META = "io.modelcontextprotocol/subscriptionId"
+
+const sseEncoder = new TextEncoder()
+
+export type EventStreamMeta = {
+  readonly [PUSH_SUBSCRIPTION_ID_META]: string | number
+}
+
+export type EventStreamNotificationParams =
+  | {
+      readonly kind: "active"
+      readonly cursor: string | null
+      readonly truncated: boolean
+      readonly heartbeatMs: number
+    }
+  | {
+      readonly kind: "event"
+      readonly eventId: string
+      readonly name: string
+      readonly timestamp: string
+      readonly cursor: string
+      readonly data: { readonly op: Change["op"]; readonly doc: Change["doc"] }
+    }
+  | {
+      readonly kind: "heartbeat"
+      readonly cursor: string | null
+    }
+  | {
+      readonly kind: "terminated"
+      readonly error: { readonly code: number; readonly message: string }
+    }
+
+export type EventStreamWireMessage =
+  | {
+      readonly jsonrpc: "2.0"
+      readonly method: "notifications/events/active"
+      readonly params: {
+        readonly cursor: string | null
+        readonly truncated: boolean
+        readonly heartbeatMs: number
+        readonly _meta: EventStreamMeta
+      }
+    }
+  | {
+      readonly jsonrpc: "2.0"
+      readonly method: "notifications/events/event"
+      readonly params: {
+        readonly eventId: string
+        readonly name: string
+        readonly timestamp: string
+        readonly cursor: string
+        readonly data: { readonly op: Change["op"]; readonly doc: Change["doc"] }
+        readonly _meta: EventStreamMeta
+      }
+    }
+  | {
+      readonly jsonrpc: "2.0"
+      readonly method: "notifications/events/heartbeat"
+      readonly params: {
+        readonly cursor: string | null
+        readonly _meta: EventStreamMeta
+      }
+    }
+  | {
+      readonly jsonrpc: "2.0"
+      readonly method: "notifications/events/terminated"
+      readonly params: {
+        readonly error: { readonly code: number; readonly message: string }
+        readonly _meta: EventStreamMeta
+      }
+    }
+  | {
+      readonly jsonrpc: "2.0"
+      readonly id: string | number
+      readonly result: { readonly resultType: "complete" }
+    }
+
+export const sseFrame = (message: EventStreamWireMessage): Uint8Array =>
+  sseEncoder.encode(`data: ${JSON.stringify(message)}\n\n`)
+
+export const eventStreamNotification = (
+  subscriptionId: string | number,
+  payload: EventStreamNotificationParams,
+): EventStreamWireMessage => {
+  const meta: EventStreamMeta = { [PUSH_SUBSCRIPTION_ID_META]: subscriptionId }
+
+  if (payload.kind === "active")
+    return {
+      jsonrpc: "2.0",
+      method: "notifications/events/active",
+      params: {
+        cursor: payload.cursor,
+        truncated: payload.truncated,
+        heartbeatMs: payload.heartbeatMs,
+        _meta: meta,
+      },
+    }
+
+  if (payload.kind === "event")
+    return {
+      jsonrpc: "2.0",
+      method: "notifications/events/event",
+      params: {
+        eventId: payload.eventId,
+        name: payload.name,
+        timestamp: payload.timestamp,
+        cursor: payload.cursor,
+        data: payload.data,
+        _meta: meta,
+      },
+    }
+
+  if (payload.kind === "heartbeat")
+    return {
+      jsonrpc: "2.0",
+      method: "notifications/events/heartbeat",
+      params: { cursor: payload.cursor, _meta: meta },
+    }
+
+  return {
+    jsonrpc: "2.0",
+    method: "notifications/events/terminated",
+    params: { error: payload.error, _meta: meta },
+  }
+}
+
+/** What events/list answers: the event catalog with webhook and push delivery and JSON Schemas. */
 export const EVENT_TYPES = [
   {
     name: COLLECTION_CHANGED,
     description:
       "A document was added, changed or deleted in one of an app's collections, as you can read it (the collection's rules apply).",
-    delivery: ["webhook"],
+    delivery: ["webhook", "push"],
     inputSchema: Schema.toJsonSchemaDocument(CollectionChangedArgsSchema).schema,
     payloadSchema: {
       type: "object",
@@ -108,6 +240,8 @@ export type ActiveEventSub = {
   readonly id: string
   readonly personId: string
   readonly personEmail: string
+  /** The person's workspace groups when the subscriptions were last sent to the app (again on each group change). */
+  readonly groups: ReadonlyArray<string>
   readonly standing: "manage" | "view"
   readonly collection: string
   readonly eventName: string
@@ -631,3 +765,27 @@ const UnsubscribeParamsSchema = Schema.Struct({
 })
 
 export const decodeUnsubscribeParams = Schema.decodeUnknownOption(UnsubscribeParamsSchema)
+
+const EventStreamRpcSchema = Schema.fromJsonString(
+  Schema.Struct({
+    id: Schema.Union([Schema.String, Schema.Number]),
+    method: Schema.Literal("events/stream"),
+    params: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+  }),
+)
+
+const decodeEventStreamRpc = Schema.decodeUnknownOption(EventStreamRpcSchema)
+
+export const eventStreamRpcOf = (body: string) =>
+  body.includes('"events/stream"') ? Option.getOrUndefined(decodeEventStreamRpc(body)) : undefined
+
+export type EventStreamRpc = NonNullable<ReturnType<typeof eventStreamRpcOf>>
+
+const StreamParamsSchema = Schema.Struct({
+  name: Schema.String,
+  arguments: Schema.optionalKey(Schema.Json),
+  cursor: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  maxAgeMs: Schema.optionalKey(Schema.Number),
+})
+
+export const decodeStreamParams = Schema.decodeUnknownOption(StreamParamsSchema)

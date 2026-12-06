@@ -28,9 +28,11 @@ import {
   newTrace,
   remote,
   supportsUrlElicitation,
+  supportsUrlElicitation2025,
   testPeopleIn,
   toolError,
   Traced,
+  urlElicitationErrorResult,
 } from "./remote.ts"
 import { McpSchema, McpServer, Tool } from "effect/ai"
 import * as Context from "effect/Context"
@@ -716,6 +718,7 @@ export const openCheckToolHandlers = (ctx: McpContext) => {
           _meta: cli([
             "app secret <app> <name>",
             "The link where a person sets a secret an app's functions send",
+            { secretEndpoint: "/_me/apps/{app}/secrets/{name}" },
           ]),
           description: Tool.getDescription(SetSecret),
           inputSchema: setSecretInput,
@@ -767,18 +770,21 @@ export const openCheckToolHandlers = (ctx: McpContext) => {
                 const facts = yield* target.secretFacts(params.name, params.hosts)
                 const action = elicitActionOf(request, "secret")
 
-                if (
-                  action === undefined &&
-                  facts.hosts !== null &&
-                  facts.set === null &&
-                  supportsUrlElicitation(request)
-                ) {
-                  return elicitUrl(
-                    "secret",
-                    `Set ${params.name} for ${params.app} in OpenBelt (keeps the secret out of chat):`,
-                    link,
-                    JSON.stringify({ app: params.app, name: params.name }),
-                  )
+                if (action === undefined && facts.hosts !== null && facts.set === null) {
+                  const prompt = `Set ${params.name} for ${params.app} in OpenBelt (keeps the secret out of chat):`
+
+                  if (supportsUrlElicitation(request)) {
+                    return elicitUrl(
+                      "secret",
+                      prompt,
+                      link,
+                      JSON.stringify({ app: params.app, name: params.name }),
+                    )
+                  }
+
+                  if (supportsUrlElicitation2025(request)) {
+                    return urlElicitationErrorResult(prompt, link)
+                  }
                 }
 
                 const next =

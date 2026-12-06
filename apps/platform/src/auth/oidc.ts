@@ -129,6 +129,8 @@ export const endpointsOf = (provider: Provider) =>
     {
       kind: "oauth",
       url: `${provider.issuer}/.well-known/openid-configuration`,
+      // The deployment's own identity provider, named in its environment: it may be on the operator's private network.
+      at: undefined,
       timeoutMs: TIMEOUT_MS,
     },
     (answer) =>
@@ -211,6 +213,7 @@ export const emailFromProvider = Effect.fnUntraced(function* (
       kind: "oauth",
       method: "POST",
       url: endpoints.token,
+      at: undefined,
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
       body: new URLSearchParams({
         grant_type: "authorization_code",

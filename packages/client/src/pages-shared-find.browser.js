@@ -55,9 +55,9 @@
       apply()
       find.focus()
     })
-    addEventListener("keydown", (e) => {
+    on(window, "keydown", (e) => {
       if (
-        e.key !== "/" ||
+        /** @type {KeyboardEvent} */ (e).key !== "/" ||
         (e.target instanceof Element && e.target.closest("input, textarea, select"))
       ) {
         return

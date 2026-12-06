@@ -11,13 +11,7 @@ import { STORE_CSS, STYLE } from "./gallery-styles.ts"
 import { headingHtml, icon, pictures, sub } from "./icons.ts"
 import { connectionLabel, initials } from "./labels.ts"
 import { MAIN_CSS } from "./shell-styles.ts"
-import {
-  MAIN_SCRIPT,
-  NAV_PREFETCH,
-  switcherPreconnect,
-  TAB_SWITCH,
-  workspaceShell,
-} from "./shell.ts"
+import { MAIN_SCRIPT, switcherPreconnect, TAB_SWITCH, workspaceShell } from "./shell.ts"
 import type { Store } from "./types.ts"
 
 /** A schedule in words when it's a plain daily or hourly one ("every day, 8:55"), else its cron. */
@@ -413,7 +407,7 @@ export const storePage = ({
         <script>
           ${rawHtml(THEME_SCRIPT)}
         </script>
-        ${switcherPreconnect(top.switcher)} ${NAV_PREFETCH}
+        ${switcherPreconnect(top.switcher)}
         <script>
           ${rawHtml(TAB_SWITCH)}
         </script>

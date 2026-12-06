@@ -1,4 +1,4 @@
-import { studioKeylessFallback } from "../ai/index.ts"
+import { hasStudioAi } from "./helpers.ts"
 import { cappedBody } from "../objects/app/index.ts"
 import { reaches } from "../auth/door.ts"
 import { STUDIO_SCOPE } from "../auth/oauth.ts"
@@ -11,6 +11,7 @@ import { buildPage } from "../web/studio/page.ts"
 import { type GatewayContext, sidebarDataOf } from "./context.ts"
 import * as Effect from "effect/Effect"
 import { HttpServerRequest } from "effect/http/HttpServerRequest"
+import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 
@@ -263,15 +264,31 @@ export const openStudioAuth = (ctx: GatewayContext) => {
     const viewer = who.checked ? null : who.viewer
     const holder = workspaces.getByName(workspace.id)
 
-    const [sb, counts, form, wsList, aiInfo] = yield* Effect.all(
+    const [aiInfo, runnerConnected] = yield* Effect.all(
+      [
+        holder.aiConnectInfo(viewer),
+        viewer === null
+          ? Effect.succeed(false)
+          : holder.studioRunnerConnectedForEmail(viewer.email),
+      ],
+      { concurrency: 2 },
+    )
+
+    if (!hasStudioAi(aiInfo, ctx.aiConfig) && !runnerConnected) {
+      return HttpServerResponse.redirect(
+        `${workspaceOrigin}/_ai/connect?return=${encodeURIComponent("/build")}`,
+        { status: 302 },
+      )
+    }
+
+    const [sb, counts, form, wsList] = yield* Effect.all(
       [
         holder.sidebar(viewer?.email ?? null),
         holder.navCounts(viewer, url.origin),
         viewer === null ? Effect.succeed("") : session.formToken(viewer.email, url.host),
         workspacesForMenu(workspace, url, viewer),
-        holder.aiConnectInfo(viewer),
       ],
-      { concurrency: 5 },
+      { concurrency: 4 },
     )
 
     const top: Top = {
@@ -290,21 +307,12 @@ export const openStudioAuth = (ctx: GatewayContext) => {
       studioDock: viewer !== null ? studioDockSlot(form === "" ? null : form) : undefined,
     }
 
-    const aiConnected =
-      aiInfo.ok &&
-      (aiInfo.connected ||
-        aiInfo.apiKeyConfigured ||
-        aiInfo.stub ||
-        studioKeylessFallback(ctx.aiConfig))
-
     return htmlOf(
       buildPage({
         top,
         workspace: workspace.name,
         admin: sb.admin,
         form,
-        aiConnected,
-        connectUrl: `${workspaceOrigin}/_ai/connect?return=${encodeURIComponent("/build")}`,
       }),
       { headers: WORKSPACE_PAGE },
     )

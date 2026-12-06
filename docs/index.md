@@ -51,8 +51,8 @@ Each app runs in its own Durable Object backed by SQLite, keeping its files, ver
 ### Building apps
 
 - **[Apps](./apps.md)**: Deploying static web apps, preview environments, openbelt.json configuration, public apps, remixes, and agent skills.
-- **[SDK](./sdk.md)**: The /sdk.js browser module for documents, aggregates, files people upload (files.put, a url for <img>), functions, connections, theme, device, and desktop APIs.
-- **[Functions](./functions.md)**: Server-side JavaScript functions (functions/<name>.js) for atomic transactions, live queries, secrets, external APIs, webhooks, schedules, and triggers.
+- **[SDK](./sdk.md)**: The /sdk.js browser module for documents, aggregates, files people upload (files.put, a url for `<img>`), functions, connections, theme, device, and desktop APIs.
+- **[Functions](./functions.md)**: Server-side JavaScript functions for atomic transactions, live queries, secrets, external APIs, webhooks, schedules, triggers, long jobs, and Stripe payments.
 - **[AI](./ai.md)**: Built-in AI inference (ai.stream, ai.run, ai.status, ctx.ai) for streaming text, structured JSON, vision and PDFs, web search, and app function tools.
 - **[Access rules](./rules.md)**: Declarative openbelt.json rules enforced by the platform on every collection read, create, update, and delete.
 - **[Users & auth](./viewers.md)**: How apps identify signed-in users with db.me(), auth modes (email code, OIDC, Tailscale), multi-user testing, and app installation.

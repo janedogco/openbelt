@@ -299,6 +299,7 @@ export const openGatewayOpsAdmin = (ctx: GatewayContext) => {
     origin: string,
     route: string,
     trace: string,
+    search = "",
   ) {
     const request = yield* HttpServerRequest
     const sent = BROWSER_HEADERS.filter((name) => request.headers[name] !== undefined)
@@ -332,7 +333,7 @@ export const openGatewayOpsAdmin = (ctx: GatewayContext) => {
 
     const { check, answer } = yield* workspaces
       .getByName(workspace.id)
-      .api(workspace.name, token, route, request.method, text, trace, origin)
+      .api(workspace.name, token, route, request.method, text, trace, origin, search)
 
     if (route === "workspace/rename" && answer?.status === 200) yield* names.reread()
 

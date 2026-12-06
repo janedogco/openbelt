@@ -16,6 +16,8 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 
+const ErrorBody = Schema.Struct({ error: Schema.String })
+
 export const openGatewaySettingsAi = (ctx: GatewayContext) => {
   const { workspaces, aiConfig, session, viewerOf } = ctx
 
@@ -66,19 +68,51 @@ export const openGatewaySettingsAi = (ctx: GatewayContext) => {
 
       if (denied !== undefined) return denied
 
-      const callbackBase = `${workspaceOrigin}/_ai/connect/openrouter/callback`
+      if (viewer === null)
+        return json(
+          { error: "Sign in to connect an AI provider.", code: "unauthorized", trace },
+          401,
+        )
 
-      const started = yield* holder.aiOpenRouterStart(
-        viewer,
-        requestedScope,
-        callbackBase,
-        safeReturn,
-      )
+      const started = yield* ctx
+        .runOperation(
+          workspace,
+          viewer,
+          requestedScope === "workspace"
+            ? "ai_workspace_openrouter_connect"
+            : "ai_openrouter_connect",
+          { returnTo: safeReturn },
+          trace,
+          workspaceOrigin,
+        )
+        .pipe(
+          Effect.catchTag("Refused", (cause) =>
+            Effect.succeed({
+              status: 401,
+              body: { error: cause.message, code: "unauthorized" as const, trace },
+            }),
+          ),
+        )
 
-      if (!started.ok) return json({ error: started.error, code: "unauthorized", trace }, 401)
+      if (started.status >= 400) {
+        const error = Option.match(Schema.decodeUnknownOption(ErrorBody)(started.body), {
+          onNone: () => "Unable to start OpenRouter sign-in.",
+          onSome: (b) => b.error,
+        })
+
+        return json(
+          { error, code: started.status === 403 ? "denied" : "unauthorized", trace },
+          started.status,
+        )
+      }
+
+      const authorizeUrl = Option.getOrElse(
+        Schema.decodeUnknownOption(Schema.Struct({ authorizeUrl: Schema.String }))(started.body),
+        () => ({ authorizeUrl: "" }),
+      ).authorizeUrl
 
       return HttpServerResponse.jsonUnsafe(
-        { authorizeUrl: started.authorizeUrl },
+        { authorizeUrl },
         { headers: { "cache-control": "no-store" } },
       )
     }
@@ -301,6 +335,12 @@ export const openGatewaySettingsAi = (ctx: GatewayContext) => {
 
       if (denied !== undefined) return denied
 
+      if (viewer === null)
+        return json(
+          { error: "Sign in to connect an AI provider.", code: "unauthorized", trace },
+          401,
+        )
+
       const read = yield* cappedBody(request, 1024)
       let scope: AiScope = "personal"
 
@@ -312,7 +352,32 @@ export const openGatewaySettingsAi = (ctx: GatewayContext) => {
         if (Option.isSome(parsed) && parsed.value.scope !== undefined) scope = parsed.value.scope
       }
 
-      yield* holder.aiDisconnect(viewer, scope)
+      const disconnected = yield* ctx
+        .runOperation(
+          workspace,
+          viewer,
+          scope === "workspace" ? "ai_workspace_disconnect" : "ai_disconnect",
+          {},
+          trace,
+          url.origin,
+        )
+        .pipe(
+          Effect.catchTag("Refused", (cause) =>
+            Effect.succeed({
+              status: 403,
+              body: { error: cause.message, code: "denied" as const, trace },
+            }),
+          ),
+        )
+
+      if (disconnected.status >= 400) {
+        const error = Option.match(Schema.decodeUnknownOption(ErrorBody)(disconnected.body), {
+          onNone: () => "Unable to disconnect AI provider.",
+          onSome: (b) => b.error,
+        })
+
+        return json({ error, code: "denied", trace }, disconnected.status)
+      }
 
       return HttpServerResponse.jsonUnsafe(
         { ok: true },

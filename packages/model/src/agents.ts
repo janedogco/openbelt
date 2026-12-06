@@ -104,6 +104,9 @@ export const notInApps = (apps: SomeApps, app: string) =>
 export const LIMITED_CANT_MANAGE =
   "an agent limited to some apps can't change any agent's or token's access: the person it acts for does that in Settings, Agents"
 
+export const CONNECTIONS_LIMITED_CANT_MANAGE =
+  "an agent with restricted connections can't manage agents, tokens, connections, AI credentials, or workspace settings: the person it acts for changes its connections in Settings, Agents"
+
 /**
  * What an agent's sign-in or API token can do for its person, one step including the ones before it: "look" reads what they may
  * read; "draft" also changes preview environments (drafts); "live" also publishes, and changes live apps and their data; "all"
@@ -175,9 +178,19 @@ export const levelRefusal = (level: AgentLevel, needs: AgentLevel, doing: string
  * What a sign-in or token holds for its person: the apps it may use and how far it goes. A person in a browser (a settings
  * page, an app's panel) holds everything.
  */
-export type Held = { readonly apps: AgentApps; readonly level: AgentLevel }
+export type Held = {
+  readonly apps: AgentApps
+  readonly level: AgentLevel
+  readonly connections?: AgentConnections | undefined
+}
 
-export const HOLDS_ALL: Held = { apps: "every", level: "all" }
+export const HOLDS_ALL: Held = { apps: "every", level: "all", connections: "level" }
+
+export const holdsEveryConnection = (held: Held): boolean =>
+  held.connections === undefined || held.connections === "level"
+
+export const holdsEverything = (held: Held): boolean =>
+  held.apps === "every" && held.level === "all" && holdsEveryConnection(held)
 
 /**
  * What a person chose on a page (dials.ts): level, apps ("every", "yours" or "some") and picked (the names, a line each), as
@@ -288,8 +301,10 @@ export const ApiToken = Schema.Struct({
   label: Schema.String,
   created: Schema.String,
   expires: Schema.NullOr(Schema.String),
+  used: Schema.NullOr(Schema.String),
   apps: AgentApps,
   level: AgentLevel,
+  connections: AgentConnections,
 })
 
 export type ApiToken = typeof ApiToken.Type

@@ -18,6 +18,7 @@ import { readSource, type ApiTool, type Read } from "./apis.ts"
 import { fixesOf } from "./providers.ts"
 import { connectUrl } from "./signins/context.ts"
 import {
+  redact,
   resolvesPrivate,
   type Upstream,
   type UpstreamSkillEntry,
@@ -212,12 +213,16 @@ export const openConnectionsRefreshView = (base: ConnectionsBase) => {
     picked: ReadonlyArray<string> = [],
   ) {
     const api = apiOf(row)
+    // The token the list is read with, once it is known: a failure after that is kept and logged without it.
+    let token: string | undefined
 
     const listed = yield* Effect.result(
       Effect.gen(function* () {
         yield* resolvesPrivate(row.url)
 
         const to = yield* upstreamFor(row, owner, owner ?? "lister", origin, undefined).upstream
+
+        token = to.credential.token
 
         const noSkills: ReadonlyArray<SnapshottedSkill> = []
 
@@ -260,14 +265,16 @@ export const openConnectionsRefreshView = (base: ConnectionsBase) => {
     const now = new Date().toISOString()
 
     if (Result.isFailure(listed)) {
+      const problem = redact(listed.failure.message, token)
+
       yield* sql.exec(
         "UPDATE connections SET problem = ? WHERE name = ?",
-        `${now.slice(0, 16)}: ${listed.failure.message}`,
+        `${now.slice(0, 16)}: ${problem}`,
         row.name,
       )
-      yield* Effect.logWarning(`connection ${row.name}: refresh failed: ${listed.failure.message}`)
+      yield* Effect.logWarning(`connection ${row.name}: refresh failed: ${problem}`)
 
-      return { refreshed: false as const, problem: listed.failure.message }
+      return { refreshed: false as const, problem }
     }
 
     const { tools, skills: snapshottedSkills, specHeaders } = listed.success

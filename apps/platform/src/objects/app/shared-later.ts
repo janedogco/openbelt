@@ -159,6 +159,7 @@ const Job = Schema.Struct({
   origin: Schema.optionalKey(RunAuthority),
   tree: Schema.optionalKey(Schema.NullOr(Schema.String)),
   heldSince: Schema.optionalKey(Schema.Number),
+  aiDbOnly: Schema.optionalKey(Schema.Boolean),
 })
 
 export const laterEnv = (env: string | undefined) => env ?? ""

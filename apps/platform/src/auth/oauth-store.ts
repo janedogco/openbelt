@@ -2,7 +2,8 @@ import type { DurableObjectStorage, HoldingTurn, SqlValue } from "@openbelt/runt
 import { connectionsOf, decodeAgentApps, levelOf } from "@openbelt/model"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
-import { lookedUp, type Reach, urlProblem } from "../connections/upstream.ts"
+import * as Result from "effect/Result"
+import { pinned, type Reach, urlProblem } from "../connections/upstream.ts"
 import { exchange, textUpTo } from "../lib/outbound.ts"
 import {
   ACCESS_PREFIX,
@@ -169,15 +170,24 @@ export const openOAuthStore = Effect.fnUntraced(function* (
   })
 
   const fetchDocument = Effect.fnUntraced(function* (id: string) {
-    const problem = urlProblem(id, reach, "client") ?? (yield* lookedUp(id))
+    const problem = urlProblem(id, reach, "client")
 
     if (problem !== undefined)
       return oauthError("invalid_client", `the client_id ${id} can't be fetched: ${problem}`)
+
+    const at = yield* Effect.result(pinned(id))
+
+    if (Result.isFailure(at))
+      return oauthError(
+        "invalid_client",
+        `the client_id ${id} can't be fetched: ${at.failure.message}`,
+      )
 
     const text = yield* exchange(
       {
         kind: "client-document",
         url: id,
+        at: at.success,
         headers: { accept: "application/json" },
         timeoutMs: 5000,
       },

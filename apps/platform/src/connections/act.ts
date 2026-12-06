@@ -31,10 +31,10 @@ import {
   authFrom,
   authShown,
   bare,
+  clearOwnerScheduleGrantsForConnection,
   ClientBody,
   ConnectBody,
   ConnectionLimitsBody,
-  decodeCredential,
   EVERY_TOOL,
   ExplainRequest,
   IconBody,
@@ -81,7 +81,18 @@ export const openConnectionsAct = (
   } = base
 
   const { refresh, viewOf } = rv
-  const { startSignIn, setToken, setOwnToken, setOwn, unask, askMore, openAsks, askGroups } = sa
+
+  const {
+    startSignIn,
+    setOwnToken,
+    setWorkspaceToken,
+    setOwn,
+    unask,
+    askMore,
+    openAsks,
+    askGroups,
+  } = sa
+
   const { judge, judgeApp } = calls
 
   return Effect.fnUntraced(function* (
@@ -336,6 +347,9 @@ export const openConnectionsAct = (
 
             const moved = existing !== undefined && serverOf(existing.url) !== serverOf(baseUrl)
 
+            if (existing !== undefined)
+              yield* clearOwnerScheduleGrantsForConnection(sql, adding.name)
+
             if (moved) {
               yield* signins.moved(adding.name)
               yield* sql.exec("DELETE FROM app_consents WHERE connection = ?", adding.name)
@@ -482,6 +496,8 @@ export const openConnectionsAct = (
 
           const moved = existing !== undefined && serverOf(existing.url) !== serverOf(asked.url)
 
+          if (existing !== undefined) yield* clearOwnerScheduleGrantsForConnection(sql, asked.name)
+
           if (moved) {
             yield* signins.moved(asked.name)
             yield* sql.exec("DELETE FROM app_consents WHERE connection = ?", asked.name)
@@ -585,6 +601,7 @@ export const openConnectionsAct = (
                 yield* sql.exec(`DELETE FROM ${table} WHERE connection = ?`, asked.name)
               }
 
+              yield* clearOwnerScheduleGrantsForConnection(sql, asked.name)
               yield* sql.exec("DELETE FROM connections WHERE name = ?", asked.name)
               yield* signins.removed(asked.name)
             }),
@@ -693,35 +710,16 @@ export const openConnectionsAct = (
           })
         }
 
-        if (method === "POST" && what === "token" && (clear === undefined || clear === "clear")) {
-          const row = yield* connectionRow(name, "admin")
-
-          if (!takesWorkspace(decodeCredential(row.credential))) {
-            return yield* new Refused({
-              message: `${name} ${row.credential === "none" ? "takes no token" : "takes each person's own token, not the workspace's: each sets theirs (bun run workspace connections token " + name + " --mine)"}`,
-            })
-          }
-
-          const changed = yield* setToken(
-            row,
-            "workspace",
-            clear === undefined ? text : undefined,
-            caller.email,
-            origin,
+        if (method === "POST" && what === "token" && (clear === undefined || clear === "clear"))
+          return done(
+            yield* setWorkspaceToken(
+              { role: "admin", email: caller.email },
+              name,
+              clear === undefined ? text : undefined,
+              log,
+              origin,
+            ),
           )
-
-          yield* log(`${clear === undefined ? "set" : "cleared"} the workspace's token for ${name}`)
-
-          const listed = clear === undefined ? yield* refresh(row, "workspace", origin) : undefined
-
-          const answer = {
-            connection: name,
-            workspaceToken: clear === undefined ? "set" : "cleared",
-            ...changed,
-          }
-
-          return done(listed === undefined ? answer : { ...answer, listed })
-        }
 
         if (method === "POST" && what === "limits" && clear === undefined) {
           const row = yield* connectionRow(name, "admin")

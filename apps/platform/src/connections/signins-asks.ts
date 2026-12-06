@@ -143,13 +143,50 @@ export const openConnectionsSignInsAsks = (base: ConnectionsBase, rv: Connection
     yield* log(`${text === undefined ? "cleared" : "set"} their own token for ${name}`)
 
     const listed =
-      text !== undefined && row.refreshed === null && !(yield* hasCredential(name, "workspace"))
+      text !== undefined &&
+      (row.refreshed === null || row.problem !== null) &&
+      !(yield* hasCredential(name, "workspace"))
         ? yield* refresh(row, me.id, origin)
         : undefined
 
     const answer = {
       connection: name,
       yourToken: text === undefined ? "cleared" : "set",
+      ...changed,
+    }
+
+    return listed === undefined ? answer : { ...answer, listed }
+  })
+
+  const setWorkspaceToken = Effect.fnUntraced(function* (
+    person: { readonly role: string; readonly email: string },
+    name: string,
+    text: string | undefined,
+    log: (line: string) => Effect.Effect<void>,
+    origin: string,
+  ) {
+    if (person.role !== "admin")
+      return yield* new Refused({
+        message: `only a workspace admin ${text === undefined ? "removes" : "sets"} the workspace's token for ${name}`,
+      })
+
+    const row = yield* connectionRow(name, "admin")
+
+    if (!takesWorkspace(decodeCredential(row.credential))) {
+      return yield* new Refused({
+        message: `${name} ${row.credential === "none" ? "takes no token" : "takes each person's own token, not the workspace's: each sets theirs (bun run workspace connections token " + name + " --mine)"}`,
+      })
+    }
+
+    const changed = yield* setToken(row, "workspace", text, person.email, origin)
+
+    yield* log(`${text === undefined ? "cleared" : "set"} the workspace's token for ${name}`)
+
+    const listed = text !== undefined ? yield* refresh(row, "workspace", origin) : undefined
+
+    const answer = {
+      connection: name,
+      workspaceToken: text === undefined ? "cleared" : "set",
       ...changed,
     }
 
@@ -428,6 +465,7 @@ export const openConnectionsSignInsAsks = (base: ConnectionsBase, rv: Connection
     finishSignIn,
     setToken,
     setOwnToken,
+    setWorkspaceToken,
     disconnect,
     setOwn,
     unask,

@@ -41,13 +41,32 @@ export type Sending = {
   readonly body?: string
 }
 
+/** The address a host name was looked up at. */
+export type Address = {
+  readonly address: string
+  readonly family: 4 | 6
+}
+
+/** The kinds that go to a host someone outside named: a workspace's connection, its sign-in server, a client's metadata document. */
+type Named = "mcp" | "oauth" | "api" | "client-document"
+
 export type Request = Sending & {
-  readonly kind: Kind
   readonly url: string
   readonly timeoutMs: number
   /** A body of bytes instead of text (an encrypted push, push.ts). */
   readonly bytes?: Uint8Array
-}
+} & (
+    | { readonly kind: Exclude<Kind, Named> }
+    | {
+        readonly kind: Named
+        /**
+         * Where the host was found when it was checked to be public (connections/upstream-egress.ts, `pinned`): the request goes
+         * to that address, so a name that points elsewhere a moment later reaches nothing else. `undefined` for a URL that names
+         * an address itself, or localhost.
+         */
+        readonly at: Address | undefined
+      }
+  )
 
 /** The answer's status and headers, with its body as a stream to read (once) the way the caller needs. */
 export type Answer = {
@@ -101,14 +120,40 @@ export const firstWords = Effect.fnUntraced(function* (answer: Answer) {
 
 const statusClass = (status: number) => `${Math.floor(status / 100)}xx`
 
-const requestOf = (request: Request) => {
+/**
+ * Where a request to `url` is sent when its host was found `at` an address: the same URL at that address, with the name kept in
+ * the Host header and as the name the server's certificate must be for (fetch's tls.serverName). With no address, the URL as is.
+ */
+export const destinationOf = (url: string, at: Address | undefined) => {
+  if (at === undefined) return { url, host: undefined, serverName: undefined }
+
+  const named = new URL(url)
+  const pinned = new URL(url)
+
+  pinned.hostname = at.family === 6 ? `[${at.address}]` : at.address
+
+  return {
+    url: pinned.href,
+    host: named.host,
+    serverName: named.protocol === "https:" ? named.hostname : undefined,
+  }
+}
+
+/** fetch's own options for a destination: no redirect followed, and for a pinned https one the name its certificate must be for. */
+export const fetchInit = (to: ReturnType<typeof destinationOf>): BunFetchRequestInit =>
+  to.serverName === undefined
+    ? { redirect: "manual" }
+    : { redirect: "manual", tls: { serverName: to.serverName } }
+
+const requestOf = (request: Request, to: ReturnType<typeof destinationOf>) => {
   const headers = new Headers(request.headers)
   const method = (request.method ?? "GET").toUpperCase()
 
-  const base = HttpClientRequest.make(HttpMethod.isHttpMethod(method) ? method : "GET")(
-    request.url,
-    { headers: Object.fromEntries(headers.entries()) },
-  )
+  if (to.host !== undefined) headers.set("host", to.host)
+
+  const base = HttpClientRequest.make(HttpMethod.isHttpMethod(method) ? method : "GET")(to.url, {
+    headers: Object.fromEntries(headers.entries()),
+  })
 
   if (request.bytes !== undefined)
     return HttpClientRequest.bodyUint8Array(
@@ -134,6 +179,7 @@ const requestOf = (request: Request) => {
 export const exchange = <A, E>(request: Request, read: (answer: Answer) => Effect.Effect<A, E>) => {
   const url = new URL(request.url)
   const method = (request.method ?? "GET").toUpperCase()
+  const to = destinationOf(request.url, "at" in request ? request.at : undefined)
 
   return Effect.suspend(() => {
     // One count per exchange, once its answer is read or it failed: its status class, or why it has none.
@@ -146,7 +192,7 @@ export const exchange = <A, E>(request: Request, read: (answer: Answer) => Effec
       const client = yield* HttpClient.HttpClient
 
       const response: HttpClientResponse.HttpClientResponse = yield* client.execute(
-        requestOf(request),
+        requestOf(request, to),
       )
 
       answered = statusClass(response.status)
@@ -188,7 +234,7 @@ export const exchange = <A, E>(request: Request, read: (answer: Answer) => Effec
     }),
     Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
     Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+    Effect.provideService(FetchHttpClient.RequestInit, fetchInit(to)),
     Effect.provide(FetchHttpClient.layer),
   )
 }

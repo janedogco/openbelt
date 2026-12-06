@@ -58,11 +58,21 @@ const mark = (text, q) => {
  * @param {HomeGalleryData} data
  * @param {HomeGalleryState} state
  * @param {HTMLElement | null} grid
+ * @param {AbortSignal  } [life]
  */
-export const createGallery = (data, state, grid) => {
+export const createGallery = (data, state, grid, life) => {
   const now = Date.now()
   /** @type {Record<string, string>} */
   const categoryLabels = data.categoryLabels ?? {}
+  const GRID_TTL = 30000
+
+  /**
+   * @type {Map<
+   *   string,
+   *   { at: number; page: Promise<{ html: string; total: number; next: number | null }> }
+   * >}
+   */
+  const gridCache = new Map()
 
   /** @param {string | undefined} iso */
   const ago = (iso) => {
@@ -116,10 +126,27 @@ export const createGallery = (data, state, grid) => {
 
       const waitApp = el.dataset.wait ?? ""
       let tries = 0
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let timer = null
+
+      const stop = () => {
+        if (timer !== null) {
+          clearTimeout(timer)
+          timer = null
+        }
+      }
+
+      life?.addEventListener("abort", stop, { once: true })
 
       const look = () => {
-        fetch("/a/" + waitApp + "/_shot", { cache: "no-store" }).then(
+        timer = null
+
+        if (life?.aborted) return
+
+        fetch("/a/" + waitApp + "/_shot", { cache: "no-store", signal: life ?? null }).then(
           (r) => {
+            if (life?.aborted) return undefined
+
             if (r.ok) {
               el.innerHTML = __SHOT_HTML__
                 .replaceAll("APP", waitApp)
@@ -128,7 +155,7 @@ export const createGallery = (data, state, grid) => {
               return undefined
             }
 
-            if (++tries < 40) setTimeout(look, 4000)
+            if (++tries < 40) timer = setTimeout(look, 4000)
 
             return undefined
           },
@@ -136,22 +163,75 @@ export const createGallery = (data, state, grid) => {
         )
       }
 
-      setTimeout(look, 4000)
+      timer = setTimeout(look, 4000)
     }
   }
 
-  const asked = () => {
+  /**
+   * @param {string | null} [category]
+   * @param {string} [sort]
+   * @param {string} [q]
+   */
+  const paramsFor = (category = state.category, sort = state.sort, q = state.q) => {
     const p = new URLSearchParams()
 
     if (data.mine) p.set("mine", "1")
 
-    if (state.category) p.set("category", state.category)
+    if (category) p.set("category", category)
 
-    if (state.q.trim()) p.set("q", state.q.trim())
+    if (q.trim()) p.set("q", q.trim())
 
-    if (state.sort !== "people") p.set("sort", state.sort)
+    if (sort !== "people") p.set("sort", sort)
 
     return p
+  }
+
+  const asked = () => paramsFor()
+
+  /**
+   * @param {URLSearchParams} p
+   * @param {boolean} cacheable
+   */
+  const fetchGrid = (p, cacheable) => {
+    const key = p.toString()
+
+    if (cacheable) {
+      const hit = gridCache.get(key)
+
+      if (hit && Date.now() - hit.at < GRID_TTL) return hit.page
+    }
+
+    const page = fetch("/?" + key, { cache: "no-store", signal: life ?? null }).then((r) => {
+      if (!r.ok) throw new Error("grid fetch failed")
+
+      return r.json()
+    })
+
+    if (cacheable) {
+      gridCache.set(key, { at: Date.now(), page })
+      page.catch(() => {
+        gridCache.delete(key)
+      })
+    }
+
+    return page
+  }
+
+  /**
+   * @param {string | null} category
+   * @param {string} sort
+   */
+  const warm = (category, sort) => {
+    if (state.q.trim() !== "") return
+
+    const p = paramsFor(category, sort, "")
+
+    p.set("grid", "1")
+    fetchGrid(p, true).catch(() => {})
+  }
+
+  const clearCache = () => {
+    gridCache.clear()
   }
 
   // The server finds, sorts and pages (a workspace can have thousands of apps); each change asks it again, and only the newest answer shows.
@@ -216,6 +296,23 @@ export const createGallery = (data, state, grid) => {
       }
     }
 
+    const sortLabel = document.getElementById("sort-label")
+
+    for (const btn of document.querySelectorAll("[data-sort-pick]")) {
+      if (!(btn instanceof HTMLElement)) continue
+
+      const active = btn.dataset.sortPick === state.sort
+
+      btn.setAttribute("aria-checked", active ? "true" : "false")
+      btn.classList.toggle("is-active", active)
+
+      if (active && sortLabel) {
+        const label = btn.querySelector(".sort-lbl")?.textContent
+
+        if (label) sortLabel.textContent = label
+      }
+    }
+
     const spotlightApps = new Set(
       [...(spotlight?.querySelectorAll(".app[data-app]") ?? [])].map(
         (el) => /** @type {HTMLElement} */ (el).dataset.app ?? "",
@@ -240,8 +337,17 @@ export const createGallery = (data, state, grid) => {
 
     grid.hidden = allShownInSpotlight
 
+    const canSort = visibleInGrid > 1 || state.next !== null
+    const sortWrap = document.getElementById("sort-wrap")
+
+    if (sortWrap) sortWrap.hidden = !canSort
+
+    const showSectionTitle = showSpotlight || categorized
+
+    if (sectionTitle) sectionTitle.hidden = !showSectionTitle
+
     if (sectionHead) {
-      sectionHead.hidden = (!showSpotlight && !categorized) || allShownInSpotlight
+      sectionHead.hidden = allShownInSpotlight || (!showSectionTitle && !canSort)
       sectionHead.classList.toggle("sh-desk", categorized)
     }
 
@@ -284,46 +390,44 @@ export const createGallery = (data, state, grid) => {
 
     if (from) p.set("from", String(from))
 
-    return fetch("/?" + p, { cache: "no-store" })
-      .then((r) => r.json())
-      .then(
-        (page) => {
-          if (mine !== asking || !grid) return undefined
+    return fetchGrid(p, from === 0 && state.q.trim() === "").then(
+      (page) => {
+        if (mine !== asking || !grid) return undefined
 
-          // No apps left (the last one deleted) and no filter: the empty boxed (how to start, the starters) is the server's to draw.
-          if (page.total === 0 && !state.q && !state.category) {
-            location.reload()
-
-            return undefined
-          }
-
-          const got = document.createElement("template")
-
-          got.innerHTML = page.html
-          dated(got.content)
-          marked(got.content)
-          waits(got.content)
-
-          if (from) grid.append(got.content)
-          else grid.replaceChildren(got.content)
-
-          state.total = page.total
-          state.next = page.next
-
-          const shown = asked().toString()
-
-          history.replaceState(history.state, "", shown ? "?" + shown : location.pathname)
-          busy(false)
-          render()
+        // No apps left (the last one deleted) and no filter: the empty boxed (how to start, the starters) is the server's to draw.
+        if (page.total === 0 && !state.q && !state.category) {
+          location.reload()
 
           return undefined
-        },
-        () => {
-          if (mine === asking) busy(false)
+        }
 
-          return undefined
-        },
-      )
+        const got = document.createElement("template")
+
+        got.innerHTML = page.html
+        dated(got.content)
+        marked(got.content)
+        waits(got.content)
+
+        if (from) grid.append(got.content)
+        else grid.replaceChildren(got.content)
+
+        state.total = page.total
+        state.next = page.next
+
+        const shown = asked().toString()
+
+        history.replaceState(history.state, "", shown ? "?" + shown : location.pathname)
+        busy(false)
+        render()
+
+        return undefined
+      },
+      () => {
+        if (mine === asking) busy(false)
+
+        return undefined
+      },
+    )
   }
 
   const changed = () => {
@@ -355,5 +459,5 @@ export const createGallery = (data, state, grid) => {
     if (q) q.value = ""
   }
 
-  return { dated, marked, waits, render, load, changed, copied, reset }
+  return { dated, marked, waits, render, load, changed, copied, reset, warm, clearCache }
 }

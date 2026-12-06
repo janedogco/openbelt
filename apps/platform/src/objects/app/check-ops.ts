@@ -139,9 +139,16 @@ export const openCheckOps = (base: AppBase, deps: CheckOpsDeps) => {
             secret:
               check.kind === "none"
                 ? "none: anyone may POST it"
-                : secret === undefined
-                  ? "none yet: webhook_secret makes it (deliveries are refused until then)"
-                  : `made ${secret.at}; webhook_secret with rotate: true makes a new one`,
+                : check.kind === "callback"
+                  ? "none: only the signed links its functions make (ctx.webhooks.url) are run"
+                  : hook.secret !== undefined
+                    ? stored.has(hook.secret)
+                      ? `the app secret ${hook.secret}, set ${stored.get(hook.secret)?.at}`
+                      : `the app secret ${hook.secret}, not set yet: set_secret gives the link where a person pastes the sender's signing secret (deliveries are refused until then)`
+                    : secret === undefined
+                      ? "none yet: webhook_secret makes it (deliveries are refused until then)"
+                      : `made ${secret.at}; webhook_secret with rotate: true makes a new one`,
+            refused: hookSecrets.refusals(fn, undefined),
           }
         }),
       ),

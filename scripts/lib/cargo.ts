@@ -1,7 +1,6 @@
 // Cargo for every checkout of this repository: one build directory (cargo's build-dir: dependencies, intermediates) in the
 // shared git directory, so a worktree builds on what the others built, and each checkout's finished binary in its own
 // apps/cli/target (2 MB). A cold build of the CLI is about 50 s and 220 MB a checkout; a checkout after another, 20 s and 2 MB.
-import { readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
 const ROOT = resolve(import.meta.dir, "../..")
@@ -51,27 +50,3 @@ export const cliDist = (checkout: string) =>
 /** The release binary `cargo rustc --release --bin openbelt -- ...checkoutFlags(checkout)` made from that checkout. */
 export const releaseBuild = (checkout: string) =>
   join(checkout, "apps/cli/target/release", `openbelt${exe}`)
-
-/** What a CLI build is made from: the crate's sources and lockfile, the scripts that build it, and the compiler. The same
- * value means the same binary, so an apps/cli/dist binary stamped with it (cliDistSource) needs no new build: verify skips the
- * minute-long release build in CI when apps/cli/ didn't change (the CI workflow caches apps/cli/dist by the same inputs). */
-export const cliSource = (checkout: string) => {
-  const hash = new Bun.CryptoHasher("sha256")
-
-  const files = [
-    "apps/cli/Cargo.toml",
-    "apps/cli/Cargo.lock",
-    "scripts/lib/cargo.ts",
-    "scripts/ops/cli-dist.ts",
-    ...[...new Bun.Glob("apps/cli/src/**").scanSync({ cwd: checkout })].toSorted(),
-  ]
-
-  for (const file of files) hash.update(`${file}\0`).update(readFileSync(join(checkout, file)))
-
-  hash.update(Bun.spawnSync(["rustc", "-vV"]).stdout)
-
-  return hash.digest("hex")
-}
-
-/** The stamp beside an apps/cli/dist binary: the cliSource it was built from. */
-export const cliDistSource = (checkout: string) => `${cliDist(checkout)}.source`

@@ -33,6 +33,8 @@ import {
 } from "../../lib/skills.ts"
 import { STARTERS } from "../workspace/starters.ts"
 import { type DeployRequest, type PromoteUndo, settingsOf } from "./versions.ts"
+import { webhookRaces } from "./races.ts"
+import { functionPath } from "./functions-protocol.ts"
 import type { AppBase, AppDataAccess, AppLive, AppSchedules, AppShots } from "./context.ts"
 import {
   APP_SKILL,
@@ -765,6 +767,22 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     return found
   })
 
+  const racesMethod = Effect.fn("AppDO.webhookRaces")(function* (version: string) {
+    const { versions } = deps.access()
+    const settings = settingsOf(yield* versions.config(version))
+    const files = (yield* versions.get(version))?.files ?? new Map<string, never>()
+    const codes = new Map<string, string>()
+
+    for (const fn of Object.keys(settings.functions ?? {})) {
+      const entry = files.get(functionPath(fn))
+      const bytes = entry === undefined ? undefined : yield* versions.body(entry.hash)
+
+      if (bytes !== undefined) codes.set(fn, new TextDecoder().decode(bytes))
+    }
+
+    return webhookRaces(settings, codes)
+  })
+
   /**
    * `change` as the live openbelt.json's "public", deployed by `by` as a new live version with nothing else changed: who can
    * view the app and what visitors can use, from its panel. A block replaces it, null takes it out, and "open" makes the app
@@ -845,7 +863,12 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
         ? undefined
         : servedAt(path, (f) => !publicHides(f) && manifest.files.has(f), true)
 
-    if (served === undefined || !contentType(served.file).startsWith("text/html")) return false
+    if (
+      served === undefined ||
+      "moved" in served ||
+      !contentType(served.file).startsWith("text/html")
+    )
+      return false
 
     yield* pageOpened(publicOpener(address, agent, referer, host))
 
@@ -904,6 +927,7 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     skillsMethod,
     skillFileMethod,
     sdkMisuse,
+    webhookRaces: racesMethod,
     publish,
     publicPage,
     published,

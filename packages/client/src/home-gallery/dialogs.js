@@ -109,12 +109,35 @@ export const bindDialogs = (data, on) => {
       }
     }
 
+    const hasChoosePane = newApp.querySelector('[data-pane="choose"]') !== null
+
+    /** @param {string} name */
+    const setNewAppPane = (name) => {
+      for (const pane of newApp.querySelectorAll("[data-pane]")) {
+        if (pane instanceof HTMLElement) pane.hidden = pane.dataset.pane !== name
+      }
+
+      if (name === "agent") {
+        syncNewApp()
+        what?.focus()
+      }
+    }
+
     for (const opener of document.querySelectorAll('[data-open="new-app"]')) {
       opener.addEventListener("click", () => {
-        syncNewApp()
-        newApp.showModal()
-        what?.focus()
+        if (hasChoosePane) {
+          setNewAppPane("choose")
+          newApp.showModal()
+        } else {
+          syncNewApp()
+          newApp.showModal()
+          what?.focus()
+        }
       })
+    }
+
+    if (hasChoosePane) {
+      newApp.addEventListener("close", () => setNewAppPane("choose"))
     }
 
     newApp.addEventListener("click", (e) => {
@@ -129,6 +152,14 @@ export const bindDialogs = (data, on) => {
 
       if (outside || (e.target instanceof Element && e.target.closest("[data-close]"))) {
         newApp.close()
+
+        return
+      }
+
+      const paneBtn = e.target instanceof Element ? e.target.closest("[data-new-app-pane]") : null
+
+      if (paneBtn instanceof HTMLElement && paneBtn.dataset.newAppPane) {
+        setNewAppPane(paneBtn.dataset.newAppPane)
       }
     })
 

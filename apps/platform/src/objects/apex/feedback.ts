@@ -2,9 +2,10 @@
 // `feedback` and `feedback_images` tables.
 import * as Effect from "effect/Effect"
 import type * as Runtime from "@openbelt/runtime"
+import { positive } from "@openbelt/runtime/settings"
 
-/** How many feedback reports one workspace may send in 24 hours. */
-const FEEDBACK_PER_DAY = 20
+/** How many feedback reports one workspace may send in 24 hours: enough for a fleet of agents reporting what they hit. */
+const FEEDBACK_PER_DAY = positive("OPENBELT_FEEDBACK_PER_DAY", 100)
 
 type FeedbackReport = {
   readonly workspace: string

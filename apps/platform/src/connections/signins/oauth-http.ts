@@ -3,7 +3,7 @@ import { Refused } from "@openbelt/model"
 import type { Fetcher, Got } from "./oauth-wire.ts"
 import type { Sending } from "../../lib/outbound.ts"
 import { exchange, textUpTo } from "../../lib/outbound.ts"
-import { correlation, lookedUp, type Reach, urlProblem } from "../upstream.ts"
+import { correlation, lookedUp, pinned, type Reach, urlProblem } from "../upstream.ts"
 
 const TIMEOUT_MS = 15_000
 
@@ -31,7 +31,9 @@ export const fetcherFor = (reach: Reach): Fetcher => ({
 
     const origin = new URL(url).origin
 
-    return yield* exchange({ ...init, kind: "oauth", url, headers, timeoutMs }, (answer) =>
+    const at = yield* pinned(url)
+
+    return yield* exchange({ ...init, kind: "oauth", url, at, headers, timeoutMs }, (answer) =>
       textUpTo(answer, MOST_BYTES).pipe(
         Effect.flatMap((text) =>
           text === undefined && answer.status < 400

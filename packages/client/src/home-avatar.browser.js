@@ -76,7 +76,7 @@
     })
   }
 
-  addEventListener("pageshow", () => {
+  on(window, "pageshow", () => {
     for (const f of document.querySelectorAll(".avatar-form[aria-busy]")) {
       f.removeAttribute("aria-busy")
     }

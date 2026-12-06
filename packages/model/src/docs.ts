@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect"
+import * as Match from "effect/Match"
 import * as Schema from "effect/Schema"
 
 export const TRIGGERS = ["schedule", "webhook", "data", "later"] as const
@@ -28,6 +29,18 @@ export const RunAuthority = Schema.Union([
     secrets: Schema.Array(Schema.String),
     uses: Schema.Array(Schema.String),
   }),
+  /**
+   * An owner-authorized personal schedule run, minted exclusively by AppDO's live cron scheduler
+   * after WorkspaceDO verifies a browser-approved grant pinned to (codeDigest, epoch).
+   */
+  Schema.Struct({
+    kind: Schema.Literal("owner_schedule"),
+    ownerPersonId: Schema.String,
+    ownerEmail: Schema.String,
+    scheduleFn: Schema.String,
+    codeDigest: Schema.String,
+    epoch: Schema.Number,
+  }),
 ])
 
 export type RunAuthority = typeof RunAuthority.Type
@@ -56,7 +69,26 @@ export const authorityOf = (run: {
   return run.origin ?? (isTrigger(run.via) ? { kind: "nobody" } : { kind: "signed_out" })
 }
 
+/**
+ * Authority carried into data triggers and generic non-later background jobs: drops `person.present`
+ * and strips `owner_schedule` completely so triggers and cache revalidations never inherit personal tokens.
+ */
 export const bookedAuthority = (authority: RunAuthority): RunAuthority =>
+  Match.value(authority).pipe(
+    Match.discriminatorsExhaustive("kind")({
+      person: (p): RunAuthority => ({ ...p, present: false }),
+      owner_schedule: (): RunAuthority => ({ kind: "nobody" }),
+      signed_out: (s): RunAuthority => s,
+      nobody: (n): RunAuthority => n,
+      public: (p): RunAuthority => p,
+    }),
+  )
+
+/**
+ * Authority carried into a `ctx.later` booking: drops `person.present`, preserves `owner_schedule`
+ * lineage (with its pinned `codeDigest` and `epoch`, which are re-verified before execution).
+ */
+export const laterAuthority = (authority: RunAuthority): RunAuthority =>
   authority.kind === "person" ? { ...authority, present: false } : authority
 
 export type Json = Schema.Json
@@ -131,6 +163,8 @@ export const ANONYMOUS: Writer = { author: "anonymous", name: "anonymous" }
 export type Actor = {
   readonly writer: Writer
   readonly rules: "apply" | "bypass" | "public"
+  /** The writer's workspace groups, which "apply" rules can check ('editors' in groups). */
+  readonly groups: ReadonlyArray<string>
   readonly testFor: string | null
 }
 

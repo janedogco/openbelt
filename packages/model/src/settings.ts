@@ -4,6 +4,8 @@ export const Theme = Schema.Literals(["system", "light", "dark"])
 
 export type Theme = typeof Theme.Type
 
+export const PaidPlan = Schema.Literals(["pro"])
+
 /** The person's theme, as the gateway tells an app's page (THEME_HEADER): the page shows it before it paints (reporter.ts). */
 export const THEME_HEADER = "x-openbelt-viewer-theme"
 
@@ -19,7 +21,7 @@ export const ThemeChange = Schema.Struct({
 export type ThemeChange = typeof ThemeChange.Type
 
 /** The changes anyone may make to their own settings. */
-const OwnAction = Schema.Literals([
+export const OWN_ACTIONS = [
   "avatar",
   "avatar/clear",
   "token",
@@ -44,9 +46,11 @@ const OwnAction = Schema.Literals([
   "signins/app",
   "devices/want",
   "devices/forget",
-])
+] as const
 
-const AdminAction = Schema.Literals([
+const OwnAction = Schema.Literals(OWN_ACTIONS)
+
+export const ADMIN_ACTIONS = [
   "people/invite",
   "people/remove",
   "people/role",
@@ -73,11 +77,15 @@ const AdminAction = Schema.Literals([
   "connections/remove",
   "billing/checkout",
   "billing/portal",
-])
+] as const
+
+const AdminAction = Schema.Literals(ADMIN_ACTIONS)
 
 export type AdminAction = typeof AdminAction.Type
 
 export const isAdminAction = Schema.is(AdminAction)
+
+export const SETTINGS_ACTIONS = [...OWN_ACTIONS, ...ADMIN_ACTIONS] as const
 
 export const SettingsAction = Schema.Union([OwnAction, AdminAction])
 

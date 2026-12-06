@@ -53,6 +53,18 @@ const FAVICON_ICO = buildIco([
   ],
 ])
 
+const APPLE_TOUCH_ICON_PNG = new Uint8Array(
+  readFileSync(new URL("../../../../../brand/logo/png/apple-touch-icon.png", import.meta.url)),
+)
+
+/** Short content hash for cache-busting `<link rel="apple-touch-icon">` URLs when the touch icon changes. */
+const APPLE_TOUCH_ICON_VERSION = createHash("sha256")
+  .update(APPLE_TOUCH_ICON_PNG)
+  .digest("hex")
+  .slice(0, 12)
+
+export const APPLE_TOUCH_ICON_URL = `/apple-touch-icon.png?v=${APPLE_TOUCH_ICON_VERSION}`
+
 export const faviconResponse = (path: string, version: string | null = null) => {
   if (path === "/favicon.ico")
     return HttpServerResponse.uint8Array(FAVICON_ICO, {
@@ -66,6 +78,17 @@ export const faviconResponse = (path: string, version: string | null = null) => 
       headers: {
         "cache-control":
           version === FAVICON_VERSION
+            ? "public, max-age=31536000, immutable"
+            : "public, max-age=86400",
+      },
+    })
+
+  if (path === "/apple-touch-icon.png" || path === "/apple-touch-icon-precomposed.png")
+    return HttpServerResponse.uint8Array(APPLE_TOUCH_ICON_PNG, {
+      contentType: "image/png",
+      headers: {
+        "cache-control":
+          version === APPLE_TOUCH_ICON_VERSION
             ? "public, max-age=31536000, immutable"
             : "public, max-age=86400",
       },

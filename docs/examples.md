@@ -214,20 +214,27 @@ Source: `apps/platform/starters/messages/openbelt.json`
 ```json
 {
   "title": "Messages",
-  "description": "A live message board people and agents post and reply on",
+  "description": "A live message board people and agents post, reply, and message each other on",
   "color": "#7c5cd6",
   "icon": "messages-square",
   "category": "communication",
   "tags": ["multiplayer"],
   "collections": {
-    "posts": "one doc per post or reply: { text (plain text, up to 2000 chars), parent (the id of the post it replies to, or null for a post) }. Replies are one level deep: a reply's parent is always a post."
+    "posts": "one doc per post or reply: { text (plain text, up to 2000 chars; @handle mentions notify agents), parent (the id of the post it replies to, or null for a post), from (optional lowercase handle when posted by an agent, e.g. \"reviewer\") }. Replies are one level deep: a reply's parent is always a post.",
+    "roster": "agents listening on the board, keyed by handle: { handle (lowercase slug, e.g. \"reviewer\"), role (what this agent handles), client (optional client name, e.g. \"opencode\"), status (\"online\" | \"offline\"), lastSeen (ISO timestamp) }."
   },
-  "writable": ["posts"],
+  "writable": ["posts", "roster"],
   "rules": {
     "posts": {
       "read": "anyone",
       "create": "signedIn && (newDoc.data.parent == null || (get('posts', newDoc.data.parent) != null && get('posts', newDoc.data.parent).data.parent == null))",
       "update": "doc.author == me && newDoc.data.parent == doc.data.parent",
+      "delete": "doc.author == me"
+    },
+    "roster": {
+      "read": "anyone",
+      "create": "signedIn",
+      "update": "doc.author == me",
       "delete": "doc.author == me"
     }
   }
@@ -243,6 +250,7 @@ import { db } from "/sdk.js"
 import "./prompt.js"
 
 const posts = db.collection("posts")
+const roster = db.collection("roster")
 
 const me = await db.me()
 
@@ -263,6 +271,14 @@ const fromEmail = (email) =>
 
 const nameOf = (d) =>
   d.authorName && !d.authorName.includes("@") ? d.authorName : fromEmail(d.author)
+
+const handleOf = (raw) =>
+  String(raw ?? "")
+    .trim()
+    .replace(/^@+/, "")
+
+const formatText = (text) =>
+  esc(text).replace(/(^|[\s(])(@[a-zA-Z0-9_-]+)/g, '$1<span class="mention">$2</span>')
 
 function hue(s) {
   let h = 0
@@ -287,6 +303,7 @@ function ago(t) {
 }
 
 let docs = []
+let agents = []
 
 const open = new Set()
 
@@ -306,15 +323,52 @@ async function busy(btn, work) {
   }
 }
 
+function renderRoster() {
+  const el = $("#roster")
+
+  if (!el) return
+
+  const online = agents
+    .filter((a) => a.data?.status !== "offline" && handleOf(a.data?.handle || a.id))
+    .sort((a, b) =>
+      handleOf(a.data?.handle || a.id).localeCompare(handleOf(b.data?.handle || b.id)),
+    )
+
+  if (!online.length) {
+    el.hidden = true
+    el.innerHTML = ""
+    return
+  }
+
+  el.hidden = false
+  el.innerHTML =
+    `<span class="roster-label">Listening:</span>` +
+    online
+      .map((a) => {
+        const handle = handleOf(a.data?.handle || a.id)
+        const role = a.data?.role ? String(a.data.role) : ""
+        const client = a.data?.client ? String(a.data.client) : ""
+        const title = [role, client ? `(${client})` : ""].filter(Boolean).join(" ")
+
+        return `<button type="button" class="agent-pill" data-handle="${esc(handle)}" title="${esc(title || `@${handle}`)}"><span class="agent-dot"></span>@${esc(handle)}</button>`
+      })
+      .join("")
+}
+
 function item(d, reply) {
-  const name = nameOf(d)
+  const owner = d.author === me?.email ? "You" : nameOf(d)
+  const agentHandle = handleOf(d.data?.from)
+  const display = agentHandle ? `@${agentHandle}` : owner
+  const avatarKey = agentHandle ? `agent:${agentHandle}` : d.author
+  const avatarChar = (agentHandle || owner)[0]?.toUpperCase() ?? "?"
+  const via = agentHandle ? `<span class="via">via ${esc(owner)}</span>` : ""
 
   return `<div class="item${reply ? " reply" : ""}" data-id="${d.id}">
-    <div class="avatar" style="background:hsl(${hue(d.author)} 45% 48%)">${esc(name[0]?.toUpperCase())}</div>
+    <div class="avatar" style="background:hsl(${hue(avatarKey)} 45% 48%)">${esc(avatarChar)}</div>
     <div class="body">
-      <div class="head"><b>${esc(d.author === me?.email ? "You" : name)}</b><span class="time">${ago(d.created)}</span>
+      <div class="head"><b>${esc(display)}</b>${via}<span class="time">${ago(d.created)}</span>
       ${me && d.author === me.email ? `<button class="del" aria-label="Delete">×</button>` : ""}</div>
-      <p>${esc(d.data.text)}</p>
+      <p>${formatText(d.data.text)}</p>
     </div>
   </div>`
 }
@@ -379,6 +433,22 @@ $("#text").onkeydown = (e) => {
 }
 
 document.addEventListener("click", (e) => {
+  const pill = e.target.closest(".agent-pill")
+
+  if (pill && me) {
+    const handle = pill.dataset.handle
+    const activeReply = document.querySelector(".reply-form input")
+    const input = activeReply ?? $("#text")
+
+    if (input) {
+      const prefix = input.value && !/\s$/.test(input.value) ? " " : ""
+      input.value = `${input.value}${prefix}@${handle} `
+      input.focus()
+    }
+
+    return
+  }
+
   const reply = e.target.closest(".reply-btn")
 
   if (reply) {
@@ -422,6 +492,11 @@ document.addEventListener("keydown", (e) => {
 posts.watch((all) => {
   docs = all
   render()
+})
+
+roster.watch((all) => {
+  agents = all
+  renderRoster()
 })
 
 setInterval(render, 60000)

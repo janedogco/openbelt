@@ -1,5 +1,19 @@
 {
   const TABS = ["/", "/?mine=1", "/?tab=starters", "/?tab=archived"]
+  const HOME_STORE_RE = /^\/_apps\/[a-z0-9][a-z0-9-]*$/i
+  const SLUG_PARAM_RE = /^[a-z0-9-]+$/
+
+  const SETTINGS_EXACT = new Set(__SETTINGS_EXACT__)
+
+  const SETTINGS_SUB = [
+    /^\/connections\/[a-z][a-z0-9-]{0,29}$/,
+    /^\/agents\/[gt]_[0-9a-f]{1,64}(?:\/(?:activity|apps|apps\/pick|connections)|\/connections\/[a-z][a-z0-9-]{0,29}(?:\/tools)?)?$/,
+    /^\/admin\/people\/[^/]+$/,
+    /^\/admin\/groups\/[^/]+$/,
+    /^\/admin\/requests\/[^/]+\/[^/]+$/,
+    /^\/admin\/connections\/add\/[^/]+$/,
+  ]
+
   const KEEP = 30000
   const OPT_FRAME_CSS = __OPT_FRAME_CSS__
 
@@ -15,6 +29,7 @@
   const here = () => location.pathname + location.search
   let shown = here()
   let navSeq = 0
+  let aheadSeq = 0
 
   /** @type {AbortController | null} */
   let optCtrl = null
@@ -37,17 +52,26 @@
     delete window.openbeltStudio
     window.openbeltFrame?.abort()
     delete window.openbeltFrame
+    delete window.openbeltPanelData
   }
 
-  /** @param {string} url */
-  const fetchPage = (url) => {
+  /**
+   * @param {string} url
+   * @param {boolean} [prefetch]
+   */
+  const fetchPage = (url, prefetch = false) => {
     const was = kept.get(url)
 
     if (was && Date.now() - was.at < KEEP) return was.page
 
+    /** @type {Record<string, string>} */
+    const headers = { "x-openbelt-frame": "1" }
+
+    if (prefetch) headers["x-openbelt-prefetch"] = "1"
+
     const page = fetch(url, {
       credentials: "same-origin",
-      headers: { "x-openbelt-frame": "1" },
+      headers,
     }).then((r) => {
       if (!r.ok || r.redirected || !(r.headers.get("content-type") || "").startsWith("text/html")) {
         throw new Error("not the page")
@@ -89,16 +113,93 @@
     return write(input, init)
   }
 
+  const slowNet = () => {
+    const conn = navigator.connection
+
+    return (
+      conn?.saveData === true || conn?.effectiveType === "slow-2g" || conn?.effectiveType === "2g"
+    )
+  }
+
   const ahead = () => {
-    if (navigator.connection?.saveData || document.hidden) return
+    const mine = ++aheadSeq
+
+    if (slowNet() || document.hidden) return
 
     const at = here()
 
-    if (at === "/" || !TABS.includes(at)) return
+    /** @type {Array<string>} */
+    const queue = []
 
-    setTimeout(() => {
-      fetchPage("/").catch(() => {})
-    }, 300)
+    /** @param {string | null} target */
+    const enqueue = (target) => {
+      if (target && target !== at && !queue.includes(target)) queue.push(target)
+    }
+
+    for (const a of document.querySelectorAll(
+      "nav.tabs a[href], nav.seg a[href], nav.chips a[href], .page-rail a[href]",
+    )) {
+      enqueue(tabTargetOf(a.getAttribute("href") ?? ""))
+    }
+
+    if (/^\/agents\/[gt]_[0-9a-f]{1,64}$/.test(location.pathname)) {
+      for (const a of document.querySelectorAll("main a.crow[href]")) {
+        const target = tabTargetOf(a.getAttribute("href") ?? "")
+
+        if (
+          target &&
+          /^\/agents\/[gt]_[0-9a-f]{1,64}\/(?:apps|connections|activity)$/.test(target)
+        ) {
+          enqueue(target)
+        }
+      }
+    }
+
+    const rail = document.querySelector("nav.wsnav")
+
+    if (rail) {
+      for (const a of rail.querySelectorAll("a[href]")) {
+        enqueue(tabTargetOf(a.getAttribute("href") ?? ""))
+      }
+
+      if (at !== "/") enqueue("/")
+    } else if (location.pathname === "/" || HOME_STORE_RE.test(location.pathname)) {
+      if (at !== "/") enqueue("/")
+
+      const settingsBtn = document.getElementById("settings-button")
+
+      if (settingsBtn instanceof HTMLAnchorElement) {
+        enqueue(tabTargetOf(settingsBtn.getAttribute("href") ?? ""))
+      }
+    }
+
+    if (queue.length === 0) return
+
+    setTimeout(
+      () => {
+        if (mine !== aheadSeq || document.hidden || slowNet()) return
+
+        let idx = 0
+
+        const next = () => {
+          if (mine !== aheadSeq || document.hidden || slowNet() || idx >= queue.length) return
+
+          const url = queue[idx++]
+
+          if (!url) return
+
+          fetchPage(url, true)
+            .catch(() => {})
+            .finally(() => {
+              if (mine === aheadSeq && !document.hidden) next()
+            })
+        }
+
+        next()
+        next()
+      },
+      rail ? 80 : 160,
+    )
   }
 
   /** @param {string} rawHref */
@@ -132,17 +233,14 @@
 
     const slug = decodeURIComponent(rawSlug)
 
+    // Same as the server's frame: `_ob_*` pairs are the frame's own, every other pair reaches the app as it came.
     const keptQuery = parsed.search
       .slice(1)
       .split("&")
-      .filter((pair) => pair !== "" && !new URLSearchParams("?" + pair).has("remixed"))
+      .filter((pair) => !pair.startsWith("_ob_"))
       .join("&")
 
-    const innerSearch = parsed.searchParams.has("remixed")
-      ? keptQuery === ""
-        ? ""
-        : "?" + keptQuery
-      : parsed.search
+    const innerSearch = keptQuery === "" ? "" : "?" + keptQuery
 
     const appOrigin = location.protocol + "//" + slug + "--" + location.host
     const innerNoHash = appOrigin + rest + innerSearch
@@ -151,7 +249,6 @@
       url: parsed.pathname + parsed.search + parsed.hash,
       pathSearch: parsed.pathname + parsed.search,
       slug,
-      isEdit: parsed.searchParams.get("edit") === "1",
       appOrigin,
       innerNoHash,
       innerSrc: innerNoHash + parsed.hash,
@@ -172,7 +269,48 @@
 
     const key = parsed.pathname + parsed.search
 
-    return TABS.includes(key) ? key : null
+    if (TABS.includes(key)) return key
+
+    const path = parsed.pathname
+
+    if (path === "/") {
+      const params = parsed.searchParams
+
+      if (
+        params.get("tab") === "starters" &&
+        SLUG_PARAM_RE.test(params.get("starter") ?? "") &&
+        params.size === 2
+      ) {
+        return key
+      }
+
+      if (
+        SLUG_PARAM_RE.test(params.get("category") ?? "") &&
+        !params.has("grid") &&
+        !params.has("palette") &&
+        !params.has("change") &&
+        !params.has("from")
+      ) {
+        return key
+      }
+
+      return null
+    }
+
+    if (HOME_STORE_RE.test(path)) return parsed.search === "" ? key : null
+
+    if (
+      path === "/connections" &&
+      (parsed.searchParams.has("connect") ||
+        parsed.searchParams.has("signed_in") ||
+        parsed.searchParams.has("c"))
+    ) {
+      return null
+    }
+
+    if (path === "/admin/billing" && parsed.searchParams.has("checkout")) return null
+
+    return SETTINGS_EXACT.has(path) || SETTINGS_SUB.some((re) => re.test(path)) ? key : null
   }
 
   /** @param {Document} next */
@@ -181,7 +319,9 @@
     const curStyle = document.head.querySelector("style[data-page-style]")
 
     if (nextStyle && curStyle) {
-      curStyle.textContent = nextStyle.textContent
+      if (curStyle.textContent !== nextStyle.textContent) {
+        curStyle.textContent = nextStyle.textContent
+      }
     } else if (nextStyle) {
       const s = document.createElement("style")
 
@@ -206,13 +346,21 @@
    * @param {boolean} [skipVt]
    */
   const applyFull = (html, push, skipVt = false) => {
+    const next = new DOMParser().parseFromString(html, "text/html")
+
+    if (!next.head.querySelector("style[data-page-style]")) return false
+
+    const sameShell =
+      (document.querySelector("nav.wsnav") !== null &&
+        next.body.querySelector("nav.wsnav") !== null) ||
+      (document.querySelector("main.page") !== null &&
+        next.body.querySelector("main.page") !== null)
+
     optCtrl?.abort()
     optCtrl = null
     abortFrame()
     window.openbeltPage?.abort()
     delete window.openbeltPanel
-
-    const next = new DOMParser().parseFromString(html, "text/html")
 
     const apply = () => {
       syncHeadStyle(next)
@@ -231,11 +379,23 @@
       }
 
       dispatchEvent(new Event("openbelt:swap"))
-      scrollTo(0, push ? 0 : (history.state?.y ?? 0))
+      shown = here()
+
+      const hash = location.hash
+
+      if (push && hash.length > 1) {
+        const anchor = document.getElementById(hash.slice(1))
+
+        if (anchor) anchor.scrollIntoView()
+        else scrollTo(0, 0)
+      } else {
+        scrollTo(0, push ? 0 : (history.state?.y ?? 0))
+      }
     }
 
     if (
       !skipVt &&
+      !sameShell &&
       typeof document.startViewTransition === "function" &&
       !matchMedia("(prefers-reduced-motion: reduce)").matches
     ) {
@@ -245,22 +405,28 @@
     }
 
     ahead()
+
+    return true
   }
 
   /**
    * @param {string} url
    * @param {boolean} push
    * @param {boolean} [skipVt]
+   * @param {string} [hash]
    */
-  const showTab = async (url, push, skipVt = false) => {
+  const showTab = async (url, push, skipVt = false, hash = "") => {
     const mine = ++navSeq
+
+    ++aheadSeq
+
     let html = readyHtml(url)
 
     if (html === null) {
       try {
         html = await fetchPage(url)
       } catch {
-        location.assign(url)
+        location.assign(url + hash)
 
         return
       }
@@ -270,12 +436,13 @@
 
     if (push) {
       history.replaceState({ ...history.state, y: scrollY }, "")
-      history.pushState({ tab: url }, "", url)
+      history.pushState({ tab: url }, "", url + hash)
     }
 
     shown = url
     window.openbeltPop = !push
-    applyFull(html, push, skipVt)
+
+    if (!applyFull(html, push, skipVt)) location.assign(url + hash)
   }
 
   /**
@@ -339,27 +506,7 @@
     const cached = readyHtml(target.pathSearch)
 
     if (cached !== null) {
-      applyFull(cached, push, true)
-
-      return
-    }
-
-    if (target.isEdit) {
-      let html
-
-      try {
-        html = await fetchPage(target.pathSearch)
-      } catch {
-        if (mine !== navSeq) return
-
-        location.assign(target.url)
-
-        return
-      }
-
-      if (mine !== navSeq) return
-
-      applyFull(html, push, true)
+      if (!applyFull(cached, push, true)) location.assign(target.url)
 
       return
     }
@@ -524,7 +671,7 @@
         return
       }
 
-      applyFull(html, false, true)
+      if (!applyFull(html, false, true)) location.assign(target.url)
 
       return
     }
@@ -547,6 +694,11 @@
     const curHead = canvasWrap.querySelector("header.head")
 
     if (curHead) curHead.replaceWith(nextHead)
+
+    // Studio's draft banner portals into this slot, which sits before the stage the optimistic shell already built.
+    const nextBanner = next.body.querySelector("#studio-banner")
+
+    if (nextBanner) stage.before(nextBanner)
 
     const nextSb = next.body.querySelector("#ob-sb")
     const curSb = document.getElementById("ob-sb")
@@ -625,7 +777,7 @@
     const tab = tabTargetOf(href)
 
     if (tab && tab !== here()) {
-      fetchPage(tab).catch(() => {})
+      fetchPage(tab, true).catch(() => {})
 
       return
     }
@@ -634,7 +786,10 @@
 
     if (app && app.pathSearch !== here()) {
       preconnect(app.appOrigin)
-      fetchPage(app.pathSearch).catch(() => {})
+
+      if (event.type !== "mouseover" && event.type !== "focusin") {
+        fetchPage(app.pathSearch, true).catch(() => {})
+      }
     }
   }
 
@@ -642,7 +797,9 @@
     const tab = tabTargetOf(href)
 
     if (tab) {
-      if (tab !== here()) showTab(tab, true).catch(() => {})
+      const hash = new URL(href, location.href).hash
+
+      if (tab !== here()) showTab(tab, true, false, hash).catch(() => {})
 
       return true
     }
@@ -659,6 +816,22 @@
     return false
   }
 
+  addEventListener(
+    "submit",
+    (e) => {
+      if (
+        !e.defaultPrevented &&
+        e.target instanceof HTMLFormElement &&
+        e.target.method.toLowerCase() !== "get"
+      ) {
+        kept.clear()
+        resolved.clear()
+      }
+    },
+    true,
+  )
+  addEventListener("mouseover", warm, { capture: true, passive: true })
+  addEventListener("focusin", warm, true)
   addEventListener("touchstart", warm, { capture: true, passive: true })
   addEventListener("pointerdown", warm, true)
   addEventListener("click", (e) => {
@@ -674,9 +847,16 @@
     const tab = tabTargetOf(href)
 
     if (tab) {
-      e.preventDefault()
+      const hash = new URL(href, location.href).hash
 
-      if (tab !== here()) showTab(tab, true).catch(() => {})
+      if (tab === here()) {
+        if (hash === "") e.preventDefault()
+
+        return
+      }
+
+      e.preventDefault()
+      showTab(tab, true, false, hash).catch(() => {})
 
       return
     }
@@ -695,8 +875,10 @@
 
     if (now === shown) return
 
-    if (TABS.includes(now)) {
-      showTab(now, false, pop.hasUAVisualTransition ?? false).catch(() => {})
+    const tab = tabTargetOf(now)
+
+    if (tab) {
+      showTab(tab, false, pop.hasUAVisualTransition ?? false).catch(() => {})
 
       return
     }

@@ -58,7 +58,10 @@ type EventRetryPayload = {
 
 const decodeArgsJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))
 
-const rowToActive = (row: EventSubRow): ActiveEventSub | undefined => {
+const rowToActive = (
+  row: EventSubRow,
+  groups: ReadonlyArray<string>,
+): ActiveEventSub | undefined => {
   const raw = Option.getOrUndefined(decodeArgsJson(row.args_json))
   const args = Option.getOrUndefined(decodeCollectionChangedArgs(raw))
 
@@ -68,6 +71,7 @@ const rowToActive = (row: EventSubRow): ActiveEventSub | undefined => {
     id: row.id,
     personId: row.person_id,
     personEmail: row.person_email,
+    groups,
     standing: row.standing === "manage" ? "manage" : "view",
     collection: row.collection,
     eventName: row.event_name,
@@ -136,11 +140,16 @@ export const openWorkspaceEvents = Effect.fnUntraced(function* (base: WorkspaceB
       now,
     )).toArray()
 
-    return rows.flatMap((row) => {
-      const sub = rowToActive(row)
+    const subs: Array<ActiveEventSub> = []
 
-      return sub === undefined ? [] : [sub]
-    })
+    for (const row of rows) {
+      const person = yield* people.find(row.person_id).pipe(Effect.orElseSucceed(() => null))
+      const sub = rowToActive(row, person?.groups ?? [])
+
+      if (sub !== undefined) subs.push(sub)
+    }
+
+    return subs
   })
 
   const syncApp = Effect.fnUntraced(function* (appId: string) {
@@ -475,19 +484,20 @@ export const openWorkspaceEvents = Effect.fnUntraced(function* (base: WorkspaceB
     if (changed) yield* syncApp(appId)
   })
 
-  /** Immediately revoke all subscriptions belonging to a removed person. */
-  const revokePerson = Effect.fnUntraced(function* (personId: string) {
+  /** The apps a person has subscriptions in, sent their subscriptions again after `change` (in the same turn). */
+  const resend = Effect.fnUntraced(function* (
+    where: "person_id" | "person_email",
+    who: string,
+    change: Effect.Effect<void, never, Runtime.HoldingTurn>,
+  ) {
     const rows = yield* (yield* sql.exec<{ app_id: string }>(
-      "SELECT DISTINCT app_id FROM mcp_event_subscriptions WHERE person_id = ? AND active = 1",
-      personId,
+      `SELECT DISTINCT app_id FROM mcp_event_subscriptions WHERE ${where} = ? AND active = 1`,
+      who,
     )).toArray()
 
     if (rows.length === 0) return
 
-    yield* sql.exec(
-      "UPDATE mcp_event_subscriptions SET active = 0 WHERE person_id = ? AND active = 1",
-      personId,
-    )
+    yield* change
 
     // Read remaining active subs while holding WorkspaceDO's turn, then push to apps in one away block.
     const updates: Array<{ readonly appId: string; readonly subs: ReadonlyArray<ActiveEventSub> }> =
@@ -514,11 +524,28 @@ export const openWorkspaceEvents = Effect.fnUntraced(function* (base: WorkspaceB
     )
   })
 
+  /** Immediately revoke all subscriptions belonging to a removed person. */
+  const revokePerson = (personId: string) =>
+    resend(
+      "person_id",
+      personId,
+      Effect.asVoid(
+        sql.exec(
+          "UPDATE mcp_event_subscriptions SET active = 0 WHERE person_id = ? AND active = 1",
+          personId,
+        ),
+      ),
+    )
+
+  /** A person whose groups changed: their subscriptions go to the apps again, with the groups they have now. */
+  const regroupPerson = (email: string) => resend("person_email", email, Effect.void)
+
   return {
     subscribe,
     unsubscribe,
     deliveryResult,
     revokePrivateApp,
     revokePerson,
+    regroupPerson,
   }
 })

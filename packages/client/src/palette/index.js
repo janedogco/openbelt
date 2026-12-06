@@ -96,6 +96,33 @@ const init = () => {
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let typing
 
+  const PALETTE_TTL = 15000
+
+  /** @type {Promise<any> | null} */
+  let homeReq = null
+  let homeAt = 0
+
+  const fetchHomePalette = () => {
+    if (homeReq && Date.now() - homeAt < PALETTE_TTL) return homeReq
+
+    const req = fetch("/?palette=1", {
+      cache: "no-store",
+      headers: { accept: "application/json" },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+
+    homeReq = req
+    homeAt = Date.now()
+    void req.then((body) => {
+      if (!body && homeReq === req) homeReq = null
+
+      return undefined
+    })
+
+    return req
+  }
+
   function ask() {
     clearTimeout(typing)
     const q = S.q.trim()
@@ -103,25 +130,27 @@ const init = () => {
 
     typing = setTimeout(
       () => {
-        fetch("/?palette=1" + (q ? "&q=" + encodeURIComponent(q) : ""), {
-          cache: "no-store",
-          headers: { accept: "application/json" },
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then(
-            (body) => {
-              if (mine !== S.asked || !body) return undefined
+        const req = q
+          ? fetch("/?palette=1&q=" + encodeURIComponent(q), {
+              cache: "no-store",
+              headers: { accept: "application/json" },
+            }).then((r) => (r.ok ? r.json() : null))
+          : fetchHomePalette()
 
-              S.found = body
+        req.then(
+          (body) => {
+            if (mine !== S.asked || !body) return undefined
 
-              if (!q) S.home = body
+            S.found = body
 
-              render()
+            if (!q) S.home = body
 
-              return undefined
-            },
-            () => {},
-          )
+            render()
+
+            return undefined
+          },
+          () => {},
+        )
       },
       q ? 70 : 0,
     )
@@ -129,20 +158,21 @@ const init = () => {
 
     if (app && app.panel && !S.panelAsked) {
       S.panelAsked = true
-      fetch("/a/" + encodeURIComponent(app.name) + "/_panel", {
-        headers: { accept: "application/json" },
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then(
-          (d) => {
-            S.panel = d
+      ;(window.openbeltPanelData
+        ? window.openbeltPanelData()
+        : fetch("/a/" + encodeURIComponent(app.name) + "/_panel", {
+            headers: { accept: "application/json" },
+          }).then((r) => (r.ok ? r.json() : null))
+      ).then(
+        (d) => {
+          S.panel = d
 
-            if (dialog?.open) render()
+          if (dialog?.open) render()
 
-            return undefined
-          },
-          () => {},
-        )
+          return undefined
+        },
+        () => {},
+      )
     }
   }
 
@@ -360,6 +390,17 @@ const init = () => {
       open()
     }
   })
+
+  /** @param {Event} e */
+  const warmPalette = (e) => {
+    if (e.target instanceof Element && e.target.closest("[data-palette]")) {
+      fetchHomePalette().catch(() => {})
+    }
+  }
+
+  document.addEventListener("mouseover", warmPalette, { passive: true })
+  document.addEventListener("focusin", warmPalette)
+  document.addEventListener("pointerdown", warmPalette)
   document.addEventListener("click", (e) => {
     const b = e.target instanceof Element && e.target.closest("[data-palette]")
 
@@ -370,7 +411,10 @@ const init = () => {
   })
   window.openbeltPalette = { open, close, app: APP }
   label()
-  addEventListener("openbelt:swap", label)
+  addEventListener("openbelt:swap", () => {
+    homeReq = null
+    label()
+  })
 }
 
 init()

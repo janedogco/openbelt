@@ -1,5 +1,4 @@
-export const PAGES_CSS = `main:has(> .event-feed) { max-width: 1160px; }
-.event-controls { display: grid; gap: var(--openbelt-space-sm); }
+export const PAGES_CSS = `.event-controls { display: grid; gap: var(--openbelt-space-sm); }
 .event-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--openbelt-space-xs); }
 .find.event-search { flex: 1 1 190px; max-width: 420px; }
 .event-count { margin-left: auto; font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -204,7 +203,6 @@ export const PAGES_CSS = `main:has(> .event-feed) { max-width: 1160px; }
 .ask .list { border: 0; }
 .ask .asked-tools { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; color: var(--openbelt-color-muted); overflow-wrap: anywhere; }
 .ask .list > *, .ask .list > :not([hidden]) ~ :not([hidden]), .askform .list > :not([hidden]) ~ :not([hidden]) { padding: var(--openbelt-space-2xs) 0; display: grid; gap: 2px; border: 0; }
-main:has(.ppl) { max-width: 1160px; }
 .ppl { --ppl-cols: minmax(0, 1.5fr) 96px minmax(0, 1fr) 112px 104px 16px; overflow: hidden; }
 .p-seen { font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); white-space: nowrap; }
 .ppl > .ppl-cols, .ppl > .person { display: grid; grid-template-columns: var(--ppl-cols); align-items: center; gap: var(--openbelt-space-md); }

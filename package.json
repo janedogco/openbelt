@@ -18,6 +18,7 @@
     "deadcode": "fallow dead-code --quiet --fail-on-issues",
     "check": "bun scripts/check/index.ts",
     "secrets": "bun scripts/check/secrets.ts",
+    "compile": "bun scripts/ops/compile/build.ts",
     "prepare": "bun scripts/check/prepare.ts",
     "desktop:doctor": "node apps/desktop/src/doctor.cjs",
     "desktop:timing": "node apps/desktop/src/timing.cjs",

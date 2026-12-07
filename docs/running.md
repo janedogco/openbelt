@@ -1,13 +1,13 @@
 ---
 title: Self-hosting
-description: Run OpenBelt on your own server with Docker or the compiled Linux binary: DNS and HTTPS, sign-in, SQLite storage, backups, file uploads, logs, limits, and graceful restarts.
+description: Run OpenBelt with Docker or the compiled binary (Linux and macOS): DNS, HTTPS, sign-in, SQLite storage, backups, uploads, logs, limits, and restarts.
 group: Self-hosting
 order: 1
 ---
 
 # Self-hosting
 
-OpenBelt runs on a single Linux server from one Docker image or a compiled binary. Every workspace, app, and MCP session stores its state in its own SQLite file on a local volume, so there is no external database to manage.
+OpenBelt runs on a single machine or server from one Docker image or a compiled binary (Linux and macOS, x64 and arm64). Every workspace, app, and MCP session stores its state in its own SQLite file on a local volume, so there is no external database to manage.
 
 ## Quick start with Docker
 
@@ -128,7 +128,7 @@ To run the binary manually on a server with your own domain and data directory:
 OPENBELT_HOST=openbelt.example.com OPENBELT_DATA=/var/lib/openbelt ./openbelt-server
 ```
 
-Each archive contains `openbelt-server` (a self-contained Bun executable), `VERSION`, and the runtime assets (`apps/www/`, `brand/`, `docs/`, starters, QuickJS WASM, icons, and CLI builds). It accepts the exact same `OPENBELT_*` environment variables as Docker and includes built-in backup commands:
+Each archive contains `openbelt-server` (a self-contained Bun executable), `VERSION`, and the runtime assets (`brand/`, `docs/`, starters, QuickJS WASM, icons, and CLI builds). It accepts the exact same `OPENBELT_*` environment variables as Docker and includes built-in backup commands:
 
 ```sh
 ./openbelt-server data backup /var/backups/openbelt --data /var/lib/openbelt

@@ -441,7 +441,7 @@ fn set_up(
         "Ask your agent to build an app."
     };
     let _ = cliclack::outro(format!(
-        "Done.\n   {ask}\n   Run {} to view your workspace.",
+        "Done.\n\n   {ask}\n   Run {} to view your workspace.",
         output::command("openbelt open"),
     ));
     Ok(())

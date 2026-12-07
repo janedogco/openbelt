@@ -27,7 +27,9 @@
     "scripts/check/secrets.ts",
     "scripts/dev/build-client.ts",
     "scripts/dev/dev.ts",
-    "scripts/dev/tailnet/index.ts"
+    "scripts/dev/tailnet/index.ts",
+    "scripts/ops/compile/build.ts",
+    "scripts/ops/compile/release.ts"
   ],
   "ignoreDependencies": ["agent-browser", "@oxlint/plugins", "lucide-static"],
   "rules": {

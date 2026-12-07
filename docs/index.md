@@ -67,7 +67,7 @@ Each app runs in its own Durable Object backed by SQLite, keeping its files, ver
 
 ### Self-hosting
 
-- **[Self-hosting](./running.md)**: Run OpenBelt on your own server with Docker or the compiled Linux binary: DNS and HTTPS, sign-in, SQLite storage, backups, file uploads, logs, limits, and graceful restarts.
+- **[Self-hosting](./running.md)**: Run OpenBelt with Docker or the compiled binary (Linux and macOS): DNS, HTTPS, sign-in, SQLite storage, backups, uploads, logs, limits, and restarts.
 - **[Run on Tailscale](./tailnet.md)**: Run OpenBelt on macOS or Linux for your Tailscale tailnet with automatic Tailscale sign-in, safe upgrades, rollbacks, and local backups.
 - **[Feature flags](./feature-flags.md)**: Every OpenBelt feature toggle and capability gate, its defaults across dev, self-hosted, and hosted deploys, and how to add a new flag.
 - **[Architecture](./architecture.md)**: How OpenBelt is built: the gateway, Durable Objects on per-object SQLite files, the turn-based runtime, QuickJS sandboxes, and configuration reference.

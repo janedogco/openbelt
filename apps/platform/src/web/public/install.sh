@@ -154,7 +154,7 @@ say() {
 
 if [ "$FANCY" = 1 ]; then
   animate
-  printf '\n  ██████\n      ██  %s[1mOpenBelt%s[0m\n  ██████\n\n' "$E" "$E"
+  printf '\n  ██████\n      ██\n  ██████\n\n'
 fi
 
 if ! wait "$DL"; then

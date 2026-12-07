@@ -15,7 +15,7 @@ export const WSL_CSS = `
 .wsl.alone:has(> main > #connections) { max-width: 944px; }
 .wsl.alone:has(> main > #connections) > main { max-width: 880px; }
 .wsl.adm-wsl { width: 100%; max-width: 1280px; margin: 0 auto; padding: var(--openbelt-space-xl) var(--openbelt-space-xl) var(--openbelt-space-3xl); }
-.wsl.adm-wsl > main { max-width: 900px; padding: 0; }
+.wsl.adm-wsl > main { max-width: none; padding: 0; }
 .wsnav { position: sticky; top: 72px; align-self: start; display: grid; gap: 2px; }
 .wsnav-label { padding: 2px var(--openbelt-space-xs) var(--openbelt-space-xs); color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); font-weight: 550; }
 .wsnav a { display: flex; align-items: center; gap: var(--openbelt-space-xs); height: var(--openbelt-control-height); padding: 0 var(--openbelt-space-xs); border-radius: var(--openbelt-radius-sm); clip-path: var(--openbelt-squircle-sm); color: var(--openbelt-color-muted); font: var(--openbelt-type-label); font-weight: 500; text-decoration: none; transition: background-color var(--openbelt-duration) var(--openbelt-ease), color var(--openbelt-duration) var(--openbelt-ease); }

@@ -119,13 +119,16 @@ Install and start the latest compiled server archive in one command:
 curl -fsSL https://openbelt.com/server | sh
 ```
 
-The installer verifies `SHA256SUMS`, unpacks the release under `~/.local/share/openbelt/server`, links `~/.local/bin/openbelt-server`, and starts it locally at `http://acme.localhost:1337` with `OPENBELT_SIGNIN=off`. Pass `--dry-run` to check the download without installing, or `--install-only` to install without starting it (`apps/platform/src/web/public/server-install.sh`).
+The installer verifies `SHA256SUMS`, unpacks the release under `~/.local/share/openbelt/server`, links `~/.local/bin/openbelt-server` (and `~/.local/bin/openbelt` from the bundled CLI if not already installed), starts the server in the background at `http://acme.localhost:1337` with `OPENBELT_SIGNIN=off` (automatically picking the next free port if `1337` is busy), and offers to connect local AI agents in the same terminal. Pass `--dry-run` to check the download, `--install-only` to install without starting it, `--foreground` to stay attached, or `--no-agents` to skip agent setup (`apps/platform/src/web/public/server-install.sh`).
 
-To run the binary manually on a server with your own domain and data directory:
+Manage the background server or run it manually in the foreground (for systemd or your own domain):
 
 ```sh
-./openbelt-server --version
-OPENBELT_HOST=openbelt.example.com OPENBELT_DATA=/var/lib/openbelt ./openbelt-server
+openbelt-server status
+openbelt-server logs -f
+openbelt-server stop
+openbelt-server token
+OPENBELT_HOST=openbelt.example.com OPENBELT_DATA=/var/lib/openbelt openbelt-server
 ```
 
 Each archive contains `openbelt-server` (a self-contained Bun executable), `VERSION`, and the runtime assets (`brand/`, `docs/`, starters, QuickJS WASM, icons, and CLI builds). It accepts the exact same `OPENBELT_*` environment variables as Docker and includes built-in backup commands:

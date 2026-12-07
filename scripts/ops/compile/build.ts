@@ -136,8 +136,9 @@ const relocate: Bun.BunPlugin = {
   },
 }
 
-// What the code reads at run time, at the repo's paths.
+// What the code reads at run time, at the repo's paths. apps/www is private and absent in the public mirror.
 const FILES = [
+  ...(existsSync(join(ROOT, "apps/www")) ? ["apps/www"] : []),
   "brand/css",
   "brand/fonts",
   "brand/logo",

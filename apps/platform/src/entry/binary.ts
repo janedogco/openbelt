@@ -54,12 +54,16 @@ if (args[0] === "data") {
   process.exit(0)
 }
 
+if (args[0] !== undefined && !args[0].endsWith(".ts")) {
+  const { runDaemonCommand } = await import("@openbelt/runtime/daemon")
+
+  if (await runDaemonCommand(args[0], args.slice(1), OPENBELT_BUILD)) process.exit(0)
+}
+
 const script = args.find((a) => a.endsWith(".ts"))
 
 if (script === undefined && args.length > 0) {
-  console.error(
-    `openbelt-server: unknown arguments ${args.join(" ")}. Run it with none to start the server, data backup|restore|restore-backup to keep its data, or --version.`,
-  )
+  console.error(`openbelt-server: unknown arguments ${args.join(" ")}. Run --help for commands.`)
   process.exit(2)
 }
 

@@ -3,6 +3,7 @@
 import * as Effect from "effect/Effect"
 import Gateway from "../gateway/index.ts"
 import * as Runtime from "@openbelt/runtime"
+import { resolveBind } from "@openbelt/runtime/admission"
 import type { StartMessage } from "@openbelt/runtime/supervisor"
 
 /** Resolves when the supervisor says every platform process is ready (each knows the others' internal ports). */
@@ -31,6 +32,13 @@ Runtime.yieldOnFetch()
 
 const port = Runtime.port("OPENBELT_PORT", 1337)
 
+const bound = resolveBind(process.env["OPENBELT_SIGNIN"] ?? "local")
+
+if (!bound.ok) {
+  Runtime.say("error", bound.error)
+  process.exit(1)
+}
+
 Runtime.captureConsole()
 
 const namespace = Runtime.text("OPENBELT_NAMESPACE", "openbelt")
@@ -53,7 +61,14 @@ await go.promise
 
 const worker = await Effect.runPromise(Runtime.observed(Gateway))
 
-Runtime.stopOnSignals(Runtime.serve({ port, host, worker }))
+Runtime.stopOnSignals(
+  Runtime.serve({
+    port,
+    ...(bound.hostname === undefined ? {} : { hostname: bound.hostname }),
+    host,
+    worker,
+  }),
+)
 
 const runtime =
   process.versions.bun === undefined ? `node ${process.version}` : `bun ${process.versions.bun}`

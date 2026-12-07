@@ -1,4 +1,5 @@
 import { assertWorkspaceSettings, upgradeWorkspaces } from "./workspace-upgrade.ts"
+import { resolveBind } from "./admission.ts"
 // The platform as several processes on one port (OPENBELT_PROCESSES; "auto" is one per 2 CPUs, at most 4). One process serves about
 // 1,700 page requests a second on one core; the others serve the objects they own, and a request for another's object crosses
 // loopback (docs/running.md, "More capacity"). This process starts the platform processes
@@ -45,6 +46,13 @@ type Child = { readonly index: number; process: Bun.Subprocess; connected: boole
 
 export const runSupervisor = async (serverEntry: string) => {
   assertWorkspaceSettings(process.env)
+
+  const bound = resolveBind(process.env["OPENBELT_SIGNIN"] ?? "local")
+
+  if (!bound.ok) {
+    say("error", bound.error)
+    process.exit(1)
+  }
 
   const N = wanted()
   const children: Array<Child> = []

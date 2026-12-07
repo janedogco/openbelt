@@ -111,6 +111,9 @@ export const isAdminBearer = (header: string | undefined, adminToken: Redacted.R
 
 /**
  * What says who is viewing on this host (OPENBELT_SIGNIN):
+ * - "local": loopback-only single-user mode (default for `openbelt-server` on your machine): binds 127.0.0.1 by default, refuses
+ *   non-loopback binds or proxied requests, and signs every loopback request in as `localViewer()` (`<os-user>@localhost`), the
+ *   same owner identity `openbelt-server token` mints for local agents.
  * - "tailscale": the front door (cameThroughFrontDoor): tailscale serve, which sets Tailscale-User-Login on every request
  *   from a person's device and replaces any a client sent (bun run dev, bun run tailnet), or an identity-aware proxy that sets
  *   it the same way (deploy/signin). A request that didn't come through it names nobody, and is refused but on the paths
@@ -118,14 +121,13 @@ export const isAdminBearer = (header: string | undefined, adminToken: Redacted.R
  * - "email": people sign in at /signin with a code sent to their email, and the workspace keeps their session (login.ts). The front
  *   door still names whoever it names (bun run dev's owner door: you, with no sign-in), but a request that skipped it isn't
  *   refused: it is signed out, and a page sends it to sign in.
- * - "off": nothing: nobody is signed in, /_me is null, writes are anonymous.
  */
-const SIGN_INS = ["tailscale", "email", "off"] as const
+const SIGN_INS = ["local", "tailscale", "email"] as const
 
 export type SignIn = (typeof SIGN_INS)[number]
 
 export const SIGNIN = Config.Literals(SIGN_INS, "OPENBELT_SIGNIN").pipe(
-  Config.withDefault("off" as const),
+  Config.withDefault("local" as const),
 )
 
 export const openHosts = (signIn: SignIn) => signIn !== "tailscale"

@@ -16,8 +16,9 @@ through the private contact above.
 Compose binds OpenBelt's port to `127.0.0.1` and defaults to proxy authentication
 (`OPENBELT_SIGNIN=tailscale`). For shared access, configure a trusted identity proxy or
 HTTPS with email sign-in. Keep the platform's raw port behind that boundary.
-`OPENBELT_SIGNIN=off` permits anonymous app access, including writes; use it only for an
-explicitly isolated sandbox. An admin token does not authenticate people using apps.
+`OPENBELT_SIGNIN=local` signs loopback requests in automatically as your local OS user
+and refuses non-loopback `OPENBELT_BIND` addresses or proxied requests (`X-Forwarded-For`).
+An admin token does not authenticate people using apps.
 
 Workspaces are the tenant boundary. Apps within a workspace can intentionally share data. App functions
 and browser checks run untrusted code; the sandbox and egress restrictions are part of that

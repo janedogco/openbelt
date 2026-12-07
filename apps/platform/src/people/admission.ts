@@ -215,9 +215,11 @@ export const openAdmission = (store: PeopleStore, tokens: PeopleTokens) => {
           message: allowed.failure.message,
         } satisfies Admission
 
+      const isLocalAdmin = deps.localAdmin === viewer.email
+
       const added = yield* add(viewer.email, {
         name: viewer.name,
-        role: "member",
+        role: isLocalAdmin ? "admin" : "member",
         invitedBy: null,
         joined: new Date().toISOString(),
       })
@@ -234,6 +236,17 @@ export const openAdmission = (store: PeopleStore, tokens: PeopleTokens) => {
         removed: person.removed,
         by: person.removedBy,
       } satisfies Admission
+    }
+
+    let role = person.role
+
+    if (
+      deps.localAdmin === viewer.email &&
+      person.role !== "admin" &&
+      (yield* admins()).length === 0
+    ) {
+      yield* sql.exec("UPDATE people SET role = 'admin' WHERE id = ?", person.id)
+      role = "admin"
     }
 
     if (person.status === "invited" || person.name !== viewer.name) {
@@ -256,7 +269,7 @@ export const openAdmission = (store: PeopleStore, tokens: PeopleTokens) => {
 
     return {
       kind: "member",
-      person: { ...toMember(person), name: viewer.name },
+      person: { ...toMember(person), role, name: viewer.name },
     } satisfies Admission
   })
 

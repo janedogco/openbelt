@@ -260,7 +260,7 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
         .getByName(workspace.id)
         .panelOf(old[1] ?? "", who.checked ? null : who.viewer)
 
-      if (panel !== null && panel.access !== "none")
+      if (panel !== null && !panel.hidden)
         return HttpServerResponse.redirect(`/a/${old[1]}${old[2] ?? ""}${url.search}`, {
           status: 301,
           headers: OLD_ADDRESS,

@@ -303,14 +303,26 @@ export const openTokens = (
     days: number | undefined,
     level: AgentLevel,
   ) {
-    const person =
+    const isLocalAdmin = store.deps.localAdmin === email
+
+    let person =
       (yield* byEmail(email)) ??
       (yield* add(email, {
         name: defaultName(email),
-        role: "member",
+        role: isLocalAdmin ? "admin" : "member",
         invitedBy: "the platform admin",
         joined: new Date().toISOString(),
       }))
+
+    if (
+      isLocalAdmin &&
+      person.status !== "removed" &&
+      person.role !== "admin" &&
+      (yield* store.admins()).length === 0
+    ) {
+      yield* sql.exec("UPDATE people SET role = 'admin' WHERE id = ?", person.id)
+      person = { ...person, role: "admin" }
+    }
 
     return {
       person,

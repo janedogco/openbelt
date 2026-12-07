@@ -13,11 +13,12 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs"
-import { createServer } from "node:net"
-import { homedir, userInfo } from "node:os"
+import { createConnection, createServer } from "node:net"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
+import { localViewer } from "./admission.ts"
 
 export type BuildInfo = {
   readonly version: string
@@ -31,6 +32,7 @@ const ServerState = Schema.Struct({
   url: Schema.String,
   version: Schema.String,
   commit: Schema.String,
+  signIn: Schema.optionalKey(Schema.String),
   logPath: Schema.String,
   dataDir: Schema.String,
   startedAt: Schema.String,
@@ -152,14 +154,72 @@ const probeHealth = async (port: number) => {
   }
 }
 
-const isPortFree = (port: number): Promise<boolean> =>
+const isConnectable = (port: number, host: string): Promise<boolean> =>
+  new Promise((resolve) => {
+    const sock = createConnection({ port, host })
+    let settled = false
+
+    const finish = (open: boolean) => {
+      if (settled) return
+
+      settled = true
+      sock.destroy()
+      resolve(open)
+    }
+
+    sock.setTimeout(200, () => finish(false))
+    sock.once("connect", () => finish(true))
+    sock.once("error", () => finish(false))
+  })
+
+const canListen = (port: number, host: string): Promise<"free" | "busy" | "unsupported"> =>
   new Promise((resolve) => {
     const srv = createServer()
 
-    srv.once("error", () => resolve(false))
-    srv.once("listening", () => srv.close(() => resolve(true)))
-    srv.listen(port, "127.0.0.1")
+    srv.once("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "EADDRNOTAVAIL" || err.code === "EAFNOSUPPORT") resolve("unsupported")
+      else resolve("busy")
+    })
+    srv.once("listening", () => srv.close(() => resolve("free")))
+    srv.listen(port, host)
   })
+
+const isPortFree = async (port: number): Promise<boolean> => {
+  // On macOS, binding 127.0.0.1 or ::1 can succeed even when another process already listens on
+  // wildcard `::` / `0.0.0.0` (causing localhost traffic to hit the other server). Probe loopback
+  // connect first so any existing wildcard or loopback listener counts as busy.
+  if (await isConnectable(port, "127.0.0.1")) return false
+
+  if (await isConnectable(port, "::1")) return false
+
+  if ((await canListen(port, "127.0.0.1")) !== "free") return false
+
+  return (await canListen(port, "::1")) !== "busy"
+}
+
+const stopProcess = async (pid: number) => {
+  try {
+    process.kill(pid, "SIGTERM")
+  } catch {
+    return
+  }
+
+  const deadline = Date.now() + 10_000
+
+  while (Date.now() < deadline && isAlive(pid)) await Bun.sleep(100)
+
+  if (isAlive(pid)) {
+    try {
+      process.kill(pid, "SIGKILL")
+    } catch {
+      return
+    }
+
+    const killDeadline = Date.now() + 2_000
+
+    while (Date.now() < killDeadline && isAlive(pid)) await Bun.sleep(50)
+  }
+}
 
 const parsePort = (raw: string | undefined): number | undefined => {
   if (raw === undefined || raw.trim() === "") return undefined
@@ -218,6 +278,8 @@ const lastLogError = (logPath: string, sinceOffset: number): string | undefined 
 
 const printStartPretty = (info: {
   readonly alreadyRunning: boolean
+  readonly restarted?: boolean | undefined
+  readonly upgradedFrom?: string | undefined
   readonly portShifted: boolean
   readonly version: string
   readonly url: string
@@ -234,6 +296,10 @@ const printStartPretty = (info: {
   if (info.alreadyRunning) {
     console.log(`${green("✓")}  Already running ${dim(`(pid ${info.pid})`)}`)
   } else {
+    if (info.upgradedFrom !== undefined)
+      console.log(`${green("✓")}  Upgraded ${dim(`${info.upgradedFrom} → ${info.version}`)}`)
+    else if (info.restarted) console.log(`${green("✓")}  Restarted ${dim(`(pid ${info.pid})`)}`)
+
     if (info.keysCreated) console.log(`${green("✓")}  Keys generated ${dim(tilde(info.dataDir))}`)
     else console.log(`${green("✓")}  Data ${dim(tilde(info.dataDir))}`)
 
@@ -260,21 +326,38 @@ const printPortBusy = (port: number) => {
   console.error(`${dim("└")}  ${dim("Stopped.")}`)
 }
 
-const startCommand = async (args: ReadonlyArray<string>, build: BuildInfo) => {
+export type DaemonRunOptions = {
+  readonly spawnCmd?: ReadonlyArray<string> | undefined
+  readonly spawnCwd?: string | undefined
+}
+
+const startCommand = async (
+  args: ReadonlyArray<string>,
+  build: BuildInfo,
+  opts?: DaemonRunOptions & { readonly forceRestart?: boolean },
+) => {
   const jsonOut = args.includes("--json")
   const explicitPort = parsePort(flagValue(args, "--port") ?? process.env["OPENBELT_PORT"])
+  const desiredSignIn = process.env["OPENBELT_SIGNIN"] ?? "local"
   const paths = nsPaths()
   const workspace = workspaceName()
 
   mkdirSync(paths.nsDir, { recursive: true })
 
-  // Idempotent: if our managed server is already running and healthy, return it instead of failing.
+  // Idempotent when the same build and sign-in mode are already healthy; otherwise stop the old
+  // daemon and restart onto the new binary/config so re-running the installer actually upgrades.
   const existing = readState(paths.statePath)
+  let upgradedFrom: string | undefined
+  let restarted = false
+  let preferredPort: number | undefined
 
   if (existing !== undefined && isAlive(existing.pid)) {
     const healthy = await probeHealth(existing.port)
+    const sameBuild = existing.version === build.version && existing.commit === build.commit
+    const sameSignIn = (existing.signIn ?? "off") === desiredSignIn
+    const samePort = explicitPort === undefined || explicitPort === existing.port
 
-    if (healthy !== undefined && (explicitPort === undefined || explicitPort === existing.port)) {
+    if (!opts?.forceRestart && healthy !== undefined && sameBuild && sameSignIn && samePort) {
       const payload = {
         ok: true,
         alreadyRunning: true,
@@ -285,6 +368,7 @@ const startCommand = async (args: ReadonlyArray<string>, build: BuildInfo) => {
         url: existing.url,
         version: existing.version,
         commit: existing.commit,
+        signIn: existing.signIn,
         logPath: existing.logPath,
         dataDir: existing.dataDir,
         keysCreated: false,
@@ -295,6 +379,14 @@ const startCommand = async (args: ReadonlyArray<string>, build: BuildInfo) => {
 
       return
     }
+
+    await stopProcess(existing.pid)
+    rmSync(paths.statePath, { force: true })
+
+    if (!sameBuild) upgradedFrom = existing.version
+    else restarted = true
+
+    preferredPort = existing.port
   }
 
   let port = explicitPort ?? 1337
@@ -310,6 +402,8 @@ const startCommand = async (args: ReadonlyArray<string>, build: BuildInfo) => {
 
       process.exit(1)
     }
+  } else if (preferredPort !== undefined && (await isPortFree(preferredPort))) {
+    port = preferredPort
   } else if (!(await isPortFree(1337))) {
     let found: number | undefined
 
@@ -338,10 +432,11 @@ const startCommand = async (args: ReadonlyArray<string>, build: BuildInfo) => {
   const env: Record<string, string | undefined> = {
     ...process.env,
     OPENBELT_PORT: String(port),
-    OPENBELT_SIGNIN: process.env["OPENBELT_SIGNIN"] ?? "off",
+    OPENBELT_SIGNIN: desiredSignIn,
   }
 
-  const child = Bun.spawn([process.execPath], {
+  const child = Bun.spawn([...(opts?.spawnCmd ?? [process.execPath])], {
+    ...(opts?.spawnCwd === undefined ? {} : { cwd: opts.spawnCwd }),
     env,
     stdin: "ignore",
     stdout: logFd,
@@ -405,6 +500,7 @@ const startCommand = async (args: ReadonlyArray<string>, build: BuildInfo) => {
     url,
     version: build.version,
     commit: build.commit,
+    signIn: desiredSignIn,
     logPath: paths.logPath,
     dataDir: paths.nsDir,
     startedAt: new Date().toISOString(),
@@ -415,6 +511,8 @@ const startCommand = async (args: ReadonlyArray<string>, build: BuildInfo) => {
   const payload = {
     ok: true,
     alreadyRunning: false,
+    ...(restarted ? { restarted: true } : {}),
+    ...(upgradedFrom === undefined ? {} : { upgradedFrom }),
     portShifted,
     ...state,
     keysCreated: !keysExisted,
@@ -435,23 +533,7 @@ const stopCommand = async () => {
     return
   }
 
-  try {
-    process.kill(state.pid, "SIGTERM")
-  } catch {
-    // already gone
-  }
-
-  const deadline = Date.now() + 10_000
-
-  while (Date.now() < deadline && isAlive(state.pid)) await Bun.sleep(100)
-
-  if (isAlive(state.pid)) {
-    try {
-      process.kill(state.pid, "SIGKILL")
-    } catch {
-      // already gone
-    }
-  }
+  await stopProcess(state.pid)
 
   rmSync(paths.statePath, { force: true })
   console.log(`${green("✓")} Stopped OpenBelt server ${dim(`(pid ${state.pid})`)}`)
@@ -585,16 +667,7 @@ const tokenCommand = async (args: ReadonlyArray<string>) => {
   }
 
   const rawEmail = flagValue(args, "--email")
-
-  const localUser = (() => {
-    try {
-      return userInfo().username.replace(/[^a-zA-Z0-9._-]/g, "") || "local"
-    } catch {
-      return "local"
-    }
-  })()
-
-  const email = rawEmail && rawEmail.includes("@") ? rawEmail : `${localUser}@localhost`
+  const email = rawEmail && rawEmail.includes("@") ? rawEmail : localViewer().email
 
   const res = await fetch(`${url}/_ops/tokens`, {
     method: "POST",
@@ -632,6 +705,7 @@ export const printHelp = (build: BuildInfo) => {
 Usage:
   openbelt-server                 Run the server in the foreground (Docker, systemd)
   openbelt-server start           Start in the background (auto-picks free port if 1337 is busy)
+  openbelt-server restart         Restart the background server
   openbelt-server status          Show whether the background server is running
   openbelt-server logs [-f]       Show server logs (-f to follow, --raw for JSON)
   openbelt-server stop            Stop the background server
@@ -644,10 +718,15 @@ export const runDaemonCommand = async (
   cmd: string,
   args: ReadonlyArray<string>,
   build: BuildInfo,
+  opts?: DaemonRunOptions,
 ): Promise<boolean> => {
   switch (cmd) {
     case "start":
-      await startCommand(args, build)
+      await startCommand(args, build, opts)
+
+      return true
+    case "restart":
+      await startCommand(args, build, { ...opts, forceRestart: true })
 
       return true
     case "stop":

@@ -2,7 +2,6 @@ import { can, readerFor } from "../../auth/door.ts"
 import { appUrl, hostProblem } from "@openbelt/model/hosts"
 import { appNameProblem, type AppView, envNameProblem, Refused } from "@openbelt/model"
 import { publicUrl } from "../../lib/public.ts"
-import { signedOutWarnings } from "@openbelt/model/rules"
 import * as Runtime from "@openbelt/runtime"
 import { STARTERS } from "../workspace/starters.ts"
 import { type McpContext } from "./context.ts"
@@ -46,7 +45,6 @@ export {
 export const openAppToolHandlers = (ctx: McpContext) => {
   const {
     apps,
-    signIn,
     publicHost,
     uploads,
     workspaceNames,
@@ -164,7 +162,7 @@ export const openAppToolHandlers = (ctx: McpContext) => {
             }
 
       const deployedConfig = yield* apps.getByName(record.id).config(deployed.version)
-      const { rules, tools } = deployedConfig
+      const { tools } = deployedConfig
       const unset = yield* apps.getByName(record.id).unsetSecrets(deployed.version)
       const widenedSecrets = yield* apps.getByName(record.id).widenedSecrets(deployed.version)
 
@@ -180,7 +178,6 @@ export const openAppToolHandlers = (ctx: McpContext) => {
               `preview ${env} was already someone else's work in progress: ${theirs.map((o) => `${o.owner} deployed ${o.app}`).join(", ")} (last deploy or write ${before.lastWrite}${before.note === "" ? "" : `; the environment's note: "${before.note}"`}). If your change isn't part of theirs, deploy it into an environment of its own (a new name).`,
             ]
           : []),
-        ...(signIn === "off" ? signedOutWarnings(rules ?? {}) : []),
         ...(tools === undefined ? [] : yield* remote(workspace().toolWarnings(tools))),
         ...unset.map(
           (secret) =>

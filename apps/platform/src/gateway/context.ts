@@ -20,7 +20,7 @@ import { startCatalogFeed } from "../connections/catalog-feed.ts"
 import { PLATFORM_APPS, platformApps } from "../connections/platform-apps.ts"
 import { PUBLIC_HOST } from "../lib/public.ts"
 import { logOver, type OverLimit } from "../lib/rate.ts"
-import { sessionChecked } from "@openbelt/runtime/admission"
+import { isLoopbackAddress, localViewer, sessionChecked } from "@openbelt/runtime/admission"
 import * as Runtime from "@openbelt/runtime"
 import {
   ADMIN_TOKEN,
@@ -246,7 +246,7 @@ export const openGatewayContext = Effect.fn("gateway.openContext")(function* () 
     if (signIn !== "email")
       return yield* Effect.die(
         new Error(
-          `OPENBELT_PUBLIC_HOST (${publicHost}) needs OPENBELT_SIGNIN=email, and this is ${signIn}: with tailscale the front door decides who reaches every name, so nothing would be public, and with off every app already opens for anyone. Set OPENBELT_SIGNIN=email, or leave OPENBELT_PUBLIC_HOST unset`,
+          `OPENBELT_PUBLIC_HOST (${publicHost}) needs OPENBELT_SIGNIN=email, and this is ${signIn}: with tailscale the front door decides who reaches every name, so nothing would be public, and with local it only serves this machine. Set OPENBELT_SIGNIN=email, or leave OPENBELT_PUBLIC_HOST unset`,
         ),
       )
   }
@@ -449,6 +449,15 @@ export const openGatewayContext = Effect.fn("gateway.openContext")(function* () 
 
   const frontDoor = Effect.fnUntraced(function* () {
     const request = yield* HttpServerRequest
+
+    if (signIn === "local") {
+      const remote = request.remoteAddress.pipe(Option.getOrUndefined)
+
+      return isLoopbackAddress(remote) && request.headers["x-forwarded-for"] === undefined
+        ? localViewer()
+        : null
+    }
+
     const agent = request.headers["user-agent"]
 
     const named = () =>
@@ -458,7 +467,7 @@ export const openGatewayContext = Effect.fn("gateway.openContext")(function* () 
         agent,
       )
 
-    return signIn !== "off" && (yield* throughFrontDoor()) ? named() : null
+    return (yield* throughFrontDoor()) ? named() : null
   })
 
   type CheckScope =

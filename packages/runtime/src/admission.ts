@@ -36,6 +36,7 @@
 // Not the event loop's delay: refusing when the loop ran late (over 50 ms, with 16 or more requests under way) refused 3 to 15% of
 // a cold 500 requests a second on 4 processes, and protected nothing (a lab: 0 refused, p99 36 ms by the second minute).
 import { createHash, createHmac, timingSafeEqual } from "node:crypto"
+import { userInfo } from "node:os"
 import { recordShed } from "./metrics.ts"
 import { say } from "./observe.ts"
 
@@ -169,6 +170,62 @@ const loopback = (address: string | undefined) =>
   address !== undefined &&
   (address === "::1" || /^(::ffff:)?127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/i.test(address))
 
+export const isLoopbackAddress = loopback
+
+export const isLoopbackBind = (bind: string) => {
+  const trimmed = bind.trim().replace(/^\[(.+)\]$/, "$1")
+
+  return trimmed === "localhost" || loopback(trimmed)
+}
+
+/**
+ * The single local person used under OPENBELT_SIGNIN=local (both browser visits over loopback and `openbelt-server token`),
+ * so local agents and the local browser always share one owner identity.
+ */
+export const localViewer = (): { readonly email: string; readonly name: string } => {
+  const rawEmail = (process.env["OPENBELT_LOCAL_EMAIL"] ?? "").trim().toLowerCase()
+  const rawName = (process.env["OPENBELT_LOCAL_NAME"] ?? "").trim()
+
+  const user = (() => {
+    try {
+      return userInfo().username.replace(/[^a-zA-Z0-9._-]/g, "") || "local"
+    } catch {
+      return "local"
+    }
+  })()
+
+  const email = rawEmail.includes("@") ? rawEmail : `${user}@localhost`
+  const name = rawName !== "" ? rawName : (email.split("@")[0] ?? user)
+
+  return { email, name }
+}
+
+/**
+ * Resolves OPENBELT_BIND for the HTTP listener. Under OPENBELT_SIGNIN=local, defaults to 127.0.0.1 and refuses any non-loopback
+ * bind address so an auto-signed-in local server can never be exposed on a network by mistake.
+ */
+export const resolveBind = (
+  signIn: string,
+):
+  | { readonly ok: true; readonly hostname: string | undefined }
+  | { readonly ok: false; readonly error: string } => {
+  const raw = (process.env["OPENBELT_BIND"] ?? "").trim()
+
+  if (signIn === "local") {
+    if (raw === "") return { ok: true, hostname: "127.0.0.1" }
+
+    if (!isLoopbackBind(raw))
+      return {
+        ok: false,
+        error: `OPENBELT_SIGNIN=local only binds to loopback (127.0.0.1, ::1, or localhost), not ${raw}: set OPENBELT_SIGNIN=tailscale or OPENBELT_SIGNIN=email to serve over a network`,
+      }
+
+    return { ok: true, hostname: raw.replace(/^\[(.+)\]$/, "$1") }
+  }
+
+  return { ok: true, hostname: raw === "" ? undefined : raw.replace(/^\[(.+)\]$/, "$1") }
+}
+
 /**
  * Whether a request came through the front door (the proxy people reach the platform by), from what the server can verify. With
  * OPENBELT_FRONT_DOOR_SECRET set (every hosted stage), only that secret in x-openbelt-front-door proves it, loopback included:
@@ -301,12 +358,16 @@ const budgetsOf = (
     return [operators]
 
   const door = headers.get("x-openbelt-front-door")
-  const signIn = process.env["OPENBELT_SIGNIN"] ?? "off"
+  const signIn = process.env["OPENBELT_SIGNIN"] ?? "local"
 
   const login =
-    signIn !== "off" && frontDoorProved(remote, door, frontDoorSecret())
-      ? headers.get("tailscale-user-login")?.trim().toLowerCase()
-      : undefined
+    signIn === "local"
+      ? loopback(remote) && !headers.has("x-forwarded-for")
+        ? localViewer().email
+        : undefined
+      : frontDoorProved(remote, door, frontDoorSecret())
+        ? headers.get("tailscale-user-login")?.trim().toLowerCase()
+        : undefined
 
   const person = login !== undefined && login !== "" ? `person:${login}` : sessionOf(request, host)
 

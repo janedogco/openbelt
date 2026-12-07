@@ -341,23 +341,6 @@ const walk = (node: Node, visit: (node: Node) => void) => {
   }
 }
 
-const usesViewer = (op: RuleOp, source: string) => {
-  let uses = false
-
-  walk(parse(source, op), (node) => {
-    if (
-      node.kind === "me" ||
-      node.kind === "signedIn" ||
-      node.kind === "groups" ||
-      (node.kind === "field" && (node.name === "author" || node.name === "updatedBy"))
-    ) {
-      uses = true
-    }
-  })
-
-  return uses
-}
-
 export type RuleSet = { readonly [op in RuleOp]: string }
 
 const SUGGESTED: RuleSet = {
@@ -661,24 +644,6 @@ export const judge = Effect.fnUntraced(function* <R>(
 
   return undefined
 })
-
-export const signedOutWarnings = (rules: Readonly<Record<string, RuleSet>>) => {
-  const warnings: Array<string> = []
-
-  for (const [key, set] of Object.entries(rules)) {
-    for (const op of RULE_OPS) {
-      const expression = set[op]
-
-      if (expression !== undefined && usesViewer(op, expression)) {
-        warnings.push(
-          `rules.${key}.${op} ("${expression}") depends on who is signed in, and sign-in is off on this host: on live nobody is signed in yet, so this rule refuses everyone`,
-        )
-      }
-    }
-  }
-
-  return warnings
-}
 
 export type ReadPushdown =
   | { readonly kind: "all" }

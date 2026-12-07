@@ -483,7 +483,7 @@ export const openGatewayAppPublic = (ctx: GatewayContext, ops: AppHostOps) => {
           ? HttpServerResponse.text("Not found.\n", { status: 404 })
           : json({ error: `there's no app "${own}"`, code: "missing", trace }, 404)
 
-      if (panel.access === "none")
+      if (panel.hidden)
         return path === "/_install"
           ? htmlOf(refusedPage(`${own} is private`, privateApp(own, workspace.name), trace), {
               status: 403,

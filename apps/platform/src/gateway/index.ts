@@ -20,6 +20,7 @@ import { isSlug, newTrace, OUTSIDE_CHECK_HEADER } from "@openbelt/model"
 import { workspaceOfState } from "../connections/platform-apps.ts"
 import { pwaResponse } from "../web/ui/pwa.ts"
 import { isLoopback, overLimit } from "../lib/rate.ts"
+import { isLoopbackAddress } from "@openbelt/runtime/admission"
 import * as Runtime from "@openbelt/runtime"
 import { SDK_JS, SDK_VERSION } from "../web/frame/sdk.ts"
 import { COOKIE } from "../auth/session.ts"
@@ -175,11 +176,32 @@ export default class Gateway extends Runtime.Worker(
 
           // A TLS proxy asking about a name (/_tls/ask) asks by OpenBelt's address (compose's caddy: openbelt:1337), and is told
           // nothing about anyone.
-          if (signIn !== "off" && !ownName(url.hostname) && url.pathname !== "/_tls/ask")
+          if (!ownName(url.hostname) && url.pathname !== "/_tls/ask")
             return HttpServerResponse.text(
               `${url.hostname} isn't a name for this OpenBelt (those are under ${host === "localhost" ? "localhost" : `localhost or ${host}`}${baseHost === host ? "" : `, and ${baseHost}`}${publicHost === "" ? "" : `, and public apps under ${publicHost}`}), so it doesn't answer it: open http://acme.localhost${url.port === "" ? "" : `:${url.port}`}\n`,
               { status: 421 },
             )
+
+          if (
+            signIn === "local" &&
+            !NO_FRONT_DOOR_NEEDED.test(url.pathname) &&
+            !SDK_ROUTE.test(url.pathname) &&
+            !HOOK_ROUTE.test(url.pathname) &&
+            !CLI_ROUTE.test(url.pathname) &&
+            url.pathname !== SERVER_INSTALL_ROUTE &&
+            url.pathname !== DESKTOP_DOWNLOAD_ROUTE &&
+            (!isLoopbackAddress(request.remoteAddress.pipe(Option.getOrUndefined)) ||
+              request.headers["x-forwarded-for"] !== undefined)
+          ) {
+            yield* Effect.logInfo(
+              `refused ${request.method} ${url.host}${url.pathname}: OPENBELT_SIGNIN=local only accepts direct loopback requests`,
+            ).pipe(Effect.annotateLogs({ trace }))
+
+            return HttpServerResponse.text(
+              `This OpenBelt runs in local mode (OPENBELT_SIGNIN=local) and only accepts direct requests from this machine. Set OPENBELT_SIGNIN=tailscale or OPENBELT_SIGNIN=email to serve through a proxy or over a network (docs/viewers.md).\n`,
+              { status: 403 },
+            )
+          }
 
           // Straight to the port, past the front door: nobody is named, and a person's page or data isn't shown to nobody here,
           // whatever the workspace's joining (an "open" workspace shows signed-out visitors through the front door, which decides who those are).

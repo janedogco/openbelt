@@ -351,8 +351,8 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
 
     const record = yield* app(name)
 
-    // Nobody signed in (an open workspace, OPENBELT_SIGNIN=off) is a stranger to a private app, as no list names it to them:
-    // under sign-in off it opens only for its owner's agents (MCP, check_app, whose sessions are `checked`).
+    // Nobody signed in (an open workspace) is a stranger to a private app, as no list names it to them:
+    // it opens only for its owner's agents (MCP, check_app, whose sessions are `checked`).
     let hidden =
       record !== null &&
       (admission.kind === "member"

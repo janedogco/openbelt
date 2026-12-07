@@ -31,7 +31,6 @@ main { --card-min: 280px; --card-gap: var(--openbelt-space-lg); min-width: 0; pa
 /* About three times more room above a heading than under it, so each heading reads as part of what follows. */
 .all { margin: 40px 0 var(--openbelt-space-xs); font: 650 20px/1.2 var(--openbelt-font-display); letter-spacing: var(--openbelt-tracking-h5); color: var(--openbelt-color-primary); }
 .toolbar + .jump .all { margin-top: var(--openbelt-space-xs); }
-.heading .signed-out { display: none; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr)); gap: var(--openbelt-space-xl) var(--card-gap); }
 .app { position: relative; container-type: inline-size; display: flex; flex-direction: column; min-width: 0; color: var(--openbelt-color-primary); text-decoration: none; }
 .panel { --pad: var(--openbelt-space-sm); --corner: max(var(--openbelt-radius-lg), 10cqi); position: relative; aspect-ratio: 16 / 11; overflow: hidden; padding: var(--pad) var(--pad) 0; border: 1px solid var(--openbelt-color-border); border-radius: var(--corner); background: light-dark(color-mix(in oklab, var(--app) 14%, var(--openbelt-color-surface)), color-mix(in oklab, var(--app) 28%, var(--openbelt-color-surface))); transition: transform var(--openbelt-duration) var(--openbelt-ease), background-color var(--openbelt-duration) var(--openbelt-ease); }
@@ -188,7 +187,6 @@ mark { background: var(--openbelt-color-subtle); color: inherit; border-radius: 
   .search .kbd, .heading .kbd { display: none; }
   .heading { flex-wrap: wrap; row-gap: var(--openbelt-space-2xs); }
   .heading #clear { margin-left: auto; }
-  .heading .signed-out { display: block; flex-basis: 100%; padding: 0 0 var(--openbelt-space-xs) 6px; color: var(--openbelt-color-muted); }
   .search .input { padding-right: 10px; }
   .grid { row-gap: var(--openbelt-space-lg); }
   .shelf header .btn { display: none; }
@@ -328,7 +326,6 @@ main.page { padding-top: var(--openbelt-space-xl); }
 .agents-line { display: flex; align-items: center; gap: var(--openbelt-space-sm); margin-top: var(--openbelt-space-md); color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
 .agents-line .marks { display: flex; gap: 4px; flex: none; }
 .sheet-acts { display: flex; justify-content: flex-end; gap: var(--openbelt-space-xs); margin-top: var(--openbelt-space-lg); }
-.signed-out { margin-bottom: var(--openbelt-space-md); color: var(--openbelt-color-muted); }
 /* Borderless unified left index for Apps categories (uses components.css's .page-split). */
 .apps-split .apps-main { min-width: 0; }
 .apps-split .grid, .apps-split .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--openbelt-space-xl) var(--openbelt-space-lg); }

@@ -656,7 +656,7 @@ export const openGatewayAppHost = (ctx: GatewayContext) => {
           status: 404,
         })
 
-      if (panel.access === "none" && (viewer !== null || panel.view === "private"))
+      if (panel.hidden)
         return HttpServerResponse.text(`${privateApp(name, workspace.name)}\n`, {
           status: 403,
           headers: { "cache-control": "no-store" },

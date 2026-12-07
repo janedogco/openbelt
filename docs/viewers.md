@@ -24,7 +24,7 @@ const me = await db.me() // { email, name } when signed in, null when signed out
   - **Tailnet:** everyone on the tailnet is signed in as their Tailscale login ([Tailnet](./tailnet.md)); tagged devices (servers, exit nodes) are signed out.
   - **Invite-only workspaces:** only workspace members enter ([People and groups](./people.md)); everyone else sees a refusal page.
   - **Local dev (`bun run dev`):** the owner port signs in as you automatically; the signed-out port (`<port> + 1000`) uses email sign-in.
-  - **Sign-in off (`OPENBELT_SIGNIN=off`):** nobody is signed in; private apps open only for owner agents (MCP, `check_app`).
+  - **Local single-user (`OPENBELT_SIGNIN=local`):** loopback-only; every direct request from this computer is signed in automatically as your local user (`<user>@localhost`, workspace admin), matching the MCP token `openbelt-server token` mints. Refuses non-loopback `OPENBELT_BIND` addresses and proxied requests.
 - **Testing multiple users:** use preview test people below, never a real person's email.
 
 ## Test as several people
@@ -79,11 +79,11 @@ check_app({
 
 `OPENBELT_SIGNIN` controls how OpenBelt identifies viewers:
 
-| Value       | Who is viewing                                                                 | Typical environments                                            |
-| ----------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------- |
-| `email`     | Signed-in via `/signin` email code or OIDC, plus any front-door identity       | Hosted prod (`openbelt.com`), public self-hosted, `bun run dev` |
-| `tailscale` | `Tailscale-User-Login` and `Tailscale-User-Name` set by the trusted front door | `bun run tailnet`, `bun run dev`, verify, `deploy/signin`       |
-| `off`       | Nobody                                                                         | Local or headless server with no front door                     |
+| Value       | Who is viewing                                                                      | Typical environments                                            |
+| ----------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `email`     | Signed-in via `/signin` email code or OIDC, plus any front-door identity            | Hosted prod (`openbelt.com`), public self-hosted, `bun run dev` |
+| `tailscale` | `Tailscale-User-Login` and `Tailscale-User-Name` set by the trusted front door      | `bun run tailnet`, `bun run dev`, verify, `deploy/signin`       |
+| `local`     | Your local OS user (`<user>@localhost`, or `OPENBELT_LOCAL_EMAIL`) on loopback only | `openbelt-server` on your machine (`curl .../server \| sh`)     |
 
 Under `tailscale`, only a trusted front door (loopback proxy like `tailscale serve` / `scripts/lib/frontdoor.ts`, or a remote proxy sending `X-OpenBelt-Front-Door: <OPENBELT_FRONT_DOOR_SECRET>`) can assert identity; direct requests get 403 (except self-authenticated routes: `/mcp`, `/scim/v2`, `/_ops`, webhooks, OAuth token endpoints, `/_health`, `/_tls/ask`). Compose binds to `127.0.0.1` by default unless `OPENBELT_BIND` is set.
 

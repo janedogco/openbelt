@@ -33,6 +33,7 @@ export const openPeople = Effect.fn("People.open")(function* (
     readonly checkScim: () => Effect.Effect<void, Refused, HoldingTurn>
   },
   onTokenRevoked?: (tokenId: string) => Effect.Effect<void, never, HoldingTurn>,
+  localAdmin: string | null = null,
 ) {
   const store = yield* openStore({
     storage,
@@ -42,6 +43,7 @@ export const openPeople = Effect.fn("People.open")(function* (
     listed,
     shut,
     billing,
+    localAdmin,
   })
 
   const groups = openGroups(store)

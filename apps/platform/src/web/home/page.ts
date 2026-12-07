@@ -47,9 +47,6 @@ const SORTS: ReadonlyArray<readonly [Home["gallery"]["sort"], string]> = [
   ["name", "Name"],
 ]
 
-const signedOut = (viewer: Home["viewer"]): SafeHtml =>
-  viewer === null ? html`<p class="signed-out">Not signed in. Settings need a sign-in.</p>` : html``
-
 /** The question before removing an added starter app. */
 const CONFIRM_DELETE: SafeHtml = html`<dialog
   class="confirm overlay"
@@ -242,12 +239,13 @@ const chips = (
   viewer: Home["viewer"],
   counts: SidebarData["counts"],
   studioEnabled: boolean,
+  hasStarters: boolean,
 ): SafeHtml => {
   const showYours = viewer !== null && (mine || yoursDiffers(counts))
 
   return html`<nav class="tabs" aria-label="Apps">
     <a href="/" ${tab === "apps" && !mine ? html` aria-current="page"` : ""}>All</a
-    >${showYours ? html`<a href="/?mine=1" ${tab === "apps" && mine ? html` aria-current="page"` : ""}>Yours</a>` : ""}${viewer === null ? "" : html`<a href="${STARTERS_TAB}" ${tab === "starters" ? html` aria-current="page"` : ""}>Starters</a>`}${studioEnabled && viewer !== null ? html`<a href="${ARCHIVED_TAB}" ${tab === "archived" ? html` aria-current="page"` : ""}>Archived</a>` : ""}
+    >${showYours ? html`<a href="/?mine=1" ${tab === "apps" && mine ? html` aria-current="page"` : ""}>Yours</a>` : ""}${hasStarters ? html`<a href="${STARTERS_TAB}" ${tab === "starters" ? html` aria-current="page"` : ""}>Starters</a>` : ""}${studioEnabled && viewer !== null ? html`<a href="${ARCHIVED_TAB}" ${tab === "archived" ? html` aria-current="page"` : ""}>Archived</a>` : ""}
   </nav>`
 }
 
@@ -323,7 +321,7 @@ export const homePage = ({
               : ""
           }
           ${
-            viewer === null
+            starters.length === 0
               ? ""
               : html`<a class="rail-btn" href="${STARTERS_TAB}"
                   >${icon("sparkles")}<span class="t">Starters</span
@@ -459,7 +457,7 @@ export const homePage = ({
                 : ""
             }
             ${
-              viewer === null
+              starters.length === 0
                 ? ""
                 : html`<a class="menu-item" role="menuitem" href="${STARTERS_TAB}"
                     >${icon("sparkles")}<span class="sp">Starters</span
@@ -601,7 +599,7 @@ export const homePage = ({
             ${headActions}
           </div>
           <div class="apps-bar">
-            ${chips(tab, mine, viewer, sidebar.counts, studioEnabled)}
+            ${chips(tab, mine, viewer, sidebar.counts, studioEnabled, starters.length > 0)}
             <div class="apps-tools">
               <label class="find search"
                 >${icon("search")}<input
@@ -626,7 +624,7 @@ export const homePage = ({
               ${headActions}
             </div>
             <div class="apps-bar">
-              ${chips(tab, mine, viewer, sidebar.counts, studioEnabled)}
+              ${chips(tab, mine, viewer, sidebar.counts, studioEnabled, starters.length > 0)}
               <div class="apps-tools">
                 <label class="find search"
                   >${icon("search")}<input
@@ -640,7 +638,7 @@ export const homePage = ({
             </div>
             ${archivedTab(archived)}`
         : empty
-          ? html`${asksNotice(asks)}${signedOut(viewer)}
+          ? html`${asksNotice(asks)}
               <div class="head">
                 <h1>Apps</h1>
                 ${studioEnabled ? html`<span class="grow"></span>${newAppBtn}` : ""}
@@ -648,12 +646,12 @@ export const homePage = ({
               ${
                 studioEnabled && viewer !== null
                   ? html`<div class="apps-bar">
-                      ${chips(tab, mine, viewer, sidebar.counts, studioEnabled)}
+                      ${chips(tab, mine, viewer, sidebar.counts, studioEnabled, starters.length > 0)}
                     </div>`
                   : ""
               }
-              ${start(workspaceOrigin)}`
-          : html`${asksNotice(asks)}${signedOut(viewer)}
+              ${start(workspaceOrigin, starters.length > 0)}`
+          : html`${asksNotice(asks)}
               <div class="head${hasCategories ? " apps-head" : ""}">
                 <h1>Apps</h1>
                 <span class="grow"></span>
@@ -718,7 +716,7 @@ export const homePage = ({
                         </div>
                       </div>`
                   : html`<div class="apps-bar">
-                        ${chips(tab, mine, viewer, sidebar.counts, studioEnabled)}
+                        ${chips(tab, mine, viewer, sidebar.counts, studioEnabled, starters.length > 0)}
                       </div>
                       ${spotlight}
                       <div

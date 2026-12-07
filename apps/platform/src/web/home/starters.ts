@@ -221,7 +221,7 @@ export const starterDetail = (
     <h2 class="all">More starters</h2>
     <div class="frows">${starters.filter((other) => other.name !== s.name).map(starterRow)}</div>`
 
-export const start = (origin: string): SafeHtml =>
+export const start = (origin: string, hasStarters: boolean): SafeHtml =>
   html`<div class="empty start">
     ${STACK}<b>No apps yet</b>
     <ol class="steps">
@@ -242,7 +242,11 @@ export const start = (origin: string): SafeHtml =>
         </button>
       </li>
     </ol>
-    <a class="btn btn-ghost more-starters" href="${STARTERS_TAB}"
-      >Or use a starter app${icon("chevronRight")}</a
-    >
+    ${
+      hasStarters
+        ? html`<a class="btn btn-ghost more-starters" href="${STARTERS_TAB}"
+            >Or use a starter app${icon("chevronRight")}</a
+          >`
+        : ""
+    }
   </div>`

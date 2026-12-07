@@ -299,10 +299,10 @@ trap - EXIT
 rm -rf "$WORK"
 
 if [ "$FOREGROUND" = 1 ]; then
-  OPENBELT_SIGNIN="${OPENBELT_SIGNIN:-off}" exec "$BIN_DIR/openbelt-server" "$@"
+  OPENBELT_SIGNIN="${OPENBELT_SIGNIN:-local}" exec "$BIN_DIR/openbelt-server" "$@"
 fi
 
-OPENBELT_SIGNIN="${OPENBELT_SIGNIN:-off}" "$BIN_DIR/openbelt-server" start
+OPENBELT_SIGNIN="${OPENBELT_SIGNIN:-local}" "$BIN_DIR/openbelt-server" start
 
 if [ "$NO_AGENTS" = 0 ] && [ -n "$CLI_RUN" ] && [ -x "$CLI_RUN" ] && [ -t 1 ] && (exec </dev/tty) 2>/dev/null; then
   { TTY_PATH=$(tty <&3 2>/dev/null) || TTY_PATH=/dev/tty; } 3<&1

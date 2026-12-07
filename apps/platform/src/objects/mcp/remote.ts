@@ -50,7 +50,7 @@ export const reachOf = (origin: string, signIn: SignIn) => {
   if (signIn === "email")
     return `Whoever signs in to ${workspace} with an email code (a member, or anyone not removed when its joining is open) can open it at ${host}, signed in as themselves (db.me() is them). Anyone else is sent to sign in.`
 
-  return `Anyone who can reach ${host} can open it, and nobody is signed in here: db.me() is null and pages write as anonymous.`
+  return `Only this computer can open it at ${host}, signed in automatically as your local user (db.me() is you). Nothing off this machine can reach it.`
 }
 
 export const Reach = Schema.String.annotate({

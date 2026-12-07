@@ -197,6 +197,7 @@ export type WorkspaceConfig = {
   readonly reach: Reach
   readonly accessMs: number
   readonly outside: ReturnType<typeof openHosts>
+  readonly localAdmin: string | null
   readonly billingConfig: BillingConfig
   readonly aiConfig: AiConfig
   readonly classifierConfig: ClassifierConfig
@@ -416,6 +417,7 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
       checkScim: billing.checkScim,
     },
     (tokenId) => (onTokenRevoked === undefined ? Effect.void : onTokenRevoked(tokenId)),
+    config.localAdmin,
   )
 
   const login = yield* openLogin(state.storage, people)
@@ -619,10 +621,13 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
       found.record.id,
     )).toArray()
 
+    const access = standingOf(person, found.owned)
+
     return {
       record: found.record,
       view: found.view,
-      access: standingOf(person, found.owned),
+      access,
+      hidden: access === "none" && (viewer !== null || found.view === "private"),
       pinned,
       title: look?.title ?? null,
       color: look?.color ?? null,

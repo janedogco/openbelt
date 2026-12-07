@@ -119,6 +119,8 @@ export type PeopleDeps = {
     readonly checkAddPerson: (activeCount: number) => Effect.Effect<void, Refused, HoldingTurn>
     readonly checkScim: () => Effect.Effect<void, Refused, HoldingTurn>
   }
+  /** Under OPENBELT_SIGNIN=local: the solo local owner's email, admitted as workspace admin automatically. */
+  readonly localAdmin?: string | null
 }
 
 export const askAdmins = (admins: ReadonlyArray<string>, what: string) =>

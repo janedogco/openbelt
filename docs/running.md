@@ -17,7 +17,7 @@ OpenBelt runs on a single machine or server from one Docker image or a compiled 
 OPENBELT_HOST=openbelt.example.com docker compose up -d
 ```
 
-- **Network binding and sign-in.** Compose binds port `1337` to `127.0.0.1` and defaults to `OPENBELT_SIGNIN=tailscale`, which expects a trusted identity proxy in front of the server. Set `OPENBELT_SIGNIN=email` for email code or OIDC sign-in on a public domain. For an anonymous local sandbox, set `OPENBELT_SIGNIN=off`. Only change `OPENBELT_BIND` if you keep authentication enabled.
+- **Network binding and sign-in.** Compose binds port `1337` to `127.0.0.1` and defaults to `OPENBELT_SIGNIN=tailscale`, which expects a trusted identity proxy in front of the server. Set `OPENBELT_SIGNIN=email` for email code or OIDC sign-in on a public domain. On your own computer without a proxy, `OPENBELT_SIGNIN=local` binds `127.0.0.1` by default, signs loopback requests in as your local user, and refuses non-loopback `OPENBELT_BIND` addresses. Only change `OPENBELT_BIND` if you keep authentication enabled.
 - **Generated keys.** On a fresh volume, if `OPENBELT_SECRETS_KEY` or `OPENBELT_ADMIN_TOKEN` is unset, the supervisor generates them into `/data/<namespace>/secrets.key` and `/data/<namespace>/admin-token.key` (`0600`) and logs their paths. Read the generated admin token with:
 
 ```sh
@@ -60,11 +60,11 @@ OPENBELT_HOST=openbelt.example.com OPENBELT_BIND=127.0.0.1 docker compose --prof
 
 Choose how OpenBelt identifies people with `OPENBELT_SIGNIN` (see [Who is viewing](./viewers.md#who-says-so)):
 
-| Mode        | How people sign in                                                                                                            | Key settings                                                                                                                               |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `tailscale` | Trusted front door sets `Tailscale-User-Login` and `Tailscale-User-Name` (for example, `tailscale serve` or a private proxy). | Keep OpenBelt unreachable outside the proxy, or set `OPENBELT_FRONT_DOOR_SECRET`.                                                          |
-| `email`     | 6-digit email codes, optional Google OAuth, and optional company OIDC SSO.                                                    | `OPENBELT_MAIL_TOKEN`, `OPENBELT_MAIL_ACCOUNT`, `OPENBELT_GOOGLE_CLIENT_ID` / `_SECRET`, `OPENBELT_SSO_ISSUER` / `_CLIENT_ID` / `_SECRET`. |
-| `off`       | Anonymous access only. Every page load and app write is anonymous.                                                            | Development or isolated sandboxes only.                                                                                                    |
+| Mode        | How people sign in                                                                                                            | Key settings                                                                                                                                     |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `tailscale` | Trusted front door sets `Tailscale-User-Login` and `Tailscale-User-Name` (for example, `tailscale serve` or a private proxy). | Keep OpenBelt unreachable outside the proxy, or set `OPENBELT_FRONT_DOOR_SECRET`.                                                                |
+| `email`     | 6-digit email codes, optional Google OAuth, and optional company OIDC SSO.                                                    | `OPENBELT_MAIL_TOKEN`, `OPENBELT_MAIL_ACCOUNT`, `OPENBELT_GOOGLE_CLIENT_ID` / `_SECRET`, `OPENBELT_SSO_ISSUER` / `_CLIENT_ID` / `_SECRET`.       |
+| `local`     | Automatic loopback-only sign-in as your local OS user (`<user>@localhost`, workspace admin).                                  | Binds `127.0.0.1` by default; refuses non-loopback `OPENBELT_BIND` or proxied requests. Optional: `OPENBELT_LOCAL_EMAIL`, `OPENBELT_LOCAL_NAME`. |
 
 - **Closing sign-ups.** Under `OPENBELT_SIGNIN=email`, set `OPENBELT_SIGNIN_ALLOW` to a comma-separated list of allowed emails and `@domains` (for example, `ada@acme.com,@acme.com`) to restrict new sign-ins without logging out existing sessions.
 - **Operator routes.** `/_ops/*` routes require `Authorization: Bearer <OPENBELT_ADMIN_TOKEN>`. Restrict `/_ops/*` to loopback or your private tailnet at the reverse proxy.
@@ -119,17 +119,20 @@ Install and start the latest compiled server archive in one command:
 curl -fsSL https://openbelt.com/server | sh
 ```
 
-The installer verifies `SHA256SUMS`, unpacks the release under `~/.local/share/openbelt/server`, links `~/.local/bin/openbelt-server` (and `~/.local/bin/openbelt` from the bundled CLI if not already installed), starts the server in the background at `http://acme.localhost:1337` with `OPENBELT_SIGNIN=off` (automatically picking the next free port if `1337` is busy), and offers to connect local AI agents in the same terminal. Pass `--dry-run` to check the download, `--install-only` to install without starting it, `--foreground` to stay attached, or `--no-agents` to skip agent setup (`apps/platform/src/web/public/server-install.sh`).
+The installer verifies `SHA256SUMS`, unpacks the release under `~/.local/share/openbelt/server`, links `~/.local/bin/openbelt-server` (and `~/.local/bin/openbelt` from the bundled CLI if not already installed), starts the server in the background at `http://acme.localhost:1337` with `OPENBELT_SIGNIN=local` on `127.0.0.1` (automatically picking the next free port if `1337` is busy), and offers to connect local AI agents in the same terminal. Pass `--dry-run` to check the download, `--install-only` to install without starting it, `--foreground` to stay attached, or `--no-agents` to skip agent setup (`apps/platform/src/web/public/server-install.sh`).
 
 Manage the background server or run it manually in the foreground (for systemd or your own domain):
 
 ```sh
 openbelt-server status
 openbelt-server logs -f
+openbelt-server restart
 openbelt-server stop
 openbelt-server token
 OPENBELT_HOST=openbelt.example.com OPENBELT_DATA=/var/lib/openbelt openbelt-server
 ```
+
+Re-running the installer (or `openbelt-server start` after upgrading the binary) automatically stops the old background server and restarts the new version on the same port.
 
 Each archive contains `openbelt-server` (a self-contained Bun executable), `VERSION`, and the runtime assets (`brand/`, `docs/`, starters, QuickJS WASM, icons, and CLI builds). It accepts the exact same `OPENBELT_*` environment variables as Docker and includes built-in backup commands:
 

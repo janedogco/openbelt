@@ -103,7 +103,7 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
     if (panel === null) return HttpServerResponse.text("Not found.\n", { status: 404 })
 
     // Signed out, a workspace app is listed on Today and Apps, so its page shows too; a private one never.
-    if (panel.access === "none" && (viewer !== null || panel.view === "private"))
+    if (panel.hidden)
       return htmlOf(refusedPage(`${name} is private`, privateApp(name, workspace.name), trace), {
         status: 403,
         headers: WORKSPACE_PAGE,
@@ -596,7 +596,7 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
         ? json({ error: `there's no app "${name}"`, code: "missing", trace }, 404)
         : HttpServerResponse.text("Not found.\n", { status: 404 })
 
-    if (panel !== null && panel.access === "none" && !panelAsked)
+    if (panel !== null && panel.hidden && !panelAsked)
       return htmlOf(refusedPage(`${name} is private`, privateApp(name, workspace.name), trace), {
         status: 403,
         headers: WORKSPACE_PAGE,

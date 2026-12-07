@@ -1,4 +1,5 @@
 import * as Runtime from "@openbelt/runtime"
+import { localViewer } from "@openbelt/runtime/admission"
 import * as Config from "effect/Config"
 import * as Effect from "effect/Effect"
 import { AI_CONFIG } from "../../ai/index.ts"
@@ -45,7 +46,9 @@ class WorkspaceObject extends Runtime.DurableObject(
         Effect.orDie,
       )) * 1000
 
-    const outside = openHosts(yield* SIGNIN.pipe(Effect.orDie))
+    const signIn = yield* SIGNIN.pipe(Effect.orDie)
+    const outside = openHosts(signIn)
+    const localAdmin = signIn === "local" ? localViewer().email : null
 
     const billingConfig = yield* BILLING_CONFIG.pipe(Effect.orDie)
 
@@ -235,6 +238,7 @@ class WorkspaceObject extends Runtime.DurableObject(
           reach,
           accessMs,
           outside,
+          localAdmin,
           billingConfig,
           aiConfig,
           classifierConfig,

@@ -8,7 +8,7 @@ import {
   type AiFallbackAuth,
   classifierAvailable,
   classifyApp as runClassifier,
-} from "../../ai/classifier.ts"
+} from "../../lib/ai-classifier.ts"
 import { standingOf } from "../../auth/door.ts"
 import type { DirectoryEntry, Listed, PageAsk } from "./directory.ts"
 import { type AgentApps, Refused, type StoredView, type Viewer } from "@openbelt/model"
@@ -48,6 +48,15 @@ export type WorkspaceAppsDeps = {
     never,
     Runtime.HoldingTurn
   >
+  readonly onAppDelete?:
+    | ((appName: string, appId: string) => Effect.Effect<void, never, Runtime.HoldingTurn>)
+    | undefined
+  readonly onAppUpdated?:
+    | ((appName: string, appId: string) => Effect.Effect<void, never, Runtime.HoldingTurn>)
+    | undefined
+  readonly pinnedEnvironments?:
+    | (() => Effect.Effect<ReadonlyArray<string>, never, Runtime.HoldingTurn>)
+    | undefined
 }
 
 export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) => {
@@ -70,8 +79,13 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
     panelOf,
   } = base
 
-  const { aiConfig, classifierConfig } = config
-  const pushOps = openWorkspaceAppsPush(base, { scheduleExpiry: deps.scheduleExpiry })
+  const { aiConfig } = config
+
+  const pushOps = openWorkspaceAppsPush(base, {
+    scheduleExpiry: deps.scheduleExpiry,
+    pinnedEnvironments: deps.pinnedEnvironments,
+  })
+
   const usageOps = openWorkspaceAppsUsage(base)
 
   const aiFallback = (): AiFallbackAuth | null => {
@@ -91,7 +105,9 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
     }
   }
 
-  const classifierEnabled = () => classifierAvailable(classifierConfig, aiFallback())
+  const classifierEnabled = Effect.fn("WorkspaceDO.classifierEnabled")(function* () {
+    return yield* classifierAvailable(aiFallback())
+  })
 
   let classifyFailures = 0
 
@@ -140,14 +156,14 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
 
       const fallback = aiFallback()
 
-      if (!classifierAvailable(classifierConfig, fallback) || classifyFailures >= 5) return
+      if (!(yield* classifierAvailable(fallback)) || classifyFailures >= 5) return
 
       const [next] = yield* appDirectory.unclassified(1)
 
       if (next === undefined) return
 
       const classified = yield* Runtime.away(
-        runClassifier(classifierConfig, fallback, {
+        runClassifier(fallback, {
           name: next.name,
           title: next.title,
           description: next.description,
@@ -286,7 +302,8 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
         yield* sql.exec("DELETE FROM app_auto_update WHERE app_id = ?", id)
         yield* sql.exec("DELETE FROM app_pins WHERE app_id = ?", id)
         yield* sql.exec("DELETE FROM directory WHERE app_id = ?", id)
-        yield* sql.exec("DELETE FROM studio_sessions WHERE app = ?", name)
+
+        if (deps.onAppDelete !== undefined) yield* deps.onAppDelete(name, id)
         state.storage.kv.delete(`email-rate:app:${id}`)
         yield* sql.exec("DELETE FROM mcp_event_subscriptions WHERE app_id = ?", id)
 
@@ -447,14 +464,10 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
     if (known !== undefined) {
       yield* appDirectory.put(appId, entry)
 
-      if (entry.updated !== null) {
-        yield* sql.exec(
-          "DELETE FROM studio_sessions WHERE app = ? AND archived_at IS NOT NULL",
-          known.name,
-        )
-      }
+      if (entry.updated !== null && deps.onAppUpdated !== undefined)
+        yield* deps.onAppUpdated(known.name, appId)
 
-      if (classifierEnabled() && (yield* appDirectory.unclassified(1)).length > 0) {
+      if ((yield* classifierEnabled()) && (yield* appDirectory.unclassified(1)).length > 0) {
         classifyFailures = 0
         yield* deps.scheduleFill(250)
       }
@@ -599,7 +612,7 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
 
     if (
       (update.category === "auto" || update.tags === "auto") &&
-      classifierEnabled() &&
+      (yield* classifierEnabled()) &&
       (yield* appDirectory.unclassified(1)).length > 0
     ) {
       classifyFailures = 0

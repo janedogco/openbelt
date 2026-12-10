@@ -16,7 +16,7 @@ import {
   type ResolvedPublic,
   resolvePublic,
   urlProblem,
-} from "../../connections/upstream.ts"
+} from "../../lib/upstream-egress.ts"
 import type WorkspaceDO from "../workspace/index.ts"
 
 type Apps = typeof AppDO extends Effect.Effect<infer A, infer _E, infer _R> ? A : never

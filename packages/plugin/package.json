@@ -1,0 +1,13 @@
+{
+  "name": "@openbelt/plugin",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@openbelt/model": "workspace:*",
+    "effect": "4.0.5"
+  }
+}

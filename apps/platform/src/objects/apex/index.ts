@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect"
 import * as Redacted from "effect/Redacted"
 import * as Schema from "effect/Schema"
 import { PersonId, Theme, type ThemeChange, WorkspaceId } from "@openbelt/model"
-import { BILLING_CONFIG } from "../../billing/index.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 import { loginKey, openLogin } from "../../auth/login.ts"
 import { type AuthorizeRequest, openOAuth } from "../../auth/oauth.ts"
 import { MAILER, sendCode } from "../../lib/mail.ts"
@@ -19,12 +19,11 @@ import {
   emailFromProvider,
   type Endpoints,
   endpointsOf,
+  loadProviders,
   type ProviderSlug,
-  PROVIDERS,
 } from "../../auth/oidc.ts"
-import { REACH } from "../../connections/upstream.ts"
+import { REACH } from "../../lib/upstream-egress.ts"
 import { openApexDirectory } from "./directory.ts"
-import { openApexFeedback } from "./feedback.ts"
 
 export {
   MAX_WORKSPACE_NAMES,
@@ -54,8 +53,14 @@ export default class ApexDO extends Runtime.DurableObject(
     const secretsKey = yield* Config.Redacted("OPENBELT_SECRETS_KEY").pipe(Effect.orDie)
     const reach = yield* REACH.pipe(Effect.orDie)
     const mailer = yield* MAILER.pipe(Effect.orDie)
-    const providers = yield* PROVIDERS.pipe(Effect.orDie)
-    const billingConfig = yield* BILLING_CONFIG.pipe(Effect.orDie)
+
+    const moduleQuotaProvider = platformPlugins
+      .apexModules()
+      .find((mod) => mod.initQuota !== undefined)?.initQuota
+
+    const apexQuota = yield* moduleQuotaProvider !== undefined
+      ? Effect.flatMap(moduleQuotaProvider(), (q) => q.open())
+      : platformPlugins.apexQuota().open()
 
     // The default workspace (a host with no workspace label answers as it) exists before anyone touches it: its name is never free.
     const defaultWorkspace = yield* Config.String("OPENBELT_DEFAULT_WORKSPACE").pipe(
@@ -84,17 +89,6 @@ export default class ApexDO extends Runtime.DurableObject(
       yield* sql.exec(
         "CREATE INDEX IF NOT EXISTS apex_workspaces_domain ON apex_workspaces (domain)",
       )
-      // Reports of problems or ideas (feedback_submit, CLI, and UI), from every workspace.
-      yield* sql.exec(`CREATE TABLE IF NOT EXISTS feedback (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, workspace TEXT NOT NULL, person TEXT NOT NULL,
-        category TEXT NOT NULL, summary TEXT NOT NULL, goal TEXT NOT NULL, details TEXT NOT NULL, tool TEXT NOT NULL,
-        calls TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open')`)
-      yield* sql.exec("CREATE INDEX IF NOT EXISTS feedback_workspace ON feedback (workspace, at)")
-      yield* sql.exec(`CREATE TABLE IF NOT EXISTS feedback_images (
-        feedback_id INTEGER PRIMARY KEY, type TEXT NOT NULL, body BLOB NOT NULL)`)
-      yield* sql.exec(`CREATE TABLE IF NOT EXISTS trial_starts (
-        who TEXT NOT NULL, at INTEGER NOT NULL)`)
-      yield* sql.exec("CREATE INDEX IF NOT EXISTS trial_starts_who ON trial_starts (who, at)")
       // Sign-in codes asked for, by the address that asked: email costs money and lands in someone's inbox.
       yield* sql.exec(`CREATE TABLE IF NOT EXISTS code_asks (
         who TEXT NOT NULL, at INTEGER NOT NULL)`)
@@ -121,14 +115,22 @@ export default class ApexDO extends Runtime.DurableObject(
       })
 
       const oauth = yield* openOAuth(state.storage, reach, accessMs, Redacted.value(secretsKey))
-      const directory = openApexDirectory(state.storage, defaultWorkspace, billingConfig.enabled)
-      const feedback = openApexFeedback(state.storage)
+      const directory = openApexDirectory(state.storage, defaultWorkspace, apexQuota)
 
-      /** Each provider's endpoints, read on its first sign-in (oidc.ts). */
+      /** Each provider's endpoints, read on its first sign-in (oidc.ts) and invalidated on plugin reload. */
       const endpoints = new Map<ProviderSlug, Endpoints>()
+      let endpointsProviderRef: unknown = undefined
 
-      /** A provider set up here, and its endpoints (read once); null if it isn't set up or its discovery document can't be read. */
+      /** A provider set up here, and its endpoints; null if it isn't set up or its discovery document can't be read. */
       const providerAt = Effect.fnUntraced(function* (slug: ProviderSlug) {
+        const currentRef = platformPlugins.oidcProviders()
+
+        if (endpointsProviderRef !== currentRef) {
+          endpoints.clear()
+          endpointsProviderRef = currentRef
+        }
+
+        const providers = yield* loadProviders()
         const provider = providers.find((p) => p.slug === slug)
 
         if (provider === undefined) return null
@@ -143,11 +145,10 @@ export default class ApexDO extends Runtime.DurableObject(
       })
 
       /** At most `limit` an hour from `who`, in `table` (who, at): this one counted when it's allowed. */
-      const allowWithin = Effect.fnUntraced(function* (
-        table: "trial_starts" | "code_asks",
-        who: string,
-        limit: number,
-      ) {
+      const allowWithin = Effect.fnUntraced(function* (table: string, who: string, limit: number) {
+        if (!/^[a-z_][a-z0-9_]*$/.test(table))
+          return yield* Effect.die(`invalid rate-limit table "${table}"`)
+
         const now = Date.now()
 
         yield* sql.exec(`DELETE FROM ${table} WHERE at <= ?`, now - 3_600_000)
@@ -167,6 +168,20 @@ export default class ApexDO extends Runtime.DurableObject(
 
         return { ok: true as const, retryAfter: 0 }
       })
+
+      const moduleMembers: Array<Runtime.ObjectMembers> = []
+
+      for (const mod of platformPlugins.apexModules()) {
+        const members = yield* mod.init(state.storage, { allowWithin })
+        const expected = new Set(mod.memberNames)
+
+        for (const name of Object.keys(members)) {
+          if (!expected.has(name))
+            throw new Error(`ApexObjectModule "${mod.id}" returned undeclared member "${name}"`)
+        }
+
+        moduleMembers.push(members)
+      }
 
       const workspaces = Runtime.namespaceOf<
         {
@@ -210,290 +225,282 @@ export default class ApexDO extends Runtime.DurableObject(
         return saved === undefined ? null : Schema.decodeUnknownSync(Theme)(saved)
       }
 
-      return {
-        theme: (email: string) => Effect.sync(() => themeOf(email)),
+      return Runtime.attachObjectMembers(
+        {
+          theme: (email: string) => Effect.sync(() => themeOf(email)),
 
-        themeSet: (email: string, change: ThemeChange) =>
-          Effect.sync(() => {
-            const saved = themeOf(email)
-            const theme = change.action === "import" && saved !== null ? saved : change.theme
-            kv.put(`theme:${email}`, theme)
+          themeSet: (email: string, change: ThemeChange) =>
+            Effect.sync(() => {
+              const saved = themeOf(email)
+              const theme = change.action === "import" && saved !== null ? saved : change.theme
+              kv.put(`theme:${email}`, theme)
 
-            return theme
+              return theme
+            }),
+
+          loginStart: Effect.fn("ApexDO.loginStart")(function* (
+            name: string,
+            email: string,
+            trace: string,
+          ) {
+            const logged = (line: string) =>
+              Effect.logInfo(line).pipe(Effect.annotateLogs({ trace }))
+
+            return yield* login.start(
+              email,
+              (code) =>
+                sendCode(mailer, email, name, code).pipe(
+                  Effect.annotateLogs({ trace }),
+                  Effect.asVoid,
+                ),
+              logged,
+            )
           }),
 
-        loginStart: Effect.fn("ApexDO.loginStart")(function* (
-          name: string,
-          email: string,
-          trace: string,
-        ) {
-          const logged = (line: string) => Effect.logInfo(line).pipe(Effect.annotateLogs({ trace }))
+          loginFinish: Effect.fn("ApexDO.loginFinish")(login.finish),
 
-          return yield* login.start(
-            email,
-            (code) =>
-              sendCode(mailer, email, name, code).pipe(
-                Effect.annotateLogs({ trace }),
-                Effect.asVoid,
+          /** A provider sign-in starting: the link to the provider, and the state this browser keeps; null without that provider (oidc.ts). */
+          oidcStart: Effect.fn("ApexDO.oidcStart")(function* (p: {
+            readonly provider: ProviderSlug
+            readonly origin: string
+            readonly next: string
+            readonly attempt: string
+            readonly allow: boolean
+            readonly hint: string | null
+          }) {
+            const at = yield* providerAt(p.provider)
+
+            if (at === null) return null
+
+            const { state: sent, pending } = yield* login.oidcStart(p)
+
+            const challenge = new Uint8Array(
+              yield* Effect.promise(() =>
+                crypto.subtle.digest("SHA-256", new TextEncoder().encode(pending.verifier)),
               ),
-            logged,
-          )
-        }),
+            ).toBase64({ alphabet: "base64url", omitPadding: true })
 
-        loginFinish: Effect.fn("ApexDO.loginFinish")(login.finish),
-
-        /** A provider sign-in starting: the link to the provider, and the state this browser keeps; null without that provider (oidc.ts). */
-        oidcStart: Effect.fn("ApexDO.oidcStart")(function* (p: {
-          readonly provider: ProviderSlug
-          readonly origin: string
-          readonly next: string
-          readonly attempt: string
-          readonly allow: boolean
-          readonly hint: string | null
-        }) {
-          const at = yield* providerAt(p.provider)
-
-          if (at === null) return null
-
-          const { state: sent, pending } = yield* login.oidcStart(p)
-
-          const challenge = new Uint8Array(
-            yield* Effect.promise(() =>
-              crypto.subtle.digest("SHA-256", new TextEncoder().encode(pending.verifier)),
-            ),
-          ).toBase64({ alphabet: "base64url", omitPadding: true })
-
-          return {
-            state: sent,
-            location: authorizeLink(at.endpoints, at.provider, {
-              origin: p.origin,
+            return {
               state: sent,
-              nonce: pending.nonce,
-              challenge,
-              hint: p.hint,
-            }),
-          }
-        }),
+              location: authorizeLink(at.endpoints, at.provider, {
+                origin: p.origin,
+                state: sent,
+                nonce: pending.nonce,
+                challenge,
+                hint: p.hint,
+              }),
+            }
+          }),
 
-        /**
-         * A provider sent someone back: the sign-in their browser started (its cookie's state, the same as the provider's), the code traded for
-         * their verified email, and a session for it. Where they were going either way, so a refusal goes back to that sign-in page.
-         */
-        oidcFinish: Effect.fn("ApexDO.oidcFinish")(function* (p: {
-          readonly provider: ProviderSlug
-          readonly origin: string
-          readonly state: string
-          readonly kept: string
-          readonly code: string
-        }) {
-          if (p.state === "" || p.state !== p.kept)
-            return {
-              kind: "refused" as const,
-              why: "not a sign-in this browser started",
-              went: null,
+          /**
+           * A provider sent someone back: the sign-in their browser started (its cookie's state, the same as the provider's), the code traded for
+           * their verified email, and a session for it. Where they were going either way, so a refusal goes back to that sign-in page.
+           */
+          oidcFinish: Effect.fn("ApexDO.oidcFinish")(function* (p: {
+            readonly provider: ProviderSlug
+            readonly origin: string
+            readonly state: string
+            readonly kept: string
+            readonly code: string
+          }) {
+            if (p.state === "" || p.state !== p.kept)
+              return {
+                kind: "refused" as const,
+                why: "not a sign-in this browser started",
+                went: null,
+              }
+
+            const taken = yield* login.oidcTake(p.state)
+
+            if (taken === null)
+              return { kind: "refused" as const, why: "used, or over 10 minutes old", went: null }
+
+            if (taken.provider !== p.provider)
+              return {
+                kind: "refused" as const,
+                why: `a sign-in started with ${taken.provider}, come back from ${p.provider}`,
+                went: null,
+              }
+
+            const pending = { next: taken.next, attempt: taken.attempt, allow: taken.allow }
+
+            const at = yield* providerAt(p.provider)
+
+            if (at === null)
+              return {
+                kind: "refused" as const,
+                why: `${p.provider} isn't set up, or its discovery document can't be read`,
+                went: pending,
+              }
+
+            const said = yield* emailFromProvider(at.endpoints, at.provider, {
+              origin: p.origin,
+              code: p.code,
+              verifier: taken.verifier,
+              nonce: taken.nonce,
+            })
+
+            if (!said.ok) return { kind: "refused" as const, why: said.why, went: pending }
+
+            if (said.picture !== null) yield* login.rememberPicture(said.email, said.picture)
+
+            // The form named one email and the provider vouched for another (another account picked there): ask before signing that one in.
+            if (taken.hint !== null && taken.hint !== said.email.toLowerCase()) {
+              const ticket = yield* login.oidcOther(said.email, pending)
+
+              return ticket === null
+                ? {
+                    kind: "refused" as const,
+                    why: `${said.email} may not sign in here`,
+                    went: pending,
+                  }
+                : {
+                    kind: "other" as const,
+                    email: said.email,
+                    asked: taken.hint,
+                    ticket,
+                    went: pending,
+                  }
             }
 
-          const taken = yield* login.oidcTake(p.state)
+            const finished = yield* login.verified(said.email)
 
-          if (taken === null)
-            return { kind: "refused" as const, why: "used, or over 10 minutes old", went: null }
-
-          if (taken.provider !== p.provider)
-            return {
-              kind: "refused" as const,
-              why: `a sign-in started with ${taken.provider}, come back from ${p.provider}`,
-              went: null,
-            }
-
-          const pending = { next: taken.next, attempt: taken.attempt, allow: taken.allow }
-
-          const at = yield* providerAt(p.provider)
-
-          if (at === null)
-            return {
-              kind: "refused" as const,
-              why: `${p.provider} isn't set up, or its discovery document can't be read`,
-              went: pending,
-            }
-
-          const said = yield* emailFromProvider(at.endpoints, at.provider, {
-            origin: p.origin,
-            code: p.code,
-            verifier: taken.verifier,
-            nonce: taken.nonce,
-          })
-
-          if (!said.ok) return { kind: "refused" as const, why: said.why, went: pending }
-
-          if (said.picture !== null) yield* login.rememberPicture(said.email, said.picture)
-
-          // The form named one email and the provider vouched for another (another account picked there): ask before signing that one in.
-          if (taken.hint !== null && taken.hint !== said.email.toLowerCase()) {
-            const ticket = yield* login.oidcOther(said.email, pending)
-
-            return ticket === null
+            return finished.kind === "wrong"
               ? {
                   kind: "refused" as const,
                   why: `${said.email} may not sign in here`,
                   went: pending,
                 }
               : {
-                  kind: "other" as const,
+                  kind: "signed_in" as const,
                   email: said.email,
-                  asked: taken.hint,
-                  ticket,
                   went: pending,
+                  session: finished.session,
+                  until: finished.until,
                 }
-          }
+          }),
 
-          const finished = yield* login.verified(said.email)
+          /** Continue as the email a provider vouched for, after the page asked (oidcFinish's "other"). */
+          oidcOther: Effect.fn("ApexDO.oidcOther")(login.redeemOidcOther),
 
-          return finished.kind === "wrong"
-            ? {
-                kind: "refused" as const,
-                why: `${said.email} may not sign in here`,
-                went: pending,
-              }
-            : {
-                kind: "signed_in" as const,
-                email: said.email,
-                went: pending,
-                session: finished.session,
-                until: finished.until,
-              }
-        }),
+          loginViewer: Effect.fn("ApexDO.loginViewer")(login.viewer),
 
-        /** Continue as the email a provider vouched for, after the page asked (oidcFinish's "other"). */
-        oidcOther: Effect.fn("ApexDO.oidcOther")(login.redeemOidcOther),
+          loginSessionInfo: Effect.fn("ApexDO.loginSessionInfo")(login.sessionInfo),
 
-        loginViewer: Effect.fn("ApexDO.loginViewer")(login.viewer),
+          /** The account picture Google gave for `email` when they last signed in with it, or null. */
+          pictureOf: Effect.fn("ApexDO.pictureOf")(login.pictureOf),
 
-        loginSessionInfo: Effect.fn("ApexDO.loginSessionInfo")(login.sessionInfo),
+          browserActive: Effect.fn("ApexDO.browserActive")(function* (parent: string) {
+            const [row] = yield* rows<{ hash: string }>(
+              "SELECT hash FROM login_sessions WHERE hash = ? AND expires > ?",
+              parent,
+              Date.now(),
+            )
 
-        /** The account picture Google gave for `email` when they last signed in with it, or null. */
-        pictureOf: Effect.fn("ApexDO.pictureOf")(login.pictureOf),
+            return row !== undefined
+          }),
 
-        browserActive: Effect.fn("ApexDO.browserActive")(function* (parent: string) {
-          const [row] = yield* rows<{ hash: string }>(
-            "SELECT hash FROM login_sessions WHERE hash = ? AND expires > ?",
-            parent,
-            Date.now(),
-          )
+          browserVisit: Effect.fn("ApexDO.browserVisit")(function* (
+            session: string,
+            workspace: WorkspaceId,
+          ) {
+            const viewer = yield* login.viewer(session)
 
-          return row !== undefined
-        }),
+            if (viewer === null) return null
+            const parent = yield* loginKey(session)
+            yield* visitBrowser(parent, workspace)
 
-        browserVisit: Effect.fn("ApexDO.browserVisit")(function* (
-          session: string,
-          workspace: WorkspaceId,
-        ) {
-          const viewer = yield* login.viewer(session)
+            return parent
+          }),
 
-          if (viewer === null) return null
-          const parent = yield* loginKey(session)
-          yield* visitBrowser(parent, workspace)
+          browserVisitParent: Effect.fn("ApexDO.browserVisitParent")(visitBrowser),
 
-          return parent
-        }),
+          browserLast: Effect.fn("ApexDO.browserLast")(function* (session: string) {
+            const [row] = yield* rows<{ workspace: string }>(
+              "SELECT workspace FROM browser_workspaces WHERE parent = ? ORDER BY visited DESC LIMIT 1",
+              yield* loginKey(session),
+            )
 
-        browserVisitParent: Effect.fn("ApexDO.browserVisitParent")(visitBrowser),
+            return row === undefined ? null : Schema.decodeUnknownSync(WorkspaceId)(row.workspace)
+          }),
 
-        browserLast: Effect.fn("ApexDO.browserLast")(function* (session: string) {
-          const [row] = yield* rows<{ workspace: string }>(
-            "SELECT workspace FROM browser_workspaces WHERE parent = ? ORDER BY visited DESC LIMIT 1",
-            yield* loginKey(session),
-          )
+          browserEnd: Effect.fn("ApexDO.browserEnd")(function* (parent: string) {
+            yield* state.storage.transaction(
+              Effect.gen(function* () {
+                yield* sql.exec("DELETE FROM login_sessions WHERE hash = ?", parent)
+                yield* endBrowser.schedule(parent, { after: 0, payload: parent })
+              }),
+            )
 
-          return row === undefined ? null : Schema.decodeUnknownSync(WorkspaceId)(row.workspace)
-        }),
+            const found = yield* rows<{ workspace: string }>(
+              "SELECT workspace FROM browser_workspaces WHERE parent = ?",
+              parent,
+            )
 
-        browserEnd: Effect.fn("ApexDO.browserEnd")(function* (parent: string) {
-          yield* state.storage.transaction(
-            Effect.gen(function* () {
-              yield* sql.exec("DELETE FROM login_sessions WHERE hash = ?", parent)
-              yield* endBrowser.schedule(parent, { after: 0, payload: parent })
-            }),
-          )
+            return found.map((row) => Schema.decodeUnknownSync(WorkspaceId)(row.workspace))
+          }),
 
-          const found = yield* rows<{ workspace: string }>(
-            "SELECT workspace FROM browser_workspaces WHERE parent = ?",
-            parent,
-          )
+          oauthRegister: Effect.fn("ApexDO.oauthRegister")(oauth.register),
 
-          return found.map((row) => Schema.decodeUnknownSync(WorkspaceId)(row.workspace))
-        }),
+          /** Whether an agent's sign-in link is good (its client, redirect and PKCE), before anyone is asked anything. */
+          oauthCheck: Effect.fn("ApexDO.oauthCheck")(function* (
+            asked: AuthorizeRequest,
+            issuer: string,
+          ) {
+            return yield* oauth.authorize(asked, issuer, undefined)
+          }),
 
-        oauthRegister: Effect.fn("ApexDO.oauthRegister")(oauth.register),
+          /** A sign-in waiting on `email`'s answer on the consent page: the handle the page's form carries. */
+          oauthPend: Effect.fn("ApexDO.oauthPend")(function* (
+            email: string,
+            asked: AuthorizeRequest,
+          ) {
+            return yield* oauth.pend(yield* personOf(email), asked)
+          }),
 
-        /** Whether an agent's sign-in link is good (its client, redirect and PKCE), before anyone is asked anything. */
-        oauthCheck: Effect.fn("ApexDO.oauthCheck")(function* (
-          asked: AuthorizeRequest,
-          issuer: string,
-        ) {
-          return yield* oauth.authorize(asked, issuer, undefined)
-        }),
+          /** The sign-in a consent page answered, once, if it was `email`'s and is under 10 minutes old. */
+          oauthTake: Effect.fn("ApexDO.oauthTake")(function* (handle: string, email: string) {
+            const pending = yield* oauth.take(handle)
 
-        /** A sign-in waiting on `email`'s answer on the consent page: the handle the page's form carries. */
-        oauthPend: Effect.fn("ApexDO.oauthPend")(function* (
-          email: string,
-          asked: AuthorizeRequest,
-        ) {
-          return yield* oauth.pend(yield* personOf(email), asked)
-        }),
+            return pending === undefined || pending.person !== (yield* personOf(email))
+              ? null
+              : pending.asked
+          }),
 
-        /** The sign-in a consent page answered, once, if it was `email`'s and is under 10 minutes old. */
-        oauthTake: Effect.fn("ApexDO.oauthTake")(function* (handle: string, email: string) {
-          const pending = yield* oauth.take(handle)
+          /** A client as registered here, for the workspace a sign-in lands in to keep (oauth.ts adopt). */
+          oauthClient: Effect.fn("ApexDO.oauthClient")(oauth.clientRow),
 
-          return pending === undefined || pending.person !== (yield* personOf(email))
-            ? null
-            : pending.asked
-        }),
+          /** Device sign-ins (`openbelt login` at the base host): started, approved and polled here; their code is a workspace's. */
+          oauthDeviceStart: Effect.fn("ApexDO.oauthDeviceStart")(oauth.deviceStart),
 
-        /** A client as registered here, for the workspace a sign-in lands in to keep (oauth.ts adopt). */
-        oauthClient: Effect.fn("ApexDO.oauthClient")(oauth.clientRow),
+          oauthDeviceFind: Effect.fn("ApexDO.oauthDeviceFind")(oauth.deviceFind),
 
-        /** Device sign-ins (`openbelt login` at the base host): started, approved and polled here; their code is a workspace's. */
-        oauthDeviceStart: Effect.fn("ApexDO.oauthDeviceStart")(oauth.deviceStart),
+          oauthDeviceDone: Effect.fn("ApexDO.oauthDeviceDone")(oauth.deviceDone),
 
-        oauthDeviceFind: Effect.fn("ApexDO.oauthDeviceFind")(oauth.deviceFind),
+          oauthDevicePoll: Effect.fn("ApexDO.oauthDevicePoll")(oauth.devicePoll),
 
-        oauthDeviceDone: Effect.fn("ApexDO.oauthDeviceDone")(oauth.deviceDone),
+          listed: directory.listed,
+          setWorkspaceSummary: directory.setWorkspaceSummary,
+          workspacesOf: directory.workspacesOf,
 
-        oauthDevicePoll: Effect.fn("ApexDO.oauthDevicePoll")(oauth.devicePoll),
+          /** Whether `who` (an address) may ask for another sign-in code, anywhere on this platform, this hour. */
+          codeAllow: Effect.fn("ApexDO.codeAllow")(function* (who: string, limit: number) {
+            return yield* allowWithin("code_asks", who, limit)
+          }),
 
-        listed: directory.listed,
-        setWorkspaceSummary: directory.setWorkspaceSummary,
-        workspacesOf: directory.workspacesOf,
-
-        /**
-         * Whether `who` (an address) may start another trial workspace: at most `limit` an hour, counted here alone (one count for the
-         * platform, whichever process answers). When not, how many seconds until the oldest of them leaves the hour.
-         */
-        trialAllow: Effect.fn("ApexDO.trialAllow")(function* (who: string, limit: number) {
-          return yield* allowWithin("trial_starts", who, limit)
-        }),
-
-        /** Whether `who` (an address) may ask for another sign-in code, anywhere on this platform, this hour. */
-        codeAllow: Effect.fn("ApexDO.codeAllow")(function* (who: string, limit: number) {
-          return yield* allowWithin("code_asks", who, limit)
-        }),
-
-        workspaceDirectory: directory.workspaceDirectory,
-        renameWorkspace: directory.renameWorkspace,
-        firstUse: directory.firstUse,
-        madeFor: directory.madeFor,
-        claim: directory.claim,
-        isNameAvailable: directory.isNameAvailable,
-        claimPaid: directory.claimPaid,
-        freeWorkspaceOf: directory.freeWorkspaceOf,
-        claimTrial: directory.claimTrial,
-        madeLately: directory.madeLately,
-
-        feedbackSubmit: feedback.feedbackSubmit,
-        feedbackList: feedback.feedbackList,
-        feedbackImage: feedback.feedbackImage,
-      }
+          workspaceDirectory: directory.workspaceDirectory,
+          renameWorkspace: directory.renameWorkspace,
+          firstUse: directory.firstUse,
+          madeFor: directory.madeFor,
+          claim: directory.claim,
+          isNameAvailable: directory.isNameAvailable,
+          claimPaid: directory.claimPaid,
+          freeWorkspaceOf: directory.freeWorkspaceOf,
+          claimTrial: directory.claimTrial,
+          madeLately: directory.madeLately,
+        },
+        moduleMembers,
+      )
     })
   }),
 ) {}

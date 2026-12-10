@@ -9,7 +9,8 @@ import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Result from "effect/Result"
 import type { Json } from "@openbelt/model"
-import { HARNESS, HARNESS_ID } from "./functions-harness.ts"
+import { findInternalAppCapabilityByOp } from "./app-messaging.ts"
+import { currentHarness } from "./functions-harness.ts"
 import {
   type Answer,
   type Caller,
@@ -96,13 +97,15 @@ export const openFunctions = (
    * functions run at once they're runs in one sandbox (a VM, which is costly to start: one per file
    * was that many VMs).
    */
-  const sandbox = (bundle: Bundle, env: string | null) =>
-    Effect.flatMap(idOf(bundle), (id) =>
-      loader.get(`${owner}:${JSON.stringify(env)}:${id}:${HARNESS_ID}`, () =>
+  const sandbox = (bundle: Bundle, env: string | null) => {
+    const harness = currentHarness()
+
+    return Effect.flatMap(idOf(bundle), (id) =>
+      loader.get(`${owner}:${JSON.stringify(env)}:${id}:${harness.id}`, () =>
         Effect.map(bundle.code, (code) => ({
           mainModule: "harness.js",
           modules: Object.fromEntries([
-            ["harness.js", HARNESS],
+            ["harness.js", harness.code],
             ...code.map(([name, text]) => [`fn/${name}.js`, text] as const),
           ]),
           // No network of its own: the harness's fetch goes through the host (capabilities.ts). A run that
@@ -113,6 +116,7 @@ export const openFunctions = (
         })),
       ),
     )
+  }
 
   const check = (bundle: Bundle, name: string) =>
     Effect.flatMap(bundle.code, (files) => {
@@ -204,13 +208,16 @@ export const openFunctions = (
         )
       }
 
+      const internalBudget =
+        op.op === "internalCapability"
+          ? findInternalAppCapabilityByOp(op.opName)?.budget
+          : undefined
+
       if (
         op.op === "fetch" ||
-        op.op === "tool" ||
         op.op === "call" ||
-        op.op === "notify" ||
-        op.op === "email" ||
-        op.op === "ai"
+        op.op === "pluginCapability" ||
+        internalBudget === "requests"
       ) {
         requests += 1
 
@@ -221,9 +228,9 @@ export const openFunctions = (
         }
       } else if (
         op.op !== "hmac" &&
-        op.op !== "aiStatus" &&
         op.op !== "cachePut" &&
-        op.op !== "cacheAbort"
+        op.op !== "cacheAbort" &&
+        internalBudget !== "none"
       )
         calls += 1
 
@@ -370,12 +377,16 @@ export const openFunctions = (
         )
       }
 
+      const internalBudget =
+        op.op === "internalCapability"
+          ? findInternalAppCapabilityByOp(op.opName)?.budget
+          : undefined
+
       if (
         op.op === "fetch" ||
-        op.op === "tool" ||
         op.op === "call" ||
-        op.op === "notify" ||
-        op.op === "ai"
+        op.op === "pluginCapability" ||
+        internalBudget === "requests"
       ) {
         requests += 1
 
@@ -384,7 +395,7 @@ export const openFunctions = (
             `this run made ${FUNCTION_LIMITS.requests} fetches, connection calls and ctx.calls, the most one may: do fewer`,
           )
         }
-      } else if (op.op !== "hmac" && op.op !== "aiStatus") calls += 1
+      } else if (op.op !== "hmac" && internalBudget !== "none") calls += 1
 
       if (calls > FUNCTION_LIMITS.calls) {
         return thrown(

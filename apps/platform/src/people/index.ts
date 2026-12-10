@@ -5,7 +5,7 @@ import { openAdmission } from "./admission.ts"
 import { openAvatars } from "./avatars.ts"
 import { openGroups } from "./groups.ts"
 import { openRoutes } from "./routes.ts"
-import { openScim } from "./scim.ts"
+import type { WorkspacePeoplePort } from "../plugins/contracts/index.ts"
 import { openStore } from "./store.ts"
 import { openTokens } from "./tokens.ts"
 
@@ -34,9 +34,11 @@ export const openPeople = Effect.fn("People.open")(function* (
   },
   onTokenRevoked?: (tokenId: string) => Effect.Effect<void, never, HoldingTurn>,
   localAdmin: string | null = null,
+  workspaceId?: string,
 ) {
   const store = yield* openStore({
     storage,
+    workspaceId,
     disconnect,
     forget,
     forgetGroup,
@@ -50,8 +52,24 @@ export const openPeople = Effect.fn("People.open")(function* (
   const tokens = openTokens(store, onTokenRevoked)
   const admission = openAdmission(store, tokens)
   const avatars = openAvatars(store)
-  const scim = openScim(store, groups)
-  const routes = openRoutes(store, groups, tokens, avatars, scim)
+  const routes = openRoutes(store, groups, tokens, avatars)
+
+  const port: WorkspacePeoplePort = {
+    find: store.find,
+    signedIn: tokens.signedIn,
+    byEmail: store.byEmail,
+    byId: store.byId,
+    add: store.add,
+    activeCount: store.activeCount,
+    regrouped: store.regrouped,
+    remove: store.remove,
+    admins: store.admins,
+    forgetGroup,
+    checkAddPerson: billing.checkAddPerson,
+    groupMembers: groups.groupMembers,
+    groupOf: groups.groupOf,
+    admit: admission.admit,
+  }
 
   return {
     joining: store.joining,
@@ -82,8 +100,7 @@ export const openPeople = Effect.fn("People.open")(function* (
     visited: admission.visited,
     whoami: store.whoami,
     act: routes.act,
-    scim: scim.scim,
-    scimStatus: scim.scimStatus,
+    port,
     find: store.find,
     admins: store.admins,
     group: groups.groupOf,

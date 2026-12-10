@@ -3,11 +3,13 @@ import * as Schema from "effect/Schema"
 import { McpSchema } from "effect/ai"
 import {
   OPERATIONS,
+  type AnyOperationSpec,
   type Json,
   type ManagementAnswer,
   type OperationMethod,
   type Refused,
 } from "@openbelt/model"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 
 type CliCommand = {
   readonly usage: string
@@ -30,8 +32,38 @@ const outputJson = Schema.decodeUnknownSync(McpSchema.ToolOutputJson)(
   Schema.toJsonSchemaDocument(object).schema,
 )
 
+export const disabledManagementOperationReason = (name: string): string | undefined => {
+  if (name.startsWith("scim_") && !platformPlugins.scim().enabled) {
+    return "SCIM directory sync is disabled on this server."
+  }
+
+  if (name.startsWith("ai_") && !platformPlugins.ai().enabled) {
+    return "AI runtime is disabled on this server."
+  }
+
+  if (name.startsWith("owner_schedule_") && !platformPlugins.ownerSchedules().enabled) {
+    return "Owner-authorized schedules are disabled on this server."
+  }
+
+  if (
+    (name.startsWith("connection_") ||
+      name.startsWith("agent_connection_") ||
+      name.startsWith("agent_tool")) &&
+    !platformPlugins.connections().enabled
+  ) {
+    return "External connections are disabled on this server."
+  }
+
+  return undefined
+}
+
+const allOperations = (): ReadonlyArray<AnyOperationSpec> => [
+  ...OPERATIONS,
+  ...platformPlugins.operations(),
+]
+
 export const openManagement = (call: Call) =>
-  OPERATIONS.map((spec) => {
+  allOperations().map((spec) => {
     const command: CliCommand = {
       usage: spec.usage,
       summary: spec.description.split(". ")[0] ?? spec.description,
@@ -60,8 +92,22 @@ export const openManagement = (call: Call) =>
       tool,
       admin: spec.admin,
       emailSignIn: spec.emailSignIn,
-      handle: (payload: Json | undefined) =>
-        spec.decodeAndRequest(payload).pipe(
+      handle: (payload: Json | undefined) => {
+        const disabled = disabledManagementOperationReason(spec.name)
+
+        if (disabled !== undefined) {
+          return Effect.succeed(
+            new McpSchema.CallToolResult({
+              isError: true,
+              structuredContent: { error: disabled, code: "refused" },
+              content: [
+                { type: "text", text: JSON.stringify({ error: disabled, code: "refused" }) },
+              ],
+            }),
+          )
+        }
+
+        return spec.decodeAndRequest(payload).pipe(
           Effect.flatMap((request) => call(request.route, request.method, request.text)),
           Effect.map(
             (answer) =>
@@ -82,10 +128,23 @@ export const openManagement = (call: Call) =>
               }),
             ),
           ),
-        ),
+        )
+      },
     }
   })
 
-export const READONLY_MANAGEMENT_TOOLS: ReadonlySet<string> = new Set(
-  OPERATIONS.filter((spec) => spec.readonly).map((spec) => spec.name),
-)
+let cachedReadonlyManagementTools: ReadonlySet<string> | undefined
+
+export const readonlyManagementTools = (): ReadonlySet<string> => {
+  if (cachedReadonlyManagementTools === undefined) {
+    const names = new Set<string>()
+
+    for (const spec of allOperations()) {
+      if (spec.readonly) names.add(spec.name)
+    }
+
+    cachedReadonlyManagementTools = names
+  }
+
+  return cachedReadonlyManagementTools
+}

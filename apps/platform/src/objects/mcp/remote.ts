@@ -138,7 +138,7 @@ const InitializedNotification = Schema.fromJsonString(
 const decodeInitializedNotification = Schema.decodeUnknownOption(InitializedNotification)
 
 export const isInitializedNotification = (body: string) =>
-  body.includes('"notifications/initialized"') && Option.isSome(decodeInitializedNotification(body))
+  Option.isSome(decodeInitializedNotification(body))
 
 const FastToolsList = Schema.fromJsonString(
   Schema.Struct({
@@ -151,10 +151,7 @@ const FastToolsList = Schema.fromJsonString(
 
 const decodeFastToolsList = Schema.decodeUnknownOption(FastToolsList)
 
-export const fastToolsListId = (body: string) =>
-  body.includes('"tools/list"')
-    ? Option.map(decodeFastToolsList(body), (m) => m.id)
-    : Option.none<string | number>()
+export const fastToolsListId = (body: string) => Option.map(decodeFastToolsList(body), (m) => m.id)
 
 const ToolsListResultReply = Schema.Struct({ result: Schema.Json })
 

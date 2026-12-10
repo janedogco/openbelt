@@ -95,6 +95,7 @@ if (!/^[a-z][a-z0-9-]{0,30}$/.test(NAME))
 
 const FORWARDED_ENV = [
   "OPENBELT_UPLOADS",
+  "OPENBELT_BILLING",
   "OPENBELT_ALLOW_LOCAL_CONNECTIONS",
   "OPENBELT_STUDIO",
   "OPENBELT_STUDIO_MODEL",
@@ -127,6 +128,7 @@ const Env = Schema.decodeUnknownSync(
     HTTPS_PORT: Schema.NumberFromString,
     OPENBELT_NAMESPACE: Schema.optional(Schema.String),
     OPENBELT_UPLOADS: Schema.optional(Schema.String),
+    OPENBELT_BILLING: Schema.optional(Schema.String),
     OPENBELT_ALLOW_LOCAL_CONNECTIONS: Schema.optional(Schema.String),
     OPENBELT_STUDIO: Schema.optional(Schema.String),
     OPENBELT_STUDIO_MODEL: Schema.optional(Schema.String),
@@ -260,6 +262,7 @@ const platformEnv = (root: string, env: Env, port: number, data: string): Platfo
     OPENBELT_SESSION_SECRET: env.OPENBELT_SESSION_SECRET,
     OPENBELT_SECRETS_KEY: env.OPENBELT_SECRETS_KEY,
     OPENBELT_SIGNIN: "tailscale",
+    OPENBELT_BILLING: env.OPENBELT_BILLING ?? "off",
     // Apps' hosts are beside its workspaces': <app>--acme.<domain>.
     OPENBELT_HOST: domainIn(env).domain,
     OPENBELT_COMMIT: gitIn(root, "rev-parse", "--short=7", "HEAD") ?? "",

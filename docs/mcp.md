@@ -166,7 +166,7 @@ Every call checks your current workspace role live. After a promotion or demotio
 
 ### Directory endpoint (`/mcp/directory`)
 
-Connector directories that disallow generic `search` and `call` dispatchers can connect to `<origin>/mcp/directory`. It uses the same OAuth flow and workspace permissions, exposes a curated list of discrete first-party tools (`whoami`, `docs`, `starter_list`, `starter_add`, `app_list`, `app_info`, `app_files`, `app_logs`, `deploy_app`, `promote_app`, `check_app`, `collection_list`, `collection_add`, `collection_update`, `collection_delete`, `call_function`) with explicit `title`, `readOnlyHint`, `destructiveHint`, and `openWorldHint` annotations, and refuses calls outside that set. On a self-hosted base host, setting `OPENBELT_OPENAI_APPS_CHALLENGE` serves `/.well-known/openai-apps-challenge` as `text/plain`.
+Connector directories that disallow generic `search` and `call` dispatchers can connect to `<origin>/mcp/directory`. It uses the same OAuth flow and workspace permissions, exposes a curated list of discrete first-party tools (`whoami`, `docs`, `starter_list`, `starter_add`, `app_list`, `app_info`, `app_files`, `app_logs`, `deploy_app`, `promote_app`, `check_app`, `collection_list`, `collection_add`, `collection_update`, `collection_delete`, `call_function`) with explicit `title`, `readOnlyHint`, `destructiveHint`, and `openWorldHint` annotations, and refuses calls outside that set. On hosted deployments, setting `OPENBELT_OPENAI_APPS_CHALLENGE` serves `/.well-known/openai-apps-challenge` as `text/plain` (hosted-only; not mounted in self-hosted builds).
 
 ### Built-in documentation (`docs`)
 

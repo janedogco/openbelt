@@ -30,6 +30,7 @@ import {
   type RunReads,
   type RunWrite,
   sized,
+  sizeOfDoc,
   type Stamp,
   stampOf,
   toDoc,
@@ -49,6 +50,7 @@ export {
   type RunReads,
   type RunWrite,
   sized,
+  sizeOfDoc,
   type Stamp,
   stampOf,
 }
@@ -79,7 +81,14 @@ type Hooks = {
     change: Change,
     origin: RunAuthority,
   ) => Effect.Effect<void, never, HoldingTurn>
-  readonly checkStorage?: (trace: string) => Effect.Effect<void, Refused, HoldingTurn>
+  readonly announceMany?: (
+    changes: ReadonlyArray<Change>,
+    origin: RunAuthority,
+  ) => Effect.Effect<void, never, HoldingTurn>
+  readonly checkStorage?: (
+    trace: string,
+    addedBytes?: number,
+  ) => Effect.Effect<void, Refused, HoldingTurn>
   readonly label: string
   readonly committed?: (
     changes: ReadonlyArray<Committed>,
@@ -113,11 +122,18 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
   yield* sql.exec(`CREATE INDEX IF NOT EXISTS ${docs}_born ON ${docs} (collection, born)`)
   yield* sql.exec(`CREATE INDEX IF NOT EXISTS ${docs}_coll_seq ON ${docs} (collection, seq)`)
 
-  const seq = () => kv.get<number>(seqKey) ?? 0
+  const [maxSeqRow] = yield* (yield* sql.exec<{ m: number }>(
+    `SELECT COALESCE(MAX(seq), 0) AS m FROM ${docs}`,
+  )).toArray()
+
+  let currentSeq = Math.max(kv.get<number>(seqKey) ?? 0, maxSeqRow?.m ?? 0)
+
+  const seq = () => currentSeq
 
   const bump = (floor: number) => {
-    kv.put(seqKey, floor + 1)
-    kv.put(resetKey, floor + 1)
+    currentSeq = floor + 1
+    kv.put(seqKey, currentSeq)
+    kv.put(resetKey, currentSeq)
   }
 
   const size = Effect.fnUntraced(function* () {
@@ -128,7 +144,18 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
     return row?.n ?? 0
   })
 
-  const commit = <A, E, R>(effect: Effect.Effect<A, E, R>) => storage.transaction(effect)
+  const commit = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.suspend(() => {
+      const savedSeq = currentSeq
+
+      return storage.transaction(effect).pipe(
+        Effect.onError(() =>
+          Effect.sync(() => {
+            currentSeq = savedSeq
+          }),
+        ),
+      )
+    })
 
   const aggregates = openAggregates(storage, name)
   const indexes = openIndexes(storage, name)
@@ -183,7 +210,7 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
           collection,
           id,
         )
-    kv.put(seqKey, next)
+    currentSeq = next
 
     const change: Change = { op: before === null ? "add" : "update", doc }
 
@@ -199,7 +226,7 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
       gone.collection,
       gone.id,
     )
-    kv.put(seqKey, gone.seq)
+    currentSeq = gone.seq
 
     return gone
   })
@@ -259,47 +286,138 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
       trace: string,
       origin: RunAuthority,
     ) {
-      const stored = yield* Effect.forEach(writes, (write) =>
-        Effect.map(write.op === "put" ? sized(write.data) : Effect.succeed(""), (text) => ({
-          write,
-          text,
-        })),
+      const stored: Array<{ readonly write: PlannedWrite; readonly text: string }> = []
+
+      for (const write of writes) {
+        if (write.op === "delete") {
+          stored.push({ write, text: "" })
+          continue
+        }
+
+        if (write.text !== undefined) {
+          stored.push({ write, text: write.text })
+          continue
+        }
+
+        stored.push({ write, text: yield* sized(write.data) })
+      }
+
+      const allFreshPuts =
+        stored.length > 1 && stored.every(({ write }) => write.op === "put" && write.fresh === true)
+
+      const addedBytes = stored.reduce(
+        (sum, { write, text }) => (write.op === "put" ? sum + text.length : sum),
+        0,
       )
 
       const changes = yield* commit(
         Effect.gen(function* () {
-          const done = yield* Effect.forEach(stored, ({ write, text }) =>
-            Effect.gen(function* () {
-              const now =
-                write.op === "put" && write.fresh === true ? null : yield* get(collection, write.id)
+          let done: Array<Committed>
 
-              if ((now?.seq ?? 0) !== (write.before?.seq ?? 0)) {
-                return yield* new Conflict({
-                  message: `${collection}/${write.id} changed while the batch was checked (its seq is now ${now?.seq ?? "gone"}); nothing was written. Send the batch again.`,
-                  seq: now?.seq ?? 0,
-                })
+          if (allFreshPuts) {
+            const base = seq()
+            const now = new Date().toISOString()
+            const BATCH_CHUNK = 50
+            const multiSql = `INSERT OR REPLACE INTO ${docs} (${COLUMNS}, born) VALUES ${Array.from({ length: BATCH_CHUNK }, () => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}`
+
+            const statements: Array<{ readonly query: string; readonly bindings: Array<unknown> }> =
+              []
+
+            done = []
+
+            for (let i = 0; i < stored.length;) {
+              const count = Math.min(BATCH_CHUNK, stored.length - i)
+              const bindings: Array<unknown> = []
+
+              for (let j = 0; j < count; j++, i++) {
+                const entry = stored[i]
+
+                if (entry === undefined || entry.write.op !== "put") continue
+
+                const next = base + i + 1
+                const created = entry.write.stamp.kept?.created ?? now
+                const updated = entry.write.stamp.kept?.updated ?? now
+
+                const doc: Doc = {
+                  id: entry.write.id,
+                  collection,
+                  data: entry.write.data,
+                  ...stampOf(entry.write.stamp, null),
+                  created,
+                  updated,
+                  seq: next,
+                }
+
+                bindings.push(
+                  doc.id,
+                  collection,
+                  entry.text,
+                  doc.author,
+                  doc.authorName,
+                  doc.updatedBy,
+                  doc.agent ?? null,
+                  created,
+                  updated,
+                  next,
+                  next,
+                )
+                done.push({ change: { op: "add", doc }, before: null })
               }
 
-              if (write.op === "put") {
-                const change = yield* put(collection, write.id, write.data, text, write.stamp, now)
-                const one: Committed = { change, before: now }
+              const query =
+                count === BATCH_CHUNK
+                  ? multiSql
+                  : `INSERT OR REPLACE INTO ${docs} (${COLUMNS}, born) VALUES ${Array.from({ length: count }, () => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}`
+
+              statements.push({ query, bindings })
+            }
+
+            yield* sql.execBatch(statements)
+            currentSeq = base + stored.length
+          } else {
+            done = yield* Effect.forEach(stored, ({ write, text }) =>
+              Effect.gen(function* () {
+                const now =
+                  write.op === "put" && write.fresh === true
+                    ? null
+                    : yield* get(collection, write.id)
+
+                if ((now?.seq ?? 0) !== (write.before?.seq ?? 0)) {
+                  return yield* new Conflict({
+                    message: `${collection}/${write.id} changed while the batch was checked (its seq is now ${now?.seq ?? "gone"}); nothing was written. Send the batch again.`,
+                    seq: now?.seq ?? 0,
+                  })
+                }
+
+                if (write.op === "put") {
+                  const change = yield* put(
+                    collection,
+                    write.id,
+                    write.data,
+                    text,
+                    write.stamp,
+                    now,
+                  )
+
+                  const one: Committed = { change, before: now }
+
+                  return one
+                }
+
+                const gone: Doc = now ?? write.before
+
+                const one: Committed = {
+                  change: { op: "delete", doc: yield* drop(gone) },
+                  before: gone,
+                }
 
                 return one
-              }
-
-              const gone: Doc = now ?? write.before
-
-              const one: Committed = {
-                change: { op: "delete", doc: yield* drop(gone) },
-                before: gone,
-              }
-
-              return one
-            }),
-          )
+              }),
+            )
+          }
 
           if (stored.some(({ write }) => write.op === "put") && hooks.checkStorage !== undefined)
-            yield* hooks.checkStorage(trace)
+            yield* hooks.checkStorage(trace, addedBytes)
 
           if (hooks.committed !== undefined)
             yield* hooks.committed(done, trace, [], origin, undefined)
@@ -318,7 +436,11 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
         `wrote ${changes.length} documents to ${where}${collection} in one batch (seq ${only?.doc.seq ?? seq()}-${seq()}) by ${by.author}`,
       )
 
-      for (const change of changes) yield* hooks.announce(change, origin)
+      if (hooks.announceMany !== undefined) {
+        yield* hooks.announceMany(changes, origin)
+      } else {
+        for (const change of changes) yield* hooks.announce(change, origin)
+      }
 
       return changes.map((change) => change.doc)
     }),
@@ -346,7 +468,7 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
             base,
             rows,
           )
-          kv.put(seqKey, base + n)
+          currentSeq = base + n
 
           if (hooks.checkStorage !== undefined) yield* hooks.checkStorage(trace)
         }),
@@ -620,7 +742,11 @@ export const openDataset = Effect.fn("Dataset.open")(function* (
             cap,
           )
 
-          bump(Math.max(seq(), kv.get<number>(`seq:${from}`) ?? 0))
+          const [fromMax] = yield* (yield* sql.exec<{ m: number }>(
+            `SELECT COALESCE(MAX(seq), 0) AS m FROM docs_${from}`,
+          )).toArray()
+
+          bump(Math.max(seq(), kv.get<number>(`seq:${from}`) ?? 0, fromMax?.m ?? 0))
 
           if (hooks.checkStorage !== undefined) yield* hooks.checkStorage(trace)
 

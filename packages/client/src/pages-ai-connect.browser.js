@@ -130,8 +130,9 @@
     }
 
     const isCustom = meta.id === "custom"
+    const needsBaseUrl = meta.needsBaseUrl
 
-    if (baseUrlField) baseUrlField.hidden = !isCustom
+    if (baseUrlField) baseUrlField.hidden = !needsBaseUrl
 
     if (customModelField) customModelField.hidden = !isCustom
 
@@ -169,7 +170,7 @@
       }
     }
 
-    if (isCustom) baseUrlInput?.focus()
+    if (needsBaseUrl) baseUrlInput?.focus()
     else keySecret?.focus()
   }
 
@@ -237,8 +238,10 @@
     if (!selectedProvider) return
 
     const isCustom = selectedProvider === "custom"
+    const meta = providers.find((p) => p.id === selectedProvider)
+    const needsBaseUrl = meta?.needsBaseUrl === true
     const apiKey = keySecret ? keySecret.value.trim() : ""
-    const baseUrl = isCustom && baseUrlInput ? baseUrlInput.value.trim() : ""
+    const baseUrl = needsBaseUrl && baseUrlInput ? baseUrlInput.value.trim() : ""
 
     const model = isCustom
       ? customModelInput
@@ -248,7 +251,7 @@
         ? modelInput.value.trim()
         : ""
 
-    if (isCustom && baseUrl === "") {
+    if (needsBaseUrl && baseUrl === "") {
       show("Enter a base URL (for example, https://api.example.com/v1)", true)
       baseUrlInput?.focus()
 
@@ -283,7 +286,7 @@
         apiKey,
       }
 
-      if (isCustom && baseUrl !== "") Object.assign(payload, { baseUrl })
+      if (needsBaseUrl && baseUrl !== "") Object.assign(payload, { baseUrl })
 
       if (model !== "") Object.assign(payload, { model })
 

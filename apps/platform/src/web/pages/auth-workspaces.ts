@@ -5,6 +5,7 @@ import tokensCss from "../../../../../brand/css/tokens.css" with { type: "text" 
 import slotSvg from "../../../../../brand/logo/slot.svg" with { type: "text" }
 import { AVATAR_CSS, TINT_CSS, tintStyle } from "../../lib/colors.ts"
 import { FAVICON_URL } from "../ui/favicon.ts"
+import { FONTS_CSS } from "../ui/fonts.ts"
 import { headingHtml, icon, sub } from "../home/index.ts"
 import { html, joinHtml, rawHtml, renderHtml, type SafeHtml } from "../ui/html.ts"
 import { DEVICE_HOST } from "../../auth/oauth.ts"
@@ -156,7 +157,7 @@ export const workspacePickPage = (c: WorkspacePick) => {
           </title>
           <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
           <style>
-            ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CONSENT)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(WORKSPACE_PICK)}
+            ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CONSENT)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(WORKSPACE_PICK)}
           </style>
         </head>
         <body>
@@ -475,7 +476,7 @@ export const createWorkspacePage = (c: {
         <title>Create a workspace · OpenBelt</title>
         <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
         <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(WORKSPACE_PICK)}${rawHtml(CREATE_WORKSPACE_CSS)}
+          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(WORKSPACE_PICK)}${rawHtml(CREATE_WORKSPACE_CSS)}
         </style>
       </head>
       <body>
@@ -508,35 +509,6 @@ export const createWorkspacePage = (c: {
     </html>`)
 }
 
-/** Waiting page after returning from Stripe Checkout while the webhook finishes provisioning the new workspace. */
-export const checkoutPendingPage = (workspace: string) =>
-  renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta http-equiv="refresh" content="2" />
-        <title>Setting up ${workspace} · OpenBelt</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(logoCss)}${rawHtml(ALONE)}
-        </style>
-      </head>
-      <body>
-        <main class="alone">
-          ${headingHtml("h1", `Setting up ${workspace}…`, null)}
-          <p class="lead">
-            Waiting for Stripe to confirm your Pro subscription. This page refreshes automatically.
-          </p>
-          <p class="small"><a href="/start?switch=1">Back to workspaces</a></p>
-          ${FOOT_LOGO}
-        </main>
-      </body>
-    </html>`)
-
 /** A trial workspace's claim link, opened signed in on the base host (trials.ts): one button makes it theirs. */
 export const claimPage = (c: {
   readonly workspace: string
@@ -554,7 +526,7 @@ export const claimPage = (c: {
         <title>Claim ${c.workspace} · OpenBelt</title>
         <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
         <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CONSENT)}
+          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CONSENT)}
         </style>
       </head>
       <body>

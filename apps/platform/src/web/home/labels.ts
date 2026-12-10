@@ -1,4 +1,5 @@
 import { connectionLabel, toolLabel } from "../../connections/labels.ts"
+import { connectionsEnabled } from "../../lib/features.ts"
 import type { IconName } from "./icons.ts"
 import type { Home, Place } from "./types.ts"
 
@@ -21,11 +22,11 @@ export const DOES = new Map([
   ["query", "Search"],
   ["create", "Create"],
   ["add", "Add"],
-  ["update", "Change"],
-  ["edit", "Change"],
-  ["modify", "Change"],
-  ["patch", "Change"],
-  ["set", "Change"],
+  ["update", "Edit"],
+  ["edit", "Edit"],
+  ["modify", "Edit"],
+  ["patch", "Edit"],
+  ["set", "Edit"],
   ["delete", "Delete"],
   ["remove", "Delete"],
   ["merge", "Merge"],
@@ -157,14 +158,16 @@ export const PERSONAL_PAGES: ReadonlyArray<{
   { place: "appearance", name: "Appearance", href: "/settings/appearance", glyph: "sunMoon" },
 ]
 
-/** The workspace's pages the person menu lists, and settings' list beside its pages: everyone's first, then the admins'. */
-const WORKSPACE_PAGES: ReadonlyArray<{
+export type WorkspaceNavPage = {
   readonly place: Exclude<Place, "apps" | "build" | "you" | "devices" | "appearance" | null>
   readonly name: string
   readonly href: string
   readonly glyph: IconName
   readonly admin: boolean
-}> = [
+}
+
+/** The workspace's pages the person menu lists, and settings' list beside its pages: everyone's first, then the admins'. */
+const WORKSPACE_PAGES: ReadonlyArray<WorkspaceNavPage> = [
   { place: "connections", name: "Connections", href: "/connections", glyph: "plug", admin: false },
   { place: "agents", name: "Agents", href: "/agents", glyph: "bot", admin: false },
   { place: "people", name: "People", href: "/admin/people", glyph: "users", admin: true },
@@ -177,13 +180,6 @@ const WORKSPACE_PAGES: ReadonlyArray<{
     admin: true,
   },
   {
-    place: "billing",
-    name: "Billing",
-    href: "/admin/billing",
-    glyph: "creditCard",
-    admin: true,
-  },
-  {
     place: "settings",
     name: "General",
     href: "/admin/workspace",
@@ -192,6 +188,19 @@ const WORKSPACE_PAGES: ReadonlyArray<{
   },
 ]
 
-/** The workspace's pages; Billing only on a server that bills (OPENBELT_STRIPE_SECRET_KEY set), not a self-hosted one. */
-export const workspacePages = (billing: boolean) =>
-  billing ? WORKSPACE_PAGES : WORKSPACE_PAGES.filter((p) => p.place !== "billing")
+/** The workspace's pages, with plugin settings pages inserted before General. */
+export const workspacePages = (
+  extraPages: ReadonlyArray<WorkspaceNavPage> = [],
+): ReadonlyArray<WorkspaceNavPage> => {
+  const base = connectionsEnabled()
+    ? WORKSPACE_PAGES
+    : WORKSPACE_PAGES.filter((p) => p.place !== "connections" && p.place !== "requests")
+
+  if (extraPages.length === 0) return base
+
+  const settingsIndex = base.findIndex((p) => p.place === "settings")
+
+  return settingsIndex === -1
+    ? [...base, ...extraPages]
+    : [...base.slice(0, settingsIndex), ...extraPages, ...base.slice(settingsIndex)]
+}

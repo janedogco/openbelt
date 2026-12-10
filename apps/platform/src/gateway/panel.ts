@@ -1,6 +1,6 @@
-import AgentDO from "../objects/studio/agent.ts"
-import { agentActorId, studioPreviewOf } from "../lib/studio.ts"
-import { studioDockSlot } from "../web/studio/dock.ts"
+import { studioPreviewOf } from "../lib/studio.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
+import { rawHtml } from "../web/ui/html.ts"
 import { cappedBody } from "../objects/app/index.ts"
 import { appIconSvg } from "@openbelt/model/app-icons"
 import { colorOfName } from "../lib/colors.ts"
@@ -21,9 +21,9 @@ import {
   type Workspace,
 } from "@openbelt/model"
 import { publicUrl } from "../lib/public.ts"
-import { fixPrompt } from "../objects/app/remix.ts"
+import { fixPrompt } from "../lib/publish-secrets.ts"
 import { refusedPage } from "../web/pages/index.ts"
-import { STARTERS } from "../objects/workspace/starters.ts"
+import { startersList } from "../objects/workspace/starters.ts"
 import { cardOf, type GatewayContext, sidebarDataOf } from "./context.ts"
 import { openGatewayPanelActions } from "./panel-actions.ts"
 import { openGatewayPanelSecrets } from "./panel-secrets.ts"
@@ -51,7 +51,7 @@ const PanelMutableFields = {
 const PanelChange = Schema.fromJsonString(
   Schema.Struct({
     form: Schema.String,
-    /** With view "public": make it public though a key was found written in its files (remix.ts secretsIn). */
+    /** With view "public": make it public though a key was found written in its files (lib/publish-secrets.ts secretsIn). */
     anyway: Schema.optionalKey(Schema.Boolean),
     /** With live: the version the panel showed as live, so a change made since (by an agent, another tab) isn't undone. */
     from: Schema.optionalKey(Schema.String),
@@ -195,7 +195,7 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
         holder.panelAbout(record.id, record.owner),
         appObj.panel(access === "manage"),
         holder.environments(record.id),
-        holder.remixedFrom(record.id),
+        platformPlugins.remix().remixedFrom(workspace.id, record.id),
         viewer === null ? Effect.succeed(null) : holder.autoUpdate(viewer.email, record.id),
         viewer === null ? Effect.succeed([]) : holder.appDevices(viewer.email, record.name),
         appObj.remixes(),
@@ -474,6 +474,11 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
           )
       }
 
+      const deployed =
+        change === undefined
+          ? null
+          : yield* apps.getByName(there.record.id).publish(change, viewer.email, trace)
+
       if (there.view === "private") {
         const answer = yield* runOperation(
           workspace,
@@ -493,11 +498,6 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
           return json({ error: err, code: "denied", trace }, answer.status)
         }
       }
-
-      const deployed =
-        change === undefined
-          ? null
-          : yield* apps.getByName(there.record.id).publish(change, viewer.email, trace)
 
       // A new live version, as deploy_app's: its picture and link preview cards are taken again.
       if (deployed !== null)
@@ -580,13 +580,9 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
         viewerPersonId = admission.person.id
 
         if (panel === null && !panelAsked && !domainless) {
-          const agentNs = yield* AgentDO
-
-          const meta = yield* agentNs
-            .getByName(agentActorId(workspace.id, viewerPersonId, name))
-            .meta()
-
-          if (meta !== null) draftPreview = meta.preview
+          draftPreview = yield* platformPlugins
+            .studio()
+            .resolveDraftPreview(workspace.id, viewerPersonId, name)
         }
       }
     }
@@ -621,6 +617,16 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
 
       const hasLive = panel === null ? false : liveInfo === null ? true : liveInfo.live !== null
 
+      const studioDockParts =
+        allowStudio && viewer !== null
+          ? platformPlugins
+              .internalUiSlots("shell-dock")
+              .map((slot) => slot.render(form))
+              .filter((part): part is string => part !== undefined)
+          : []
+
+      const studioDockHtml = studioDockParts.length === 0 ? undefined : studioDockParts.join("")
+
       const top: Top = {
         switcher: workspacePicker(workspace, url),
         workspaces: wsList,
@@ -629,12 +635,12 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
         signOut: who.session !== null,
         sidebar: sidebarDataOf(
           sb,
-          viewer === null ? 0 : STARTERS.length,
+          viewer === null ? 0 : startersList().length,
           form,
           counts.needs,
           counts.requests,
         ),
-        studioDock: allowStudio && viewer !== null ? studioDockSlot(form) : undefined,
+        studioDock: studioDockHtml === undefined ? undefined : rawHtml(studioDockHtml),
       }
 
       const tile = {

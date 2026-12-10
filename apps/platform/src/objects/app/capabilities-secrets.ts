@@ -271,6 +271,10 @@ export const tooShort = (app: string, name: string, held: HeldSecret, origin: st
     ? undefined
     : `${app}'s secret ${name} is ${held.value.length} characters, shorter than the ${SECRET_LENGTH.min} a secret must be (OpenBelt couldn't tell it from ordinary text in what a host answers), so it isn't sent: a person sets the full key again: ${howToSet(app, name, origin)}`
 
+/** A secret that is set, and that this server's key doesn't open: said as that, never as "isn't set yet" (the key changed, as after a restore without it). */
+export const unopenable = (app: string, name: string, origin: string) =>
+  `${app}'s secret ${name} is set, but this server can't open it: OPENBELT_SECRETS_KEY isn't the key it was sealed with (a restore or a move without the old key). Start the server with that key, or a person sets the secret again: ${howToSet(app, name, origin)}`
+
 export const secretValueProblem = (value: string) => {
   if (value.length < SECRET_LENGTH.min || value.length > SECRET_LENGTH.max)
     return `a secret's value is ${SECRET_LENGTH.min} to ${SECRET_LENGTH.max} characters, and this one is ${value.length}: OpenBelt puts each secret back as its placeholder wherever a host's answer has it, so one shorter would hide ordinary text. Set the whole key`

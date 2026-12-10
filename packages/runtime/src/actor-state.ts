@@ -216,6 +216,8 @@ export const retireHere = (instance: Instance) => {
  * the file reopens under the same key), and each answer a sign the object moves (events.ts watchTurns).
  */
 export const fenced = (actorId: string, db: RawDb, fence: Fence): RawDb => {
+  const executeBatch = db.executeBatch
+
   const guarded: RawDb = {
     cls: db.cls,
     execute: async (query, bindings) => {
@@ -227,6 +229,19 @@ export const fenced = (actorId: string, db: RawDb, fence: Fence): RawDb => {
 
       return result
     },
+    ...(executeBatch === undefined
+      ? {}
+      : {
+          executeBatch: async (statements) => {
+            if (!fence.open) throw new ObjectRestarted(actorId, true)
+
+            const results = await executeBatch(statements)
+
+            progressed(actorId)
+
+            return results
+          },
+        }),
   }
 
   fences.set(guarded, fence)

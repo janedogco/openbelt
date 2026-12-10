@@ -1,8 +1,10 @@
 import { READS_WATCHED } from "@openbelt/model/contracts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
+import { allInternalAppCapabilities } from "./app-messaging.ts"
 import { HTTP_ROUTE_LIMITS } from "./http-routes.ts"
 import { FUNCTION_LIMITS } from "./functions-protocol.ts"
 
-export const HARNESS = `import { AsyncLocalStorage } from "node:async_hooks"
+const HARNESS_BEFORE_CAPS = `import { AsyncLocalStorage } from "node:async_hooks"
 
 const load = async (name) => (await import("./fn/" + name + ".js")).default
 
@@ -72,26 +74,6 @@ const secretsOf = (grants, call) => new Proxy({}, {
   has: (_, name) => Object.hasOwn(grants.secrets, name),
   ownKeys: () => Object.keys(grants.secrets),
   getOwnPropertyDescriptor: (_, name) => Object.hasOwn(grants.secrets, name) ? { enumerable: true, configurable: true } : undefined,
-})
-
-const answerOf = (got) => {
-  if (got.structured !== null && got.structured !== undefined) return got.structured
-  try { return JSON.parse(got.text) } catch { return got.text }
-}
-
-const connectionsOf = (grants, call) => new Proxy({}, {
-  get(_, connection) {
-    if (typeof connection !== "string" || connection === "then" || connection === "toJSON") return undefined
-    if (!grants.uses.includes(connection)) throw new Error(declare(grants, "connection", connection))
-    const callTool = async (tool, input, options = {}) => answerOf(await call({ op: "tool", connection, tool, input: input ?? {}, as: options.as }))
-    return new Proxy({}, {
-      get(_, tool) {
-        if (tool === "call") return callTool
-        if (typeof tool !== "string" || tool === "then" || tool === "toJSON") return undefined
-        return (input, options) => callTool(tool, input, options)
-      },
-    })
-  },
 })
 console.log = keep("info")
 console.info = keep("info")
@@ -293,29 +275,6 @@ export default class Runner {
 
     const callFn = (fn, fnInput = null) => call({ op: "call", fn, input: fnInput })
 
-    const notify = (to, notice = {}) =>
-      call({ op: "notify", to: (Array.isArray(to) ? to : [to]).map(String), title: String(notice.title ?? ""), body: String(notice.body ?? ""), path: String(notice.path ?? "/") })
-
-    const email = {
-      send: (message = {}) => {
-        if (message === null || typeof message !== "object")
-          return Promise.reject(new _Error("ctx.email.send expects an object: { to, subject, text, html?, replyTo?, inReplyTo?, references?, idempotencyKey? }"))
-        const to = message.to === undefined || message.to === null ? [] : (Array.isArray(message.to) ? message.to : [message.to]).map(String)
-        const references = message.references === undefined ? undefined : (Array.isArray(message.references) ? message.references : [message.references]).map(String)
-        return call({
-          op: "email",
-          to,
-          subject: message.subject === undefined || message.subject === null ? "" : String(message.subject),
-          ...(message.text !== undefined ? { text: String(message.text) } : {}),
-          ...(message.html !== undefined ? { html: String(message.html) } : {}),
-          ...(message.replyTo !== undefined ? { replyTo: String(message.replyTo) } : {}),
-          ...(message.inReplyTo !== undefined ? { inReplyTo: String(message.inReplyTo) } : {}),
-          ...(references !== undefined ? { references } : {}),
-          ...(message.idempotencyKey !== undefined ? { idempotencyKey: String(message.idempotencyKey) } : {}),
-        })
-      },
-    }
-
     const files = {
       read: async (id) => {
         const file = await call({ op: "fileRead", id: String(id?.id ?? id) })
@@ -329,12 +288,9 @@ export default class Runner {
       url: (fn, options = {}) => call({ op: "webhookUrl", fn: String(fn), key: options.key, expiresIn: options.expiresIn }),
     }
 
-    const ai = {
-      run: (req = {}) => call({ op: "ai", request: req }),
-      status: () => call({ op: "aiStatus" }),
-    }
+    return { db, later, cache, NonRetryableError, call: callFn, files, webhooks, secrets: secretsOf(grants, call)`
 
-    return { db, later, cache, NonRetryableError, call: callFn, notify, email, files, webhooks, ai, secrets: secretsOf(grants, call), connections: connectionsOf(grants, call), ...context }
+const HARNESS_AFTER_CAPS = `, ...context }
   }
 
   async #run(main, call, watched, context, grants, run) {
@@ -458,4 +414,58 @@ const fnv = (text: string) => {
   return (hash >>> 0).toString(36)
 }
 
-export const HARNESS_ID = fnv(HARNESS)
+type HarnessBundle = {
+  readonly code: string
+  readonly id: string
+}
+
+type CachedHarness = HarnessBundle & {
+  readonly key: string
+}
+
+let cachedHarness: CachedHarness | undefined
+
+/**
+ * Current sandbox harness code and cache-busting ID, dynamically incorporating registered Tier 1
+ * internal and Tier 2 external `ctx.<name>` app capabilities.
+ */
+export const currentHarness = (): HarnessBundle => {
+  const internalCaps = allInternalAppCapabilities().toSorted((a, b) => a.name.localeCompare(b.name))
+
+  const externalCaps = platformPlugins
+    .appCapabilities()
+    .toSorted((a, b) => a.name.localeCompare(b.name))
+
+  const key = JSON.stringify([
+    internalCaps.map((c) => [c.name, c.opNames, c.harnessExpr ?? ""]),
+    externalCaps.map((c) => c.name),
+  ])
+
+  if (cachedHarness !== undefined && cachedHarness.key === key) {
+    return { code: cachedHarness.code, id: cachedHarness.id }
+  }
+
+  const extraBindings: Array<string> = []
+
+  for (const cap of internalCaps) {
+    if (cap.harnessExpr !== undefined) {
+      extraBindings.push(`${JSON.stringify(cap.name)}: (${cap.harnessExpr})`)
+    }
+  }
+
+  for (const cap of externalCaps) {
+    const quoted = JSON.stringify(cap.name)
+
+    extraBindings.push(
+      `${quoted}: (input = null) => call({ op: "pluginCapability", capability: ${quoted}, input })`,
+    )
+  }
+
+  const injected = extraBindings.length === 0 ? "" : `, ${extraBindings.join(", ")}`
+  const code = `${HARNESS_BEFORE_CAPS}${injected}${HARNESS_AFTER_CAPS}`
+  const id = fnv(`${code}\u0000${key}`)
+
+  cachedHarness = { key, code, id }
+
+  return { code, id }
+}

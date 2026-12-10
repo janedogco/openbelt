@@ -258,7 +258,7 @@ export const workspaceSettingsPage = (
   data: WorkspaceData,
   page: Exclude<
     WorkspacePage,
-    { readonly kind: "events" | "requests" | "request" | "person" | "group" | "billing" }
+    { readonly kind: "events" | "requests" | "request" | "person" | "group" }
   >,
   formToken: string,
   notice: Notice | null,

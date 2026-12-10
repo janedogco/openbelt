@@ -50,6 +50,31 @@ export type ObjectImpl<Members extends ObjectMembers> = Effect.Effect<
 /** The members that are events the runtime delivers, not methods a caller invokes. */
 export type EventName = "fetch" | "alarm" | "webSocketMessage" | "webSocketClose"
 
+const EVENTS: ReadonlySet<string> = new Set<EventName>([
+  "fetch",
+  "alarm",
+  "webSocketMessage",
+  "webSocketClose",
+])
+
+export const attachObjectMembers = <Base extends ObjectMembers>(
+  base: Base,
+  extras: ReadonlyArray<ObjectMembers>,
+): Base => {
+  const merged: ObjectMembers = { ...base }
+
+  for (const extra of extras)
+    for (const [name, member] of Object.entries(extra)) {
+      if (EVENTS.has(name) || Object.hasOwn(merged, name))
+        throw new Error(`a feature module may not add the object member "${name}"`)
+
+      merged[name] = member
+    }
+
+  // SAFETY: merged holds every member of base, unchanged; the added ones are outside Base and typed by their module.
+  return merged as Base
+}
+
 export type Stub<Members extends ObjectMembers> = {
   readonly [K in Exclude<keyof Members, EventName>]: Members[K] extends (
     ...args: infer Args

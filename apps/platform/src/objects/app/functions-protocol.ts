@@ -1,13 +1,16 @@
-import type * as Runtime from "@openbelt/runtime"
+import * as Runtime from "@openbelt/runtime"
 import type * as Effect from "effect/Effect"
 import * as Match from "effect/Match"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import { OUTBOUND_LIMITS } from "./capabilities.ts"
 import { type InputReads, InputReadsCodec } from "@openbelt/model/contracts"
 import { positive } from "@openbelt/runtime/settings"
 import type { Conflict, Denied, ErrorCode, Json, Missing, Refused, Viewer } from "@openbelt/model"
+import type { InternalAppCapabilityOp } from "../../plugins/contracts/index.ts"
+import { findInternalAppCapabilityByOp } from "./app-messaging.ts"
 
 export const functionPath = (name: string) => `functions/${name}.js`
 
@@ -155,32 +158,7 @@ const Op = Schema.Union([
     headers: Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
     body: Schema.NullOr(Schema.String),
   }),
-  Schema.Struct({
-    op: Schema.Literal("tool"),
-    connection: Schema.String,
-    tool: Schema.String,
-    input: Schema.Json,
-    as: Schema.optionalKey(Schema.Literals(["workspace", "me"])),
-  }),
   Schema.Struct({ op: Schema.Literal("hmac"), secret: Schema.String, text: Schema.String }),
-  Schema.Struct({
-    op: Schema.Literal("notify"),
-    to: Schema.Array(Schema.String),
-    title: Schema.String,
-    body: Schema.String,
-    path: Schema.String,
-  }),
-  Schema.Struct({
-    op: Schema.Literal("email"),
-    to: Schema.Array(Schema.String),
-    subject: Schema.String,
-    text: Schema.optionalKey(Schema.String),
-    html: Schema.optionalKey(Schema.String),
-    replyTo: Schema.optionalKey(Schema.String),
-    inReplyTo: Schema.optionalKey(Schema.String),
-    references: Schema.optionalKey(Schema.Array(Schema.String)),
-    idempotencyKey: Schema.optionalKey(Schema.String),
-  }),
   Schema.Struct({
     op: Schema.Literal("call"),
     fn: Schema.String,
@@ -204,13 +182,31 @@ const Op = Schema.Union([
     key: Schema.optionalKey(Schema.String),
     expiresIn: Schema.optionalKey(Schema.Union([Schema.String, Schema.Number])),
   }),
-  Schema.Struct({ op: Schema.Literal("ai"), request: Schema.Json }),
-  Schema.Struct({ op: Schema.Literal("aiStatus") }),
+  Schema.Struct({
+    op: Schema.Literal("pluginCapability"),
+    capability: Schema.String,
+    input: Schema.Json,
+  }),
 ])
 
-export type Op = typeof Op.Type
+export type CoreOp = typeof Op.Type
+
+export type InternalCapabilityDispatchOp = {
+  readonly op: "internalCapability"
+  readonly opName: string
+  readonly payload: InternalAppCapabilityOp
+}
+
+export type Op = CoreOp | InternalCapabilityDispatchOp
 
 const opResult = Schema.decodeUnknownResult(Op)
+
+const isJsonObject = (v: Json): v is Readonly<Record<string, Json>> =>
+  v !== null &&
+  !Predicate.isString(v) &&
+  !Predicate.isNumber(v) &&
+  !Predicate.isBoolean(v) &&
+  !Array.isArray(v)
 
 /** Which call a sandbox message is, read even when the rest of it doesn't fit its op. */
 const headOf = Schema.decodeUnknownOption(
@@ -230,8 +226,6 @@ const CALLED = new Map([
   ["cachePut", "cache(…)"],
   ["cacheAbort", "cache(…)"],
   ["cacheInvalidate", "cache.invalidate(…)"],
-  ["tool", "connections.<connection>.<tool>(…)"],
-  ["aiStatus", "ai.status()"],
 ])
 
 /** What the function's code called, as it wrote it (`db.collection("jobs").get(…)`), for a refusal that points at its line. */
@@ -248,12 +242,40 @@ const calledAs = (sent: Json) =>
  * The call a function's code made, or why it can't run in words its author can act on: an argument that was undefined (a
  * missing input key, a typo) leaves its field out, and "Missing key at ["id"]" names it.
  */
-export const decodeOp = (sent: Json): Result.Result<Op, string> =>
-  Result.mapError(
-    opResult(sent),
+export const decodeOp = (sent: Json): Result.Result<Op, string> => {
+  const core = opResult(sent)
+
+  if (Result.isSuccess(core)) return Result.succeed(core.success)
+
+  if (isJsonObject(sent) && Predicate.isString(sent["op"])) {
+    const opName = sent["op"]
+    const internalCap = findInternalAppCapabilityByOp(opName)
+
+    if (internalCap !== undefined) {
+      const payload = { ...Object.fromEntries(Object.entries(sent)), op: opName }
+
+      return Result.succeed({
+        op: "internalCapability",
+        opName,
+        payload,
+      })
+    }
+
+    if (Runtime.text("OPENBELT_REPLAY", "") === "1") {
+      return Result.succeed({
+        op: "pluginCapability",
+        capability: opName,
+        input: sent,
+      })
+    }
+  }
+
+  return Result.mapError(
+    core,
     (error) =>
       `${calledAs(sent)} got an argument it can't use (${error.message.replace(/\s*\n\s*/g, " ")}): check the value passed there isn't undefined (a missing input key, a typo) or of another type`,
   )
+}
 
 export const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))
 

@@ -13,6 +13,7 @@ import {
   type FunctionContract,
   type FunctionSummary,
   type Json,
+  newDocId,
   Refused,
   writeAuthority,
 } from "@openbelt/model"
@@ -25,6 +26,7 @@ import {
   missing,
   type PlannedWrite,
   sized,
+  sizeOfDoc,
   type Stamp,
   stampOf,
 } from "./data.ts"
@@ -139,14 +141,14 @@ export const openDataWriteOps = (base: AppBase, deps: DataWriteOpsDeps) => {
 
     if (write.op !== "add") yield* checkSeq(collection, id, before, write.ifSeq)
 
-    yield* sized(next)
+    const text = yield* sized(next)
 
     yield* fitSchema(env, collection, next)
 
     const planned: PlannedWrite =
       write.op === "add"
-        ? { op: "put", id, data: next, before, stamp, fresh: true }
-        : { op: "put", id, data: next, before, stamp }
+        ? { op: "put", id, data: next, text, before, stamp, fresh: true }
+        : { op: "put", id, data: next, text, before, stamp }
 
     return planned
   })
@@ -164,7 +166,7 @@ export const openDataWriteOps = (base: AppBase, deps: DataWriteOpsDeps) => {
 
     if (full !== undefined) return yield* new Refused({ message: full })
 
-    const id = one.op === "add" ? crypto.randomUUID() : one.id
+    const id = one.op === "add" ? newDocId() : one.id
     const planned = yield* plan(env, data, collection, id, one, actor, trace)
 
     const [doc] = yield* data.writeMany(
@@ -191,12 +193,26 @@ export const openDataWriteOps = (base: AppBase, deps: DataWriteOpsDeps) => {
 
     if (full !== undefined) return yield* new Refused({ message: full })
 
+    // Hoist config/rule/schema lookup once for the whole batch so bulk adds don't re-run configOf + prune 2x per doc.
+    const stored = writes.length > 1 ? yield* configOf(env) : undefined
+
+    const canFastAdd =
+      stored !== undefined &&
+      stored.kind === "read" &&
+      (actor.rules === "bypass" ||
+        (actor.rules === "apply" && matchKey(stored.config.rules ?? {}, collection) === undefined))
+
+    const batchSchema =
+      canFastAdd && stored.kind === "read"
+        ? collectionSchemaOf(matchKey(stored.config.collections ?? {}, collection)?.value)
+        : undefined
+
     const first = new Map<string, number>()
     const planned: Array<PlannedWrite> = []
     const problems: Array<string> = []
 
     for (const [i, write] of writes.entries()) {
-      const id = write.op === "add" ? crypto.randomUUID() : write.id
+      const id = write.op === "add" ? newDocId() : write.id
       const which = write.op === "add" ? `docs[${i}]` : `docs[${i}] (${id})`
       const earlier = first.get(id)
 
@@ -208,6 +224,38 @@ export const openDataWriteOps = (base: AppBase, deps: DataWriteOpsDeps) => {
       }
 
       first.set(id, i)
+
+      if (canFastAdd && write.op === "add") {
+        const checked = sizeOfDoc(write.data)
+
+        if (!checked.ok) {
+          problems.push(`${which}: ${checked.message}`)
+          continue
+        }
+
+        const schemaProblem =
+          batchSchema === undefined ? undefined : misfit(batchSchema, write.data, collection)
+
+        if (schemaProblem !== undefined) {
+          problems.push(
+            `${which}: ${schemaProblem}. openbelt.json "collections".${collection}.schema says what a document there holds: change the data to fit it, or the schema (app_info shows it as a type).`,
+          )
+          continue
+        }
+
+        const stamp: Stamp = { by: actor.writer, author: write.author, updatedBy: write.updatedBy }
+
+        planned.push({
+          op: "put",
+          id,
+          data: write.data,
+          text: checked.text,
+          before: null,
+          stamp,
+          fresh: true,
+        })
+        continue
+      }
 
       const result = yield* Effect.result(
         plan(env, data, collection, id, write, actor, trace).pipe(

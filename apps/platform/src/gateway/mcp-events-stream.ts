@@ -21,7 +21,7 @@ import {
   wants,
   type EventStreamRpc,
   type EventStreamWireMessage,
-} from "../connections/mcp-events.ts"
+} from "../lib/mcp-events.ts"
 import { privateApp, type AgentApps, type AgentLevel, type Workspace } from "@openbelt/model"
 import type { GatewayContext } from "./context.ts"
 

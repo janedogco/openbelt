@@ -1,28 +1,23 @@
 // A CDN in front of the public host (docs/running.md, "Public apps behind a CDN"): a public app's files, its /sdk.js and the page the
 // OpenBelt bar frames (public.ts FRAMED_QUERY) are kept at the edge for EDGE_SECONDS (CDN-Cache-Control; browsers still ask each time, by
-// Cache-Control), and each time the app goes live its public name is purged, so a deploy shows at once. The purge is Cloudflare's (purge_cache by host) when OPENBELT_CDN_TOKEN and
-// OPENBELT_CDN_ZONE are set; without them, nothing is purged and a file can be up to EDGE_SECONDS old. OPENBELT_CDN_API is Cloudflare's API
-// unless a check points it at a stand-in.
+// Cache-Control), and each time the app goes live its public name is purged, so a deploy shows at once. The purge is dispatched through
+// registered CDN purger plugins (default: built-in cdn-cloudflare@50 when OPENBELT_CDN_TOKEN and OPENBELT_CDN_ZONE are set); external
+// plugins can register higher-priority purgers via host.cdn.registerPurger / host.onCdnPurger without configuring Cloudflare.
+import * as Runtime from "@openbelt/runtime"
+import * as Cause from "effect/Cause"
 import * as Config from "effect/Config"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Redacted from "effect/Redacted"
 import type { HttpServerResponse } from "effect/http"
-import { exchange, firstWords } from "./outbound.ts"
+import { EDGE_SECONDS, type CdnPurgerConfig } from "../plugins/contracts/index.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 
-/** How long the edge keeps a public file: the longest a file there can be older than the live version when a purge fails. */
-export const EDGE_SECONDS = 60
+export { EDGE_SECONDS }
 
-const TIMEOUT_MS = 5_000
+const PURGE_TIMEOUT = "10 seconds"
 
-export type Purger =
-  | { readonly kind: "off" }
-  | {
-      readonly kind: "cloudflare"
-      readonly token: Redacted.Redacted
-      readonly zone: string
-      readonly api: string
-    }
+export type Purger = CdnPurgerConfig
 
 export const PURGER = Config.all({
   token: Config.Redacted("OPENBELT_CDN_TOKEN").pipe(Config.option),
@@ -59,30 +54,54 @@ export const edgeKept = (
   !below.startsWith("_") &&
   (framed || !(response.headers["content-type"] ?? "").startsWith("text/html"))
 
-/** Every copy the edge keeps of `host`'s files dropped. Never fails: a purge that doesn't take leaves files at most EDGE_SECONDS old. */
+/** Every copy the edge keeps of `host`'s files dropped via registered CDN purgers. Never fails: a purge that doesn't take leaves files at most EDGE_SECONDS old. */
 export const purgeHost = Effect.fn("cdn.purgeHost")(function* (purger: Purger, host: string) {
-  if (purger.kind === "off") return
+  const runnable: Array<ReturnType<typeof platformPlugins.cdnPurgers>[number]> = []
 
-  const refused = yield* exchange(
-    {
-      kind: "cdn",
-      method: "POST",
-      url: `${purger.api}/zones/${purger.zone}/purge_cache`,
-      headers: {
-        authorization: `Bearer ${Redacted.value(purger.token)}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ hosts: [host] }),
-      timeoutMs: TIMEOUT_MS,
-    },
-    (answer) =>
-      answer.status === 200
-        ? Effect.succeed(undefined)
-        : Effect.map(firstWords(answer), (words) => `${answer.status}: ${words}`),
-  ).pipe(Effect.catch((error) => Effect.succeed(String(error))))
+  for (const plugin of platformPlugins.cdnPurgers()) {
+    if (plugin.canPurge === undefined) {
+      runnable.push(plugin)
+      continue
+    }
 
-  if (refused !== undefined)
-    yield* Effect.logWarning(
-      `cdn: the purge of ${host} didn't take (its files at the edge are at most ${EDGE_SECONDS} s old): ${refused}`,
-    )
+    let eligible = false
+
+    try {
+      eligible = plugin.canPurge(purger)
+    } catch (error) {
+      yield* Effect.logWarning(
+        `cdn purger ${plugin.id} canPurge threw for ${host}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+      continue
+    }
+
+    if (eligible) runnable.push(plugin)
+  }
+
+  if (runnable.length === 0) return
+
+  yield* Runtime.away(
+    Effect.gen(function* () {
+      for (const plugin of runnable) {
+        const result = yield* Effect.suspend(() => plugin.purge({ host, config: purger })).pipe(
+          Runtime.holdingTimeout(PURGE_TIMEOUT),
+          Effect.map((opt) => (Option.isSome(opt) ? opt.value : ("timeout" as const))),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              `cdn purger ${plugin.id} failed for ${host}: ${Cause.pretty(cause)}`,
+            ).pipe(Effect.as(undefined)),
+          ),
+        )
+
+        if (result === "timeout") {
+          yield* Effect.logWarning(
+            `cdn purger ${plugin.id} timed out after ${PURGE_TIMEOUT} for ${host}`,
+          )
+          continue
+        }
+
+        if (result !== undefined) return
+      }
+    }),
+  )
 })

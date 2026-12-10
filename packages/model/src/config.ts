@@ -68,6 +68,12 @@ export const CONFIG_LIMITS = {
   uses: 10,
 } as const
 
+const CONFIG_HARD_LIMITS = {
+  description: 450,
+  collection: 750,
+  function: 750,
+} as const
+
 const QUALIFIED_TOOL = /^[a-z][a-z0-9-]{0,29}\.[A-Za-z0-9_.-]{1,128}$/
 
 const ToolBinding = Schema.Literals(["workspace", "viewer"])
@@ -76,11 +82,11 @@ export type ToolBinding = typeof ToolBinding.Type
 
 export type AppTools = Readonly<Record<string, ToolBinding>>
 
-const atMost = (max: number, what: string) =>
+const atMost = (max: number, what: string, hardMax = max) =>
   Schema.String.check(
     Schema.makeFilter(
       (text: string) =>
-        text.length <= max ||
+        text.length <= hardMax ||
         `${what} is ${text.length} characters, over the limit of ${max}; shorten it to one line`,
     ),
   )
@@ -213,6 +219,7 @@ type Trigger = typeof Trigger.Type
 const collectionLine = atMost(
   CONFIG_LIMITS.collection,
   "this collection's line (what a document holds)",
+  CONFIG_HARD_LIMITS.collection,
 )
 
 export const FIELD_PATH_PATTERN =
@@ -313,6 +320,7 @@ export const collectionSearchOf = (entry: CollectionEntry | undefined): Readonly
 const functionLine = atMost(
   CONFIG_LIMITS.function,
   "this function's line (what it does, its input and result)",
+  CONFIG_HARD_LIMITS.function,
 )
 
 export const HTTP_ROUTE_METHODS = [
@@ -651,7 +659,9 @@ export const AppConfig = Schema.Struct({
   ai: Schema.optionalKey(AiBlock),
   public: Schema.optionalKey(PublicBlock),
   desktop: Schema.optionalKey(DesktopBlock),
-  description: Schema.optionalKey(atMost(CONFIG_LIMITS.description, "description")),
+  description: Schema.optionalKey(
+    atMost(CONFIG_LIMITS.description, "description", CONFIG_HARD_LIMITS.description),
+  ),
   collections: Schema.optionalKey(
     Schema.Record(CollectionKey, CollectionEntry).check(
       Schema.makeFilter((entries: Readonly<Record<string, CollectionEntry>>) => {
@@ -725,7 +735,11 @@ export const AppConfig = Schema.Struct({
   uses: Schema.optionalKey(
     Schema.Record(
       ConnectionKey,
-      atMost(CONFIG_LIMITS.function, "this connection's line (why the app needs it)"),
+      atMost(
+        CONFIG_LIMITS.function,
+        "this connection's line (why the app needs it)",
+        CONFIG_HARD_LIMITS.function,
+      ),
     ).check(
       Schema.makeFilter(
         (uses: Readonly<Record<string, string>>) =>

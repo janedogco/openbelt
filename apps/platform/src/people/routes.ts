@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import { fromBase64, ICON_RULES, iconProblem } from "../lib/icons.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 import {
   AgentApps,
   AgentLevel,
@@ -25,7 +26,6 @@ import {
 } from "@openbelt/model"
 import type { PeopleAvatars } from "./avatars.ts"
 import type { PeopleGroups } from "./groups.ts"
-import type { PeopleScim } from "./scim.ts"
 import type { PeopleStore } from "./store.ts"
 import type { PeopleTokens } from "./tokens.ts"
 import {
@@ -33,8 +33,6 @@ import {
   decodePersonId,
   defaultName,
   EmbedSchema,
-  hashToken,
-  hex,
   type Member,
   PEOPLE,
   type PersonRow,
@@ -43,7 +41,7 @@ import {
 } from "./types.ts"
 
 /** The /_workspace routes that let someone into the workspace. */
-const LETS_IN = new Set([
+export const LETS_IN = new Set([
   "POST workspace/people/invite",
   "POST workspace/joining",
   "POST workspace/scim/token",
@@ -69,7 +67,6 @@ export const openRoutes = (
   groups: PeopleGroups,
   tokens: PeopleTokens,
   avatars: PeopleAvatars,
-  scim: PeopleScim,
 ) => {
   const {
     sql,
@@ -139,6 +136,10 @@ export const openRoutes = (
       status: 200,
       body: { ...answer, trace },
     })
+
+    /** An invite only lets the person in: nothing tells them, so the answer says who must, and with what address. */
+    const afterInvite = (email: string) =>
+      `OpenBelt sent ${email} no email. Give them ${origin} yourself: they are let in when they open it signed in as ${email}.`
 
     const run = Effect.gen(function* () {
       const why = shut()
@@ -263,8 +264,16 @@ export const openRoutes = (
             })
 
             yield* log(`invited ${person.email} as ${role}`)
+            yield* platformPlugins.hooks.fire("invite.created", {
+              workspace,
+              workspaceId: deps.workspaceId,
+              email: person.email,
+              name: person.name,
+              role,
+              invitedBy: caller.email,
+            })
 
-            return done({ person, invited: true })
+            return done({ person, invited: true, next: afterInvite(person.email) })
           }
 
           if (existing.status === "removed") {
@@ -278,7 +287,22 @@ export const openRoutes = (
             )
             yield* log(`invited ${existing.email} again, as ${role}`)
 
-            return done({ person: yield* find(existing.id), invited: true })
+            const reinvited = yield* find(existing.id)
+
+            yield* platformPlugins.hooks.fire("invite.created", {
+              workspace,
+              workspaceId: deps.workspaceId,
+              email: reinvited.email,
+              name: reinvited.name,
+              role,
+              invitedBy: caller.email,
+            })
+
+            return done({
+              person: reinvited,
+              invited: true,
+              next: afterInvite(existing.email),
+            })
           }
 
           // Already here: nothing changes (a role changes only through people/role, never as a side effect of an invite).
@@ -548,54 +572,6 @@ export const openRoutes = (
           yield* regrouped([person.id], `taken out of ${asked.group}`)
 
           return done({ group: yield* groupOf(asked.group) })
-        }
-
-        case "GET workspace/scim":
-          return done(yield* scim.scimStatus(30))
-        case "POST workspace/scim/token": {
-          yield* billing.checkScim()
-
-          const { label } = yield* body(
-            Schema.Struct({
-              label: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(60))),
-            }),
-            '{"label": "okta"}',
-          )
-
-          const token = `prs_${hex(24)}`
-          const id = `s_${hex(6)}`
-
-          yield* sql.exec(
-            "INSERT INTO scim_tokens (hash, id, label, created, made_by) VALUES (?, ?, ?, ?, ?)",
-            yield* hashToken(token),
-            id,
-            label ?? "",
-            new Date().toISOString(),
-            caller.email,
-          )
-          yield* log(`made a SCIM token (${id})`)
-
-          return done({ token, id })
-        }
-
-        case "POST workspace/scim/revoke": {
-          const { id } = yield* body(Schema.Struct({ id: Schema.String }), '{"id": "s_..."}')
-
-          const revoked = yield* sql.exec(
-            "UPDATE scim_tokens SET revoked = ? WHERE id = ? AND revoked IS NULL",
-            new Date().toISOString(),
-            id,
-          )
-
-          if ((yield* revoked.rowsWritten) === 0)
-            return yield* new Refused({
-              message: `there's no SCIM token ${id} that works: workspace scim lists them`,
-              said: "That directory token is already gone. Reload the page.",
-            })
-
-          yield* log(`revoked the SCIM token ${id}`)
-
-          return done({ revoked: id })
         }
 
         case "GET workspace/tokens":

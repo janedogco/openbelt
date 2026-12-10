@@ -1,5 +1,4 @@
 import { cappedBody, CUT_OFF, MAX_WRITE_BODY } from "../objects/app/index.ts"
-import { Plan } from "../billing/index.ts"
 import { bearer, json } from "../lib/http.ts"
 import { AgentLevel, Email, type Inventory, type Workspace } from "@openbelt/model"
 import { tokenRefusal } from "../people/index.ts"
@@ -28,18 +27,15 @@ const TokenRequest = Schema.fromJsonString(
 
 const WorkspaceAdminRequest = Schema.fromJsonString(Schema.Struct({ email: Email }))
 
-const BillingPlanRequest = Schema.fromJsonString(Schema.Struct({ plan: Plan }))
-
 const BROWSER_HEADERS = ["cookie"]
 
 export const openGatewayOpsAdmin = (ctx: GatewayContext) => {
-  const { apex, apps, workspaces, defaultWorkspace, adminToken, signIn, names, workspaceExists } =
-    ctx
+  const { apps, workspaces, defaultWorkspace, adminToken, signIn, names, workspaceExists } = ctx
 
   const admin = Effect.fn("gateway.admin")(function* (
     workspace: Workspace,
     origin: string,
-    route: "tokens" | "workspace-admins" | "signin-links" | "billing-plan" | "claims",
+    route: "tokens" | "workspace-admins" | "signin-links" | "claims",
     trace: string,
   ) {
     const request = yield* HttpServerRequest
@@ -101,31 +97,6 @@ export const openGatewayOpsAdmin = (ctx: GatewayContext) => {
     }
 
     const text = yield* request.text.pipe(Effect.orElseSucceed(() => ""))
-
-    if (route === "billing-plan") {
-      const body = Schema.decodeUnknownOption(BillingPlanRequest)(text)
-
-      if (Option.isNone(body))
-        return json(
-          {
-            error: 'send JSON like {"plan": "enterprise"} (personal, pro or enterprise)',
-            code: "invalid",
-            trace,
-          },
-          400,
-        )
-
-      const record = yield* workspaces
-        .getByName(workspace.id)
-        .setBillingPlan(body.value.plan, trace)
-
-      return json({
-        workspace: workspace.name,
-        plan: record.plan,
-        status: record.status,
-        trace,
-      })
-    }
 
     if (route === "signin-links") {
       const body = Schema.decodeUnknownOption(WorkspaceAdminRequest)(text)
@@ -248,52 +219,6 @@ export const openGatewayOpsAdmin = (ctx: GatewayContext) => {
     return HttpServerResponse.jsonUnsafe(shown, { headers: { "cache-control": "no-store" } })
   })
 
-  const feedback = Effect.fn("gateway.feedback")(function* (url: URL, trace: string) {
-    const request = yield* HttpServerRequest
-
-    if (!isAdminBearer(request.headers["authorization"], adminToken)) {
-      return json(
-        {
-          error: "feedback needs Authorization: Bearer <OPENBELT_ADMIN_TOKEN>",
-          code: "unauthorized",
-          trace,
-        },
-        401,
-      )
-    }
-
-    const asked = Number(url.searchParams.get("limit") ?? "50")
-    const limit = Number.isFinite(asked) ? asked : 50
-    const reports = yield* apex.feedbackList(limit)
-
-    return HttpServerResponse.jsonUnsafe({ reports }, { headers: { "cache-control": "no-store" } })
-  })
-
-  const feedbackImage = Effect.fn("gateway.feedbackImage")(function* (id: number, trace: string) {
-    const request = yield* HttpServerRequest
-
-    if (!isAdminBearer(request.headers["authorization"], adminToken)) {
-      return json(
-        {
-          error: "feedback images need Authorization: Bearer <OPENBELT_ADMIN_TOKEN>",
-          code: "unauthorized",
-          trace,
-        },
-        401,
-      )
-    }
-
-    const found = yield* apex.feedbackImage(id)
-
-    if (found === null)
-      return json({ error: "No image for that report.", code: "missing", trace }, 404)
-
-    return HttpServerResponse.uint8Array(new Uint8Array(Buffer.from(found.base64, "base64")), {
-      contentType: found.type,
-      headers: { "cache-control": "no-store" },
-    })
-  })
-
   const manage = Effect.fn("gateway.manage")(function* (
     workspace: Workspace,
     origin: string,
@@ -354,8 +279,6 @@ export const openGatewayOpsAdmin = (ctx: GatewayContext) => {
   return {
     admin,
     inventory,
-    feedback,
-    feedbackImage,
     manage,
   }
 }

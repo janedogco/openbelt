@@ -6,6 +6,8 @@ import groupIconScriptSource from "@openbelt/client/pages-shared-group-icon.brow
 import pageScriptSource from "@openbelt/client/pages-shared-page.browser.js" with { type: "text" }
 import { agentMark } from "../ui/agents.ts"
 import { colorOfName } from "../../lib/colors.ts"
+import { downloadsEnabled } from "../../lib/downloads.ts"
+import { scimEnabled } from "../../lib/features.ts"
 import { GROUP_ICON_NAMES, GROUP_ICON_WORDS, GROUP_ICONS } from "@openbelt/model/group-icons"
 import { avatarSpan, copyField, headingHtml, icon, sub } from "../home/index.ts"
 import { html, joinHtml, rawHtml, renderHtml, type HtmlPart, type SafeHtml } from "../ui/html.ts"
@@ -280,7 +282,9 @@ const madePanel = (made: NonNullable<Notice["made"]>, mcp: string): SafeHtml => 
   const install = `curl -fsSL ${mcp.replace(/\/mcp$/, "")}/install | sh -s -- --token "$OPENBELT_TOKEN" -y\nopenbelt app deploy ./my-app`
 
   const tabs = [
-    { id: "cli", name: "CLI", inner: copyField(install, "commands") },
+    ...(downloadsEnabled()
+      ? [{ id: "cli", name: "CLI", inner: copyField(install, "commands") }]
+      : []),
     {
       id: "mcp",
       name: "MCP",
@@ -685,16 +689,16 @@ export const peopleTabs = (
   on: "people" | "groups" | "sync",
   scim: WorkspaceData["scim"],
 ): SafeHtml => {
-  const sync = html`Sync${syncState(scim).dot}`
+  const tabs: ReadonlyArray<readonly ["people" | "groups" | "sync", string, SafeHtml | string]> = [
+    ["people", "/admin/people", "People"],
+    ["groups", "/admin/groups", "Groups"],
+    ...(scimEnabled()
+      ? ([["sync", "/admin/sync", html`Sync${syncState(scim).dot}`]] as const)
+      : []),
+  ]
 
   return html`<nav class="tabs" aria-label="People">
-    ${(
-      [
-        ["people", "/admin/people", "People"],
-        ["groups", "/admin/groups", "Groups"],
-        ["sync", "/admin/sync", sync],
-      ] as const
-    ).map(
+    ${tabs.map(
       ([key, href, text]) =>
         html`<a href="${href}" ${key === on ? html` aria-current="page"` : ""}>${text}</a>`,
     )}

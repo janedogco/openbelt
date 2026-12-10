@@ -129,6 +129,13 @@ export type HttpHandlersDeps = {
     actor: Actor,
     trace: string,
   ) => Effect.Effect<Doc, Refused | Denied | Missing | Conflict, Runtime.HoldingTurn>
+  readonly writeMany: (
+    env: string | undefined,
+    collection: string,
+    writes: ReadonlyArray<BatchWrite>,
+    actor: Actor,
+    trace: string,
+  ) => Effect.Effect<Array<Doc>, Refused | Denied | Missing | Conflict, Runtime.HoldingTurn>
   readonly writeProblem: (
     target: Target,
     collection: string,

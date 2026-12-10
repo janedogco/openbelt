@@ -7,7 +7,7 @@ import type { HttpClientError } from "effect/http"
 import { type Json, Refused } from "@openbelt/model"
 import { type Answer, exchange, firstWords, textUpTo } from "../lib/outbound.ts"
 import { bearerChallenge, LIMITED } from "./signins/oauth-wire.ts"
-import { correlation, pinned, redact } from "./upstream-egress.ts"
+import { correlation, pinned, redact } from "../lib/upstream-egress.ts"
 import {
   type Attempt,
   CLIENT_INFO,

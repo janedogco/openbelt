@@ -1,24 +1,59 @@
-import { studioKeylessFallback } from "../ai/index.ts"
-import type { AiRuntimeConfig } from "../ai/schemas.ts"
+import { type AiRuntimeConfig, studioKeylessFallback } from "../lib/ai-shared.ts"
 import { colorOfName } from "../lib/colors.ts"
 import { appIconSvg } from "@openbelt/model/app-icons"
 import { appOfHost, inWorkspace } from "@openbelt/model/hosts"
-import { htmlOf, json, pathOf, sameHost, WORKSPACE_PAGE } from "../lib/http.ts"
+import { crossOrigin, htmlOf, json, sameHost, WORKSPACE_PAGE } from "../lib/http.ts"
 import type { Listed } from "../objects/workspace/directory.ts"
-import { type Card, type SidebarData, type SidebarItem } from "../web/home/index.ts"
+import {
+  type Card,
+  sidebarDataOf,
+  sidebarItemOf,
+  type WorkspaceNavPage,
+} from "../web/home/index.ts"
 import { isSlug, WorkspaceName } from "@openbelt/model"
 import { challengeHeader } from "../auth/oauth.ts"
 import { type Admission, refusalOf } from "../people/index.ts"
 import { catalogIcon } from "../connections/providers.ts"
-import { attemptCookie } from "../auth/session.ts"
+import { attemptCookie, inForeignFrame } from "../auth/session.ts"
 import { type Ask, deniedPage, refusedPage, type SettingsTop } from "../web/pages/index.ts"
-import { type Starter, STARTERS } from "../objects/workspace/starters.ts"
-import { tellYourHuman } from "../web/public/welcome.ts"
+import { type Starter, starterOf } from "../objects/workspace/starters.ts"
+import { tellYourHuman } from "../web/public/agent-text.ts"
+import {
+  matchPluginRoute,
+  platformPlugins,
+  type PluginRouteResponse,
+  type RegisteredSettingsPage,
+} from "../plugins/kernel/index.ts"
 import * as Effect from "effect/Effect"
 import { HttpServerRequest } from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
+
+const decodeFormText = Schema.decodeUnknownOption(Schema.String)
+
+export const multipartFields = (bytes: Uint8Array<ArrayBuffer>, contentType: string) =>
+  Effect.promise(async () => {
+    const parsed = await new Response(bytes, { headers: { "content-type": contentType } })
+      .formData()
+      .catch(() => new FormData())
+
+    const fields: Record<string, string> = {}
+    let file: File | undefined
+
+    parsed.forEach((value, key) => {
+      if (value instanceof File) file = value
+      else fields[key] = Option.getOrElse(decodeFormText(value), () => "")
+    })
+
+    if (file !== undefined) {
+      fields["type"] = file.type
+      fields["base64"] = new Uint8Array(await file.arrayBuffer()).toBase64()
+    }
+
+    return fields
+  })
 
 /** /_oauth/callback/<family>: where sign-ins with OpenBelt's own app at a provider come back (platform-apps.ts). */
 export const PLATFORM_CALLBACK = /^\/_oauth\/callback\/([a-z][a-z0-9-]{0,29})$/
@@ -77,7 +112,7 @@ export const signInFirst = (
   HttpServerResponse.setHeader(
     json(
       {
-        error: `${tellYourHuman(origin, `the workspace ${workspace}`, mcpPath)}. A client that can't sign in sends Authorization: Bearer <API token>, made in ${origin}/agents.`,
+        error: `${tellYourHuman(origin, `the workspace ${workspace}`, mcpPath, platformPlugins.oauthDevices().enabled)}. A client that can't sign in sends Authorization: Bearer <API token>, made in ${origin}/agents.`,
         code: "unauthorized",
         trace,
       },
@@ -113,7 +148,7 @@ export const outsideFrame = (url: URL) => {
 }
 
 export const NO_FRONT_DOOR_NEEDED =
-  /^\/(mcp(\/directory)?|_api\/v1\/.*|auth\.md|_ops\/.*|scim\/v2(\/.*)?|_tls\/ask|_health|favicon\.(ico|svg)|apple-touch-icon(-precomposed)?\.png|\.well-known\/oauth-(protected-resource(\/mcp(\/directory)?)?|authorization-server)|_oauth\/(token|register|revoke|device_authorization|clients\/[^/]+\.json))$/
+  /^\/(mcp(\/directory)?|_api\/v1\/.*|auth\.md|_ops\/.*|scim\/v2(\/.*)?|_tls\/ask|_health|_fonts\/(inter|inter-tight|jetbrains-mono)\.woff2|favicon\.(ico|svg)|apple-touch-icon(-precomposed)?\.png|\.well-known\/oauth-(protected-resource(\/mcp(\/directory)?)?|authorization-server)|_oauth\/(token|register|revoke|device_authorization|clients\/[^/]+\.json))$/
 
 export const OPERATOR_ROUTE = /^\/(_ops\/.*|_health|_tls\/ask)$/
 
@@ -198,39 +233,17 @@ export const signedOut = Effect.fnUntraced(function* (
 
   return HttpServerResponse.redirect(
     `${workspaceOrigin}/signin?next=${encodeURIComponent(returnTo)}&attempt=${attempt}`,
-    { status: 302, headers: { "cache-control": "no-store", "set-cookie": attemptCookie(attempt) } },
+    {
+      status: 302,
+      headers: {
+        "cache-control": "no-store",
+        "set-cookie": attemptCookie(attempt, inForeignFrame(request.headers)),
+      },
+    },
   )
 })
 
-export const sidebarItemOf = (app: Listed, time?: string): SidebarItem => {
-  const base = {
-    name: app.name,
-    title: app.title,
-    color: app.color ?? colorOfName(app.name),
-    icon: appIconSvg(app.icon),
-  }
-
-  return time === undefined ? base : { ...base, time }
-}
-
-export const sidebarDataOf = (
-  got: {
-    readonly pinned: ReadonlyArray<Listed>
-    readonly newest: ReadonlyArray<{ readonly app: Listed; readonly time: string }>
-    readonly counts: { readonly all: number; readonly yours: number }
-  },
-  starters: number,
-  form: string | null,
-  needs = 0,
-  requests = 0,
-): SidebarData => ({
-  pinned: got.pinned.map((app) => sidebarItemOf(app)),
-  newest: got.newest.map((r) => sidebarItemOf(r.app, r.time)),
-  counts: { all: got.counts.all, yours: got.counts.yours, starters },
-  needs,
-  requests,
-  form,
-})
+export { sidebarDataOf, sidebarItemOf }
 
 export const adminsOnly = (
   workspace: WorkspaceName,
@@ -361,26 +374,6 @@ export const backTo = (text: string | null | undefined, workspaceOrigin: string)
     : null
 }
 
-export const safeAiReturn = (asked: string, workspaceOrigin: string): string => {
-  const trimmed = asked.trim()
-
-  if (trimmed === "") return "/_ai/connect"
-
-  const app = backTo(trimmed, workspaceOrigin)
-
-  if (app !== null) return app
-
-  if (URL.canParse(trimmed, workspaceOrigin)) {
-    const to = new URL(trimmed, workspaceOrigin)
-    const ws = new URL(workspaceOrigin)
-
-    if ((to.protocol === "http:" || to.protocol === "https:") && to.origin === ws.origin)
-      return pathOf(to)
-  }
-
-  return "/_ai/connect"
-}
-
 export const hasStudioAi = (
   aiInfo:
     | { readonly ok: false }
@@ -425,7 +418,7 @@ export const starterPictureVersion = (starter: Starter) => starter.hash.slice(0,
 
 /** GET /_starters/<name>/picture[?theme=dark]: a starter's picture made ahead, the same for every workspace (the Starters tab's cards). */
 export const starterPicture = (name: string, url: URL) => {
-  const starter = STARTERS.find((s) => s.name === name)
+  const starter = starterOf(name)
 
   if (starter === undefined || starter.picture.kind !== "current")
     return HttpServerResponse.text("No picture.\n", { status: 404 })
@@ -517,3 +510,158 @@ export const refererEnv = (referer: string | undefined, origin: string) => {
 
   return /^\/_preview\/([^/]+)\//.exec(new URL(referer).pathname)?.[1]
 }
+
+export const signInFooterNotes = (workspace: string) => {
+  const notes: Array<{
+    readonly text: string
+    readonly href?: string | undefined
+    readonly linkLabel?: string | undefined
+  }> = []
+
+  for (const slot of platformPlugins.uiSlots("signin-footer")) {
+    try {
+      const rendered = slot.render({ workspace })
+
+      if (rendered !== null && rendered.text.trim().length > 0) notes.push(rendered)
+    } catch {
+      // Isolate throwing plugin UI slots so sign-in pages never break.
+    }
+  }
+
+  return notes
+}
+
+export const dispatchPluginRoute = Effect.fnUntraced(function* (
+  host: "base" | "workspace",
+  url: URL,
+  path: string,
+  trace: string,
+  workspace?: { readonly id: string; readonly name: string },
+  viewer?: { readonly email: string; readonly name: string },
+  cookieViewer = false,
+  tier?: "profile" | "local",
+) {
+  const request = yield* HttpServerRequest
+
+  const matched = platformPlugins
+    .routes(tier)
+    .flatMap((route, index) => {
+      if (
+        route.host !== host ||
+        (route.method !== undefined && route.method !== "*" && route.method !== request.method)
+      ) {
+        return []
+      }
+
+      const hit = matchPluginRoute(route.path, path)
+
+      return hit === undefined ? [] : [{ route, hit, index }]
+    })
+    .toSorted((a, b) => b.hit.specificity - a.hit.specificity || a.index - b.index)
+
+  if (matched.length === 0) return undefined
+
+  if (
+    request.method !== "GET" &&
+    request.method !== "HEAD" &&
+    request.method !== "OPTIONS" &&
+    (host === "workspace" || viewer !== undefined)
+  ) {
+    const crossed = crossOrigin(request.headers, url.origin)
+
+    if (
+      crossed !== undefined ||
+      (cookieViewer && request.headers["sec-fetch-site"] !== "same-origin")
+    ) {
+      return json(
+        {
+          error: `Cross-site ${request.method} requests to plugin routes are refused.`,
+          code: "denied",
+          trace,
+        },
+        403,
+      )
+    }
+  }
+
+  for (const { route, hit } of matched) {
+    const headersObj: Record<string, string | undefined> = {}
+
+    for (const [k, v] of Object.entries(request.headers)) headersObj[k] = v
+
+    const fallback: PluginRouteResponse = {
+      status: 500,
+      contentType: "application/json",
+      body: JSON.stringify({ error: `plugin route ${route.pluginId} failed`, trace }),
+    }
+
+    const pluginRes = yield* route
+      .handle({
+        method: request.method,
+        path,
+        params: hit.params,
+        url,
+        headers: headersObj,
+        bodyText: () => request.text.pipe(Effect.orElseSucceed(() => "")),
+        workspace,
+        viewer,
+        trace,
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(`plugin route ${route.pluginId} ${path} failed`, cause).pipe(
+            Effect.as(fallback),
+          ),
+        ),
+      )
+
+    if (pluginRes !== undefined) {
+      const status = pluginRes.status ?? 200
+      const isText = Predicate.isString(pluginRes.body)
+
+      const defaultContentType = isText ? "text/plain; charset=utf-8" : "application/octet-stream"
+
+      const baseHeaders = {
+        "content-type": pluginRes.contentType ?? defaultContentType,
+      }
+
+      const outHeaders =
+        pluginRes.headers === undefined ? baseHeaders : { ...baseHeaders, ...pluginRes.headers }
+
+      if (Predicate.isString(pluginRes.body)) {
+        return HttpServerResponse.text(pluginRes.body, {
+          status,
+          headers: outHeaders,
+        })
+      }
+
+      if (pluginRes.body instanceof Uint8Array) {
+        return HttpServerResponse.uint8Array(pluginRes.body, {
+          status,
+          headers: outHeaders,
+        })
+      }
+
+      return HttpServerResponse.fromWeb(
+        new Response(pluginRes.body, {
+          status,
+          headers: outHeaders,
+        }),
+      )
+    }
+  }
+
+  return undefined
+})
+
+export const pluginSettingsHref = (page: RegisteredSettingsPage): string =>
+  page.adminOnly === false ? `/settings/${page.slug}` : `/admin/${page.slug}`
+
+export const pluginSettingsNavPages = (): ReadonlyArray<WorkspaceNavPage> =>
+  platformPlugins.settingsPages().map((page) => ({
+    place: `slot:${page.slug}` as const,
+    name: page.name,
+    href: pluginSettingsHref(page),
+    glyph: page.glyph ?? "settings",
+    admin: page.adminOnly !== false,
+  }))

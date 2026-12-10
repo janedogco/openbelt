@@ -14,6 +14,8 @@ import { connectionLabel } from "../connections/labels.ts"
 import { providerAt, providerById } from "../connections/providers.ts"
 import { connectUrl } from "../connections/signins/context.ts"
 import { clientDocument } from "../connections/signins/oauth-client.ts"
+import type { AiGatewayHandle } from "../plugins/contracts/index.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 import {
   type AgentView,
   deniedPage,
@@ -34,10 +36,17 @@ import {
   readFlash,
   viewAsCookie,
 } from "./context.ts"
+import { multipartFields } from "./helpers.ts"
 import { openGatewaySettingsAccount } from "./settings-account.ts"
-import { openGatewaySettingsAi } from "./settings-ai.ts"
+import { isDisabledSettingsRoute } from "./settings-disabled.ts"
 import { openGatewaySettingsPush } from "./settings-push.ts"
 import { openGatewaySettingsWorkspace } from "./settings-workspace.ts"
+import {
+  handlePluginSettingsAction,
+  pluginSettingsPageResponse,
+  resolvePluginSettingsAction,
+  tryPluginSettingsGet,
+} from "./plugin-settings.ts"
 import * as Effect from "effect/Effect"
 import { HttpServerRequest } from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
@@ -46,30 +55,6 @@ import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 
 const decodeAction = Schema.decodeUnknownOption(SettingsAction)
-
-const decodeFormText = Schema.decodeUnknownOption(Schema.String)
-
-const multipartFields = (bytes: Uint8Array<ArrayBuffer>, contentType: string) =>
-  Effect.promise(async () => {
-    const parsed = await new Response(bytes, { headers: { "content-type": contentType } })
-      .formData()
-      .catch(() => new FormData())
-
-    const fields: Record<string, string> = {}
-    let file: File | undefined
-
-    parsed.forEach((value, key) => {
-      if (value instanceof File) file = value
-      else fields[key] = Option.getOrElse(decodeFormText(value), () => "")
-    })
-
-    if (file !== undefined) {
-      fields["type"] = file.type
-      fields["base64"] = new Uint8Array(await file.arrayBuffer()).toBase64()
-    }
-
-    return fields
-  })
 
 /** A settings change sent from somewhere other than this workspace's own pages (another origin, or a script without its headers). */
 const NOT_FROM_HERE = "This change didn't come from one of this workspace's pages."
@@ -138,17 +123,15 @@ const importJsonOriginOk = (req: HttpServerRequest, origin: string) => {
 
 const decodeSection = Schema.decodeUnknownOption(Section)
 
-export const openGatewaySettings = (ctx: GatewayContext) => {
+export const openGatewaySettings = (ctx: GatewayContext, aiGateway: AiGatewayHandle) => {
   const { workspaces, session, names, viewerOf, pageWhoOf, admit, topOf } = ctx
 
   const { settings, signInReturned, connectNow, connectionTokenRoute } =
     openGatewaySettingsAccount(ctx)
 
-  const { aiConnectPage } = openGatewaySettingsAi(ctx)
   const { themePost, pushAppRoute, pushRoute } = openGatewaySettingsPush(ctx)
 
-  const { settingsAppearance, settingsDevices, workspaceSettings, events } =
-    openGatewaySettingsWorkspace(ctx)
+  const ws = openGatewaySettingsWorkspace(ctx)
 
   const viewAsPost = Effect.fn("gateway.viewAsPost")(function* (
     workspace: Workspace,
@@ -225,7 +208,16 @@ export const openGatewaySettings = (ctx: GatewayContext) => {
     )
 
     // A member's pages: where they are, if they can open it; else Connections, their first.
-    const theirs = /^\/(connections(\/|$)|agents(\/|$)|$|\?)/.test(back) ? back : "/connections"
+    const connectionsOn = platformPlugins.connections().enabled
+
+    const theirs = (connectionsOn
+      ? /^\/(connections(\/|$)|agents(\/|$)|$|\?)/
+      : /^\/(agents(\/|$)|$|\?)/
+    ).test(back)
+      ? back
+      : connectionsOn
+        ? "/connections"
+        : "/agents"
 
     return HttpServerResponse.redirect(theirs, {
       status: 303,
@@ -282,22 +274,46 @@ export const openGatewaySettings = (ctx: GatewayContext) => {
 
     const asked = decodeAction(action)
 
-    if (Option.isNone(asked))
+    const slot = Option.isSome(asked)
+      ? undefined
+      : platformPlugins.settingsSlots().find((candidate) => candidate.actions.includes(action))
+
+    const resolvedPlugin =
+      Option.isSome(asked) || slot !== undefined ? undefined : resolvePluginSettingsAction(action)
+
+    const pluginPage = resolvedPlugin?.page
+
+    if (Option.isNone(asked) && slot === undefined && pluginPage === undefined)
       return yield* refuse(
         `there's no settings action "${action}"`,
         null,
         "There's no such change.",
       )
 
-    if (isAdminAction(asked.value) !== adminOnly)
+    if (Option.isSome(asked)) {
+      if (isAdminAction(asked.value) !== adminOnly)
+        return yield* refuse(
+          `"${action}" is posted to ${actionPath(asked.value)}`,
+          null,
+          "Reload the page and try again.",
+        )
+    } else if (slot !== undefined && slot.adminOnly !== adminOnly) {
       return yield* refuse(
-        `"${action}" is posted to ${actionPath(asked.value)}`,
+        `"${action}" is posted to ${slot.adminOnly ? `/admin/${action}` : `/settings/${action}`}`,
         null,
         "Reload the page and try again.",
       )
+    } else if (pluginPage !== undefined && (pluginPage.adminOnly !== false) !== adminOnly) {
+      return yield* refuse(
+        `"${action}" is posted to ${pluginPage.adminOnly !== false ? `/admin/${action}` : `/settings/${action}`}`,
+        null,
+        "Reload the page and try again.",
+      )
+    }
 
     const limit =
-      asked.value === "connections/icon" || asked.value === "avatar" || asked.value === "icon"
+      Option.isSome(asked) &&
+      (asked.value === "connections/icon" || asked.value === "avatar" || asked.value === "icon")
         ? 1_000_000
         : 20_000
 
@@ -333,12 +349,37 @@ export const openGatewaySettings = (ctx: GatewayContext) => {
 
     const { form: _, ...rest } = fields
 
+    if (resolvedPlugin !== undefined) {
+      const done = yield* handlePluginSettingsAction(
+        ctx,
+        resolvedPlugin.page,
+        resolvedPlugin.action,
+        rest,
+        workspace,
+        viewer,
+        trace,
+      )
+
+      const rendered = yield* pluginSettingsPageResponse(
+        ctx,
+        resolvedPlugin.page,
+        workspace,
+        url,
+        trace,
+        done,
+      )
+
+      if (rendered !== undefined) return rendered
+    }
+
+    const actionName = Option.isSome(asked) ? asked.value : action
+
     const done = yield* workspaces
       .getByName(workspace.id)
-      .accountAction(workspace.name, viewer, asked.value, rest, trace, workspaceOrigin)
+      .accountAction(workspace.name, viewer, actionName, rest, trace, workspaceOrigin)
 
     // Renamed: this process knows the new name at once (the others within DIRECTORY_FRESH_MS), for the page it goes on to.
-    if (asked.value === "rename" && done.ok) yield* names.reread()
+    if (Option.isSome(asked) && asked.value === "rename" && done.ok) yield* names.reread()
 
     if (!done.ok) {
       yield* Effect.logInfo(`${viewer.email}: settings ${action} refused: ${done.message}`).pipe(
@@ -355,6 +396,16 @@ export const openGatewaySettings = (ctx: GatewayContext) => {
           ? { "cache-control": "no-store", "set-cookie": flashCookie(done) }
           : { "cache-control": "no-store" },
       })
+
+    if (Option.isNone(asked)) {
+      if (slot !== undefined) return yield* ws.renderSettingsSlot(slot, workspace, url, trace, done)
+
+      return yield* refuse(
+        `there's no settings action "${action}"`,
+        viewer,
+        "There's no such change.",
+      )
+    }
 
     if (asked.value === "allow" && done.ok && back !== null)
       return HttpServerResponse.redirect(back, {
@@ -380,7 +431,7 @@ export const openGatewaySettings = (ctx: GatewayContext) => {
 
     return after === "connections" || after === "agents"
       ? yield* settings(workspace, workspaceOrigin, url, after, done, rest, trace, agent)
-      : yield* workspaceSettings(workspace, url, after, done, trace, rest)
+      : yield* ws.workspaceSettings(workspace, url, after, done, trace, rest)
   })
 
   /** Settings (/settings): who you are, the workspace's pages you may open, the theme, Sign out. */
@@ -398,7 +449,11 @@ export const openGatewaySettings = (ctx: GatewayContext) => {
     const holder = workspaces.getByName(workspace.id)
 
     const [admission, aiInfo, top] = yield* Effect.all(
-      [holder.admit(who.viewer), holder.aiConnectInfo(who.viewer), topOf(workspace, url, who)],
+      [
+        holder.admit(who.viewer),
+        platformPlugins.ai().connectInfo(workspace.id, who.viewer),
+        topOf(workspace, url, who),
+      ],
       { concurrency: 3 },
     )
 
@@ -440,6 +495,10 @@ export const openGatewaySettings = (ctx: GatewayContext) => {
     trace: string,
   ) {
     const request = yield* HttpServerRequest
+
+    if (isDisabledSettingsRoute(path, request.method))
+      return HttpServerResponse.text("Not found.\n", { status: 404 })
+
     const sheet = path === "/connections" ? url.searchParams.get("c") : null
 
     if (sheet !== null && request.method === "GET") {
@@ -597,18 +656,27 @@ export const openGatewaySettings = (ctx: GatewayContext) => {
       return withFlash(yield* settings(workspace, workspaceOrigin, url, "agents", flash, {}, trace))
 
     if (path === "/_ai/connect" || path.startsWith("/_ai/connect/"))
-      return yield* aiConnectPage(workspace, workspaceOrigin, url, trace)
+      return (
+        (yield* aiGateway.routeSettingsAi(workspace, workspaceOrigin, url, trace)) ??
+        HttpServerResponse.text("Not found.\n", { status: 404 })
+      )
 
     if ((path === "/settings" || path === "/settings/") && request.method === "GET")
       return withFlash(yield* settingsHome(workspace, url, trace, flash))
 
     if (path === "/settings/devices" && request.method === "GET")
-      return withFlash(yield* settingsDevices(workspace, url, trace, flash))
+      return withFlash(yield* ws.settingsDevices(workspace, url, trace, flash))
 
     if (path === "/settings/appearance" && request.method === "GET")
-      return withFlash(yield* settingsAppearance(workspace, url, trace, flash))
+      return withFlash(yield* ws.settingsAppearance(workspace, url, trace, flash))
 
     const mine = /^\/settings\/(.+)$/.exec(path)?.[1]
+
+    if (request.method === "GET") {
+      const rendered = yield* tryPluginSettingsGet(ctx, mine, false, workspace, url, trace, flash)
+
+      if (rendered !== undefined) return withFlash(rendered)
+    }
 
     if (mine !== undefined && request.method === "POST")
       return yield* settingsPost(workspace, workspaceOrigin, url, mine, false, trace)
@@ -621,6 +689,9 @@ export const openGatewaySettings = (ctx: GatewayContext) => {
 
     if ((below === "view-as" || below === "view-as/stop") && request.method === "POST")
       return yield* viewAsPost(workspace, url, below === "view-as/stop", trace)
+
+    if (below === "events/run" && request.method === "GET")
+      return yield* ws.eventRunDetail(workspace, url, trace)
 
     if (below === "view-as/people" && request.method === "GET") {
       const { viewer } = yield* viewerOf(false, url.host)
@@ -884,7 +955,21 @@ export const openGatewaySettings = (ctx: GatewayContext) => {
     const workspacePage = below === undefined ? undefined : workspacePageAt(below)
 
     if (workspacePage !== undefined && request.method === "GET")
-      return withFlash(yield* workspaceSettings(workspace, url, workspacePage, flash, trace))
+      return withFlash(yield* ws.workspaceSettings(workspace, url, workspacePage, flash, trace))
+
+    const slot =
+      below === undefined
+        ? undefined
+        : platformPlugins.settingsSlots().find((candidate) => candidate.nav.slug === below)
+
+    if (slot !== undefined && request.method === "GET")
+      return withFlash(yield* ws.renderSettingsSlot(slot, workspace, url, trace, flash))
+
+    if (request.method === "GET") {
+      const rendered = yield* tryPluginSettingsGet(ctx, below, true, workspace, url, trace, flash)
+
+      if (rendered !== undefined) return withFlash(rendered)
+    }
 
     // Agents is anyone's page, at /agents.
     const section = below === undefined || below === "agents" ? Option.none() : decodeSection(below)
@@ -892,9 +977,9 @@ export const openGatewaySettings = (ctx: GatewayContext) => {
     if (Option.isSome(section) && request.method === "GET")
       return withFlash(
         yield* Match.value(section.value).pipe(
-          Match.when("events", () => events(workspace, url, trace, flash)),
+          Match.when("events", () => ws.events(workspace, url, trace, flash)),
           Match.when(Match.is("people", "groups", "sync"), (kind) =>
-            workspaceSettings(workspace, url, { kind }, flash, trace),
+            ws.workspaceSettings(workspace, url, { kind }, flash, trace),
           ),
           Match.orElse((kind) => settings(workspace, workspaceOrigin, url, kind, flash, {}, trace)),
         ),

@@ -15,15 +15,26 @@ import { AUTO_UPDATE_HEADER, AppName, THEME_HEADER, Viewer } from "@openbelt/mod
  */
 export const COOKIE = "__Host-openbelt_session"
 
+/**
+ * Whether this request loads a cross-site frame: an app's host in the workspace's frame under `*.localhost`, where every name is
+ * cross-site to every other (on a real domain the workspace and its apps are same-site). A browser neither keeps nor sends a
+ * SameSite=Lax cookie there, so the app's host could never finish signing in.
+ */
+export const inForeignFrame = (headers: Readonly<Record<string, string | undefined>>) =>
+  headers["sec-fetch-dest"] === "iframe" && headers["sec-fetch-site"] === "cross-site"
+
+/** How a cookie is kept: on a link followed from elsewhere, or (`framed`) in a cross-site frame, kept apart for the page around it (Partitioned), so a page from anywhere else never sends it. */
+const kept = (framed: boolean) => (framed ? "SameSite=None; Partitioned" : "SameSite=Lax")
+
 /** Sets the session cookie on this host until `until`: never readable by a page's scripts, and sent on a link followed from elsewhere. */
-export const sessionCookie = (value: string, until: number) =>
-  `${COOKIE}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${Math.max(0, Math.floor((until - Date.now()) / 1000))}`
+export const sessionCookie = (value: string, until: number, framed = false) =>
+  `${COOKIE}=${value}; Path=/; Secure; HttpOnly; ${kept(framed)}; Max-Age=${Math.max(0, Math.floor((until - Date.now()) / 1000))}`
 
 /** An app's host gives the browser it sends to sign in this nonce, and takes a session back only in a ticket made for it. */
 export const ATTEMPT_COOKIE = "__Host-openbelt_attempt"
 
-export const attemptCookie = (value: string) =>
-  `${ATTEMPT_COOKIE}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600`
+export const attemptCookie = (value: string, framed = false) =>
+  `${ATTEMPT_COOKIE}=${value}; Path=/; Secure; HttpOnly; ${kept(framed)}; Max-Age=600`
 
 export const CLEARED_COOKIE = `${COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`
 
@@ -197,47 +208,6 @@ export const outsideHeaders = (sent: Readonly<Record<string, string>>) => {
   for (const name of GATEWAY_HEADERS) headers.delete(name)
 
   return headers
-}
-
-/**
- * A name the front door sent as an RFC 2047 encoded word (=?utf-8?b?...?= or =?utf-8?q?...?=, as
- * tailscale serve and frontdoor.ts send one that isn't ASCII) decoded; any other value as it is.
- */
-const encodedWord = (value: string) => {
-  const word = /^=\?utf-8\?([bq])\?([^?]*)\?=$/i.exec(value.trim())
-
-  if (word === null) return value
-
-  const [, kind = "", text = ""] = word
-
-  try {
-    const bytes =
-      kind.toLowerCase() === "b"
-        ? Uint8Array.fromBase64(text)
-        : Uint8Array.from(text.replaceAll("_", " ").match(/=[0-9a-f]{2}|[^]/gi) ?? [], (c) =>
-            c.length === 3 ? Number.parseInt(c.slice(1), 16) : c.charCodeAt(0),
-          )
-
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes)
-  } catch {
-    return value
-  }
-}
-
-export const frontDoorViewer = (
-  email: string | undefined,
-  name: string | undefined,
-  userAgent: string | undefined,
-): Viewer | null => {
-  const login = (email ?? "").trim().toLowerCase()
-
-  if (login === "" || (userAgent ?? "").includes("OpenBeltCheck/")) return null
-
-  const shown = encodedWord(name ?? "")
-    .trim()
-    .slice(0, 100)
-
-  return { email: login, name: shown === "" ? (login.split("@")[0] ?? login) : shown }
 }
 
 const base64url = (bytes: Uint8Array) =>

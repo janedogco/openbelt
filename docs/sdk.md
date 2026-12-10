@@ -29,6 +29,7 @@ Keep one mutable document per entity (a card, a vote) and update it in place rat
 | Method                                                 | Behavior                                                                                                                                                                                                                                                                                                                                                                           |
 | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `add(data)`                                            | Creates a document with a generated id and returns it.                                                                                                                                                                                                                                                                                                                             |
+| `addMany(docs)`                                        | Creates 1-500 documents in one atomic transaction (all or none) and returns the created documents.                                                                                                                                                                                                                                                                                 |
 | `get(id)`                                              | Resolves to the document or `null` (200 with `null`, not a failed request).                                                                                                                                                                                                                                                                                                        |
 | `set(id, data, { ifSeq? })`                            | Creates or replaces `id` (1-100 chars: letters, digits, `_ . : @ + -`).                                                                                                                                                                                                                                                                                                            |
 | `update(id, patch, { ifSeq? })`                        | Shallow-merges fields into `id` (nested objects replace whole). 404 if missing.                                                                                                                                                                                                                                                                                                    |
@@ -46,7 +47,7 @@ Keep one mutable document per entity (a card, a vote) and update it in place rat
 
 For imports and seed data, call `collection_add` with `docs: [{ data }, ...]` in groups of 100,
 up to 500 per call. Use one call per group instead of a loop of single-document calls or
-`Promise.all` of individual writes. The browser SDK's `add(data)` still writes one document.
+`Promise.all` of individual writes. From a page, use `db.collection(name).addMany(docs)` for batch inserts (1-500 documents in one transaction, up to 256 KB per request).
 
 ```json
 {
@@ -67,7 +68,7 @@ Do not wait to accumulate a batch for a person's interactive write.
 
 ## Using another app's data
 
-Apps in the same workspace can read each other's collections. Discover apps with `search` and inspect schemas with `app_info` (`about`, `docs`, `lastWrite`, `writable`, `rules`, and a newest-doc sample). Treat `openbelt.json`'s `about` as the contract; if absent, read the app with `app_files` before relying on field names.
+Apps in the same workspace can read each other's collections. Discover apps with `search({ query })` and inspect schemas with `app_info` (`about`, `docs`, `lastWrite`, `writable`, `rules`, and a newest-doc sample). Treat `openbelt.json`'s `about` as the contract; if absent, read the app with `app_files` before relying on field names.
 
 ```js
 import { db } from "/sdk.js"

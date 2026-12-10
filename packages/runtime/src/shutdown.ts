@@ -17,7 +17,25 @@ const DRAIN_MS = 5000
  * 250 ms (scripts/ops/deploy/proxy.ts, health_fails 1), so 600 ms gives it two full checks to stop routing here before the socket closes. */
 const UNHEALTHY_FIRST_MS = 600
 
+const SIGNALS = ["SIGTERM", "SIGINT"] as const
+
+type Signal = (typeof SIGNALS)[number]
+
+const codeOf = (signal: Signal) => (signal === "SIGTERM" ? 143 : 130)
+
 let stoppingSince: number | undefined
+
+/** The stop signal that came while this process was starting (keepStopSignals), for stopOnSignals to act on. */
+let kept: Signal | undefined
+
+/** A second signal exits at once, as it does once the process serves. */
+const keep = (signal: Signal) => () => {
+  if (kept !== undefined) process.exit(codeOf(signal))
+
+  kept = signal
+}
+
+const KEEP = { SIGTERM: keep("SIGTERM"), SIGINT: keep("SIGINT") } as const
 
 /** Whether this process is stopping (/_health answers 503 then). */
 export const stopping = () => stoppingSince !== undefined
@@ -27,8 +45,12 @@ const capped = async (work: Promise<unknown>, ms: number) => {
   await Promise.race([work.catch(() => undefined), Bun.sleep(ms)])
 }
 
-const stop = async (server: Server<unknown>, signal: "SIGTERM" | "SIGINT") => {
-  const code = signal === "SIGTERM" ? 143 : 130
+const stop = async (
+  server: Server<unknown>,
+  signal: Signal,
+  onBeforeExit?: () => Promise<void>,
+) => {
+  const code = codeOf(signal)
   const began = Date.now()
   const step = (what: string) => say("info", `shutdown: ${what}`, { ms: Date.now() - began })
 
@@ -66,19 +88,34 @@ const stop = async (server: Server<unknown>, signal: "SIGTERM" | "SIGINT") => {
 
   await capped(stopHost(), 6000)
   step(`stopped ${awake} objects (${awakeHere().size} still awake)`)
+
+  if (onBeforeExit !== undefined) await capped(onBeforeExit(), 1000)
   endSandboxes()
   await capped(stopExport(), 1000)
   step("done; exiting")
   process.exit(code)
 }
 
-/** Stop in order on SIGTERM or SIGINT (a second one exits at once). */
-export const stopOnSignals = (server: Server<unknown>) => {
-  for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    process.on(signal, () => {
-      if (stopping()) process.exit(signal === "SIGTERM" ? 143 : 130)
+/**
+ * Keep a stop signal that comes before this process serves, for stopOnSignals. Once the supervisor lets the platform's processes
+ * serve, the others can call this one's objects (actor-peers.ts), also while this one is still starting. A signal's default ended
+ * it at once then, and the requests the others had in flight for its objects failed (RpcCallError: the socket connection was
+ * closed; a write's 500, a tool's internal error).
+ */
+export const keepStopSignals = () => {
+  for (const signal of SIGNALS) process.on(signal, KEEP[signal])
+}
 
-      void stop(server, signal)
+/** Stop in order on SIGTERM or SIGINT (a second one exits at once), and now if one came while the process was starting. */
+export const stopOnSignals = (server: Server<unknown>, onBeforeExit?: () => Promise<void>) => {
+  for (const signal of SIGNALS) {
+    process.off(signal, KEEP[signal])
+    process.on(signal, () => {
+      if (stopping()) process.exit(codeOf(signal))
+
+      void stop(server, signal, onBeforeExit)
     })
   }
+
+  if (kept !== undefined) void stop(server, kept, onBeforeExit)
 }

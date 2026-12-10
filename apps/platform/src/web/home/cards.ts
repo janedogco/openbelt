@@ -1,7 +1,10 @@
 import { html, joinHtml, rawHtml, renderHtml, type SafeHtml } from "../ui/html.ts"
 import { appPath, appTitleOf } from "@openbelt/model"
+import { appIconSvg } from "@openbelt/model/app-icons"
+import { colorOfName } from "../../lib/colors.ts"
+import type { Listed } from "../../objects/workspace/directory.ts"
 import { pictures } from "./icons.ts"
-import type { Card } from "./types.ts"
+import type { Card, SidebarData, SidebarItem } from "./types.ts"
 
 /** The card's top: a soft sheen of the app's colour, its icon (or first letter), and its picture peeking in. */
 const panel = (app: Card): SafeHtml => {
@@ -87,4 +90,34 @@ export const galleryCards = (
 /** A page of Apps' list: the page and its script (`/?grid=1`) both take it from here. */
 export const galleryParts = (cards: ReadonlyArray<Card>, origin: string) => ({
   grid: renderHtml(galleryCards(cards, origin)),
+})
+
+export const sidebarItemOf = (app: Listed, time?: string): SidebarItem => {
+  const base = {
+    name: app.name,
+    title: app.title,
+    color: app.color ?? colorOfName(app.name),
+    icon: appIconSvg(app.icon),
+  }
+
+  return time === undefined ? base : { ...base, time }
+}
+
+export const sidebarDataOf = (
+  got: {
+    readonly pinned: ReadonlyArray<Listed>
+    readonly newest: ReadonlyArray<{ readonly app: Listed; readonly time: string }>
+    readonly counts: { readonly all: number; readonly yours: number }
+  },
+  starters: number,
+  form: string | null,
+  needs = 0,
+  requests = 0,
+): SidebarData => ({
+  pinned: got.pinned.map((app) => sidebarItemOf(app)),
+  newest: got.newest.map((r) => sidebarItemOf(r.app, r.time)),
+  counts: { all: got.counts.all, yours: got.counts.yours, starters },
+  needs,
+  requests,
+  form,
 })

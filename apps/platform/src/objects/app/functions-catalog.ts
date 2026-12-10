@@ -4,6 +4,7 @@ import {
   functionsRunIn,
   howToSet,
   tooShort,
+  unopenable,
   unsignable,
   widened,
 } from "./capabilities.ts"
@@ -153,10 +154,10 @@ export const openFunctionsCatalog = (base: AppBase, access: () => AppDataAccess)
           ),
     )
 
+    const set = [...(yield* sealed.status()).keys()]
+
     const kept = new Map(
-      [...(yield* sealed.values((yield* sealed.status()).keys()))].filter(
-        ([secret]) => !withheld.has(secret),
-      ),
+      [...(yield* sealed.values(set))].filter(([secret]) => !withheld.has(secret)),
     )
 
     const held = new Map([...kept].filter(([secret]) => declared.has(secret)))
@@ -165,6 +166,11 @@ export const openFunctionsCatalog = (base: AppBase, access: () => AppDataAccess)
 
     const problems = new Map([
       ...withheld,
+      ...set.flatMap((secret) =>
+        declared.has(secret) && !withheld.has(secret) && !kept.has(secret)
+          ? [[secret, unopenable(name(), secret, origin)] as const]
+          : [],
+      ),
       ...[...held].flatMap(([secret, h]) => {
         const problem =
           tooShort(name(), secret, h, origin) ??
@@ -196,7 +202,9 @@ export const openFunctionsCatalog = (base: AppBase, access: () => AppDataAccess)
                   problems.has(secret) ? [["problem", problems.get(secret) ?? ""]] : [],
                 )
               : {
-                  problem: `${name()}'s secret ${secret} isn't set yet: ${howToSet(name(), secret, origin)}`,
+                  problem:
+                    problems.get(secret) ??
+                    `${name()}'s secret ${secret} isn't set yet: ${howToSet(name(), secret, origin)}`,
                 },
         ]),
       ),

@@ -22,6 +22,7 @@ import {
   onApps,
 } from "@openbelt/model"
 import { DEVICE_HOST, type SignedIn } from "../../auth/oauth.ts"
+import { connectionsEnabled } from "../../lib/features.ts"
 import {
   EVENTS_SCRIPT,
   eventsFeed,
@@ -310,12 +311,16 @@ const agentBody = (
     <section id="access">
       <header class="sect"><h2>Access</h2></header>
       <div class="list">
-        ${linkRow(`${base(a)}/apps`, "Apps", appsShown.line, appsShown.tiles)}${linkRow(
-          `${base(a)}/connections`,
-          "Connections",
-          connectionsShown.line,
-          connectionsShown.tiles,
-        )}
+        ${linkRow(`${base(a)}/apps`, "Apps", appsShown.line, appsShown.tiles)}${
+          connectionsEnabled()
+            ? linkRow(
+                `${base(a)}/connections`,
+                "Connections",
+                connectionsShown.line,
+                connectionsShown.tiles,
+              )
+            : ""
+        }
       </div>
     </section>
     <section id="activity">

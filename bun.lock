@@ -9,6 +9,7 @@
         "@modelcontextprotocol/conformance": "0.2.0-alpha.12",
         "@modelcontextprotocol/sdk": "1.32.2",
         "@openbelt/model": "workspace:*",
+        "@openbelt/plugin": "workspace:*",
         "@openbelt/runtime": "workspace:*",
         "@oxlint/plugins": "1.86.0",
         "@solidjs/compiler": "2.0.3",
@@ -35,7 +36,10 @@
         "@earendil-works/pi-durable": "1.5.2",
         "@openbelt/client": "workspace:*",
         "@openbelt/model": "workspace:*",
+        "@openbelt/plugin": "workspace:*",
         "@openbelt/runtime": "workspace:*",
+        "ajv": "8.20.0",
+        "aws4fetch": "1.0.20",
         "effect": "4.0.5",
         "playwright-core": "1.65.0",
         "tldts": "7.5.5",
@@ -55,11 +59,17 @@
         "effect": "4.0.5",
       },
     },
+    "packages/plugin": {
+      "name": "@openbelt/plugin",
+      "dependencies": {
+        "@openbelt/model": "workspace:*",
+        "effect": "4.0.5",
+      },
+    },
     "packages/runtime": {
       "name": "@openbelt/runtime",
       "dependencies": {
         "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0",
-        "aws4fetch": "1.0.20",
         "effect": "4.0.5",
         "playwright-core": "1.65.0",
         "quickjs-emscripten-core": "0.32.0",
@@ -191,6 +201,8 @@
     "@openbelt/model": ["@openbelt/model@workspace:packages/model"],
 
     "@openbelt/platform": ["@openbelt/platform@workspace:apps/platform"],
+
+    "@openbelt/plugin": ["@openbelt/plugin@workspace:packages/plugin"],
 
     "@openbelt/runtime": ["@openbelt/runtime@workspace:packages/runtime"],
 

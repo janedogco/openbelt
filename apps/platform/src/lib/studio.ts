@@ -6,11 +6,9 @@ import * as Runtime from "@openbelt/runtime"
 import * as Config from "effect/Config"
 import type * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
+import type { StudioConfig } from "../plugins/contracts/studio.ts"
 
-export type StudioConfig =
-  | { readonly mode: "off" }
-  | { readonly mode: "on" }
-  | { readonly mode: "allowlist"; readonly workspaces: ReadonlySet<string> }
+export type { StudioConfig }
 
 export const STUDIO_CONFIG: Config.Config<StudioConfig> = Config.String("OPENBELT_STUDIO").pipe(
   Config.withDefault("off"),

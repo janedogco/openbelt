@@ -11,6 +11,7 @@ import {
   addAction,
   addDialog,
   allowedSaid,
+  byTitle,
   connectButton,
   connectionHref,
   connectionState,
@@ -23,6 +24,8 @@ import {
   scopeWords,
   signInForm,
   stoppedOf,
+  toolsHtml,
+  toolsOffHtml,
   toolTitle,
   workspaceTokenReplaceDialog,
   workspaceTokenRow,
@@ -46,87 +49,6 @@ import {
   sentence,
 } from "./shared.ts"
 import type { AccountData, Notice, RecentUse, SettingsTop, WhoHas } from "./types.ts"
-
-/** A connection's tools for someone who doesn't have it: what reads and what changes, five of each until Show all. */
-const toolsOffHtml = (tools: ConnectionView["tools"]): SafeHtml => {
-  const reads = tools.filter((t) => t.readOnly)
-  const changes = tools.filter((t) => !t.readOnly)
-  const each = reads.length > 0 && changes.length > 0 ? 5 : 10
-
-  const group = (title: string, list: typeof tools): SafeHtml =>
-    list.length === 0
-      ? html``
-      : html`<div class="tgroup">
-          <h3>${title} <span class="n">${list.length}</span></h3>
-          <ul>
-            ${list.map((t, i) => html`<li${i < each ? "" : html` hidden`}>${toolTitle(t)}</li>`)}
-          </ul>
-        </div>`
-
-  return html`<section id="tools" class="tools-off">
-    <header><h2>Tools</h2></header>
-    <div class="tgroups">${group("Read", reads)}${group("Edit", changes)}</div>
-    ${
-      reads.length > each || changes.length > each
-        ? html`<button class="btn btn-secondary" type="button" data-showall>
-            Show all ${tools.length} tools
-          </button>`
-        : ""
-    }
-  </section>`
-}
-
-/** One of the Tools filters: All, Reads, Changes, Off, with how many each shows. */
-const toolChip = (show: string, label: string, count: number): SafeHtml =>
-  html`<button
-    type="button"
-    data-show="${show}"
-    aria-pressed="${show === "all" ? "true" : "false"}"
-  >
-    ${label}<span class="tn">${count}</span>
-  </button>`
-
-/** Past this many tools, a connection's list gets a search and Reads / Changes / Off filters. */
-const TOOLS_FILTERED = 8
-
-/**
- * A connection's Tools: for a long list, a search and filters, then a row per tool with its switch (TOOLS_SCRIPT filters
- * them in the page).
- */
-const toolsHtml = (
-  tools: ReadonlyArray<{ readonly readOnly: boolean }>,
-  on: number,
-  rows: ReadonlyArray<SafeHtml>,
-): SafeHtml => {
-  const n = tools.length
-  const reads = tools.filter((t) => t.readOnly).length
-  const off = n - on
-
-  const bar =
-    n <= TOOLS_FILTERED
-      ? html``
-      : html`<div class="tbar">
-          <label class="find"
-            >${icon("search")}<input
-              class="input"
-              id="tool-find"
-              type="search"
-              placeholder="Find a tool"
-              autocomplete="off"
-              aria-label="Find a tool"
-          /></label>
-          <div class="chips" role="group" aria-label="Show">
-            ${toolChip("all", "All", n)}${reads === 0 || reads === n ? "" : html`${toolChip("read", "Reads", reads)}${toolChip("change", "Changes", n - reads)}`}${off === 0 ? "" : toolChip("off", "Off", off)}
-          </div>
-        </div>`
-
-  return html`<section id="tools">
-    <header><h2>Tools</h2></header>
-    ${bar}
-    <div class="list trows">${rows}</div>
-    <p class="muted" id="tools-none" hidden>No tool matches.</p>
-  </section>`
-}
 
 /** Who or what a Remove line means, by name, for its dialog: the first three, then how many more. */
 const named = (list: ReadonlyArray<string>): SafeHtml =>
@@ -453,27 +375,27 @@ export const connectionPage = (
 
   const toolName = (t: ConnectionView["tools"][number]) => t.tool.slice(view.connection.length + 1)
 
-  const toolRow = (t: ConnectionView["tools"][number]): SafeHtml => {
-    const name = toolName(t)
-    const mine = view.ownOff.includes(name)
-    const gets = view.gets
-
-    const locked = t.disabled
+  const lockedOf = (t: ConnectionView["tools"][number]) =>
+    t.disabled
       ? "Disabled by admin"
       : view.level === "none"
         ? "No workspace access"
-        : gets === "none"
+        : view.gets === "none"
           ? "You turned this off"
-          : gets === "read" && !t.readOnly
+          : view.gets === "read" && !t.readOnly
             ? view.level === "read"
               ? "Needs Read and edit"
               : "You chose Read only"
             : undefined
 
+  const toolRow = (t: ConnectionView["tools"][number]): SafeHtml => {
+    const name = toolName(t)
+    const mine = view.ownOff.includes(name)
+    const locked = lockedOf(t)
     const on = locked === undefined && !mine
 
-    // Reading is the norm: a row says Changes, and why it's locked or off, and nothing for a tool that only reads.
-    const what = locked ?? (mine ? "You turned it off" : t.readOnly ? "" : "Changes")
+    // Only say why a tool is locked or off; Read vs Edit is shown by the section it lives in.
+    const what = locked ?? (mine ? "You turned it off" : "")
 
     const toggle = form(
       "mine/tool",
@@ -495,7 +417,7 @@ export const connectionPage = (
     return html`<div
       class="trow${locked === undefined ? "" : " locked"}"
       data-tool="${name}"
-      data-kind="${t.readOnly ? "read" : "change"}"
+      data-kind="${t.readOnly ? "read" : "edit"}"
       data-on="${on ? "true" : "false"}"
       data-find="${find}"
     >
@@ -506,12 +428,34 @@ export const connectionPage = (
     </div>`
   }
 
-  const onFor = (t: ConnectionView["tools"][number]) =>
-    !t.disabled &&
-    view.level !== "none" &&
-    view.gets !== "none" &&
-    !(view.gets === "read" && !t.readOnly) &&
-    !view.ownOff.includes(toolName(t))
+  const sectionOf = (
+    group: "read" | "edit",
+    title: string,
+    list: ReadonlyArray<ConnectionView["tools"][number]>,
+  ) => {
+    const unlockable = list.filter((t) => lockedOf(t) === undefined)
+    const disabled = unlockable.length === 0
+    const checked = !disabled && unlockable.some((t) => !view.ownOff.includes(toolName(t)))
+
+    return {
+      rows: list.map(toolRow),
+      open: checked,
+      toggle: form(
+        "mine/tools",
+        formToken,
+        { ...hidden, group, on: checked ? "false" : "true" },
+        html`<button
+          class="switch"
+          type="submit"
+          role="switch"
+          aria-checked="${checked ? "true" : "false"}"
+          aria-label="All ${title} tools for you"
+          ${disabled ? html` disabled` : ""}
+        ></button>`,
+        "",
+      ),
+    }
+  }
 
   const reads = view.tools.filter((t) => t.readOnly && !t.disabled)
 
@@ -520,10 +464,14 @@ export const connectionPage = (
       ? html`<p class="muted">None of its tools only read yet.</p>`
       : html`<p>Read only lets you ${doing(reads)}.</p>`
 
+  const sorted = byTitle(view.tools)
+  const readTools = sorted.filter((t) => t.readOnly)
+  const editTools = sorted.filter((t) => !t.readOnly)
+
   const tools =
-    view.tools.length === 0 || view.level === "none"
+    sorted.length === 0 || view.level === "none"
       ? html``
-      : toolsHtml(view.tools, view.tools.filter(onFor).length, view.tools.map(toolRow))
+      : toolsHtml(sectionOf("read", "Read", readTools), sectionOf("edit", "Edit", editTools))
 
   const here = connectionHref(view.connection, keep)
 

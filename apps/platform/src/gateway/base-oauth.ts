@@ -25,9 +25,9 @@ import {
   metadataOf,
   workspaceHintOf,
 } from "../auth/oauth.ts"
-import { deviceRoute } from "./device.ts"
-import { tellYourHuman } from "../web/public/welcome.ts"
-import { agentOfUserAgent, funnel } from "../objects/apex/funnel.ts"
+import { tellYourHuman } from "../web/public/agent-text.ts"
+import { agentOfUserAgent } from "../plugins/contracts/index.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 import { agentOf, clientNameIn } from "../activity/tool-calls.ts"
 import {
   type BaseShared,
@@ -170,7 +170,7 @@ export const openBaseOAuth = (shared: BaseShared) => {
       `base host: ${viewer.email} signed an agent in to ${workspace.name}`,
     ).pipe(Effect.annotateLogs({ trace, workspace: workspace.id }))
 
-    yield* funnel("agent_signed_in", undefined, trace, {
+    yield* platformPlugins.funnel().funnel("agent_signed_in", undefined, trace, {
       email: viewer.email,
       agent: agentOf(client?.name ?? "", ""),
     })
@@ -258,7 +258,7 @@ export const openBaseOAuth = (shared: BaseShared) => {
         )
       }
 
-      yield* funnel("authorize", url, trace, {
+      yield* platformPlugins.funnel().funnel("authorize", url, trace, {
         email: viewer.email,
         agent: agentOf(checked.client.name, ""),
       })
@@ -360,7 +360,14 @@ export const openBaseOAuth = (shared: BaseShared) => {
 
     if (path.startsWith("/.well-known/")) {
       const mcpPath = path.endsWith("/mcp/directory") ? "/mcp/directory" : "/mcp"
-      const metadata = metadataOf(origin, "every workspace", mcpPath)
+
+      const metadata = metadataOf(
+        origin,
+        "every workspace",
+        mcpPath,
+        platformPlugins.oauthDevices().enabled,
+      )
+
       const hint = workspaceHintOf(url.toString())
 
       return oauthJson(
@@ -381,11 +388,14 @@ export const openBaseOAuth = (shared: BaseShared) => {
 
     if (path === "/_oauth/authorize") return yield* authorize(url, trace)
 
-    if (path === "/_oauth/device")
-      return yield* deviceRoute(url, {
+    if (path === "/_oauth/device") {
+      const answer = yield* platformPlugins.oauthDevices().routeDevice(url, {
         find: (typed, issuer) => apex.oauthDeviceFind(typed, issuer),
         done: (state, outcome) => apex.oauthDeviceDone(state, outcome),
       })
+
+      return answer ?? HttpServerResponse.text("Not found.\n", { status: 404 })
+    }
 
     if (request.method !== "POST")
       return oauthJson(
@@ -424,10 +434,19 @@ export const openBaseOAuth = (shared: BaseShared) => {
     const basic = basicOf(request.headers["authorization"])
 
     if (path === "/_oauth/device_authorization") {
+      if (!platformPlugins.oauthDevices().enabled)
+        return oauthJson(
+          {
+            error: "unsupported_grant_type",
+            error_description: "OAuth device authorization is disabled on this server.",
+          },
+          404,
+        )
+
       const started = yield* apex.oauthDeviceStart(form, basic, origin)
 
       if (started.status === 200)
-        yield* funnel("device", url, trace, {
+        yield* platformPlugins.funnel().funnel("device", url, trace, {
           agent: agentOfUserAgent(request.headers["user-agent"]),
         })
 
@@ -461,6 +480,15 @@ export const openBaseOAuth = (shared: BaseShared) => {
         {
           error: "invalid_target",
           error_description: `${resource} isn't this host's MCP server: tokens here are for ${origin}/mcp only`,
+        },
+        400,
+      )
+
+    if (form["grant_type"] === DEVICE_GRANT && !platformPlugins.oauthDevices().enabled)
+      return oauthJson(
+        {
+          error: "unsupported_grant_type",
+          error_description: "OAuth device authorization is disabled on this server.",
         },
         400,
       )
@@ -556,12 +584,12 @@ export const openBaseOAuth = (shared: BaseShared) => {
       const body = request.method === "POST" ? yield* cappedBody(request, 20_000) : undefined
       const client = body?.kind === "read" ? clientNameIn(new TextDecoder().decode(body.bytes)) : ""
 
-      yield* funnel("mcp", url, trace, {
+      yield* platformPlugins.funnel().funnel("mcp", url, trace, {
         agent: client !== "" ? client : agentOfUserAgent(request.headers["user-agent"]),
       })
     }
 
-    const tell = `${tellYourHuman(url.origin, "OpenBelt", mcpPath)}. Signing in there picks the workspace, or makes one.`
+    const tell = `${tellYourHuman(url.origin, "OpenBelt", mcpPath, platformPlugins.oauthDevices().enabled)}. Signing in there picks the workspace, or makes one.`
 
     const why =
       presented === undefined

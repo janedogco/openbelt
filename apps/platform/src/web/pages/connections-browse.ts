@@ -51,13 +51,13 @@ export const addAction = (
 
   const label = connectionLabel(v.connection)
   const reads = v.tools.filter((t) => t.readOnly)
-  const changes = v.tools.filter((t) => !t.readOnly)
+  const edits = v.tools.filter((t) => !t.readOnly)
 
   const asks = admin
     ? html``
     : html` data-add data-label="${label}" data-about="${aboutOf(v)}"
       data-read="${reads.length === 0 ? "" : upper(doing(reads))}"
-      data-change="${changes.length === 0 ? "" : `Also ${doing(changes)}`}"`
+      data-edit="${edits.length === 0 ? "" : `Also ${doing(edits)}`}"`
 
   return html`<a class="btn ${kind} add" href="${href}" ${asks}>${icon("plus")}Add</a>`
 }
@@ -81,7 +81,7 @@ export const addDialog = (formToken: string, back: Readonly<Record<string, strin
               ><b>Read only</b><span class="small add-read"></span></span></label
           ><label class="level add-all"
             ><input type="radio" name="want" value="all" /><span
-              ><b>Read and edit</b><span class="small add-change"></span></span
+              ><b>Read and edit</b><span class="small add-edit"></span></span
           ></label>
         </div>
         <textarea

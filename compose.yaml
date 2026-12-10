@@ -23,6 +23,7 @@ services:
       OPENBELT_ADMIN_TOKEN: ${OPENBELT_ADMIN_TOKEN:-}
       OPENBELT_SECRETS_KEY: ${OPENBELT_SECRETS_KEY:-}
       OPENBELT_SIGNIN: ${OPENBELT_SIGNIN:-tailscale}
+      OPENBELT_PROFILE: ${OPENBELT_PROFILE:-self-hosted}
       # Outbound email via Cloudflare Email Sending (docs/feature-flags.md): sign-in codes from OPENBELT_MAIL_FROM, app email from OPENBELT_APP_MAIL_FROM.
       OPENBELT_MAIL_TOKEN: ${OPENBELT_MAIL_TOKEN:-}
       OPENBELT_MAIL_ACCOUNT: ${OPENBELT_MAIL_ACCOUNT:-}

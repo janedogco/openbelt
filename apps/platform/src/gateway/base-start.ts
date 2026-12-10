@@ -6,14 +6,13 @@ import * as Option from "effect/Option"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import { slugOf, workspaceNameFor, workspaceNameProblem } from "../objects/apex/index.ts"
-import { createNewWorkspaceCheckout } from "../billing/index.ts"
 import { htmlOf, WORKSPACE_PAGE } from "../lib/http.ts"
-import { oidcCookie, PROVIDER_SLUGS } from "../auth/oidc.ts"
+import { isRegisteredProviderSlug, oidcCookie } from "../auth/oidc.ts"
 import { OWNER_SCHEDULE_FRESH_SESSION_MS } from "../objects/workspace/owner-schedules.ts"
 import { WorkspaceId } from "@openbelt/model"
 import { idOfNewWorkspace } from "../objects/apex/workspace-names.ts"
-import { checkoutPendingPage, createWorkspacePage, outcomePage } from "../web/pages/index.ts"
-import { funnel, keepSource } from "../objects/apex/funnel.ts"
+import { createWorkspacePage, outcomePage } from "../web/pages/index.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 import {
   type BaseShared,
   decodeName,
@@ -44,13 +43,17 @@ export const openBaseStart = (shared: BaseShared) => {
     const switching = url.searchParams.get("switch") === "1"
 
     if (request.method === "GET" && !switching) {
-      const visit = yield* funnel("start", url, trace, { viewer: viewer?.email })
+      const visit = yield* platformPlugins.funnel().funnel("start", url, trace, {
+        viewer: viewer?.email,
+      })
 
       if (viewer === null)
-        return keepSource(
-          go(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`),
-          visit,
-        )
+        return platformPlugins
+          .funnel()
+          .keepSource(
+            go(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`),
+            visit,
+          )
     }
 
     if (viewer === null)
@@ -142,7 +145,7 @@ export const openBaseStart = (shared: BaseShared) => {
 
     const all = yield* choicesOf(viewer.email)
 
-    const freeLimit = deps.billingConfig.enabled
+    const freeLimit = deps.billing.enabled
       ? (all.open.find(
           (o) =>
             o.standing.status === "active" && o.standing.admin && o.standing.plan === "personal",
@@ -208,6 +211,15 @@ export const openBaseStart = (shared: BaseShared) => {
         400,
       )
 
+    const beforeCreate = yield* platformPlugins.hooks.trigger("workspace.create.before", {
+      email: viewer.email,
+      name,
+    })
+
+    if (beforeCreate.denyReason !== undefined) {
+      return yield* renderCreate(typed, beforeCreate.denyReason, 403)
+    }
+
     if (freeLimit === null) {
       const decided = yield* decide(viewer, { choice: "create", name }, url, trace)
 
@@ -232,10 +244,20 @@ export const openBaseStart = (shared: BaseShared) => {
     if (!available)
       return yield* renderCreate(yield* freeName(name), `${name} is taken: pick another name.`, 400)
 
+    const startNewWorkspaceCheckout = deps.billing.startNewWorkspaceCheckout
+
+    if (startNewWorkspaceCheckout === undefined)
+      return yield* renderCreate(name, "Pro checkout is not available on this server.", 400)
+
     const id = idOfNewWorkspace(name)
 
     const checkout = yield* Effect.result(
-      createNewWorkspaceCheckout(deps.billingConfig, id, name, viewer, url.origin),
+      startNewWorkspaceCheckout({
+        workspaceId: id,
+        workspaceName: name,
+        founder: viewer,
+        baseOrigin: url.origin,
+      }),
     )
 
     if (Result.isFailure(checkout))
@@ -254,38 +276,6 @@ export const openBaseStart = (shared: BaseShared) => {
     )
 
     return go(checkout.success.url)
-  })
-
-  /** Return URL after Stripe Checkout for a new Pro workspace: waits briefly for the webhook, then enters the workspace. */
-  const startCheckout = Effect.fn("base.startCheckout")(function* (url: URL, trace: string) {
-    const { viewer, session } = yield* deps.viewerOf(false, url.host)
-
-    if (viewer === null)
-      return go(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
-
-    const rawName = url.searchParams.get("workspace") ?? ""
-    const name = Option.getOrUndefined(decodeName(rawName))
-
-    if (name === undefined)
-      return refusedHere("No such workspace", "Check the checkout return link.", trace, 400)
-
-    const workspace = yield* deps.workspaceNamed(name)
-
-    if (yield* deps.workspaceExists(workspace)) {
-      const standing = yield* workspaces.getByName(workspace.id).standing(viewer.email)
-
-      if (standing.status === "active") {
-        if (session !== null) yield* apex.browserVisit(session, workspace.id)
-
-        return remember(
-          go(`${deps.workspaceOrigin(url, workspace)}/_signin/carry`),
-          viewer,
-          workspace,
-        )
-      }
-    }
-
-    return htmlOf(checkoutPendingPage(name), { headers: WORKSPACE_PAGE })
   })
 
   /**
@@ -344,7 +334,7 @@ export const openBaseStart = (shared: BaseShared) => {
 
     if (viewer === null || staleForReauth) {
       const askedProvider = url.searchParams.get("provider") ?? ""
-      const provider = PROVIDER_SLUGS.find((p) => p === askedProvider)
+      const provider = isRegisteredProviderSlug(askedProvider) ? askedProvider : undefined
       const reauthPrefix = reauth ? "reauth=1&" : ""
 
       if (provider !== undefined) {
@@ -442,5 +432,5 @@ export const openBaseStart = (shared: BaseShared) => {
     )
   })
 
-  return { start, startNew, startCheckout, remix, carry }
+  return { start, startNew, remix, carry }
 }

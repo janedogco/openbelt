@@ -106,7 +106,7 @@
     {
       // The platform: the gateway and Durable Objects in Effect v4, on the runtime in src/runtime.
       // The no-unit-test imports above apply here too.
-      "files": ["apps/platform/**", "packages/model/**"],
+      "files": ["apps/platform/**", "packages/model/**", "packages/plugin/**"],
       "rules": {
         "node/no-process-env": "error",
         "no-restricted-globals": [
@@ -149,7 +149,9 @@
         "packages/runtime/src/**",
         "apps/platform/src/entry/server.ts",
         "apps/platform/src/entry/binary.ts",
-        "apps/platform/src/entry/platform.ts"
+        "apps/platform/src/entry/platform.ts",
+        "apps/platform/src/entry/profile.ts",
+        "apps/platform/src/entry/profile.self-hosted.ts"
       ],
       "rules": {
         "node/no-process-env": "off",

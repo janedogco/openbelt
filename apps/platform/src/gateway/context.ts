@@ -1,8 +1,7 @@
-import { AI_CONFIG } from "../ai/index.ts"
-import { BILLING_CONFIG, type Plan, planSubtitle } from "../billing/index.ts"
+import { AI_CONFIG } from "../lib/ai-shared.ts"
 import { type Place, placeOf } from "@openbelt/model/hosts"
 import { htmlOf, parseHeadlessOrigins, pathOf } from "../lib/http.ts"
-import { type WorkspaceChoice } from "../web/home/index.ts"
+import { type WorkspaceChoice, type WorkspaceNavPage } from "../web/home/index.ts"
 import {
   emailOf,
   HOLDS_ALL,
@@ -10,45 +9,55 @@ import {
   operationRequest,
   type OperationName,
   type OperationParams,
+  type Plan,
+  planSubtitle,
   type Viewer,
   type Workspace,
   WorkspaceId,
   WorkspaceName,
 } from "@openbelt/model"
-import { PROVIDERS, type ProviderSlug } from "../auth/oidc.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 import { startCatalogFeed } from "../connections/catalog-feed.ts"
 import { PLATFORM_APPS, platformApps } from "../connections/platform-apps.ts"
 import { PUBLIC_HOST } from "../lib/public.ts"
 import { logOver, type OverLimit } from "../lib/rate.ts"
-import { isLoopbackAddress, localViewer, sessionChecked } from "@openbelt/runtime/admission"
+import { sessionChecked } from "@openbelt/runtime/admission"
 import * as Runtime from "@openbelt/runtime"
 import {
   ADMIN_TOKEN,
   cameThroughFrontDoor,
   COOKIE,
   FRONT_DOOR_SECRET,
-  frontDoorViewer,
   SESSION_SECRET,
   sessions,
   SIGNIN,
 } from "../auth/session.ts"
 import { outcomePage, type SettingsTop, viewAsBand } from "../web/pages/index.ts"
-import { STARTERS } from "../objects/workspace/starters.ts"
-import { STUDIO_CONFIG, studioAnyEnabled, studioEnabledFor } from "../lib/studio.ts"
-import { studioDockSlot } from "../web/studio/dock.ts"
+import { startersList } from "../objects/workspace/starters.ts"
+import { STUDIO_CONFIG } from "../lib/studio.ts"
+import { rawHtml } from "../web/ui/html.ts"
 import { UPLOADS } from "../lib/files.ts"
-import { REACH } from "../connections/upstream.ts"
+import { REACH } from "../lib/upstream-egress.ts"
 import { MISS_FRESH_MS, openWorkspaceNames } from "../objects/apex/workspace-names.ts"
 import ApexDO, { APEX } from "../objects/apex/index.ts"
 import AppDO from "../objects/app/index.ts"
 import McpDO from "../objects/mcp/index.ts"
 import WorkspaceDO from "../objects/workspace/index.ts"
-import { decodeWorkspaceName, refused, sidebarDataOf, VIEW_AS_COOKIE } from "./helpers.ts"
+import {
+  decodeWorkspaceName,
+  pluginSettingsNavPages,
+  refused,
+  sidebarDataOf,
+  VIEW_AS_COOKIE,
+} from "./helpers.ts"
+import * as Cause from "effect/Cause"
 import * as Config from "effect/Config"
 import * as Effect from "effect/Effect"
+import * as Headers from "effect/http/Headers"
 import { HttpServerRequest } from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Redacted from "effect/Redacted"
 import * as Schema from "effect/Schema"
 
@@ -80,7 +89,6 @@ export {
   PLATFORM_CALLBACK,
   readFlash,
   refererEnv,
-  safeAiReturn,
   SDK_ROUTE,
   SHARED_ROUTE,
   sidebarItemOf,
@@ -117,6 +125,28 @@ const decodeFirst = Schema.decodeUnknownSync(
 /** A name on this machine: localhost, or one under it (a workspace's, an app's). */
 const local = (hostname: string) => hostname === "localhost" || hostname.endsWith(".localhost")
 
+const hasControlChars = (text: string) => {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+
+    if (code < 0x20 || code === 0x7f) return true
+  }
+
+  return false
+}
+
+const stripControlChars = (text: string) => {
+  let out = ""
+
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+
+    if (code >= 0x20 && code !== 0x7f) out += text[i]
+  }
+
+  return out
+}
+
 export const openGatewayContext = Effect.fn("gateway.openContext")(function* () {
   const apps = yield* AppDO
   const workspaces = yield* WorkspaceDO
@@ -145,12 +175,25 @@ export const openGatewayContext = Effect.fn("gateway.openContext")(function* () 
   )
 
   const commit = yield* Config.String("OPENBELT_COMMIT").pipe(Config.withDefault(""))
-  const billingConfig = yield* BILLING_CONFIG.pipe(Effect.orDie)
+  const billing = yield* platformPlugins.billing().open()
+
+  const bootExtraPages: ReadonlyArray<WorkspaceNavPage> = (yield* Effect.forEach(
+    platformPlugins.settingsSlots(),
+    (slot) => Effect.map(slot.navVisible(), (visible) => (visible ? slot.nav : null)),
+  )).filter((page): page is NonNullable<typeof page> => page !== null)
+
+  const extraPages = (): ReadonlyArray<WorkspaceNavPage> => [
+    ...bootExtraPages,
+    ...pluginSettingsNavPages(),
+  ]
+
   const aiConfig = yield* AI_CONFIG.pipe(Effect.orDie)
   const reach = yield* REACH.pipe(Effect.orDie)
   const studioConfig = yield* STUDIO_CONFIG.pipe(Effect.orDie)
-  const studioAny = studioAnyEnabled(studioConfig)
-  const studioEnabled = (workspaceName: string) => studioEnabledFor(studioConfig, workspaceName)
+  const studioAny = platformPlugins.studio().anyEnabled(studioConfig)
+
+  const studioEnabled = (workspaceName: string) =>
+    platformPlugins.studio().enabledFor(studioConfig, workspaceName)
 
   const headlessOrigins = yield* Config.String("OPENBELT_HEADLESS_ORIGINS").pipe(
     Config.withDefault(""),
@@ -191,7 +234,7 @@ export const openGatewayContext = Effect.fn("gateway.openContext")(function* () 
     return `${workspaceOrigin}/mcp`
   }
 
-  const feed = yield* Effect.promise(() => startCatalogFeed())
+  const feed = yield* startCatalogFeed()
 
   if (feed.configured) {
     yield* feed.status === "failed"
@@ -212,16 +255,6 @@ export const openGatewayContext = Effect.fn("gateway.openContext")(function* () 
   const secretsKey = Redacted.value(
     yield* Config.Redacted("OPENBELT_SECRETS_KEY").pipe(Effect.orDie),
   )
-
-  // The sign-in providers set up (oidc.ts), as the sign-in page's buttons show them.
-  const providerButtons = (yield* PROVIDERS.pipe(Effect.orDie)).map(({ slug, name }) => ({
-    slug,
-    name,
-  }))
-
-  /** A provider's name for the pages and the log. */
-  const providerName = (slug: ProviderSlug) =>
-    providerButtons.find((p) => p.slug === slug)?.name ?? slug
 
   // Public apps on a registrable domain of their own (<app>--<workspace>.openbelt.page), never under or over the workspaces' or the
   // base host's: a name there would read as both, and public pages would share cookies and reputation with them again.
@@ -447,27 +480,113 @@ export const openGatewayContext = Effect.fn("gateway.openContext")(function* () 
     return viewer
   })
 
+  const FRONT_DOOR_TIMEOUT = "5 seconds"
+
+  const frontDoorViewers = new WeakMap<object, Viewer | null>()
+
   const frontDoor = Effect.fnUntraced(function* () {
     const request = yield* HttpServerRequest
+    const cached = frontDoorViewers.get(request)
 
-    if (signIn === "local") {
-      const remote = request.remoteAddress.pipe(Option.getOrUndefined)
+    if (cached !== undefined) return cached
 
-      return isLoopbackAddress(remote) && request.headers["x-forwarded-for"] === undefined
-        ? localViewer()
-        : null
+    // Check browsers carry their own signed check/test/shot cookies and never inherit front-door identity.
+    if ((request.headers["user-agent"] ?? "").includes("OpenBeltCheck/")) {
+      frontDoorViewers.set(request, null)
+
+      return null
     }
 
-    const agent = request.headers["user-agent"]
+    const plugins = platformPlugins.frontDoors()
 
-    const named = () =>
-      frontDoorViewer(
-        request.headers["tailscale-user-login"],
-        request.headers["tailscale-user-name"],
-        agent,
+    if (plugins.length === 0) {
+      frontDoorViewers.set(request, null)
+
+      return null
+    }
+
+    const proved = yield* throughFrontDoor()
+    const remote = request.remoteAddress.pipe(Option.getOrUndefined)
+    const safeHeaders = Headers.remove(request.headers, "x-openbelt-front-door")
+    const hostHeader = request.headers["host"] ?? ""
+
+    const pathname = URL.canParse(request.url, "http://openbelt.internal")
+      ? new URL(request.url, "http://openbelt.internal").pathname
+      : request.url
+
+    const req = {
+      signIn,
+      headers: safeHeaders,
+      remoteAddress: remote,
+      frontDoorProved: proved,
+      host: hostHeader,
+      path: pathname,
+    } as const
+
+    let resolved: Viewer | null = null
+
+    for (const plugin of plugins) {
+      const outcome = yield* Effect.suspend(() => plugin.authenticate(req)).pipe(
+        Runtime.holdingTimeout(FRONT_DOOR_TIMEOUT),
+        Effect.map((opt) =>
+          Option.isSome(opt)
+            ? { kind: "ok" as const, value: opt.value }
+            : { kind: "timeout" as const },
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning(`front-door plugin ${plugin.id} failed: ${Cause.pretty(cause)}`).pipe(
+            Effect.as({ kind: "error" as const }),
+          ),
+        ),
       )
 
-    return (yield* throughFrontDoor()) ? named() : null
+      if (outcome.kind === "timeout") {
+        yield* Effect.logWarning(
+          `front-door plugin ${plugin.id} timed out after ${FRONT_DOOR_TIMEOUT}`,
+        )
+        resolved = null
+        break
+      }
+
+      if (outcome.kind === "error") {
+        resolved = null
+        break
+      }
+
+      if (outcome.value === undefined) continue
+
+      if (outcome.value === null) {
+        resolved = null
+        break
+      }
+
+      const raw = outcome.value
+
+      if (!Predicate.isObject(raw) || !Predicate.isString(raw.email)) {
+        yield* Effect.logWarning(`front-door plugin ${plugin.id} returned invalid identity`)
+        resolved = null
+        break
+      }
+
+      const email = emailOf(raw.email)
+
+      if (email === undefined || hasControlChars(email)) {
+        yield* Effect.logWarning(`front-door plugin ${plugin.id} returned invalid email`)
+        resolved = null
+        break
+      }
+
+      const cleanName = Predicate.isString(raw.name)
+        ? stripControlChars(raw.name).trim().slice(0, 100)
+        : ""
+
+      resolved = { email, name: cleanName === "" ? (email.split("@")[0] ?? email) : cleanName }
+      break
+    }
+
+    frontDoorViewers.set(request, resolved)
+
+    return resolved
   })
 
   type CheckScope =
@@ -685,7 +804,7 @@ export const openGatewayContext = Effect.fn("gateway.openContext")(function* () 
         people: null,
       })
 
-    if (!billingConfig.enabled)
+    if (!billing.enabled)
       return entries.map(({ name, href, current }): WorkspaceChoice => ({ name, href, current }))
 
     return yield* Effect.forEach(
@@ -737,6 +856,16 @@ export const openGatewayContext = Effect.fn("gateway.openContext")(function* () 
       { concurrency: 6 },
     )
 
+    const studioDockParts =
+      studioEnabled(workspace.name) && viewer !== null
+        ? platformPlugins
+            .internalUiSlots("shell-dock")
+            .map((slot) => slot.render(form))
+            .filter((part): part is string => part !== undefined)
+        : []
+
+    const studioDockHtml = studioDockParts.length === 0 ? undefined : studioDockParts.join("")
+
     const top: SettingsTop = {
       switcher: workspacePicker(workspace, url),
       workspaces: wsList,
@@ -744,16 +873,15 @@ export const openGatewayContext = Effect.fn("gateway.openContext")(function* () 
       icon,
       signOut: who.session !== null && who.session !== undefined,
       counts,
-      billing: billingConfig.enabled,
+      extraPages: extraPages(),
       sidebar: sidebarDataOf(
         sb,
-        viewer === null ? 0 : STARTERS.length,
+        viewer === null ? 0 : startersList().length,
         form,
         counts.needs,
         counts.requests,
       ),
-      studioDock:
-        studioEnabled(workspace.name) && viewer !== null ? studioDockSlot(form) : undefined,
+      studioDock: studioDockHtml === undefined ? undefined : rawHtml(studioDockHtml),
     }
 
     return who.band === undefined ? top : { ...top, band: who.band }
@@ -810,7 +938,8 @@ export const openGatewayContext = Effect.fn("gateway.openContext")(function* () 
     baseHost,
     defaultWorkspace,
     commit,
-    billingConfig,
+    billing,
+    extraPages,
     aiConfig,
     reach,
     studioAny,
@@ -822,8 +951,6 @@ export const openGatewayContext = Effect.fn("gateway.openContext")(function* () 
     adminToken,
     signIn,
     secretsKey,
-    providerButtons,
-    providerName,
     publicHost,
     underPublic,
     uploads,

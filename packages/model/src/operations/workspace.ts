@@ -1,5 +1,4 @@
 import * as Schema from "effect/Schema"
-import { PaidPlan } from "../settings.ts"
 import { defineOperation } from "./spec.ts"
 
 export const WORKSPACE_OPERATIONS = {
@@ -60,37 +59,6 @@ export const WORKSPACE_OPERATIONS = {
       "Remove the workspace's icon: its first letter shows instead. Workspace admin only.",
     usage: "workspace icon clear",
     route: "workspace/icon/clear",
-    method: "POST",
-    parameters: {},
-    admin: true,
-  }),
-  workspace_billing: defineOperation({
-    name: "workspace_billing",
-    description:
-      "Inspect the workspace's billing plan, status, plan limits, and current usage. Workspace admin only.",
-    usage: "workspace billing",
-    route: "workspace/billing",
-    method: "GET",
-    parameters: {},
-    admin: true,
-    readonly: true,
-  }),
-  workspace_billing_checkout: defineOperation({
-    name: "workspace_billing_checkout",
-    description:
-      "Start a Stripe checkout session to upgrade the workspace to a paid plan. Returns the checkout session id and URL. Workspace admin only.",
-    usage: "workspace billing checkout <plan>",
-    route: "workspace/billing/checkout",
-    method: "POST",
-    parameters: { plan: PaidPlan },
-    admin: true,
-  }),
-  workspace_billing_portal: defineOperation({
-    name: "workspace_billing_portal",
-    description:
-      "Create a Stripe billing portal session URL to manage the workspace's subscription and payment method. Workspace admin only.",
-    usage: "workspace billing portal",
-    route: "workspace/billing/portal",
     method: "POST",
     parameters: {},
     admin: true,

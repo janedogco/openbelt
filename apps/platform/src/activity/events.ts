@@ -13,7 +13,7 @@ const EventsQuery = Schema.Struct({
   tool: Schema.String,
   app: Schema.String,
   agent: Schema.String,
-  source: Schema.Literals(["all", "tools", "connections"]),
+  source: Schema.Literals(["all", "tools", "connections", "functions"]),
   outcome: Schema.Literals(["all", "ok", "errors", "refused"]),
   page: Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 0, maximum: 110 })),
   /** The chart's split: calls by app, person, agent or tool. */
@@ -46,7 +46,7 @@ export const parseEventsQuery = (
   }).pipe(Option.filter((q) => splits.includes(q.split)))
 
 export type WorkspaceEvent = {
-  readonly source: "tools" | "connections"
+  readonly source: "tools" | "connections" | "functions"
   readonly at: string
   readonly tool: string
   readonly person: string
@@ -59,6 +59,14 @@ export type WorkspaceEvent = {
   readonly ms: number
   readonly args: string
   readonly error: string
+  /** AppDO run id when source is "functions", else "". */
+  readonly runId?: string
+  /** Preview environment name when a function ran in a preview environment, else "". */
+  readonly env?: string
+  /** Document reads performed by a function run. */
+  readonly reads?: number
+  /** Document writes performed by a function run. */
+  readonly writes?: number
 }
 
 /** Activity's chart: the matching calls over the range, top 4 values of the split and the rest, per bar. */
@@ -93,7 +101,7 @@ export type EventsData = {
 
 /** A call as the filters see it: the list's events and the chart's hourly counts both. */
 type Matched = {
-  readonly source: "tools" | "connections"
+  readonly source: "tools" | "connections" | "functions"
   readonly person: string
   readonly agent: string
   readonly tool: string
@@ -247,7 +255,17 @@ export const buildEventsData = (
       fits({
         ...event,
         agent: agentName(event.source, event.client),
-        words: [event.tool, event.person, event.client, event.token, event.app, event.trace],
+        words: [
+          event.tool,
+          event.person,
+          event.client,
+          agentName(event.source, event.client),
+          event.token,
+          event.app,
+          event.trace,
+          event.runId ?? "",
+          event.env ?? "",
+        ],
       }),
     )
     .toSorted((a, b) => b.at.localeCompare(a.at))

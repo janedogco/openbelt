@@ -26,8 +26,6 @@ import type { SkillEntry, SkillSummary } from "../../lib/skills.ts"
 import type { Tree } from "./trees.ts"
 import type WorkspaceDO from "../workspace/index.ts"
 
-export * from "./shared-email.ts"
-
 export * from "./shared-http.ts"
 
 export * from "./shared-later.ts"
@@ -56,6 +54,33 @@ export const sdkMisuseIn = (path: string, text: string): ReadonlyArray<string> =
       ]
     : []),
 ]
+
+const MINIFIED_SOURCE_EXT = /\.(?:html?|css|m?js)$/i
+
+const VENDOR_OR_MIN_PATH =
+  /\.min\.[^/]+$|(?:^|\/)(?:vendor|vendors|lib|libs|dist|node_modules|third[-_]?party)\//i
+
+const BASE64_DATA_URI = /data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi
+
+const MINIFIED_MIN_BYTES = 2000
+
+const MINIFIED_AVG_LINE = 500
+
+export const minifiedSourceIn = (path: string, text: string): ReadonlyArray<string> => {
+  if (!MINIFIED_SOURCE_EXT.test(path) || VENDOR_OR_MIN_PATH.test(path)) return []
+
+  const cleaned = text.replaceAll(BASE64_DATA_URI, "").trim()
+
+  if (cleaned.length <= MINIFIED_MIN_BYTES) return []
+
+  const lines = cleaned.split("\n").length
+
+  if (cleaned.length / lines <= MINIFIED_AVG_LINE) return []
+
+  return [
+    `${path} looks minified (${lines} ${lines === 1 ? "line" : "lines"}, ${text.length} bytes), which makes future deploy_app edits brittle: format HTML, CSS and JS across multiple lines`,
+  ]
+}
 
 /** What an app tells others of its own skills (the directory, search). */
 export const skillSummaries = (entries: ReadonlyArray<SkillEntry>): Array<SkillSummary> =>
@@ -173,33 +198,21 @@ export const forgotten = (op: Op, nonces: Nonces): Op => {
       return op.input === undefined ? out : { ...out, input: json(op.input) }
     }
 
-    case "tool":
-      return {
-        ...op,
-        connection: text(op.connection),
-        tool: text(op.tool),
-        input: json(op.input),
-      }
-
     case "hmac":
       return { ...op, secret: text(op.secret) }
 
-    case "email": {
-      let out = { ...op, to: op.to.map(text), subject: text(op.subject) }
+    case "pluginCapability":
+      return { ...op, input: json(op.input) }
 
-      if (op.text !== undefined) out = { ...out, text: text(op.text) }
+    case "internalCapability": {
+      const cleaned = Object.fromEntries(
+        Object.entries(op.payload).map(([k, v]) => [
+          k,
+          k === "op" ? op.opName : v === undefined ? undefined : json(v),
+        ]),
+      )
 
-      if (op.html !== undefined) out = { ...out, html: text(op.html) }
-
-      if (op.replyTo !== undefined) out = { ...out, replyTo: text(op.replyTo) }
-
-      if (op.inReplyTo !== undefined) out = { ...out, inReplyTo: text(op.inReplyTo) }
-
-      if (op.references !== undefined) out = { ...out, references: op.references.map(text) }
-
-      if (op.idempotencyKey !== undefined) out = { ...out, idempotencyKey: text(op.idempotencyKey) }
-
-      return out
+      return { ...op, payload: { ...cleaned, op: op.opName } }
     }
 
     default:
@@ -224,14 +237,10 @@ export const QUERY_MAY_NOT: Partial<Record<Op["op"], string>> = {
   cacheInvalidate: "invalidate the cache (ctx.cache.invalidate)",
   call: "call another function (ctx.call)",
   fetch: "fetch",
-  tool: "call a connection (ctx.connections)",
-  notify: "send a notification (ctx.notify)",
-  email: "send an email (ctx.email.send)",
   fileUrl: "make a file url (ctx.files.url): its expiry changes with the clock",
   fileFromUrl: "save a file from a URL (ctx.files.fromUrl)",
   webhookUrl: "make a webhook callback url (ctx.webhooks.url): its expiry changes with the clock",
-  ai: "call AI (ctx.ai.run)",
-  aiStatus: "check AI status (ctx.ai.status)",
+  pluginCapability: "call a plugin capability",
 }
 
 /**
@@ -249,14 +258,10 @@ export const AI_DB_ONLY_MAY_NOT: Partial<Record<Op["op"], string>> = {
   cacheInvalidate: "invalidate the cache (ctx.cache.invalidate)",
   call: "call another function (ctx.call)",
   fetch: "fetch",
-  tool: "call a connection (ctx.connections)",
-  notify: "send a notification (ctx.notify)",
-  email: "send an email (ctx.email.send)",
   fileUrl: "make a file url (ctx.files.url)",
   fileFromUrl: "save a file from a URL (ctx.files.fromUrl)",
   webhookUrl: "make a webhook callback url (ctx.webhooks.url)",
-  ai: "call AI (ctx.ai.run)",
-  aiStatus: "check AI status (ctx.ai.status)",
+  pluginCapability: "call a plugin capability",
 }
 
 /** What a run in a read-only check_app may not do: write, book or change anything outside. Reads, GETs and ctx.call (read-only too) run. */
@@ -269,15 +274,13 @@ export const readonlyRefusal = (op: Op): string | undefined =>
         ? "cancel a later run (ctx.later.cancel)"
         : op.op === "cacheInvalidate"
           ? "invalidate the cache (ctx.cache.invalidate)"
-          : op.op === "notify"
-            ? "send a notification (ctx.notify)"
-            : op.op === "email"
-              ? "send an email (ctx.email.send)"
-              : op.op === "fileFromUrl"
-                ? "save a file from a URL (ctx.files.fromUrl)"
-                : op.op === "fetch" && !["GET", "HEAD"].includes(op.method.toUpperCase())
-                  ? `send a ${op.method.toUpperCase()} (only GET and HEAD go out)`
-                  : undefined
+          : op.op === "fileFromUrl"
+            ? "save a file from a URL (ctx.files.fromUrl)"
+            : op.op === "pluginCapability"
+              ? `call plugin capability (ctx.${op.capability})`
+              : op.op === "fetch" && !["GET", "HEAD"].includes(op.method.toUpperCase())
+                ? `send a ${op.method.toUpperCase()} (only GET and HEAD go out)`
+                : undefined
 
 export const CHECKED_VIA = (via: string) => via !== "webhook" && via !== "data"
 
@@ -410,6 +413,7 @@ export type RunSpec = {
   readonly origin?: RunAuthority | undefined
   readonly schedule?: { scheduledFor: string; lastOkAt: string | null; manual: boolean } | undefined
   readonly enqueuedBy?: string | null | undefined
+  readonly parentTrace?: string | null | undefined
   readonly chain?: ReadonlyArray<string> | undefined
   readonly depth?: number | undefined
   readonly tree?: Tree | undefined

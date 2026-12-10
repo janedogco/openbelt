@@ -1,6 +1,6 @@
 import type { DurableObjectStorage, HoldingTurn } from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
-import { dataLimits, dataDiskFree } from "@openbelt/runtime/files"
+import { dataLimits, dataDiskFree } from "@openbelt/runtime/data-limits"
 import { recordRefused } from "@openbelt/runtime/metrics"
 import { sizeOf } from "../../lib/files.ts"
 import { applyEdits, type EditTarget } from "./edits.ts"
@@ -37,6 +37,7 @@ import { COLUMNS, encodeFiles, openVersionStore } from "./versions-store.ts"
 import { openVersionFiles, type Review } from "./versions-files.ts"
 import { bumpEpoch } from "./owner-schedules.ts"
 import { functionPath } from "./functions-protocol.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 
 export { fromLaterOpenBelt, settingsOf, type StoredConfig }
 
@@ -64,6 +65,8 @@ type Hooks = {
       readonly code: string
     }>,
   ) => Effect.Effect<ReadonlyMap<string, string>, never, HoldingTurn>
+  readonly checkPublish: (by: string) => Effect.Effect<void, Refused, HoldingTurn>
+  readonly notifyPublished: (by: string, version: string) => Effect.Effect<void, never, HoldingTurn>
 }
 
 export type DeployRequest = {
@@ -369,6 +372,26 @@ export const openVersions = Effect.fn("Versions.open")(function* (
 
     const sentBytes = new Map(hashed.map((file) => [file.hash, file.bytes]))
 
+    if (!platformPlugins.connections().enabled) {
+      const nextBytes = yield* bytesOf(result, sentBytes, CONFIG)
+
+      if (nextBytes !== undefined) {
+        const nextConfig = settingsOf(readConfig(asText(nextBytes) ?? "", "new"))
+
+        if (
+          Object.keys(nextConfig.uses ?? {}).length > 0 ||
+          Object.keys(nextConfig.tools ?? {}).length > 0
+        ) {
+          const message =
+            'External connections are disabled on this server; remove "uses" / "tools" from openbelt.json or enable the connections plugin.'
+
+          yield* hooks.log("warn", trace, `deploy refused: ${message}`)
+
+          return yield* new Refused({ message })
+        }
+      }
+    }
+
     const unrunnable = [
       ...(yield* functionProblems(result, (path) => bytesOf(result, sentBytes, path), hooks.vet)),
       ...(yield* skillProblems(hooks.name(), result, (path) =>
@@ -385,25 +408,62 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     }
 
     const preview = request.env !== undefined
+    let newlyPublished = false
 
-    if (!preview && !request.reach) {
-      const liveEntry = current?.files.get(CONFIG)
-      const liveBytes = liveEntry === undefined ? undefined : yield* body(liveEntry.hash)
+    if (!preview) {
       const nextBytes = yield* bytesOf(result, sentBytes, CONFIG)
 
-      const added = reachAdded(
-        liveEntry === undefined
-          ? {}
-          : settingsOf(
-              readConfig(liveBytes === undefined ? "" : (asText(liveBytes) ?? ""), "live"),
-            ),
-        settingsOf(readConfig(nextBytes === undefined ? "" : (asText(nextBytes) ?? ""), "new")),
+      const nextConfig = settingsOf(
+        readConfig(nextBytes === undefined ? "" : (asText(nextBytes) ?? ""), "new"),
       )
 
-      if (added.length > 0) {
-        yield* hooks.log("warn", trace, `deploy refused: it adds reach (${added.join(", ")})`)
+      const liveEntry = current?.files.get(CONFIG)
+      const liveBytes = liveEntry === undefined ? undefined : yield* body(liveEntry.hash)
 
-        return yield* new Refused({ message: reachRefusal(added, request.by) })
+      const liveSettings =
+        liveEntry === undefined
+          ? {}
+          : settingsOf(readConfig(liveBytes === undefined ? "" : (asText(liveBytes) ?? ""), "live"))
+
+      newlyPublished = nextConfig.public !== undefined && liveSettings.public === undefined
+
+      if (!request.reach) {
+        const added = reachAdded(liveSettings, nextConfig)
+
+        if (added.length > 0) {
+          yield* hooks.log("warn", trace, `deploy refused: it adds reach (${added.join(", ")})`)
+
+          return yield* new Refused({ message: reachRefusal(added, request.by) })
+        }
+      }
+
+      if (nextConfig.public !== undefined) {
+        yield* hooks.checkPublish(request.by)
+
+        if (liveName() !== current?.version) {
+          return yield* new Refused({
+            message: "another deploy landed while publish policy ran; try again",
+          })
+        }
+
+        const carriedHashes = new Set<string>()
+
+        for (const entry of result.values()) {
+          if (!sentBytes.has(entry.hash)) carriedHashes.add(entry.hash)
+        }
+
+        for (const hash of carriedHashes) {
+          const [exists] = yield* (yield* sql.exec<{ n: number }>(
+            "SELECT 1 AS n FROM blobs WHERE hash = ?",
+            hash,
+          )).toArray()
+
+          if (exists === undefined) {
+            return yield* new Refused({
+              message: "referenced files were pruned while publish policy ran; deploy again",
+            })
+          }
+        }
       }
     }
 
@@ -531,7 +591,13 @@ export const openVersions = Effect.fn("Versions.open")(function* (
       `${preview ? `deployed version ${version} into preview ${request.env}` : `deployed version ${version}`} (${kind}): ${result.size} files, ${uploaded} new, changed vs ${base?.version ?? "nothing"}: ${shown === "" ? "nothing" : shown}, by ${request.by}`,
     )
 
-    if (!preview) yield* hooks.wentLive(version, current?.version ?? null)
+    if (!preview) {
+      yield* hooks.wentLive(version, current?.version ?? null)
+
+      if (newlyPublished) {
+        yield* hooks.notifyPublished(request.by, version)
+      }
+    }
 
     const made = edited.files.size === 0 ? undefined : yield* get(version)
     const paths = [...edited.files.keys()].toSorted()
@@ -583,6 +649,30 @@ export const openVersions = Effect.fn("Versions.open")(function* (
       if (added.length > 0) return yield* new Refused({ message: reachRefusal(added, by) })
     }
 
+    let freshTarget = target
+
+    if (settingsOf(targetConfig).public !== undefined) {
+      const liveBefore = liveName()
+
+      yield* hooks.checkPublish(by)
+
+      if (liveName() !== liveBefore) {
+        return yield* new Refused({
+          message: "another deploy landed while publish policy ran; try again",
+        })
+      }
+
+      const reloaded = yield* get(version)
+
+      if (reloaded === undefined) {
+        return yield* new Refused({
+          message: `version "${version}" was pruned while publish policy ran; deploy again`,
+        })
+      }
+
+      freshTarget = reloaded
+    }
+
     const [prior] = yield* (yield* sql.exec<{ n: number }>(
       "SELECT n FROM versions WHERE version = ?",
       version,
@@ -590,12 +680,13 @@ export const openVersions = Effect.fn("Versions.open")(function* (
 
     const undo: PromoteUndo = {
       version,
-      promotedAt: target.promotedAt,
-      promotedBy: target.promotedBy,
+      promotedAt: freshTarget.promotedAt,
+      promotedBy: freshTarget.promotedBy,
       n: prior?.n ?? 0,
     }
 
     const previous = liveName() ?? null
+    const wasPublicLive = settingsOf(yield* config()).public !== undefined
     const previousCodeDigest = yield* codeDigestOf(previous ?? undefined)
     const now = new Date().toISOString()
 
@@ -618,6 +709,10 @@ export const openVersions = Effect.fn("Versions.open")(function* (
       `promoted version ${version} to live (was ${previous ?? "none"}), by ${by}`,
     )
     yield* hooks.wentLive(version, previous)
+
+    if (settingsOf(targetConfig).public !== undefined && !wasPublicLive) {
+      yield* hooks.notifyPublished(by, version)
+    }
 
     return { version, previous, undo }
   })

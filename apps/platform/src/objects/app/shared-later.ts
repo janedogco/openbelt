@@ -160,6 +160,7 @@ const Job = Schema.Struct({
   tree: Schema.optionalKey(Schema.NullOr(Schema.String)),
   heldSince: Schema.optionalKey(Schema.Number),
   aiDbOnly: Schema.optionalKey(Schema.Boolean),
+  trace: Schema.optionalKey(Schema.String),
 })
 
 export const laterEnv = (env: string | undefined) => env ?? ""

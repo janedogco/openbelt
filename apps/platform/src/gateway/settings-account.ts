@@ -2,6 +2,7 @@ import { appIconSvg } from "@openbelt/model/app-icons"
 import { parseEventsQuery } from "../activity/events.ts"
 import { providerById } from "../connections/providers.ts"
 import { cappedBody } from "../objects/app/index.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 import { connectionLabel } from "../web/home/index.ts"
 import { crossOrigin, htmlOf, json, WORKSPACE_PAGE } from "../lib/http.ts"
 import { type Workspace } from "@openbelt/model"
@@ -116,7 +117,7 @@ export const openGatewaySettingsAccount = (ctx: GatewayContext) => {
           ? holder.workspacePage(viewer, url.origin)
           : Effect.succeed(null),
         section === "connections" && name === null && viewer !== null
-          ? holder.aiConnectInfo(viewer)
+          ? platformPlugins.ai().connectInfo(workspace.id, viewer)
           : Effect.succeed({ ok: false as const }),
         section === "agents" && open !== null && viewer !== null
           ? holder.agentPicks(viewer.email, {

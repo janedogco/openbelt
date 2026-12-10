@@ -35,6 +35,7 @@ import {
   type Webhook,
 } from "@openbelt/model"
 import { bumpEpoch, verifyOwnerScheduleLater } from "./owner-schedules.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 import type { Tree } from "./trees.ts"
 import { settingsOf } from "./versions.ts"
 import type { AppBase, AppDataAccess, AppSchedules } from "./context.ts"
@@ -135,9 +136,11 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
       return
     }
 
+    let parentTrace: string | null = kind === "data" ? (due.value.trace ?? null) : null
+
     if (kind === "later") {
-      const [stillBooked] = yield* (yield* sql.exec<{ booking: string }>(
-        "SELECT booking FROM laters WHERE booking = ?",
+      const [stillBooked] = yield* (yield* sql.exec<{ booking: string; trace: string }>(
+        "SELECT booking, trace FROM laters WHERE booking = ?",
         booking,
       )).toArray()
 
@@ -146,6 +149,8 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
 
         return
       }
+
+      parentTrace = stillBooked.trace
     }
 
     if (env !== undefined && (yield* envVersion(env)) === undefined) {
@@ -160,6 +165,20 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
       due.value.origin === undefined ? undefined : bookedAuthority(due.value.origin)
 
     if (kind === "later" && due.value.origin?.kind === "owner_schedule") {
+      if (!platformPlugins.ownerSchedules().enabled) {
+        yield* sql.exec("DELETE FROM laters WHERE booking = ?", booking)
+
+        if (booker !== undefined) yield* trees.settled(booker, id)
+
+        yield* log(
+          "warn",
+          trace,
+          `owner-schedule later ${fn} dropped: owner-authorized schedules are disabled on this server`,
+        )
+
+        return
+      }
+
       const checked = yield* verifyOwnerScheduleLater({
         appId: state.id.toString(),
         env,
@@ -193,6 +212,7 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
         trace,
         key: `${kind}:${due.value.booking ?? key}`,
         enqueuedBy,
+        parentTrace,
         chain,
         tree,
         laterBooking: kind === "later" ? booking : undefined,
@@ -409,6 +429,7 @@ export const openHooksSecrets = (base: AppBase, deps: HooksSecretsDeps) => {
               origin,
               tree: tree?.id ?? null,
               aiDbOnly: aiDbOnly === true,
+              trace,
             },
           })
           .pipe(Effect.orDie)

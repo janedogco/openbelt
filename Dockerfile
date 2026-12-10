@@ -44,6 +44,7 @@ WORKDIR /app
 
 COPY package.json bun.lock ./
 COPY packages/model/package.json packages/model/package.json
+COPY packages/plugin/package.json packages/plugin/package.json
 COPY packages/runtime/package.json packages/runtime/package.json
 COPY packages/client/package.json packages/client/package.json
 COPY apps/platform/package.json apps/platform/package.json

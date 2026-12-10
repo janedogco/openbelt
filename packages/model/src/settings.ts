@@ -4,7 +4,28 @@ export const Theme = Schema.Literals(["system", "light", "dark"])
 
 export type Theme = typeof Theme.Type
 
+export const Plan = Schema.Literals(["personal", "pro", "enterprise"])
+
+export type Plan = typeof Plan.Type
+
+const PLAN_LABELS: Readonly<Record<Plan, string>> = {
+  personal: "Personal",
+  pro: "Pro",
+  enterprise: "Enterprise",
+}
+
+/** Quiet secondary subtitle for a workspace in switchers (e.g. "Personal", "Pro · 6 people", "Enterprise · 18 people"). */
+export const planSubtitle = (plan: Plan, people: number): string => {
+  if (plan === "personal") return PLAN_LABELS.personal
+
+  const label = PLAN_LABELS[plan]
+
+  return people > 0 ? `${label} · ${people} ${people === 1 ? "person" : "people"}` : label
+}
+
 export const PaidPlan = Schema.Literals(["pro"])
+
+export type PaidPlan = typeof PaidPlan.Type
 
 /** The person's theme, as the gateway tells an app's page (THEME_HEADER): the page shows it before it paints (reporter.ts). */
 export const THEME_HEADER = "x-openbelt-viewer-theme"
@@ -33,6 +54,7 @@ export const OWN_ACTIONS = [
   "asks/dismiss",
   "mine/level",
   "mine/tool",
+  "mine/tools",
   "mine/ask",
   "mine/unask",
   "tokens/create",
@@ -49,6 +71,10 @@ export const OWN_ACTIONS = [
 ] as const
 
 const OwnAction = Schema.Literals(OWN_ACTIONS)
+
+export type OwnAction = typeof OwnAction.Type
+
+export const isOwnAction = Schema.is(OwnAction)
 
 export const ADMIN_ACTIONS = [
   "people/invite",
@@ -75,8 +101,6 @@ export const ADMIN_ACTIONS = [
   "connections/icon",
   "connections/icon/clear",
   "connections/remove",
-  "billing/checkout",
-  "billing/portal",
 ] as const
 
 const AdminAction = Schema.Literals(ADMIN_ACTIONS)

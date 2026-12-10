@@ -3,6 +3,7 @@ import componentsCss from "../../../../../brand/css/components.css" with { type:
 import logoCss from "../../../../../brand/css/logo.css" with { type: "text" }
 import tokensCss from "../../../../../brand/css/tokens.css" with { type: "text" }
 import { AVATAR_CSS } from "../../lib/colors.ts"
+import { FONTS_CSS } from "../ui/fonts.ts"
 import { PALETTE_CSS } from "../ui/palette.ts"
 
 const TOP_CSS = `
@@ -228,4 +229,4 @@ body:has(.ob-shell) { --toast-offset: 0px; }
 }
 `
 
-export const MAIN_CSS = `${tokensCss}${baseCss}${componentsCss}${AVATAR_CSS}${logoCss}${TOP_CSS}${PALETTE_CSS}`
+export const MAIN_CSS = `${FONTS_CSS}${tokensCss}${baseCss}${componentsCss}${AVATAR_CSS}${logoCss}${TOP_CSS}${PALETTE_CSS}`

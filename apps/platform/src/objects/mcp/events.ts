@@ -22,7 +22,7 @@ import {
   MIN_TTL_MS,
   runVerificationChallenge,
   validateWebhookUrl,
-} from "../../connections/mcp-events.ts"
+} from "../../lib/mcp-events.ts"
 import { privateApp } from "@openbelt/model"
 import * as Runtime from "@openbelt/runtime"
 import type { McpContext } from "./context.ts"

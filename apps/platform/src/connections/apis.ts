@@ -1,9 +1,7 @@
 import * as Effect from "effect/Effect"
-import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
 import { type Fix, type Json, Refused } from "@openbelt/model"
-import { decodeRootArgs, INTROSPECTION, readGraphql, ROOT_ARGS } from "./apis-graphql.ts"
-import { readOpenApi } from "./apis-openapi.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 import {
   type ApiAuth,
   type ApiTool,
@@ -12,11 +10,10 @@ import {
   list,
   type Node,
   node,
-  pick,
   type Read,
   withToken,
 } from "./apis-shared.ts"
-import { type Reach, redact, withoutToken } from "./upstream-egress.ts"
+import { type Reach, redact, withoutToken } from "../lib/upstream-egress.ts"
 
 export { callApi, inputProblem } from "./apis-call.ts"
 
@@ -115,8 +112,22 @@ const readPicked = Effect.fnUntraced(function* (
   token: string | undefined,
   reach: Reach,
   tags: ReadonlyArray<string> | null,
-) {
+): Effect.fn.Return<Read, Refused> {
+  const adapter = platformPlugins.connectionProtocols().find((candidate) => candidate.kind === kind)
+
+  if (adapter === undefined)
+    return yield* new Refused({
+      message: `no ${kind} protocol adapter is enabled in the active profile`,
+    })
+
   if (kind === "graphql") {
+    const introspection = adapter.introspectionQuery
+
+    if (introspection === undefined)
+      return yield* new Refused({
+        message: `the ${adapter.id} GraphQL adapter did not provide an introspection query`,
+      })
+
     const url = new URL(endpoint)
     const headers = new Headers({ "content-type": "application/json", accept: "application/json" })
 
@@ -133,27 +144,13 @@ const readPicked = Effect.fnUntraced(function* (
         Effect.mapError(withoutToken(token)),
       )
 
-    const answer = yield* ask({ query: INTROSPECTION })
+    const answer = yield* ask({ query: introspection })
 
-    const read = yield* readGraphql(answer, endpoint, (root) =>
-      Effect.flatMap(ask({ query: ROOT_ARGS, variables: { name: root } }), (said) =>
-        Option.match(decodeRootArgs(said), {
-          onNone: () =>
-            Effect.fail(
-              new Refused({
-                message: `${endpoint} didn't answer for ${root}'s fields' arguments (${said.replace(/\s+/g, " ").slice(0, 200)})`,
-              }),
-            ),
-          onSome: (r) =>
-            // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own name for it
-            Effect.succeed(new Map(r.data.__type.fields.map((f) => [f.name, f.args]))),
-        }),
-      ),
-    )
-
-    const picked: Read = { ...read, tools: yield* pick(connection, read.tools, tags) }
-
-    return picked
+    return yield* adapter.read(answer, endpoint, endpoint, {
+      connection,
+      tags,
+      query: ask,
+    })
   }
 
   if (spec === null)
@@ -161,17 +158,14 @@ const readPicked = Effect.fnUntraced(function* (
       message: `${connection} has no spec URL: add it again with spec, the OpenAPI spec's URL`,
     })
 
-  return yield* readOpenApi(
-    yield* fetchText(
-      spec,
-      reach,
-      { method: "GET", headers: { accept: "application/json, application/yaml, */*" } },
-      "the spec",
-    ),
+  const specText = yield* fetchText(
     spec,
-    connection,
-    tags,
+    reach,
+    { method: "GET", headers: { accept: "application/json, application/yaml, */*" } },
+    "the spec",
   )
+
+  return yield* adapter.read(specText, spec, undefined, { connection, tags })
 })
 
 export const readSource = Effect.fn("apis.read")(function* (

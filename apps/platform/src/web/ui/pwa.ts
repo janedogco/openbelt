@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { readFileSync, readdirSync } from "node:fs"
+import { existsSync, readFileSync, readdirSync } from "node:fs"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import wordmarkSvg from "../../../../../brand/logo/openbelt.svg" with { type: "text" }
 import tileSvg from "../../../../../brand/logo/tile-ink.svg" with { type: "text" }
@@ -12,6 +12,7 @@ import pwaToastSource from "@openbelt/client/pwa-toast.browser.js" with { type: 
 import studioBundle from "@openbelt/client/studio.bundle.txt" with { type: "text" }
 import themeSource from "@openbelt/client/theme.browser.js" with { type: "text" }
 import { INSTALL_SCRIPT } from "./install.ts"
+import { FONTS_VERSION, INTER_FONT_URL } from "./fonts.ts"
 import { TIMING_JS } from "../../lib/timing.ts"
 import { TOAST_CSS } from "./toast.ts"
 
@@ -83,6 +84,29 @@ for (const name of readdirSync(webRoot, { recursive: true, encoding: "utf8" })
   hash.update(name).update(readFileSync(new URL(name, webRoot)))
 }
 
+for (const layer of ["hosted", "builtin"]) {
+  const layerRoot = new URL(`../../plugins/${layer}/`, import.meta.url)
+
+  if (!existsSync(layerRoot)) continue
+
+  for (const mod of readdirSync(layerRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .toSorted()) {
+    const pluginWeb = new URL(`${mod}/web/`, layerRoot)
+
+    if (!existsSync(pluginWeb)) continue
+
+    for (const name of readdirSync(pluginWeb, { recursive: true, encoding: "utf8" })
+      .filter((entry) => entry.endsWith(".ts"))
+      .toSorted()) {
+      hash
+        .update(`plugins/${layer}/${mod}/web/${name}`)
+        .update(readFileSync(new URL(name, pluginWeb)))
+    }
+  }
+}
+
 for (const name of ["tokens", "base", "components"]) {
   hash.update(readFileSync(new URL(`../../../../../brand/css/${name}.css`, import.meta.url)))
 }
@@ -102,7 +126,7 @@ const KEYS_FONT = new Uint8Array(
   readFileSync(new URL("../../../../../brand/fonts/keys.woff2", import.meta.url)),
 )
 
-hash.update(KEYS_FONT)
+hash.update(KEYS_FONT).update(FONTS_VERSION)
 
 const VERSION = hash.digest("hex").slice(0, 20)
 
@@ -124,6 +148,7 @@ const icons = new Map(
 
 export const PWA_HEAD = `<link rel="manifest" href="/_pwa/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="apple-touch-icon" href="/_pwa/apple-touch-icon.png">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="${INTER_FONT_URL}">
 <meta name="openbelt-version" content="${VERSION}">
 <script defer src="/_pwa/client.js?v=${VERSION}"></script>`
 

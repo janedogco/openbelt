@@ -85,7 +85,7 @@ browser error on /standup/: Uncaught TypeError: list is null (app.js:12:5) (Chro
 
 - Every request receives a trace id: returned in `x-openbelt-trace`, error bodies, MCP results, SDK error messages (`(trace <id>)`), and every resulting log line.
 - Each app keeps its last 500 log lines: deploys, promotions, refused deploys, data writes (`added preview triage cards/...`), preview seeding/resets/expiry, 404s with serving version, and browser errors. Without `trace`, `app_logs` returns the newest lines.
-- Local and server logs: `bun run dev` prints every log line and writes `.dev/logs/dev.log`; `bun run verify` writes `.verify/<run>/<check>/platform.log`; Docker deployments log to stdout (`docker compose logs openbelt`).
+- Local and server logs: `bun run dev` prints every log line and writes `.dev/logs/dev.log`; Docker deployments log to stdout (`docker compose logs openbelt`).
 
 | Question                  | Where to look                                                          |
 | ------------------------- | ---------------------------------------------------------------------- |

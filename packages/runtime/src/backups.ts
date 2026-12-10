@@ -19,18 +19,44 @@ import {
 } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { Database } from "bun:sqlite"
-import { withDataExclusive } from "./data-lock.ts"
+import { LockHeld, withDataExclusive } from "./data-lock.ts"
 import { exitWithParent } from "./lifeline.ts"
 import { dataDir } from "./localdb.ts"
 import { records, SoonestJob, storeOf, type WakeRow, WakeRows } from "./replicate.ts"
 import { copy, copyWakeFiles, holdingObjects } from "./snapshot.ts"
 import { markRestoredWorkspaceLayout } from "./workspace-upgrade.ts"
 
+/** What `data backup|restore` won't do, saying what to do instead: the command line prints it as one line, not a stack trace. */
+export class DataRefused extends Error {
+  override readonly name = "DataRefused"
+}
+
+/**
+ * Whether `dir` is one namespace's folder (<data>/<namespace>: the platform's lock and the objects' files are in it), not the data
+ * directory. A backup of one has no namespace folder, so a restore of it puts the objects' files where no platform reads them.
+ */
+const isNamespaceFolder = (dir: string) =>
+  existsSync(join(dir, ".platform.lock")) ||
+  (existsSync(dir) && readdirSync(dir).some((entry) => entry.endsWith(".sqlite")))
+
+const refuseNamespaceFolder = (data: string) => {
+  if (isNamespaceFolder(data))
+    throw new DataRefused(
+      `${data} is one namespace's folder, not the data directory: pass --data ${dirname(data)}`,
+    )
+}
+
 /** A copy of the data in `dest` (made whole, then moved into place: a backup with a BACKUP.json is complete). */
 export const backup = (data: string, dest: string) => {
-  if (!existsSync(data)) throw new Error(`no data at ${data}`)
+  if (!existsSync(data))
+    throw new DataRefused(`no data at ${data}: pass the data directory with --data <dir>`)
 
-  if (existsSync(dest)) throw new Error(`${dest} exists: a backup is not overwritten`)
+  refuseNamespaceFolder(data)
+
+  if (existsSync(dest))
+    throw new DataRefused(`${dest} exists: a backup is not overwritten, so name a new folder`)
+
+  mkdirSync(dirname(dest), { recursive: true })
 
   const partial = `${dest}.partial-${process.pid}`
   const began = performance.now()
@@ -50,7 +76,16 @@ export const backup = (data: string, dest: string) => {
 /** A backup put back as the data, the data that was there set aside beside it (never deleted). Refused while a platform runs on it. */
 export const restore = (from: string, data: string) => {
   if (!existsSync(join(from, "BACKUP.json")))
-    throw new Error(`${from} is not a backup (no BACKUP.json)`)
+    throw new DataRefused(
+      `${from} is not a backup (no BACKUP.json): pass the folder \`data backup\` made`,
+    )
+
+  refuseNamespaceFolder(data)
+
+  if (isNamespaceFolder(from))
+    throw new DataRefused(
+      `${from} is a copy of one namespace's folder, not of the data directory: with the platform stopped, copy it to ${join(data, "<namespace>")} (the name of the folder it was taken from)`,
+    )
 
   mkdirSync(resolve(data, ".."), { recursive: true })
 
@@ -111,7 +146,7 @@ const fetchBatch = async (store: ReturnType<typeof storeOf>, name: string) => {
  */
 export const restoreBackup = async (url: string, data: string) => {
   if (existsSync(data) && readdirSync(data).length > 0)
-    throw new Error(`${data} is not empty: restore into a new directory`)
+    throw new DataRefused(`${data} is not empty: restore into a new directory`)
 
   const began = performance.now()
   const store = storeOf(url)
@@ -342,35 +377,54 @@ export const restoreBackup = async (url: string, data: string) => {
   }
 }
 
+const USAGE = `Usage: openbelt-server data <command>   (from a checkout: bun run data <command>)
+  backup <dest> [--data <dir>]       Copy the data directory to <dest>, while the server runs
+  restore <backup> [--data <dir>]    Put a backup back as the data directory (stop the server first)
+  restore-backup <url> <dir>         Make a data directory <dir> from a replicated backup (OPENBELT_BACKUP_URL)
+
+--data is the data directory, the folder the namespace folders are in: OPENBELT_DATA, or ~/.openbelt/data.`
+
 /** The command line: `bun run data <args>` from a checkout, `openbelt-server data <args>` from the compiled server. */
 export const dataCommand = async (args: ReadonlyArray<string>) => {
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log(USAGE)
+
+    return
+  }
+
   exitWithParent()
 
   const [command = "", target = "", ...rest] = args
   const at = rest.indexOf("--data")
   const data = resolve(at === -1 ? dataDir() : (rest[at + 1] ?? ""))
 
-  if (command === "backup" && target !== "") {
-    const ms = backup(data, resolve(target))
+  try {
+    if (command === "backup" && target !== "") {
+      const ms = backup(data, resolve(target))
 
-    console.log(`backed up ${data} to ${resolve(target)} in ${ms} ms`)
-  } else if (command === "restore" && target !== "") {
-    const aside = restore(resolve(target), data)
+      console.log(`backed up ${data} to ${resolve(target)} in ${ms} ms`)
+    } else if (command === "restore" && target !== "") {
+      const aside = restore(resolve(target), data)
 
-    console.log(
-      `restored ${resolve(target)} as ${data}${aside === undefined ? "" : `; what was there is in ${aside}`}`,
-    )
-  } else if (command === "restore-backup" && target !== "" && rest[0] !== undefined) {
-    const done = await restoreBackup(target, resolve(rest[0]))
+      console.log(
+        `restored ${resolve(target)} as ${data}${aside === undefined ? "" : `; what was there is in ${aside}`}`,
+      )
+    } else if (command === "restore-backup" && target !== "" && rest[0] !== undefined) {
+      const done = await restoreBackup(target, resolve(rest[0]))
 
-    console.log(JSON.stringify(done))
+      console.log(JSON.stringify(done))
 
-    if (done.bad.length > 0) process.exit(1)
-  } else {
-    console.error(
-      "usage: bun run data (or openbelt-server data) backup <dest> [--data <dir>] | restore <backup> [--data <dir>] | restore-backup <url> <dir>",
-    )
-    process.exit(2)
+      if (done.bad.length > 0) process.exit(1)
+    } else {
+      console.error(USAGE)
+      process.exit(2)
+    }
+  } catch (error) {
+    if (error instanceof LockHeld) console.error(error.message)
+    else if (error instanceof DataRefused) console.error(`data ${command}: ${error.message}`)
+    else throw error
+
+    process.exit(1)
   }
 }
 

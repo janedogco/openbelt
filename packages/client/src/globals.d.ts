@@ -104,6 +104,7 @@ declare const __AI_PROVIDERS__: ReadonlyArray<{
   readonly keyUrlLabel: string | null
   readonly keyPlaceholder: string
   readonly defaultModel: string
+  readonly needsBaseUrl: boolean
   readonly chipHtml: string
 }>
 

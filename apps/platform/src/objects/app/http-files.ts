@@ -2,7 +2,7 @@ import type * as Runtime from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import { HttpServerRequest } from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
-import { aboutOf, cardTags, nameOfSlug } from "../../check/cards.ts"
+import { aboutOf, cardTags, nameOfSlug } from "../../lib/app-cards.ts"
 import { appUrl } from "@openbelt/model/hosts"
 import { type Audience, NOT_SAVED_HEADER, publicUrl } from "../../lib/public.ts"
 import {
@@ -10,7 +10,7 @@ import {
   PAGE_TAGS_VERSION,
   withPageStyle,
   withReporter,
-} from "../../check/reporter.ts"
+} from "../../lib/reporter.ts"
 import type { Opener } from "./usage.ts"
 import { fromLaterOpenBelt } from "./versions.ts"
 import type { AppBase, AppDataAccess, AppShots } from "./context.ts"

@@ -33,6 +33,7 @@
     "@modelcontextprotocol/conformance": "0.2.0-alpha.12",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@openbelt/model": "workspace:*",
+    "@openbelt/plugin": "workspace:*",
     "@openbelt/runtime": "workspace:*",
     "@oxlint/plugins": "1.86.0",
     "@solidjs/compiler": "2.0.3",

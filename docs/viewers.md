@@ -82,7 +82,7 @@ check_app({
 | Value       | Who is viewing                                                                      | Typical environments                                            |
 | ----------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | `email`     | Signed-in via `/signin` email code or OIDC, plus any front-door identity            | Hosted prod (`openbelt.com`), public self-hosted, `bun run dev` |
-| `tailscale` | `Tailscale-User-Login` and `Tailscale-User-Name` set by the trusted front door      | `bun run tailnet`, `bun run dev`, verify, `deploy/signin`       |
+| `tailscale` | `Tailscale-User-Login` and `Tailscale-User-Name` set by the trusted front door      | `bun run tailnet`, `bun run dev`, an identity-aware proxy       |
 | `local`     | Your local OS user (`<user>@localhost`, or `OPENBELT_LOCAL_EMAIL`) on loopback only | `openbelt-server` on your machine (`curl .../server \| sh`)     |
 
 Under `tailscale`, only a trusted front door (loopback proxy like `tailscale serve` / `scripts/lib/frontdoor.ts`, or a remote proxy sending `X-OpenBelt-Front-Door: <OPENBELT_FRONT_DOOR_SECRET>`) can assert identity; direct requests get 403 (except self-authenticated routes: `/mcp`, `/scim/v2`, `/_ops`, webhooks, OAuth token endpoints, `/_health`, `/_tls/ask`). Compose binds to `127.0.0.1` by default unless `OPENBELT_BIND` is set.
@@ -109,14 +109,14 @@ Under `OPENBELT_SIGNIN=email`, users sign in once on the base host with a 6-digi
 - Codes expire after 10 minutes or 5 wrong guesses (single-use; 30s resend cooldown, 10/hour per email, 30/hour per client IP across hosts -> 429). Gmail/Outlook and Google Workspace/Microsoft 365 domains (300 ms MX lookup) show an **Open Gmail** or **Open Outlook** button.
 - Production email uses Cloudflare Email Sending via `OPENBELT_MAIL_TOKEN` (Email Sending: Edit), `OPENBELT_MAIL_ACCOUNT`, and `OPENBELT_MAIL_FROM` (default `hello@<base host>`). Codes are never logged in prod; without a mail token (local dev or Docker without mail configured), codes print to the server logs (`docker compose logs openbelt`).
 - `OPENBELT_SIGNIN_ALLOW` restricts who receives codes (comma/space-separated emails and `@domains`; disallowed addresses see the normal screen with no email sent).
-- Operator bootstrap links: `POST /_ops/signin-links` (`{"email": "..."}`) or `bun run workspace signin-link <email>` mints a 15-minute single-use sign-in link; `POST /_ops/claims` mints a 1-hour (`OPENBELT_CLAIM_TTL_SECONDS`) first-admin claim link (`<workspace host>/claim/<code>`, 409 once an admin exists).
+- Operator bootstrap links: `POST /_ops/signin-links` (`{"email": "..."}`) mints a 15-minute single-use sign-in link; `POST /_ops/claims` mints a 1-hour (`OPENBELT_CLAIM_TTL_SECONDS`) first-admin claim link (`<workspace host>/claim/<code>`, 409 once an admin exists).
 - For Tailscale previews of email sign-in, `bun run dev --email` uses email auth on HTTPS and accepts `000000` on `/signin/code` as the latest logged code for that email.
 
 ### Google and company OIDC
 
 - **Google:** set `OPENBELT_GOOGLE_CLIENT_ID` and `OPENBELT_GOOGLE_CLIENT_SECRET` (redirect URI `https://<base host>/_signin/google/callback`) to enable **Continue with Google** (`OPENBELT_GOOGLE_ISSUER` overrides for testing).
 - **Company SSO:** set `OPENBELT_SSO_ISSUER`, `OPENBELT_SSO_CLIENT_ID`, `OPENBELT_SSO_CLIENT_SECRET`, and optional `OPENBELT_SSO_NAME` (redirect URI `https://<base host>/_signin/sso/callback`).
-- Requires a verified email claim (`email_verified`, or Entra ID's `xms_edov` added under Token configuration) and honors `OPENBELT_SIGNIN_ALLOW`. Uses OIDC + PKCE + nonce (10-minute single-use in the initiating browser). Mismatched form/provider emails prompt before signing in. Test real OIDC end to end with `bun run e2e:oidc` ([Running](./running.md)).
+- Requires a verified email claim (`email_verified`, or Entra ID's `xms_edov` added under Token configuration) and honors `OPENBELT_SIGNIN_ALLOW`. Uses OIDC + PKCE + nonce (10-minute single-use in the initiating browser). Mismatched form/provider emails prompt before signing in.
 
 ### Sessions and diagnostics
 
@@ -126,17 +126,17 @@ Under `OPENBELT_SIGNIN=email`, users sign in once on the base host with a 6-digi
 
 ## Sign-in on a public host
 
-To put a company identity provider in front of self-hosted OpenBelt via oauth2-proxy + Caddy (`deploy/signin/`):
+To put a company identity provider in front of every page of a self-hosted OpenBelt, run OpenBelt with `OPENBELT_SIGNIN=tailscale` behind an identity-aware proxy (for example oauth2-proxy with Caddy). The proxy must:
 
-```sh
-docker compose -f compose.yaml -f deploy/signin/compose.yaml --profile tls up -d
-```
+- Send `X-OpenBelt-Front-Door: <OPENBELT_FRONT_DOOR_SECRET>` (`openssl rand -hex 32`, set on OpenBelt too) on every request it forwards.
+- Remove `Tailscale-User-Login` and `Tailscale-User-Name` from incoming requests, then set them to the signed-in person's email and name.
+- Cover every workspace and app host with one sign-in (a cookie for `.<OPENBELT_HOST>`), and keep OpenBelt's own port unpublished.
+- Pass `/mcp`, `/scim/v2`, webhooks (`/_hook/*`) and the OAuth endpoints (`/_oauth/token`, `/_oauth/register`, `/_oauth/revoke`, `/.well-known/oauth-*`) through without its sign-in: they carry their own credentials.
+- Give `check_app` a second HTTPS listener that signs nobody in and only OpenBelt reaches, and set `OPENBELT_CHECK_DOOR=<host>:<port>` to it: `check_app`'s browser cannot sign in at the provider, and uses its own session cookies there.
 
-Configure `OPENBELT_FRONT_DOOR_SECRET` (`openssl rand -hex 32`), `OPENBELT_SSO_ISSUER`, `OPENBELT_SSO_CLIENT_ID`, `OPENBELT_SSO_CLIENT_SECRET` (redirect URI `https://<OPENBELT_HOST>/oauth2/callback`), `OPENBELT_SSO_COOKIE_SECRET` (`openssl rand -hex 16`), and optional `OPENBELT_SSO_EMAIL_DOMAIN`.
+Workspace joining still governs membership (`"open"`, `"invite"`, or SCIM; [People and groups](./people.md)). For multiple customer IdPs, place a broker (Keycloak or Dex) in front. Removing a user in OpenBelt revokes access immediately (provider cookie refresh takes up to 7 days by default).
 
-- One cookie covers `.<OPENBELT_HOST>`; sign out at `/oauth2/sign_out`. OpenBelt's port stays unpublished behind Caddy, which strips incoming identity headers.
-- `/mcp` and webhooks keep their own auth. `check_app` routes through Caddy's unpublished `OPENBELT_CHECK_DOOR=caddy:8443` listener using its own session cookies.
-- Workspace joining still governs membership (`"open"`, `"invite"`, or SCIM; [People and groups](./people.md)). For multiple customer IdPs, place a broker (Keycloak or Dex) in front. Removing a user in OpenBelt revokes access immediately (provider cookie refresh takes up to 7 days by default).
+For sign-in with a company provider and no extra proxy, use `OPENBELT_SIGNIN=email` with `OPENBELT_SSO_*` ([Google and company OIDC](#google-and-company-oidc)).
 
 ## Every app on its own host
 
@@ -145,7 +145,7 @@ Each app runs on its own origin (`<app>--<workspace>.<domain>`) so browsers isol
 - **Origin enforcement:** OpenBelt identifies the calling app by host and rejects cross-origin data calls (`403 cross_origin` via `Origin`/`Sec-Fetch-Site`).
 - **Framing protection:** app responses send `Content-Security-Policy: frame-ancestors 'self' https://<workspace>.<domain>` (plus any admin-configured embedder via `workspace_embed_set`), preventing clickjacking. Apps cannot override response headers (`frame-ancestors` in `<meta>` is ignored by browsers).
 - **Device permission isolation:** the workspace frame withholds direct camera, mic, and geolocation grants so one app cannot inherit another's grants. Apps use `device` from `/sdk.js` ([SDK](./sdk.md#device)), which prompts per app inside the frame and falls back to browser APIs in standalone windows/tabs.
-- **Session scoping:** under Tailscale, the front door authenticates every host directly. In `check_app`, each app host gets its own `__Host-` cookie. Under email sign-in, each app host exchanges a short-lived nonce-bound ticket for its own `__Host-` cookie.
+- **Session scoping:** under Tailscale, the front door authenticates every host directly. In `check_app`, each app host gets its own `__Host-` cookie. Under email sign-in, each app host exchanges a short-lived nonce-bound ticket for its own `__Host-` cookie. Under `*.localhost` every name is cross-site to every other for a browser, so an app's host in the workspace's frame sets that cookie `SameSite=None; Partitioned` (kept apart for the workspace's page, never sent from a page anywhere else); on a real domain the workspace and its apps are same-site and the cookie stays `SameSite=Lax`.
 
 ## Installed workspace
 

@@ -5,29 +5,22 @@ import tokensCss from "../../../../../brand/css/tokens.css" with { type: "text" 
 import accessScriptSource from "@openbelt/client/pages-auth-access.browser.js" with { type: "text" }
 import ferroScriptSource from "@openbelt/client/pages-auth-ferro.browser.js" with { type: "text" }
 import signInScriptSource from "@openbelt/client/pages-auth-signin.browser.js" with { type: "text" }
-import desktopSignInScriptSource from "@openbelt/client/pages-desktop-signin.browser.js" with { type: "text" }
 import { AGENT_MARK_CSS } from "../ui/agents.ts"
 import { AVATAR_CSS } from "../../lib/colors.ts"
 import { DIALS_CSS, DIALS_SCRIPT, dialsHtml } from "../ui/dials.ts"
 import { FAVICON_URL } from "../ui/favicon.ts"
+import { FONTS_CSS } from "../ui/fonts.ts"
 import { headingHtml, icon, sub } from "../home/index.ts"
 import { html, rawHtml, renderHtml, type SafeHtml } from "../ui/html.ts"
 import { inboxLink } from "../../auth/inbox.ts"
-import { DEVICE_HOST, DEVICE_PATH } from "../../auth/oauth.ts"
+import { DEVICE_HOST } from "../../auth/oauth.ts"
 import { THEME_SCRIPT } from "../ui/theme.ts"
-import {
-  checkoutPendingPage,
-  claimPage,
-  CONSENT,
-  createWorkspacePage,
-  workspacePickPage,
-} from "./auth-workspaces.ts"
+import { claimPage, CONSENT, createWorkspacePage, workspacePickPage } from "./auth-workspaces.ts"
 import { remixSignIn } from "./remix-secret.ts"
 import {
   agentMarkHtml,
   clientHead,
   CROSS,
-  deviceTile,
   FOOT_LOGO,
   isLoopback,
   nameTile,
@@ -36,9 +29,9 @@ import {
   support,
 } from "./shared.ts"
 import { ALONE, CLIENT_HEAD_CSS, OUTCOME } from "./styles.ts"
-import type { Consent, DeviceView, SignInExtras, SignInView } from "./types.ts"
+import type { Consent, SignInExtras, SignInView } from "./types.ts"
 
-export { checkoutPendingPage, claimPage, createWorkspacePage, workspacePickPage }
+export { claimPage, createWorkspacePage, workspacePickPage }
 
 export const refusedPage = (
   title: string,
@@ -64,7 +57,7 @@ export const refusedPage = (
         <title>${title} · OpenBelt</title>
         <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
         <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(OUTCOME)}
+          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(OUTCOME)}
         </style>
       </head>
       <body>
@@ -96,7 +89,7 @@ export const outcomePage = (o: {
         <title>${o.title} · OpenBelt</title>
         <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
         <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(OUTCOME)}
+          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(OUTCOME)}
         </style>
       </head>
       <body>
@@ -104,59 +97,6 @@ export const outcomePage = (o: {
           <div class="mark${o.ok ? "" : " failed"}">${o.ok ? icon("check", "") : CROSS}</div>
           ${headingHtml("h1", o.title, sub(o.message), { cls: "lead" })}${o.action === undefined ? "" : html`<div class="actions"><a class="btn btn-primary" href="${o.action.href}">${o.action.label}</a></div>`}${FOOT_LOGO}
         </main>
-      </body>
-    </html>`)
-
-/** System-browser sign-in completion page: verifies OpenBelt Desktop on loopback and hands off a one-time connect ticket. */
-export const desktopSignInPage = (o: {
-  readonly workspace: string
-  readonly device: string
-  readonly form: string
-  readonly port: number
-  readonly next: string
-}) =>
-  renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="same-origin" />
-        <title>OpenBelt Desktop · ${o.workspace}</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(OUTCOME)}
-        </style>
-      </head>
-      <body>
-        <main
-          class="alone outcome"
-          id="desktop-signin"
-          data-device="${o.device}"
-          data-form="${o.form}"
-          data-port="${String(o.port)}"
-          data-next="${o.next}"
-        >
-          <div class="mark" id="ds-mark">${icon("check", "")}</div>
-          ${headingHtml(
-            "h1",
-            "Finishing sign-in…",
-            sub("Handing your session to OpenBelt Desktop."),
-            {
-              cls: "lead",
-            },
-          )}
-          <div class="actions">
-            <button class="btn btn-primary" type="button" id="ds-retry" hidden>Try again</button>
-            <a class="btn btn-secondary" href="${o.next}">Continue in browser</a>
-          </div>
-          ${FOOT_LOGO}
-        </main>
-        <script>
-          ${rawHtml(desktopSignInScriptSource)}
-        </script>
       </body>
     </html>`)
 
@@ -203,7 +143,7 @@ export const consentPage = (c: Consent) => {
         <title>Sign in an agent · OpenBelt</title>
         <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
         <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CONSENT)}${rawHtml(DIALS_CSS)}${rawHtml(ACCESS_CSS)}
+          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CONSENT)}${rawHtml(DIALS_CSS)}${rawHtml(ACCESS_CSS)}
         </style>
       </head>
       <body>
@@ -553,60 +493,50 @@ const signInBody = (v: SignInView): SafeHtml => {
     >`
 }
 
-const DEVICE = `
-#signin .code-shown { margin: 0; padding: var(--openbelt-space-sm); border-radius: var(--openbelt-radius-md); border: 1px solid var(--openbelt-color-border); font: var(--openbelt-type-mono-md); font-size: 28px; letter-spacing: 0.15em; text-align: center; }
-#signin .code-input { letter-spacing: 0.15em; text-transform: uppercase; }
-`
+type SignInFooterNote = {
+  readonly text: string
+  readonly href?: string | undefined
+  readonly linkLabel?: string | undefined
+}
 
-export const devicePage = (v: DeviceView) =>
-  renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="same-origin" />
-        <title>Sign in · OpenBelt</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(SIGN_IN)}${rawHtml(DEVICE)}
-        </style>
-      </head>
-      <body>
-        <main class="alone" id="signin">
-          ${
-            v.kind === "confirm"
-              ? html`${pairHtml(deviceTile(v.client), OB_TILE, "arrowLeftRight")}${clientHead("Confirm code", v.client)}
-                  <p class="code-shown">${v.userCode}</p>
-                  <a class="btn btn-primary" href="${v.authorize}">Continue</a>`
-              : html`${headingHtml("h1", "Enter the code from your terminal", null, { cls: "lead" })}${problemOf(v.problem)}
-                  <form method="get" action="${DEVICE_PATH}">
-                    <label class="visually-hidden" for="code">Code</label
-                    ><input
-                      class="input code-input"
-                      id="code"
-                      name="user_code"
-                      autocomplete="one-time-code"
-                      autocapitalize="characters"
-                      spellcheck="false"
-                      placeholder="BCDF-GHJK"
-                      maxlength="9"
-                      required
-                      autofocus
-                    /><button class="btn btn-primary" type="submit">Continue</button>
-                  </form>`
-          }${FOOT_LOGO}
-        </main>
-      </body>
-    </html>`)
+const safeFooterHref = (href: string | undefined): string | undefined => {
+  if (href === undefined) return undefined
 
-export const signInPage = (v: SignInView) => {
+  const trimmed = href.trim()
+
+  if (trimmed.length === 0) return undefined
+
+  if (
+    (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.startsWith("/\\")) ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("http://")
+  ) {
+    return trimmed
+  }
+
+  return undefined
+}
+
+export const signInPage = (v: SignInView, footerNotes: ReadonlyArray<SignInFooterNote> = []) => {
   const headMark =
     v.step === "email" && v.agent !== undefined && v.agent !== null
       ? pairHtml(agentMarkHtml(v.agent.name, icon("bot")), OB_TILE, "arrowLeftRight")
       : ""
+
+  const notesHtml =
+    footerNotes.length === 0
+      ? ""
+      : html`<div class="signin-plugin-notes">
+          ${footerNotes.map((note) => {
+            const href = safeFooterHref(note.href)
+
+            return html`<p class="signin-plugin-note">
+              ${note.text}${
+                href === undefined ? "" : html` <a href="${href}">${note.linkLabel ?? href}</a>`
+              }
+            </p>`
+          })}
+        </div>`
 
   return renderHtml(html`<!doctype html>
     <html lang="en" data-theme="system">
@@ -624,7 +554,23 @@ export const signInPage = (v: SignInView) => {
         <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
         <link rel="alternate" type="text/markdown" href="/auth.md" title="For AI agents" />
         <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(SIGN_IN)}
+          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(SIGN_IN)}
+            .signin-plugin-notes {
+            margin-top: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            text-align: center;
+          }
+          .signin-plugin-note {
+            margin: 0;
+            font-size: 0.8125rem;
+            color: var(--openbelt-color-muted);
+          }
+          .signin-plugin-note a {
+            color: inherit;
+            text-decoration: underline;
+          }
         </style>
       </head>
       <body>
@@ -633,7 +579,9 @@ export const signInPage = (v: SignInView) => {
             <div class="signin-ferro"><canvas id="signin-ferro"></canvas></div>
           </aside>
           <div class="signin-pane">
-            <main class="alone" id="signin">${headMark}${signInBody(v)}${FOOT_LOGO}</main>
+            <main class="alone" id="signin">
+              ${headMark}${signInBody(v)}${FOOT_LOGO}${notesHtml}
+            </main>
           </div>
         </div>
         <script>

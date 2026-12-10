@@ -4,13 +4,11 @@ import * as Runtime from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
-import { isWorkspaceName, type Viewer, WorkspaceId, WorkspaceName } from "@openbelt/model"
-import { Plan, PLANS } from "../../billing/index.ts"
+import { isWorkspaceName, Plan, type Viewer, WorkspaceId, WorkspaceName } from "@openbelt/model"
+import type { ApexQuotaHandle } from "../../plugins/contracts/index.ts"
 import { idOfNewWorkspace } from "./workspace-names.ts"
 
 const DIRECTORY_VERSION = "workspace-directory:version"
-
-const IN_FLIGHT_CLAIM_MS = 60_000
 
 /** How many names a workspace may hold (its id, its old names, its current one): each is reserved for good, so they're few. */
 export const MAX_WORKSPACE_NAMES = 10
@@ -70,7 +68,7 @@ export const workspaceNameProblem = (typed: string, name: string) =>
 export const openApexDirectory = (
   storage: Runtime.DurableObjectStorage,
   defaultWorkspace: string,
-  billingEnabled: boolean,
+  apexQuota: ApexQuotaHandle,
 ) => {
   const { sql, kv } = storage
 
@@ -159,83 +157,13 @@ export const openApexDirectory = (
     exclude?: WorkspaceId,
     extra?: WorkspaceId,
   ) {
-    if (!billingEnabled) return null
-
-    const maxFree = PLANS.personal.maxWorkspaces
-
-    if (maxFree === null) return null
-
-    const candidates = (yield* candidateWorkspacesOf(email, extra)).filter((w) => w.id !== exclude)
-
-    if (candidates.length === 0) return null
-
-    const now = Date.now()
-
-    const isRecent = (createdAt: string) =>
-      createdAt !== "" && now - Date.parse(createdAt) < IN_FLIGHT_CLAIM_MS
-
-    const inFlight: Array<{ readonly id: WorkspaceId; readonly name: WorkspaceName }> = []
-
-    const toCheck: Array<{
-      readonly id: WorkspaceId
-      readonly name: WorkspaceName
-      readonly recent: boolean
-    }> = []
-
-    for (const w of candidates) {
-      const recent = isRecent(w.createdAt)
-
-      if (Runtime.hasFile("WorkspaceDO", w.id)) toCheck.push({ id: w.id, name: w.name, recent })
-      else if (recent) inFlight.push({ id: w.id, name: w.name })
-    }
-
-    if (inFlight.length >= maxFree) return inFlight[0] ?? null
-
-    const checked =
-      toCheck.length === 0
-        ? []
-        : yield* Runtime.away(
-            Effect.forEach(
-              toCheck,
-              (w) =>
-                Effect.map(workspaces.getByName(w.id).standing(email), (standing) => ({
-                  workspace: w,
-                  standing,
-                })),
-              { concurrency: 8 },
-            ),
-          )
-
-    const blocking: Array<{ readonly id: WorkspaceId; readonly name: WorkspaceName }> = [
-      ...inFlight,
-    ]
-
-    for (const { workspace: w, standing } of checked) {
-      if (standing.plan !== "personal") continue
-
-      if (
-        (standing.status === "active" && standing.admin) ||
-        (w.recent && standing.status === "none" && standing.admins.length === 0)
-      )
-        blocking.push({ id: w.id, name: w.name })
-    }
-
-    if (blocking.length >= maxFree) return blocking[0] ?? null
-
-    // Re-read after returning from away: a concurrent claim for the same email creates a new free workspace.
-    if (toCheck.length > 0) {
-      const seen = new Set(candidates.map((w) => w.id))
-
-      const after = (yield* candidateWorkspacesOf(email, extra)).filter(
-        (w) => w.id !== exclude && !seen.has(w.id),
-      )
-
-      for (const added of after) blocking.push({ id: added.id, name: added.name })
-
-      if (blocking.length >= maxFree) return blocking[0] ?? null
-    }
-
-    return null
+    return yield* apexQuota.findBlockingFreeWorkspace({
+      email,
+      exclude,
+      extra,
+      candidateWorkspacesOf,
+      workspaceStanding: (id, address) => workspaces.getByName(id).standing(address),
+    })
   })
 
   return {
@@ -429,7 +357,7 @@ export const openApexDirectory = (
         if (existing.creator.toLowerCase() === lower && !Runtime.hasFile("WorkspaceDO", id))
           return { kind: "claimed" as const }
 
-        if (billingEnabled) {
+        if (apexQuota.enabled) {
           const blocking = yield* blockingFreeWorkspace(viewer.email, undefined, current)
 
           if (blocking !== null) return { kind: "limit" as const, workspace: blocking }

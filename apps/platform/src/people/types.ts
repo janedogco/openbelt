@@ -102,6 +102,7 @@ export type TokenCheck =
 
 export type PeopleDeps = {
   readonly storage: DurableObjectStorage
+  readonly workspaceId?: string | undefined
   readonly disconnect: (
     email: string,
     apps: ReadonlyArray<string>,
@@ -147,10 +148,16 @@ export const refusalOf = (workspace: string, admission: Admission) => {
   return `${workspace} is invite-only, and nobody signed you in here (the front door, Tailscale, didn't say who you are). Open it from a device signed in as a member, or ask a workspace admin to invite you.`
 }
 
-export const tokenRefusal = (workspace: string, check: TokenCheck) => {
+/** A token the base host's /mcp gave out (`acme~pra_...`, base-shared.ts WORKSPACE_TOKEN): no workspace's own host takes it. */
+const FROM_BASE_HOST = /^[a-z0-9][a-z0-9-]{0,62}~pr[acr]_/
+
+export const tokenRefusal = (workspace: string, check: TokenCheck, presented?: string) => {
   const another = `Ask whoever runs this OpenBelt for one (POST /_ops/tokens), or make another with a token of yours that works (bun run workspace tokens create).`
 
   if (check.kind === "valid") return undefined
+
+  if (check.kind === "unknown" && presented !== undefined && FROM_BASE_HOST.test(presented))
+    return `that token is from an agent's sign-in at this OpenBelt's base host, and it works only at the base host's /mcp, not on ${workspace}'s own host: send it there. ${workspace}'s own /mcp takes an API token of ${workspace} (token_create makes one).`
 
   if (check.kind === "unknown")
     return `that isn't an API token of ${workspace}: tokens work only on the workspace that issued them. ${another}`

@@ -1,9 +1,9 @@
-import type { Plan } from "../../billing/index.ts"
+import type { Plan } from "@openbelt/model"
 import type { AppCategory, ClassificationSource } from "@openbelt/model/categories"
 import type { Sort } from "../../objects/workspace/directory.ts"
 import type { SafeHtml } from "../ui/html.ts"
 import type { Inside } from "../../objects/workspace/starters.ts"
-import type { ArchivedDraft } from "../studio/archived.ts"
+import type { ArchivedDraft } from "../../plugins/contracts/index.ts"
 
 export type Card = {
   readonly name: string
@@ -48,6 +48,15 @@ export type Gallery = {
   readonly newest: ReadonlyArray<Card>
 }
 
+export type PluginBanner = {
+  readonly id: string
+  readonly title: string
+  readonly body: string
+  readonly tone: "info" | "warn"
+  readonly href?: string | undefined
+  readonly linkLabel?: string | undefined
+}
+
 export type Home = {
   /** While an admin views the workspace as someone (View as): the band that says who. */
   readonly band: string
@@ -90,6 +99,8 @@ export type Home = {
   readonly archived?: ReadonlyArray<ArchivedDraft> | undefined
   /** Pinned apps, newest apps and nav counts for the workspace sidebar. */
   readonly sidebar: SidebarData
+  /** Structured SafeHtml banners contributed by platform plugins for the workspace-banner slot. */
+  readonly pluginBanners?: ReadonlyArray<PluginBanner> | undefined
 }
 
 /** One app row inside the workspace sidebar (Pinned or New). */
@@ -152,7 +163,7 @@ export type Place =
   | "agents"
   | "requests"
   | "activity"
-  | "billing"
+  | `slot:${string}`
   | "settings"
   | null
 

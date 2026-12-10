@@ -6,7 +6,7 @@ import * as Result from "effect/Result"
 import { type Json, Refused } from "@openbelt/model"
 import * as Runtime from "@openbelt/runtime"
 import { bearerChallenge } from "./signins/oauth-wire.ts"
-import { redact } from "./upstream-egress.ts"
+import { redact } from "../lib/upstream-egress.ts"
 import { failed, open, send } from "./upstream-http.ts"
 import {
   type Attempt,
@@ -36,14 +36,11 @@ export {
   correlation,
   lookedUp,
   pinned,
-  REACH,
   type Reach,
   redact,
-  type ResolvedPublic,
-  resolvePublic,
   resolvesPrivate,
   urlProblem,
-} from "./upstream-egress.ts"
+} from "../lib/upstream-egress.ts"
 
 export {
   textOf,

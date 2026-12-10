@@ -35,6 +35,9 @@ _Avoid_: API key (that is a secret an app's functions send)
 **Connection**: A service (an MCP server or an HTTP API) that a workspace's agents and apps call through OpenBelt, with its tools and its sign-in. Admins add it from the catalog or by address.
 _Avoid_: connector (claude.ai and SCIM use that word), integration
 
+**Read / Edit**: A connection's access levels (**Read only** and **Read and edit**) and its collapsible tool sections (**Read** and **Edit**).
+_Avoid_: Changes (as a tool filter, section or row label)
+
 **View as**: An admin sees the workspace as one person sees it, or as a new member of a group would, read only. A band across every page says "Viewing as".
 _Avoid_: impersonate, act as, preview (that is a preview environment)
 

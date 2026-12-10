@@ -24,7 +24,7 @@ import {
   redact,
   urlProblem,
   withoutToken,
-} from "./upstream-egress.ts"
+} from "../lib/upstream-egress.ts"
 import type { ToolResult } from "./upstream-wire.ts"
 
 /** An API call's method and body, filled in by its kind (REST or GraphQL) before it is sent. */

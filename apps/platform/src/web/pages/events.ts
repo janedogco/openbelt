@@ -34,14 +34,14 @@ export type EventsFeedOptions = {
   readonly inlinePreview?: boolean
 }
 
-export const ADMIN_EVENT_SPLITS: ReadonlyArray<EventSplit> = ["app", "person", "agent"]
+export const ADMIN_EVENT_SPLITS: ReadonlyArray<EventSplit> = ["app", "person", "agent", "outcome"]
 
 const ADMIN_FEED: EventsFeedOptions = {
   basePath: "/admin/events",
   filters: ["person", "tool", "app", "agent", "outcome", "source"],
   splits: ADMIN_EVENT_SPLITS,
   columns: ["app", "person", "client"],
-  searchPlaceholder: "Search tools, people, apps…",
+  searchPlaceholder: "Search tools, functions, people, apps…",
 }
 
 const SPLIT_LABELS: Readonly<Record<EventSplit, string>> = {
@@ -192,11 +192,13 @@ const eventsChart = (
         ? series.value
         : shown.split === "app"
           ? "No app"
-          : shown.split === "agent"
-            ? "Connection calls"
-            : shown.split === "tool"
-              ? "Unknown tool"
-              : "Unknown"
+          : shown.split === "person"
+            ? "Background"
+            : shown.split === "agent"
+              ? "Connection calls"
+              : shown.split === "tool"
+                ? "Unknown tool"
+                : "Unknown"
 
   const canFilterSplit = options.filters.includes(shown.split)
 
@@ -321,10 +323,24 @@ const runsAsLabel = (runsAs: string) =>
     Match.orElse(() => undefined),
   )
 
+/** How an app function was triggered, with its mark and readable label. */
+const triggerCaller = (trigger: string): { readonly mark: SafeHtml; readonly name: string } =>
+  Match.value(trigger).pipe(
+    Match.when("schedule", () => ({ mark: icon("clock"), name: "Schedule" })),
+    Match.when("later", () => ({ mark: icon("refreshCw"), name: "Later" })),
+    Match.when("page", () => ({ mark: icon("user"), name: "Browser" })),
+    Match.when("webhook", () => ({ mark: icon("globe"), name: "Webhook" })),
+    Match.when("http", () => ({ mark: icon("globe"), name: "HTTP route" })),
+    Match.when("data", () => ({ mark: icon("database"), name: "Data trigger" })),
+    Match.when("agent", () => ({ mark: icon("bot"), name: "Agent" })),
+    Match.when("app", () => ({ mark: icon("grid"), name: "App" })),
+    Match.orElse(() => ({ mark: icon("activity"), name: trigger || "Function" })),
+  )
+
 /**
  * Who made an event, with its mark: a person on a page, a named agent or the openbelt CLI, else the API token it came with,
  * else the MCP client's own name; for a connection call, made by an app, whose token it ran with (none when refused before
- * it ran).
+ * it ran); for an app function run, how it was triggered.
  */
 const callerOf = (
   event: WorkspaceEvent,
@@ -334,6 +350,8 @@ const callerOf = (
 
     return runsAs === undefined ? undefined : { mark: icon("key"), name: runsAs }
   }
+
+  if (event.source === "functions") return triggerCaller(event.client)
 
   if (event.client === "page") return { mark: icon("user"), name: "Browser" }
 
@@ -409,6 +427,7 @@ export const eventsFeed = (data: EventsData, options: EventsFeedOptions): SafeHt
       values: [
         ["tools", "OpenBelt tools"],
         ["connections", "Connections"],
+        ["functions", "App functions"],
       ],
     },
   ]
@@ -499,10 +518,15 @@ export const eventsFeed = (data: EventsData, options: EventsFeedOptions): SafeHt
     const letters = emailInitials(event.person)
 
     const tool = event.source === "tools"
+    const fnRun = event.source === "functions"
     const via = event.client || "Unknown client"
     const caller = callerOf(event)
     const connection = event.tool.split(".")[0] ?? event.tool
     const preview = showPreview ? eventPreview(event) : null
+    const runId = event.runId ?? ""
+    const env = event.env ?? ""
+    const reads = event.reads ?? 0
+    const writes = event.writes ?? 0
 
     const duration =
       event.ms >= 1000
@@ -513,11 +537,42 @@ export const eventsFeed = (data: EventsData, options: EventsFeedOptions): SafeHt
 
     const subClient = hasClient && caller !== undefined ? caller.name : ""
 
-    return html`<li class="event" data-trace="${event.trace}">
+    const traceHref = eventsHref(options.basePath, shown, options.filters, {
+      q: event.trace,
+      person: "",
+      tool: "",
+      app: "",
+      agent: "",
+      outcome: "all",
+      source: "all",
+      page: "0",
+    })
+
+    const canFilterApp = options.filters.includes("app")
+    const canFilterPerson = options.filters.includes("person")
+    const canFilterAgent = options.filters.includes("agent")
+
+    return html`<li
+      class="event"
+      data-trace="${event.trace}"
+      ${fnRun && runId !== "" ? html`data-run-app="${event.app}" data-run-id="${runId}"` : ""}
+    >
       <details>
         <summary>
-          <span class="event-action" title="${tool ? "OpenBelt tool" : `${connection} connection`}"
-            >${tool ? LOGO_MARK : markHtml({ connection }, connection, undefined)}<code>${event.tool}</code>${
+          <span
+            class="event-action"
+            title="${tool ? "OpenBelt tool" : fnRun ? "App function" : `${connection} connection`}"
+            >${
+              tool
+                ? LOGO_MARK
+                : fnRun
+                  ? html`<span class="fn-mark" aria-hidden="true">${icon("activity")}</span>`
+                  : markHtml({ connection }, connection, undefined)
+            }<code>${event.tool}</code>${
+              env === ""
+                ? ""
+                : html`<span class="event-env" title="Preview environment">${env}</span>`
+            }${
               preview === null
                 ? ""
                 : html`<span class="event-preview${preview.warn ? " is-err" : ""}"
@@ -533,12 +588,16 @@ export const eventsFeed = (data: EventsData, options: EventsFeedOptions): SafeHt
           }${
             hasPerson
               ? html`<span class="event-person"
-                  ><span
-                    class="avatar avatar-sm"
-                    style="${tintStyle(event.person)}"
-                    aria-hidden="true"
-                    >${letters}</span
-                  ><span>${event.person}</span></span
+                  >${
+                    event.person === ""
+                      ? html`<span class="event-none" aria-label="Background">–</span>`
+                      : html`<span
+                            class="avatar avatar-sm"
+                            style="${tintStyle(event.person)}"
+                            aria-hidden="true"
+                            >${letters}</span
+                          ><span>${event.person}</span>`
+                  }</span
                 >`
               : ""
           }${
@@ -566,7 +625,17 @@ export const eventsFeed = (data: EventsData, options: EventsFeedOptions): SafeHt
               hasPerson
                 ? html`<div>
                     <dt>Person</dt>
-                    <dd>${event.person}</dd>
+                    <dd>
+                      ${
+                        event.person === ""
+                          ? html`<span class="muted">Background</span>`
+                          : canFilterPerson
+                            ? html`<a href="${filterHref("person", event.person)}"
+                                >${event.person}</a
+                              >`
+                            : event.person
+                      }
+                    </dd>
                   </div>`
                 : ""
             }${
@@ -583,19 +652,60 @@ export const eventsFeed = (data: EventsData, options: EventsFeedOptions): SafeHt
                             <dd>${event.token}</dd>
                           </div>`
                     }`
-                : caller === undefined
-                  ? ""
-                  : html`<div>
-                      <dt>Runs as</dt>
-                      <dd>${caller.name}</dd>
+                : fnRun && caller !== undefined
+                  ? html`<div>
+                      <dt>Trigger</dt>
+                      <dd>
+                        ${
+                          canFilterAgent
+                            ? html`<a href="${filterHref("agent", caller.name)}">${caller.name}</a>`
+                            : caller.name
+                        }
+                      </dd>
                     </div>`
+                  : caller === undefined
+                    ? ""
+                    : html`<div>
+                        <dt>Runs as</dt>
+                        <dd>${caller.name}</dd>
+                      </div>`
             }${
               event.app === ""
                 ? ""
                 : html`<div>
                     <dt>App</dt>
-                    <dd>${event.app}</dd>
+                    <dd class="event-app-links">
+                      ${
+                        canFilterApp
+                          ? html`<a href="${filterHref("app", event.app)}">${event.app}</a>`
+                          : event.app
+                      }
+                      <a
+                        class="event-open-app"
+                        href="/a/${encodeURIComponent(event.app)}"
+                        title="Open ${event.app}"
+                        aria-label="Open ${event.app}"
+                        >${icon("externalLink")}</a
+                      >
+                    </dd>
                   </div>`
+            }${
+              env === ""
+                ? ""
+                : html`<div>
+                    <dt>Preview environment</dt>
+                    <dd><code>${env}</code></dd>
+                  </div>`
+            }${
+              fnRun
+                ? html`<div>
+                    <dt>Data</dt>
+                    <dd>
+                      ${reads.toLocaleString("en-US")} ${reads === 1 ? "read" : "reads"} ·
+                      ${writes.toLocaleString("en-US")} ${writes === 1 ? "write" : "writes"}
+                    </dd>
+                  </div>`
+                : ""
             }
             <div>
               <dt>When</dt>
@@ -605,16 +715,28 @@ export const eventsFeed = (data: EventsData, options: EventsFeedOptions): SafeHt
               <dt>Duration</dt>
               <dd><span>${event.ms.toLocaleString("en-US")} ms</span></dd>
             </div>
+            ${
+              runId === ""
+                ? ""
+                : html`<div>
+                    <dt>Run</dt>
+                    <dd><code>${runId}</code></dd>
+                  </div>`
+            }
             <div>
               <dt>Trace</dt>
-              <dd><code>${event.trace}</code></dd>
+              <dd>
+                <a href="${traceHref}" title="Show every event in this trace"
+                  ><code>${event.trace}</code></a
+                >
+              </dd>
             </div>
           </dl>
           ${
             event.error === ""
               ? ""
-              : html`<div class="is-error">
-                  <h3>Reason</h3>
+              : html`<div class="is-error" data-run-error>
+                  <h3>${fnRun ? "Error" : "Reason"}</h3>
                   <pre>${event.error}</pre>
                 </div>`
           }${
@@ -624,6 +746,12 @@ export const eventsFeed = (data: EventsData, options: EventsFeedOptions): SafeHt
                   <h3>Arguments</h3>
                   <pre>${event.args}</pre>
                 </div>`
+          }${
+            fnRun && runId !== ""
+              ? html`<div class="event-run-more" data-run-more>
+                  <p class="small muted">Loading run details…</p>
+                </div>`
+              : ""
           }
         </div>
       </details>
@@ -702,7 +830,7 @@ export const eventsPage = (
     </div>
     <section class="empty boxed">
       ${tiles(icon("activity"))}<b>No events yet</b>
-      <p>Every tool call your agents make shows here.</p>
+      <p>Every tool call, connection call and app function run shows here.</p>
     </section>`
 
   return shell(

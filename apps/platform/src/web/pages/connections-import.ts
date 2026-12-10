@@ -2,7 +2,7 @@ import bannerScriptSource from "@openbelt/client/pages-connections-banner.browse
 import importScriptSource from "@openbelt/client/pages-connections-import.browser.js" with { type: "text" }
 import { catalogEntries } from "../../connections/providers.ts"
 import { headingHtml, icon } from "../home/index.ts"
-import { DESKTOP_DOWNLOAD_ROUTE } from "../public/desktop-download.ts"
+import { DESKTOP_DOWNLOAD_ROUTE, downloadsEnabled } from "../../lib/downloads.ts"
 import { html, rawHtml, renderHtml, type SafeHtml } from "../ui/html.ts"
 import { shell } from "./layout.ts"
 import { crumbs, markHtml } from "./shared.ts"
@@ -81,9 +81,13 @@ export const connectionsImportPage = (
         <span class="imp-setup-ico">${icon("laptop")}</span>
         <b>Needs OpenBelt Desktop</b>
         <div class="imp-acts">
-          <a class="btn btn-primary" href="${DESKTOP_DOWNLOAD_ROUTE}"
-            >${icon("download")}Download for Mac</a
-          >
+          ${
+            downloadsEnabled()
+              ? html`<a class="btn btn-primary" href="${DESKTOP_DOWNLOAD_ROUTE}"
+                  >${icon("download")}Download for Mac</a
+                >`
+              : ""
+          }
           <a class="btn btn-secondary" href="openbelt://">Open Desktop</a>
         </div>
       </section>

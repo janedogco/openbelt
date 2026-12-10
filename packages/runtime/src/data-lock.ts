@@ -31,6 +31,11 @@ const libc = () =>
     fcntl: { args: [FFIType.i32, FFIType.i32, FFIType.i32], returns: FFIType.i32 },
   })
 
+/** A lock another process holds past the wait: who holds which file, and to stop it first. */
+export class LockHeld extends Error {
+  override readonly name = "LockHeld"
+}
+
 const holderOf = (path: string) => {
   try {
     return readFileSync(path, "utf8").trim() || "a process"
@@ -53,7 +58,7 @@ const acquire = (path: string, mode: "shared" | "exclusive", what: string, waitM
     while (lib.symbols.flock(fd, (mode === "shared" ? LOCK_SH : LOCK_EX) | LOCK_NB) !== 0) {
       if (Date.now() >= until) {
         closeSync(fd)
-        throw new Error(`${what}: ${holderOf(path)} holds ${path}: stop it first`)
+        throw new LockHeld(`${what}: ${holderOf(path)} holds ${path}: stop it first`)
       }
 
       Bun.sleepSync(100)

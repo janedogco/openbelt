@@ -221,7 +221,8 @@ export const openConnectionsSignInsAsks = (base: ConnectionsBase, rv: Connection
     name: string,
     asked:
       | { readonly level: "all" | "read" | "none" }
-      | { readonly tool: string; readonly on: boolean },
+      | { readonly tool: string; readonly on: boolean }
+      | { readonly group: "read" | "edit"; readonly on: boolean },
     log: (line: string) => Effect.Effect<void>,
   ) {
     const row = yield* connectionRow(name, me.role)
@@ -232,7 +233,19 @@ export const openConnectionsSignInsAsks = (base: ConnectionsBase, rv: Connection
     const change = "tool" in asked ? { ...asked, tool: bare(row.name, asked.tool) } : asked
 
     if ("level" in change) level = change.level === "all" ? undefined : change.level
-    else {
+    else if ("group" in change) {
+      const [tools, policy] = yield* Effect.all([toolsOf(row.name), policyOf(row)])
+      const wantRead = change.group === "read"
+
+      for (const t of tools) {
+        const isReadTool = t.read_only === 1 || policy.read.has(t.name)
+
+        if (isReadTool !== wantRead) continue
+
+        if (change.on) off.delete(t.name)
+        else if (!policy.disabled.has(t.name)) off.add(t.name)
+      }
+    } else {
       if (!(yield* toolsOf(row.name)).some((t) => t.name === change.tool))
         return yield* new Refused({
           message: `${row.name} has no tool "${change.tool}" (the connections tool lists its tools)`,
@@ -257,7 +270,9 @@ export const openConnectionsSignInsAsks = (base: ConnectionsBase, rv: Connection
     yield* log(
       "level" in change
         ? `chose ${change.level} for themselves on ${row.name}`
-        : `turned ${row.name}.${change.tool} ${change.on ? "on" : "off"} for themselves`,
+        : "group" in change
+          ? `turned all ${change.group} tools on ${row.name} ${change.on ? "on" : "off"} for themselves`
+          : `turned ${row.name}.${change.tool} ${change.on ? "on" : "off"} for themselves`,
     )
 
     return { connection: row.name, own: { level: level ?? "all", off: [...off].toSorted() } }

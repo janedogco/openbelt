@@ -1,18 +1,18 @@
 import * as Effect from "effect/Effect"
 import { reaches, standingOf } from "../../auth/door.ts"
 import { type AgentApps, decodeAgentApps } from "@openbelt/model"
-import { shutUntilClaimed } from "../../billing/trials.ts"
+import { shutUntilClaimed } from "./trials.ts"
 import type { WorkspaceBase } from "./context.ts"
 
 export const openWorkspaceAppsUsage = (base: WorkspaceBase) => {
-  const { state, sql, filesUsed, dataUsed, billing, standable, people, outsideOf } = base
+  const { state, sql, filesUsed, dataUsed, quota, standable, people, outsideOf } = base
 
   /** An app the public host may show: none in a trial nobody has claimed (trials.ts), whose apps open only in check_app. */
   const publicApp = Effect.fn("WorkspaceDO.publicApp")(function* (name: string) {
     if (shutUntilClaimed(state.storage) !== undefined) return null
 
     // A Personal workspace's apps are its own: the public host answers none of them until it upgrades.
-    if (!(yield* billing.publicApps())) return null
+    if (!(yield* quota.publicApps())) return null
 
     const found = yield* standable(name)
 
@@ -28,7 +28,7 @@ export const openWorkspaceAppsUsage = (base: WorkspaceBase) => {
 
   /** Whether this workspace's apps may be public (its plan): the app panel asks before it makes one public. */
   const publicAppsAllowed = Effect.fn("WorkspaceDO.publicAppsAllowed")(function* () {
-    return yield* billing.publicApps()
+    return yield* quota.publicApps()
   })
 
   /** The first of `names` an agent holding `apps` for person `id` may not use, if any (door.ts reaches). */
@@ -115,7 +115,7 @@ export const openWorkspaceAppsUsage = (base: WorkspaceBase) => {
     const used = yield* filesUsed()
 
     if ((held?.n ?? 0) > 0) return { ok: true as const, used, message: undefined }
-    const cap = yield* billing.storageCap(limit)
+    const cap = yield* quota.storageCap(limit)
 
     if (cap.fromPlan) {
       const total = used + (yield* dataUsed())
@@ -124,7 +124,7 @@ export const openWorkspaceAppsUsage = (base: WorkspaceBase) => {
         return {
           ok: false as const,
           used: total,
-          message: billing.storageRefusalMessage(cap.spec, total),
+          message: cap.refusal(total),
         }
     } else if (cap.limit > 0 && used + bytes > cap.limit) {
       return { ok: false as const, used, message: undefined }
@@ -180,7 +180,7 @@ export const openWorkspaceAppsUsage = (base: WorkspaceBase) => {
       .pipe(Effect.flatMap((rows) => rows.toArray()))
 
     const dataTotal = (row?.total ?? 0) - (row?.previous ?? 0) + bytes
-    const cap = yield* billing.storageCap(limit)
+    const cap = yield* quota.storageCap(limit)
 
     if (cap.fromPlan) {
       const combined = dataTotal + (yield* filesUsed())
@@ -189,7 +189,7 @@ export const openWorkspaceAppsUsage = (base: WorkspaceBase) => {
         return {
           ok: false as const,
           total: combined,
-          message: billing.storageRefusalMessage(cap.spec, combined),
+          message: cap.refusal(combined),
         }
     } else if (cap.limit > 0 && dataTotal > cap.limit && bytes > (row?.previous ?? 0)) {
       return { ok: false as const, total: dataTotal, message: undefined }

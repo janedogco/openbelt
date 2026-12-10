@@ -162,6 +162,8 @@ const appApi = (base) => ({
     return {
       /** @param {unknown} data */
       add: (data) => request(base, path, json("POST", data)),
+      /** @param {unknown[]} docs */
+      addMany: (docs) => request(base, path + "/_batch", json("POST", docs)),
       /** @param {string} id */
       get: (id) => request(base, one(id), { headers: { "x-openbelt-missing": "null" } }),
       /**

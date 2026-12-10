@@ -1,11 +1,10 @@
 import ApexDO, { APEX } from "../apex/index.ts"
 import AppDO, { joinHint } from "../app/index.ts"
-import { Checker, type Person } from "../../check/index.ts"
 import { type Action, actorFor, type Caller, can } from "../../auth/door.ts"
 import { openExecute } from "./execute.ts"
 import { UPLOADS } from "../../lib/files.ts"
 import { guideFor } from "./guide.ts"
-import { connectionLabel } from "../../connections/labels.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 import { appOrigin, appUrl, frameUrl } from "@openbelt/model/hosts"
 import {
   type AgentConnections,
@@ -15,8 +14,6 @@ import {
   connectionsOf,
   decodeAgentApps,
   goesTo,
-  grantFor,
-  grantRefusal,
   type Held,
   levelOf,
   levelRefusal,
@@ -30,12 +27,10 @@ import {
   testName,
 } from "@openbelt/model"
 import { PUBLIC_HOST, publicUrl, reachesOf } from "../../lib/public.ts"
-import { STUDIO_CONFIG } from "../../lib/studio.ts"
 import * as Runtime from "@openbelt/runtime"
 import { SIGNIN } from "../../auth/session.ts"
-import { type SkillEntry } from "../../lib/skills.ts"
 import { openTasks } from "./tasks-core.ts"
-import { REACH } from "../../connections/upstream.ts"
+import { REACH } from "../../lib/upstream-egress.ts"
 import WorkspaceDO from "../workspace/index.ts"
 import { openWorkspaceNames } from "../apex/workspace-names.ts"
 import {
@@ -62,59 +57,11 @@ export const openMcpOuter = Effect.fn("McpDO.openOuter")(function* () {
   const apex = (yield* ApexDO).getByName(APEX)
 
   const apps = yield* AppDO
-
-  /** An app's skills, or none when it can't say (logged): one app asleep or failing doesn't empty a list. */
-  const skillsOf = (id: string, app: string) =>
-    apps
-      .getByName(id)
-      .skills()
-      .pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning(`skills of ${app} didn't load`, cause).pipe(
-            Effect.as<ReadonlyArray<SkillEntry>>([]),
-          ),
-        ),
-      )
-
-  const checker = yield* Checker
   const runCode = openExecute(yield* Runtime.WorkerLoader)
-
-  /** How long a check_app call waits for one of the machine's browsers before it is refused. */
-  const CHECK_WAIT_MS = 20_000
-
-  const checksAtOnce = yield* Config.Number("OPENBELT_CHECKS_AT_ONCE").pipe(
-    Config.withDefault(4),
-    Effect.orDie,
-  )
-
-  /** One workspace's share of the machine's browsers: all but two, so a busy one (a fleet of agents) leaves the others theirs. */
-  const checksPerWorkspace = Math.max(1, checksAtOnce - 2)
-
-  const tryTakeCheckSlot = (workspaceSlot: string) => {
-    const ours = Runtime.takeSlot(workspaceSlot, checksPerWorkspace)
-
-    if (ours === undefined) return { slot: undefined, full: "workspace" as const }
-
-    const machine = Runtime.takeSlot("check", checksAtOnce)
-
-    if (machine !== undefined)
-      return {
-        slot: () => {
-          machine()
-          ours()
-        },
-        full: "machine" as const,
-      }
-
-    ours()
-
-    return { slot: undefined, full: "machine" as const }
-  }
 
   const signIn = yield* SIGNIN.pipe(Effect.orDie)
   const publicHost = yield* PUBLIC_HOST.pipe(Effect.orDie)
   const uploads = (yield* UPLOADS.pipe(Effect.orDie)) === "on"
-  const studioConfig = yield* STUDIO_CONFIG.pipe(Effect.orDie)
   const urlReach = yield* REACH.pipe(Effect.orDie)
 
   const secretsKey = Redacted.value(
@@ -128,17 +75,10 @@ export const openMcpOuter = Effect.fn("McpDO.openOuter")(function* () {
     workspaces,
     apex,
     apps,
-    skillsOf,
-    checker,
     runCode,
-    CHECK_WAIT_MS,
-    checksAtOnce,
-    checksPerWorkspace,
-    tryTakeCheckSlot,
     signIn,
     publicHost,
     uploads,
-    studioConfig,
     urlReach,
     secretsKey,
     guide,
@@ -234,29 +174,6 @@ export const openMcpContext = Effect.fn("McpDO.openContext")(function* (outer: M
     level: caller().level,
     connections: caller().connections,
   })
-
-  /** What the calling sign-in may do with the connection a tool (<connection>.<tool>) is of. */
-  const grantOf = (qualified: string) =>
-    grantFor(caller().connections, caller().level, qualified.split(".")[0] ?? qualified)
-
-  /**
-   * Why the calling sign-in can't call a tool of a connection that's off for it, before anything else is looked up: its level,
-   * when its connections follow it, else its own choice. Undefined when the connection isn't off (its grant judges each tool).
-   */
-  const connectionOff = (qualified: string) => {
-    if (grantOf(qualified) !== "off") return undefined
-
-    const [connection = qualified, tool = ""] = qualified.split(".")
-
-    return caller().connections === "level"
-      ? levelRefusal(
-          caller().level,
-          "live",
-          `call ${qualified} (a call to a connection leaves OpenBelt)`,
-          caller().user,
-        )
-      : grantRefusal("off", connectionLabel(connection), tool, caller().user)
-  }
 
   /** Refuses a call the caller's level doesn't go as far as: for what has no one app to ask the door about. */
   const atLevel = Effect.fnUntraced(function* (needs: AgentLevel, doing: string) {
@@ -428,44 +345,6 @@ export const openMcpContext = Effect.fn("McpDO.openContext")(function* (outer: M
    * by its URI, skill://<app>/SKILL.md.
    */
 
-  const testGroupsAllowed = Effect.fnUntraced(function* (
-    app: string,
-    owner: string,
-    together: ReadonlyArray<string>,
-    people: ReadonlyArray<Person>,
-  ) {
-    const asked = [...new Set(people.flatMap((p) => p.groups))]
-
-    if (asked.length === 0) return
-
-    const me = yield* remote(workspace().whoami(caller().workspaceName, caller().person))
-
-    if (me.person.role === "admin") return
-
-    const others = together.filter((other) => other !== app)
-
-    const owners = yield* Effect.forEach(others, (other) =>
-      Effect.map(workspace().app(other), (r) => ({ app: other, owner: r?.owner })),
-    )
-
-    const notMine = owners.filter((o) => o.owner !== caller().user).map((o) => o.app)
-
-    if (owner === caller().user && notMine.length === 0) return
-
-    const refused = asked.filter((group) => !me.groups.includes(group))
-
-    if (refused.length === 0) return
-
-    const why =
-      owner !== caller().user
-        ? `you don't own ${app} (${owner} does)`
-        : `the preview environment also holds ${notMine.join(", ")}, which you don't own`
-
-    yield* new Refused({
-      message: `test people's groups ${refused.map((g) => `"${g}"`).join(", ")} refused: you aren't in ${refused.length === 1 ? "it" : "them"}, and ${why}. A function trusts caller.groups, and in a preview it has the real secrets and connections, so a test person is only in groups you're in yourself, unless you own every app the check reaches or are a workspace admin (${me.admins.join(", ")}). Give them groups you're in, or ask the owner or an admin to run this check`,
-    })
-  })
-
   const describe = Effect.fnUntraced(function* (app: string, id: string) {
     const { description } = yield* apps.getByName(id).config()
 
@@ -601,9 +480,11 @@ export const openMcpContext = Effect.fn("McpDO.openContext")(function* (outer: M
       ),
     )
 
-    const views = yield* remote(
-      workspace().connections(caller().person, caller().origin, undefined),
-    ).pipe(Effect.orElseSucceed(() => []))
+    const views = platformPlugins.connections().enabled
+      ? yield* remote(workspace().connections(caller().person, caller().origin, undefined)).pipe(
+          Effect.orElseSucceed(() => []),
+        )
+      : []
 
     return [
       ...listed.flatMap(({ r, collections, functions }) => [
@@ -720,8 +601,6 @@ export const openMcpContext = Effect.fn("McpDO.openContext")(function* (outer: M
     pinCaller,
     caller,
     held,
-    grantOf,
-    connectionOff,
     atLevel,
     workspace,
     outsideApps,
@@ -736,7 +615,6 @@ export const openMcpContext = Effect.fn("McpDO.openContext")(function* (outer: M
     deployAllowed,
     through,
     appOf,
-    testGroupsAllowed,
     describe,
     noEnvironment,
     inEnv,

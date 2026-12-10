@@ -53,11 +53,11 @@
 
         set(".add-about", add.dataset.about ?? "")
         set(".add-read", add.dataset.read ?? "")
-        set(".add-change", add.dataset.change ?? "")
+        set(".add-edit", add.dataset.edit ?? "")
 
         const addAll = /** @type {HTMLElement | null} */ (box.querySelector(".add-all"))
 
-        if (addAll) addAll.hidden = (add.dataset.change ?? "") === ""
+        if (addAll) addAll.hidden = (add.dataset.edit ?? "") === ""
 
         if (wantField) wantField.value = "read"
 

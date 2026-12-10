@@ -1,7 +1,6 @@
 import { cappedBody } from "../objects/app/index.ts"
 import { ALLOWED_PARAM, authorizeRequestOf } from "./base.ts"
 import { frameSignIn } from "../web/frame/index.ts"
-import { funnel, keepSource } from "../objects/apex/funnel.ts"
 import {
   browserOf,
   clientAddress,
@@ -17,14 +16,17 @@ import { loginKey } from "../auth/login.ts"
 import { emailOf, type Workspace } from "@openbelt/model"
 import {
   CLEARED_OIDC_COOKIE,
+  isRegisteredProviderSlug,
   OIDC_COOKIE,
   oidcCookie,
-  PROVIDER_SLUGS,
+  providerButtons,
+  providerNameOf,
   type ProviderSlug,
 } from "../auth/oidc.ts"
 import {
   ATTEMPT_COOKIE,
   attemptCookie,
+  inForeignFrame,
   CLEARED_COOKIE,
   COOKIE,
   REMEMBERED_COOKIE,
@@ -32,7 +34,10 @@ import {
   sessionCookie,
 } from "../auth/session.ts"
 import { refusedPage, signInPage, type SignInView } from "../web/pages/index.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
+import { openClaimRoute } from "./auth-claim.ts"
 import { type GatewayContext } from "./context.ts"
+import { signInFooterNotes } from "./helpers.ts"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import { HttpServerRequest } from "effect/http/HttpServerRequest"
@@ -41,12 +46,11 @@ import * as Option from "effect/Option"
 
 /** /_signin/<provider> starts a provider's sign-in, /callback is its answer, /other the page that asks about another email (oidc.ts). */
 const providerPathOf = (path: string) => {
-  const [, slug, step] = /^\/_signin\/([a-z]+)(?:\/(callback|other))?$/.exec(path) ?? []
-  const provider = PROVIDER_SLUGS.find((p) => p === slug)
+  const [, slug, step] = /^\/_signin\/([a-z0-9-]+)(?:\/(callback|other))?$/.exec(path) ?? []
 
-  return provider === undefined
-    ? null
-    : { slug: provider, step: step === "callback" || step === "other" ? step : "start" }
+  if (slug === undefined || !isRegisteredProviderSlug(slug)) return null
+
+  return { slug, step: step === "callback" || step === "other" ? step : "start" } as const
 }
 
 /** Sign-in codes one address may ask for in an hour, across every host: each is an email someone receives. */
@@ -58,17 +62,10 @@ type SignInPlace =
   | { readonly kind: "apex" }
 
 const signInHtml = (view: SignInView, status = 200) =>
-  htmlOf(signInPage(view), { status, headers: WORKSPACE_PAGE })
+  htmlOf(signInPage(view, signInFooterNotes(view.workspace)), { status, headers: WORKSPACE_PAGE })
 
 /** A new server's claim link on the workspace host (claims.ts): /claim/<code>. */
 export const CLAIM_PATH = /^\/claim\/([0-9a-f]{32})$/
-
-/** What a claim link that no longer works says, by why. */
-const CLAIM_GONE = {
-  wrong: "There's no such claim link. Check the link the server printed.",
-  used: "Someone claimed this workspace already. Sign in with your email.",
-  expired: "It expired. Run openbelt server claim on the server for a new one.",
-} as const
 
 /** The workspace host's sign-in pages under OPENBELT_SIGNIN=email: the email asked for, the code typed, an admin's link, signing out. */
 export const SIGN_IN_ROUTE = /^\/(signin(\/(code|link))?|signout)$/
@@ -93,18 +90,7 @@ const hintedEmail = (next: string, origin: string) => {
 }
 
 export const openGatewayAuth = (ctx: GatewayContext) => {
-  const {
-    workspaces,
-    apex,
-    providerButtons,
-    providerName,
-    session,
-    baseOf,
-    hereOf,
-    frontDoor,
-    viewerOf,
-    rememberVisit,
-  } = ctx
+  const { workspaces, apex, session, baseOf, hereOf, frontDoor, viewerOf, rememberVisit } = ctx
 
   const landing = (workspace: Workspace, workspaceOrigin: string, next: string) => {
     if (!URL.canParse(next, workspaceOrigin)) return { kind: "here" as const, path: "/" }
@@ -211,7 +197,7 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
 
       return {
         agent: agent?.shown ?? null,
-        providers: place.kind === "apex" ? providerButtons : [],
+        providers: place.kind === "apex" ? yield* providerButtons() : [],
       }
     })
 
@@ -302,10 +288,40 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
         }),
       )
 
-      const visit = yield* funnel("signin", url, trace)
+      const visit = yield* platformPlugins.funnel().funnel("signin", url, trace)
 
-      return keepSource(response, visit)
+      return platformPlugins.funnel().keepSource(response, visit)
     }
+
+    const checkSignInBefore = Effect.fnUntraced(function* (
+      targetEmail: string,
+      targetNext: string,
+      targetAttempt: string,
+      clearOidc = false,
+    ) {
+      const checked = yield* platformPlugins.hooks.trigger("signin.before", {
+        workspace: workspace ?? "base",
+        workspaceId: place.kind === "workspace" ? place.workspace.id : undefined,
+        email: targetEmail,
+      })
+
+      if (checked.denyReason === undefined) return undefined
+
+      const res = page(
+        {
+          step: "email",
+          workspace,
+          next: targetNext,
+          attempt: targetAttempt,
+          email: targetEmail,
+          problem: checked.denyReason,
+          ...(yield* extrasOf(targetNext)),
+        },
+        403,
+      )
+
+      return clearOidc ? HttpServerResponse.setHeader(res, "set-cookie", CLEARED_OIDC_COOKIE) : res
+    })
 
     /** Signed in with a provider (straight from it, or after Continue as ...): the session, the remembered email, on to `went`. */
     const providerSignedIn = Effect.fnUntraced(function* (
@@ -321,13 +337,32 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
         }
       },
     ) {
-      yield* Effect.logInfo(`sign-in: ${done.email} signed in with ${providerName(slug)}`).pipe(
+      const denied = yield* checkSignInBefore(done.email, done.went.next, done.went.attempt, true)
+
+      if (denied !== undefined) {
+        const parent = yield* loginKey(done.session)
+
+        if (parent !== null) yield* apex.browserEnd(parent)
+
+        return denied
+      }
+
+      const signedInWith = yield* providerNameOf(slug)
+
+      yield* Effect.logInfo(`sign-in: ${done.email} signed in with ${signedInWith}`).pipe(
         Effect.annotateLogs({ trace, workspace: logged }),
       )
 
-      yield* funnel("signed_in", undefined, trace, {
+      yield* platformPlugins.funnel().funnel("signed_in", undefined, trace, {
         email: done.email,
-        detail: `with ${providerName(slug)}`,
+        detail: `with ${signedInWith}`,
+      })
+
+      yield* platformPlugins.hooks.fire("signin.after", {
+        workspace: workspace ?? "base",
+        workspaceId: place.kind === "workspace" ? place.workspace.id : undefined,
+        email: done.email,
+        method: "oidc",
       })
 
       const sealed = yield* session.seal({
@@ -364,7 +399,7 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
     // A provider sent someone back (oidc.ts): signed in as the email it vouches for, like a code; or the sign-in page again, saying so.
     if (request.method === "GET" && signInWith?.step === "callback" && place.kind === "apex") {
       const slug = signInWith.slug
-      const name = providerName(slug)
+      const name = yield* providerNameOf(slug)
 
       const done = yield* apex.oidcFinish({
         provider: slug,
@@ -504,13 +539,28 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
 
       const door = yield* frontDoor()
 
-      return htmlOf(signInPage({ step: "signed_out", workspace, door: door?.email ?? null }), {
-        headers: { ...WORKSPACE_PAGE, "set-cookie": CLEARED_COOKIE },
-      })
+      return htmlOf(
+        signInPage(
+          { step: "signed_out", workspace, door: door?.email ?? null },
+          signInFooterNotes(workspace),
+        ),
+        {
+          headers: { ...WORKSPACE_PAGE, "set-cookie": CLEARED_COOKIE },
+        },
+      )
     }
 
     if (path === "/signin/link" && linked !== undefined) {
-      const redeemed = yield* linked.loginRedeemLink(form["t"] ?? "")
+      const ticket = form["t"] ?? ""
+      const linkEmail = ticket === "" ? null : yield* linked.loginLinkFor(ticket)
+
+      if (linkEmail !== null) {
+        const denied = yield* checkSignInBefore(linkEmail, next, attempt)
+
+        if (denied !== undefined) return denied
+      }
+
+      const redeemed = yield* linked.loginRedeemLink(ticket)
 
       if (redeemed.kind === "gone")
         return page(
@@ -526,6 +576,15 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
       yield* Effect.logInfo("sign-in: someone signed in with a link").pipe(
         Effect.annotateLogs({ trace, workspace: logged }),
       )
+
+      if (linkEmail !== null) {
+        yield* platformPlugins.hooks.fire("signin.after", {
+          workspace,
+          workspaceId: place.kind === "workspace" ? place.workspace.id : undefined,
+          email: linkEmail,
+          method: "link",
+        })
+      }
 
       return yield* goOn(
         "/",
@@ -572,7 +631,16 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
     }
 
     if (signInWith?.step === "start") {
-      yield* funnel(signInWith.slug, undefined, trace)
+      yield* platformPlugins
+        .funnel()
+        .funnel(
+          signInWith.slug === "google" ? "google" : "sso",
+          undefined,
+          trace,
+          signInWith.slug === "google" || signInWith.slug === "sso"
+            ? undefined
+            : { detail: signInWith.slug },
+        )
 
       const started = yield* apex.oidcStart({
         provider: signInWith.slug,
@@ -583,7 +651,10 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
         hint: emailOf(form["email"] ?? "") ?? null,
       })
 
-      if (started === null)
+      if (started === null) {
+        const failedName = yield* providerNameOf(signInWith.slug)
+        const buttons = yield* providerButtons()
+
         return page(
           {
             step: "email",
@@ -591,12 +662,13 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
             next,
             attempt,
             email: "",
-            problem: `${providerName(signInWith.slug)} sign-in isn't working right now: use your email.`,
+            problem: `${failedName} sign-in isn't working right now: use your email.`,
             ...(yield* extrasOf(next)),
-            providers: providerButtons.filter((p) => p.slug !== signInWith.slug),
+            providers: buttons.filter((p) => p.slug !== signInWith.slug),
           },
           503,
         )
+      }
 
       return HttpServerResponse.redirect(started.location, {
         status: 303,
@@ -627,7 +699,10 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
       )
 
       if (!asked.ok) {
-        yield* funnel("code_failed", undefined, trace, { email, detail: "rate_limited" })
+        yield* platformPlugins.funnel().funnel("code_failed", undefined, trace, {
+          email,
+          detail: "rate_limited",
+        })
 
         return page(
           {
@@ -643,12 +718,16 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
         )
       }
 
+      const denied = yield* checkSignInBefore(email, next, attempt)
+
+      if (denied !== undefined) return denied
+
       const [started, inbox] = yield* Effect.all(
         [login.loginStart(workspace, email, trace), inboxOf(email)],
         { concurrency: "unbounded" },
       )
 
-      yield* funnel("code", undefined, trace, { email })
+      yield* platformPlugins.funnel().funnel("code", undefined, trace, { email })
 
       return page({
         step: "code",
@@ -666,7 +745,10 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
     const finished = yield* login.loginFinish(email, form["code"] ?? "")
 
     if (finished.kind === "wrong") {
-      yield* funnel("code_failed", undefined, trace, { email, detail: finished.reason })
+      yield* platformPlugins.funnel().funnel("code_failed", undefined, trace, {
+        email,
+        detail: finished.reason,
+      })
 
       const isFixed = finished.fixed === true
 
@@ -692,7 +774,16 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
       Effect.annotateLogs({ trace, workspace: logged, person: email }),
     )
 
-    yield* funnel("signed_in", undefined, trace, { email, detail: "with a code" })
+    yield* platformPlugins.funnel().funnel("signed_in", undefined, trace, {
+      email,
+      detail: "with a code",
+    })
+
+    yield* platformPlugins.hooks.fire("signin.after", {
+      workspace: workspace ?? "base",
+      email,
+      method: "code",
+    })
 
     const sealed = yield* session.seal({
       kind: "person",
@@ -754,7 +845,7 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
       status: 303,
       headers: {
         "cache-control": "no-store",
-        "set-cookie": sessionCookie(sealed, redeemed.until),
+        "set-cookie": sessionCookie(sealed, redeemed.until, inForeignFrame(request.headers)),
       },
     })
   })
@@ -852,89 +943,7 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
     )
   })
 
-  const claimRoute = Effect.fn("gateway.claim")(function* (
-    workspace: Workspace,
-    url: URL,
-    code: string,
-    trace: string,
-  ) {
-    const request = yield* HttpServerRequest
-    const owner = workspaces.getByName(workspace.id)
-
-    const gone = (why: "wrong" | "used" | "expired") =>
-      signInHtml(
-        {
-          step: "gone",
-          workspace: workspace.name,
-          message: CLAIM_GONE[why],
-        },
-        why === "wrong" ? 404 : 410,
-      )
-
-    if (request.method !== "POST") {
-      const usable = yield* owner.ownerClaimUsable(code)
-
-      return usable === "open"
-        ? signInHtml({ step: "claim", workspace: workspace.name, problem: null })
-        : gone(usable)
-    }
-
-    if (crossOrigin(request.headers, url.origin) !== undefined)
-      return htmlOf(
-        refusedPage(
-          "Refused",
-          "This form didn't come from this OpenBelt's own page, so nothing happened. Open the claim link again.",
-          trace,
-        ),
-        { status: 403, headers: WORKSPACE_PAGE },
-      )
-
-    const body = yield* cappedBody(request, 10_000)
-
-    const email =
-      body.kind === "read"
-        ? emailOf(
-            fieldsOf(new TextDecoder().decode(body.bytes), request.headers["content-type"])[
-              "email"
-            ] ?? "",
-          )
-        : undefined
-
-    if (email === undefined)
-      return signInHtml(
-        { step: "claim", workspace: workspace.name, problem: "Type your email address." },
-        400,
-      )
-
-    const done = yield* owner
-      .ownerClaimRedeem(code, email)
-      .pipe(
-        Effect.catchTag("Refused", (e) =>
-          Effect.succeed({ kind: "refused" as const, message: e.message }),
-        ),
-      )
-
-    yield* Effect.logInfo(`claim: ${email} claiming ${workspace.name}: ${done.kind}`).pipe(
-      Effect.annotateLogs({ trace, workspace: workspace.id }),
-    )
-
-    if (done.kind === "refused")
-      return signInHtml({ step: "claim", workspace: workspace.name, problem: done.message }, 400)
-
-    if (done.kind !== "claimed") return gone(done.kind)
-
-    const sealed = yield* session.seal({
-      kind: "person",
-      session: done.session,
-      host: url.host,
-      until: done.until,
-    })
-
-    return HttpServerResponse.redirect("/", {
-      status: 303,
-      headers: { "cache-control": "no-store", "set-cookie": sessionCookie(sealed, done.until) },
-    })
-  })
+  const claimRoute = openClaimRoute(ctx)
 
   return {
     signInRoute,

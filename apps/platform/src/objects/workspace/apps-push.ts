@@ -8,6 +8,9 @@ import { ENVIRONMENTS, type EnvRow, toEnvironment, type WorkspaceBase } from "./
 
 type AppsPushDeps = {
   readonly scheduleExpiry: (at: number) => Effect.Effect<void, never, Runtime.HoldingTurn>
+  readonly pinnedEnvironments?:
+    | (() => Effect.Effect<ReadonlyArray<string>, never, Runtime.HoldingTurn>)
+    | undefined
 }
 
 export const openWorkspaceAppsPush = (base: WorkspaceBase, deps: AppsPushDeps) => {
@@ -38,8 +41,15 @@ export const openWorkspaceAppsPush = (base: WorkspaceBase, deps: AppsPushDeps) =
    * the jobs', which moves or deletes one set by hand.
    */
   const schedule = Effect.fnUntraced(function* () {
+    const pinned =
+      deps.pinnedEnvironments === undefined ? [] : [...new Set(yield* deps.pinnedEnvironments())]
+
+    const extraClause =
+      pinned.length === 0 ? "" : ` WHERE name NOT IN (${pinned.map(() => "?").join(", ")})`
+
     const [row] = yield* (yield* sql.exec<{ oldest: number | null }>(
-      "SELECT MIN(touched) AS oldest FROM environments WHERE NOT EXISTS (SELECT 1 FROM studio_sessions s WHERE s.preview = environments.name)",
+      `SELECT MIN(touched) AS oldest FROM environments${extraClause}`,
+      ...pinned,
     )).toArray()
 
     if (row?.oldest !== null && row?.oldest !== undefined) {
@@ -50,9 +60,16 @@ export const openWorkspaceAppsPush = (base: WorkspaceBase, deps: AppsPushDeps) =
   const expire: () => Effect.Effect<void, never, Runtime.HoldingTurn> = Effect.fn(
     "WorkspaceDO.expire",
   )(function* () {
+    const pinned =
+      deps.pinnedEnvironments === undefined ? [] : [...new Set(yield* deps.pinnedEnvironments())]
+
+    const extraClause =
+      pinned.length === 0 ? "" : ` AND name NOT IN (${pinned.map(() => "?").join(", ")})`
+
     const idle = yield* (yield* sql.exec<{ name: string }>(
-      "SELECT name FROM environments WHERE touched <= ? AND NOT EXISTS (SELECT 1 FROM studio_sessions s WHERE s.preview = environments.name)",
+      `SELECT name FROM environments WHERE touched <= ?${extraClause}`,
       Date.now() - idleMs,
+      ...pinned,
     )).toArray()
 
     for (const { name } of idle) {

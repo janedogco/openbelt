@@ -29,6 +29,7 @@ export { addAction, addDialog }
 
 export {
   allowedSaid,
+  byTitle,
   connectButton,
   connectionHref,
   connectionState,
@@ -41,6 +42,8 @@ export {
   scopeWords,
   signInForm,
   stoppedOf,
+  toolsHtml,
+  toolsOffHtml,
   toolTitle,
   workspaceTokenReplaceDialog,
   workspaceTokenRow,

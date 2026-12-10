@@ -1,4 +1,10 @@
-export { AiKeyProvider, AiPickerProviderIdSchema, AiProviderIdSchema, AiScopeSchema } from "./ai.ts"
+export {
+  AiKeyProvider,
+  AiPickerProviderIdSchema,
+  AiProviderIdSchema,
+  AiScopeSchema,
+  isValidAiProviderSlug,
+} from "./ai.ts"
 
 export type { AiPickerProviderId, AiProviderId, AiScope } from "./ai.ts"
 
@@ -34,6 +40,7 @@ export {
   envProblem,
   isSlug,
   isWorkspaceName,
+  newDocId,
   secretNameProblem,
 } from "./ids.ts"
 
@@ -208,6 +215,7 @@ export {
   AUTO_UPDATE_HEADER,
   OWN_ACTIONS,
   PaidPlan,
+  Plan,
   SETTINGS_ACTIONS,
   SettingsAction,
   THEME_HEADER,
@@ -215,11 +223,18 @@ export {
   ThemeChange,
   actionPath,
   isAdminAction,
+  isOwnAction,
+  planSubtitle,
 } from "./settings.ts"
 
-export type { AdminAction } from "./settings.ts"
+export type { AdminAction, OwnAction } from "./settings.ts"
 
-export { OPERATION_NAMES, OPERATIONS, operationRequest } from "./operations/index.ts"
+export {
+  defineOperation,
+  OPERATION_NAMES,
+  OPERATIONS,
+  operationRequest,
+} from "./operations/index.ts"
 
 export type {
   AnyOperationSpec,

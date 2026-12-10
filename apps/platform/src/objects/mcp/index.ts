@@ -1,14 +1,22 @@
 import SERVER_ICON from "../../../../../brand/logo/tile-ink.svg" with { type: "text" }
 import { OPERATION_NAMES, type OperationName, type ParityMcpToolName } from "@openbelt/model"
-import { Checker } from "../../check/index.ts"
-import { READONLY_MANAGEMENT_TOOLS } from "./management.ts"
-import { EVENTS_EXTENSION, isEventWriteRpc } from "../../connections/mcp-events.ts"
+import {
+  Checker,
+  type ConnectionsMcpToolName,
+  type McpPackHost,
+  type McpToolPackHandle,
+  type RemixMcpToolName,
+  type StudioMcpToolName,
+} from "../../plugins/contracts/index.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
+import { readonlyManagementTools } from "./management.ts"
+import { EVENTS_EXTENSION, isEventWriteRpc } from "../../lib/mcp-events.ts"
 import * as Runtime from "@openbelt/runtime"
 import { TASKS_EXTENSION } from "./tasks-core.ts"
 import { callsIn } from "../../activity/tool-calls.ts"
 import { unwrapCall } from "./two-tools.ts"
 import { openMcpContext, openMcpOuter } from "./context.ts"
-import { cli, type SavedSession, UNKNOWN_SESSION } from "./remote.ts"
+import { cli, remote, type SavedSession, UNKNOWN_SESSION } from "./remote.ts"
 import { openMcpSession } from "./session.ts"
 import {
   AppDelete,
@@ -20,11 +28,9 @@ import {
   openAppToolHandlers,
   PreviewReset,
   PromoteApp,
-  RemixApp,
   StarterAdd,
   StarterList,
 } from "./tools-apps.ts"
-import { CheckApp, openCheckToolHandlers, SetSecret } from "./tools-check.ts"
 import {
   CollectionAdd,
   CollectionChanges,
@@ -44,28 +50,8 @@ import {
   WebhookSecret,
   WebhookTest,
 } from "./tools-runtime.ts"
-import {
-  openStudioToolHandlers,
-  StudioArchive,
-  StudioBuild,
-  StudioDelete,
-  StudioDiscard,
-  StudioRestore,
-  StudioSave,
-  StudioSay,
-  StudioSessions,
-  StudioStatus,
-  StudioStop,
-} from "./tools-studio.ts"
-import {
-  ConnectionCall,
-  ConnectionsTool,
-  Docs,
-  FeedbackSubmit,
-  openWorkspaceToolHandlers,
-  SkillsTool,
-  WhoAmITool,
-} from "./tools-workspace.ts"
+import { openSecretToolHandlers, SetSecret } from "./tools-secrets.ts"
+import { Docs, openWorkspaceToolHandlers, WhoAmITool } from "./tools-workspace.ts"
 import { McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai"
 import * as Context from "effect/Context"
 import * as Deferred from "effect/Deferred"
@@ -79,26 +65,9 @@ export { UNKNOWN_SESSION }
 
 const Tools = Toolkit.make(
   Docs.annotate(Tool.Meta, cli(["docs [page] [section]", "How OpenBelt works, a page at a time"])),
-  SkillsTool.annotate(
-    Tool.Meta,
-    cli(["skills [uri]", "The workspace's skills, or one skill's text"]),
-  ),
   WhoAmITool.annotate(
     Tool.Meta,
     cli(["whoami", "Who you are in the workspace: role, groups, how people join"]),
-  ),
-  ConnectionsTool.annotate(
-    Tool.Meta,
-    cli(
-      [
-        "connection list [search...]",
-        "The services the workspace connects to, which you can use and why",
-      ],
-      [
-        "connection info <connection>",
-        "One connection: its tools, their inputs, whether you're connected",
-      ],
-    ),
   ),
   DeployApp.annotate(
     Tool.Meta,
@@ -126,13 +95,6 @@ const Tools = Toolkit.make(
   StarterAdd.annotate(
     Tool.Meta,
     cli(["starter add <starter>", "Add a starter app to the workspace, as yours (--app names it)"]),
-  ),
-  RemixApp.annotate(
-    Tool.Meta,
-    cli([
-      "app remix <app>",
-      "Remix an app you can open, as your own (--as names it; a public app elsewhere, by its workspace)",
-    ]),
   ),
   AppListTool.annotate(
     Tool.Meta,
@@ -206,78 +168,16 @@ const Tools = Toolkit.make(
   // command of its own: openbelt call execute reaches it.
   Execute.annotate(Tool.Meta, cli()),
   AppLogs.annotate(Tool.Meta, cli(["app logs <app>", "An app's log, newest first"])),
-  FeedbackSubmit.annotate(
-    Tool.Meta,
-    cli([
-      "feedback <category> <summary...>",
-      "Tell OpenBelt's team about a problem: bug, not_possible, confusing or other (--goal, --details)",
-    ]),
-  ),
-  StudioSessions.annotate(
-    Tool.Meta,
-    cli([
-      "studio list",
-      "Active or archived Studio drafts for your account (--archived for archived drafts)",
-    ]),
-  ),
-  StudioStatus.annotate(
-    Tool.Meta,
-    cli([
-      "studio info <app>",
-      "Inspect a Studio draft: agent state, draft and live versions, URLs, and AI status",
-    ]),
-  ),
-  StudioBuild.annotate(
-    Tool.Meta,
-    cli([
-      "studio build <prompt...>",
-      "Start building a new app in Studio, or continue an app draft (--app names it)",
-    ]),
-  ),
-  StudioSay.annotate(
-    Tool.Meta,
-    cli([
-      "studio say <app> <text...>",
-      "Send a follow-up prompt to a Studio draft agent (--busy steer|queue)",
-    ]),
-  ),
-  StudioStop.annotate(
-    Tool.Meta,
-    cli(["studio stop <app>", "Stop a running Studio agent turn on an app draft"]),
-  ),
-  StudioSave.annotate(
-    Tool.Meta,
-    cli(["studio save <app>", "Promote a Studio draft preview to the app's live version"]),
-  ),
-  StudioDiscard.annotate(
-    Tool.Meta,
-    cli([
-      "studio discard <app>",
-      "Discard an unsaved Studio draft on an app that already has a live version",
-    ]),
-  ),
-  StudioArchive.annotate(
-    Tool.Meta,
-    cli(["studio archive <app>", "Archive an unsaved Studio draft out of your active drafts"]),
-  ),
-  StudioRestore.annotate(
-    Tool.Meta,
-    cli(["studio restore <app>", "Restore an archived Studio draft back to your active drafts"]),
-  ),
-  StudioDelete.annotate(
-    Tool.Meta,
-    cli(["studio delete <app>", "Permanently delete an unsaved Studio draft"]),
-  ),
 )
 
 type RegisteredMcpToolName =
   | keyof typeof Tools.tools
   | keyof typeof UploadTools.tools
-  | typeof CheckApp.name
-  | typeof ConnectionCall.name
+  | ConnectionsMcpToolName
+  | RemixMcpToolName
   | typeof SetSecret.name
+  | StudioMcpToolName
   | OperationName
-  | "app_picture"
   | "search"
   | "call"
 
@@ -291,27 +191,44 @@ const verifiedToolNames = (
   names: ReadonlyArray<string>,
 ): ReadonlySet<string> => new Set(names)
 
+let cachedToolNames: ReadonlySet<string> | undefined
+
 /** OpenBelt's own tools, each its own label on openbelt_mcp_tool_calls_total (any other name a client sends counts as "unknown"). */
-const TOOL_NAMES: ReadonlySet<string> = verifiedToolNames(true, [
-  ...Object.keys(Tools.tools),
-  ...Object.keys(UploadTools.tools),
-  CheckApp.name,
-  ConnectionCall.name,
-  SetSecret.name,
-  ...OPERATION_NAMES,
-  "search",
-  "call",
-])
+const toolNames = (): ReadonlySet<string> => {
+  cachedToolNames ??= verifiedToolNames(true, [
+    ...Object.keys(Tools.tools),
+    ...Object.keys(UploadTools.tools),
+    SetSecret.name,
+    ...OPERATION_NAMES,
+    ...platformPlugins.operations().map((spec) => spec.name),
+    ...platformPlugins.mcpToolPacks().flatMap((pack) => pack.toolNames),
+    "search",
+    "call",
+  ])
+
+  return cachedToolNames
+}
+
+let cachedReadonlyMcpTools: ReadonlySet<string> | undefined
 
 /** MCP tools whose calls only read (never change data, deploy, or launch a check_app browser). */
-const READONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
-  ...Object.values(Tools.tools)
-    .filter((tool) => Context.get(tool.annotations, Tool.Readonly))
-    .map((tool) => tool.name),
-  ...READONLY_MANAGEMENT_TOOLS,
-  "search",
-  "app_picture",
-])
+const readonlyMcpTools = (): ReadonlySet<string> => {
+  if (cachedReadonlyMcpTools === undefined) {
+    const names = new Set<string>([
+      "search",
+      ...readonlyManagementTools(),
+      ...platformPlugins.mcpToolPacks().flatMap((pack) => pack.readonlyToolNames ?? []),
+    ])
+
+    for (const tool of Object.values(Tools.tools)) {
+      if (Context.get(tool.annotations, Tool.Readonly)) names.add(tool.name)
+    }
+
+    cachedReadonlyMcpTools = names
+  }
+
+  return cachedReadonlyMcpTools
+}
 
 /**
  * Whether an MCP HTTP request counts against OPENBELT_RATE_WRITES_PER_MINUTE: DELETE always does;
@@ -326,13 +243,18 @@ export const mcpRequestIsWrite = (method: string, body: string): boolean => {
 
   if (isEventWriteRpc(body)) return true
 
-  return callsIn(unwrapCall(body)).some((call) => !READONLY_MCP_TOOLS.has(call.tool))
+  return callsIn(unwrapCall(body)).some(
+    (call) =>
+      !readonlyMcpTools().has(call.tool) &&
+      platformPlugins.getMcpTool(call.tool)?.readonly !== true,
+  )
 }
 
 export default class McpDO extends Runtime.DurableObject(
   "McpDO",
   Effect.gen(function* () {
     const outer = yield* openMcpOuter()
+    const checker = yield* Checker
     const { uploads, guide } = outer
 
     return Effect.gen(function* () {
@@ -340,41 +262,96 @@ export default class McpDO extends Runtime.DurableObject(
       const { tasks } = ctx
 
       const appHandlers = openAppToolHandlers(ctx)
-      const studioHandlers = openStudioToolHandlers(ctx)
       const { uploadHandlers, dataHandlers } = openDataToolHandlers(ctx)
       const { callConcurrently, workspaceAnswer, runtimeHandlers } = openRuntimeToolHandlers(ctx)
+      const { setSecretTool } = openSecretToolHandlers(ctx)
 
-      const { prepareCheckApp, checkAppTool, appPictureTool, setSecretTool } =
-        openCheckToolHandlers(ctx)
+      const packHost: McpPackHost = {
+        caller: ctx.caller,
+        atLevel: ctx.atLevel,
+        outsideApps: ctx.outsideApps,
+        unlisted: ctx.unlisted,
+        checkAppAccess: (app, standing, groups, action, env, doing) => {
+          const me = ctx.caller()
 
-      const {
-        management,
-        managementTools,
-        answerSkills,
-        skillTemplate,
-        searchTool,
-        callTool,
-        connectionCallTool,
-        workspaceHandlers,
-      } = openWorkspaceToolHandlers(ctx)
+          return Effect.asVoid(
+            ctx.through(
+              app,
+              {
+                user: me.user,
+                standing,
+                level: me.level,
+                groups,
+              },
+              action,
+              env,
+              doing,
+            ),
+          )
+        },
+        appOf: (app) =>
+          Effect.map(ctx.appOf(app), ({ record }) => ({
+            id: record.id,
+            name: record.name,
+            owner: record.owner,
+          })),
+        inEnv: ctx.inEnv,
+        previewUrl: ctx.previewUrl,
+        publicHost: ctx.publicHost,
+        recentToolCalls: (user, limit) => remote(ctx.workspace().recentToolCalls(user, limit)),
+        isWorkspaceAdmin: ctx.isWorkspaceAdmin,
+        mcpActorId: ctx.state.id.toString(),
+        deployAllowed: ctx.deployAllowed,
+        workspaceNamed: ctx.workspaceNames.named,
+      }
+
+      const packs = platformPlugins.mcpToolPacks()
+      const openedPacks: Array<McpToolPackHandle> = []
+
+      for (const pack of packs) {
+        openedPacks.push(yield* pack.open(packHost).pipe(Effect.provideService(Checker, checker)))
+      }
+
+      const { management, managementTools, searchTool, callTool, workspaceHandlers } =
+        openWorkspaceToolHandlers(ctx, openedPacks)
+
+      const answerSkills = openedPacks.find((p) => p.answerSkills !== undefined)?.answerSkills
+
+      const packTaskHandlers = openedPacks.flatMap((p) =>
+        p.answerTaskableCall === undefined ? [] : [p.answerTaskableCall],
+      )
+
+      const hasSkillsExtension = packs.some((p) => p.skillsExtension === true)
+
+      const extensions = hasSkillsExtension
+        ? {
+            "io.modelcontextprotocol/skills": {},
+            [TASKS_EXTENSION]: {},
+            [EVENTS_EXTENSION]: { delivery: ["webhook", "push"] },
+          }
+        : {
+            [TASKS_EXTENSION]: {},
+            [EVENTS_EXTENSION]: { delivery: ["webhook", "push"] },
+          }
 
       const handlers = Tools.toLayer({
         ...workspaceHandlers,
         ...appHandlers,
-        ...studioHandlers,
         ...dataHandlers,
         ...runtimeHandlers,
       })
 
+      const packLayer = openedPacks.reduce<Layer.Layer<never, never, McpServer.McpServer>>(
+        (acc, pack) => Layer.merge(acc, pack.layer),
+        Layer.empty,
+      )
+
       const server = Layer.mergeAll(
         McpServer.toolkit(Tools),
         uploads ? McpServer.toolkit(UploadTools).pipe(Layer.provide(uploadHandlers)) : Layer.empty,
+        packLayer,
         managementTools,
-        skillTemplate,
-        checkAppTool,
-        appPictureTool,
         setSecretTool,
-        connectionCallTool,
         searchTool,
         callTool,
       ).pipe(
@@ -391,11 +368,7 @@ export default class McpDO extends Runtime.DurableObject(
               }),
             ],
             instructions: guide.instructions,
-            extensions: {
-              "io.modelcontextprotocol/skills": {},
-              [TASKS_EXTENSION]: {},
-              [EVENTS_EXTENSION]: { delivery: ["webhook", "push"] },
-            },
+            extensions,
             path: "/mcp",
             allowSubscriptions: false,
             protocols: [
@@ -413,11 +386,11 @@ export default class McpDO extends Runtime.DurableObject(
 
       const { saved, adopt, answer } = openMcpSession({
         ctx,
-        toolNames: TOOL_NAMES,
+        toolNames: toolNames(),
         serve,
         management,
         answerSkills,
-        prepareCheckApp,
+        packTaskHandlers,
         callConcurrently,
         workspaceAnswer,
       })
@@ -449,5 +422,5 @@ export default class McpDO extends Runtime.DurableObject(
         }),
       }
     })
-  }).pipe(Effect.provide(Checker.layer)),
+  }).pipe(Effect.provide(Layer.suspend(() => platformPlugins.checker().layer))),
 ) {}

@@ -48,8 +48,19 @@ export const openFunctionsHttp = (
     readonly reruns: RerunGate
   },
 ) => {
-  const { name, log, runs, appCache, appUsage, trees, envVersion, functions, nonces, previewLive } =
-    base
+  const {
+    name,
+    log,
+    runs,
+    appCache,
+    appUsage,
+    activityReport,
+    trees,
+    envVersion,
+    functions,
+    nonces,
+    previewLive,
+  } = base
 
   const { functionsOf, bundleOfVersion, functionCode, resolveGrants } = deps.catalog
   const { laterTaken, bookLaters } = deps.laters
@@ -467,6 +478,22 @@ export const openFunctionsHttp = (
 
     if (env === undefined) yield* appUsage.ran(succeeded)
 
+    yield* activityReport.record({
+      id,
+      at: new Date(started).toISOString(),
+      trace,
+      app: name(),
+      fn,
+      trigger: via,
+      person: caller?.email ?? "",
+      env: env ?? "",
+      outcome: succeeded ? "ok" : "error",
+      ms,
+      reads: buffer.reads(),
+      writes: succeeded ? last.writes : 0,
+      error: succeeded ? "" : errorMessage.slice(0, 300),
+    })
+
     yield* runs.record({
       id,
       fn,
@@ -496,6 +523,7 @@ export const openFunctionsHttp = (
         : null,
       logs: ran.logs.map((l) => `${l.level}: ${l.text}`),
       trace,
+      parentTrace: null,
     })
 
     if (succeeded) {

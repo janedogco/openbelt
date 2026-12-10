@@ -1,4 +1,5 @@
 import { faviconResponse } from "../web/ui/favicon.ts"
+import { fontsResponse } from "../web/ui/fonts.ts"
 import {
   appDisplayName,
   appIconPng,
@@ -211,6 +212,12 @@ export const openGatewayAppPublic = (ctx: GatewayContext, ops: AppHostOps) => {
     const favicon = faviconResponse(path, url.searchParams.get("v"))
 
     if (favicon !== null) return favicon
+
+    if (request.method === "GET" || request.method === "HEAD") {
+      const font = fontsResponse(path, url.searchParams.get("v"))
+
+      if (font !== null) return font
+    }
 
     // An app whose openbelt.json has "public": { "files": true } shows its live files there too, read only: a public page can
     // show what its people upload. A preview's files, and any app that doesn't say so, stay a 404.

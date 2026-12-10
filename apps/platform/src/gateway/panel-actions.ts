@@ -2,6 +2,7 @@ import { cappedBody } from "../objects/app/index.ts"
 import { AppCategory } from "@openbelt/model/categories"
 import { appUrl } from "@openbelt/model/hosts"
 import { crossOrigin, json } from "../lib/http.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 import { type Viewer, type Workspace } from "@openbelt/model"
 import { type GatewayContext } from "./context.ts"
 import * as Effect from "effect/Effect"
@@ -82,6 +83,17 @@ export const openGatewayPanelActions = (ctx: GatewayContext) => {
             409,
           )
 
+        const beforePromote = yield* platformPlugins.hooks.trigger("deploy.before", {
+          workspace: workspace.name,
+          workspaceId: workspace.id,
+          app: name,
+          env: "live",
+          by: viewer.email,
+        })
+
+        if (beforePromote.denyReason !== undefined)
+          return json({ error: beforePromote.denyReason, code: "denied", trace }, 403)
+
         const { version, previous } = yield* app.promote(asked.chosen, viewer.email, trace, true)
         const { description } = yield* app.config()
 
@@ -89,6 +101,15 @@ export const openGatewayPanelActions = (ctx: GatewayContext) => {
 
         // A new live version, as promote_app's: its picture and link preview cards are taken again.
         yield* app.shootSoon(appUrl(url.origin, name))
+
+        yield* platformPlugins.hooks.fire("deploy.after", {
+          workspace: workspace.name,
+          workspaceId: workspace.id,
+          app: name,
+          version,
+          env: "live",
+          by: viewer.email,
+        })
 
         return json({ version, previous, trace })
       }

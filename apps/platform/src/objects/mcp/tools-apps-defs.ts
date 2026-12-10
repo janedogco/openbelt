@@ -8,7 +8,6 @@ import {
   LineRange,
   PublicView,
   Refused,
-  WorkspaceName,
 } from "@openbelt/model"
 import { EnvParam, Reach, Traced } from "./remote.ts"
 import { Tool } from "effect/ai"
@@ -16,7 +15,7 @@ import * as Schema from "effect/Schema"
 
 export const DeployApp = Tool.make("deploy_app", {
   description:
-    'Publish an app\'s files as a new version; the first deploy creates the app (its name is then yours). Without preview it goes live at once; with preview: "<env>" it goes into that preview environment, over its own data, and promote_app takes it live. To change an app, read it with app_files, then send edits ({ path, find, replace }) with base_version. The result has the URL, who can open it (reach), the public URL and what anyone reaches there when openbelt.json has "public" (public), and, for edits, a diff. If anything is wrong nothing deploys, and the refusal says what to fix.',
+    'Publish an app\'s files as a new version; the first deploy creates the app (its name is then yours). Without preview it goes live at once; with preview: "<env>" it goes into that preview environment, over its own data, and promote_app takes it live. To change an app, read it with app_files, then send edits ({ path, find, replace }) with base_version. Format HTML, CSS and JS across multiple lines rather than minifying. The result has the URL, who can open it (reach), the public URL and what anyone reaches there when openbelt.json has "public" (public), and, for edits, a diff. If anything is wrong nothing deploys, and the refusal says what to fix.',
   parameters: Schema.Struct({
     app: AppName,
     files: Schema.optionalKey(Schema.Array(AppFile)).annotate({
@@ -173,35 +172,6 @@ export const StarterAdd = Tool.make("starter_add", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
-
-export const RemixApp = Tool.make("remix_app", {
-  description:
-    "Remix an app: a new app in this workspace, the caller's own, made from another app and live at once. It copies the live version's files (functions and skills too) and the documents the caller may read, with their ids and authors; never a secret's value or a connection, and the remix isn't public until its owner makes it so. app is an app of this workspace the caller can open, or with workspace a public app of another workspace (https://<app>--<workspace>.<public host>). needs lists the secrets its functions name that the remix has no value for: set each with set_secret. Then change it like any app (app_files, deploy_app with edits).",
-  parameters: Schema.Struct({
-    app: AppName.annotate({ description: "The app to remix" }),
-    workspace: Schema.optionalKey(WorkspaceName).annotate({
-      description:
-        "The workspace of a public app, when it isn't this one: the part after -- in its public address",
-    }),
-    as: Schema.optionalKey(AppName).annotate({
-      description:
-        "The remix's name. Default: the app's name with -remix (potluck-remix); give one when this workspace already has an app by that name",
-    }),
-  }),
-  success: Traced({
-    app: Schema.String,
-    url: Schema.String,
-    files: Schema.Number,
-    docs: Schema.Number.annotate({
-      description: "How many documents were copied",
-    }),
-    needs: Schema.Array(Schema.String).annotate({
-      description: "Secrets its functions name that the remix has no value for yet",
-    }),
-    next: Schema.String,
-  }),
-  failure: Refused,
-})
 
 export const PreviewReset = Tool.make("preview_reset", {
   description:

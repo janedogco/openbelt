@@ -7,7 +7,7 @@ import { appOfHost, appUrl, inWorkspace } from "@openbelt/model/hosts"
 import { type BatchWrite, type Json } from "@openbelt/model"
 import { AUDIENCE_HEADER } from "../../lib/public.ts"
 import { outsideHeaders } from "../../auth/session.ts"
-import { textOf } from "../../connections/upstream.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 import { type McpContext } from "./context.ts"
 import {
   asThrown,
@@ -18,7 +18,6 @@ import {
   RULE_OPS_OF,
   schemaJson,
   searchWords,
-  toolValue,
 } from "./remote.ts"
 import * as Effect from "effect/Effect"
 import { fromWeb } from "effect/http/HttpServerRequest"
@@ -36,19 +35,7 @@ const readOnly = (what: string) =>
   )
 
 export const openWorkspaceAnswer = (ctx: McpContext) => {
-  const {
-    apps,
-    caller,
-    grantOf,
-    connectionOff,
-    atLevel,
-    workspace,
-    outsideApps,
-    unlisted,
-    through,
-    noteUse,
-    catalog,
-  } = ctx
+  const { apps, caller, workspace, outsideApps, unlisted, through, noteUse, catalog } = ctx
 
   /** `through`, for code mode: a refusal is thrown into the agent's code as the SDK's error would be. */
   const codeThrough = (
@@ -234,52 +221,21 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
     trace: string,
     readonly: boolean,
   ) {
-    const qualified = `${op.connection}.${op.tool}`
-    const shown = codePath("workspace.connections", op.connection, op.tool)
+    const me = caller()
 
-    // A call to a connection leaves OpenBelt, from code run in a preview too: one whose connections follow its level needs Write;
-    // one with its own grant judges each tool by it.
-    if (caller().connections === "level")
-      yield* atLevel("live", `call ${qualified}`).pipe(
-        Effect.mapError((e) => thrown(e.message, 403, "not_allowed")),
-      )
-
-    const off = connectionOff(qualified)
-
-    if (off !== undefined) return yield* Effect.fail(thrown(off, 403, "not_allowed"))
-
-    if (readonly && !(yield* workspace().toolOnlyReads(qualified)))
-      return yield* readOnly(`${shown}, a connection tool not marked read-only,`)
-
-    const called = yield* workspace().connectionCall(
-      caller().person,
-      qualified,
-      op.input,
-      undefined,
+    return yield* platformPlugins.connections().callFromExecute({
+      workspaceId: me.workspace,
+      person: me.person,
+      origin: me.origin,
+      user: me.user,
+      level: me.level,
+      connections: me.connections,
+      connection: op.connection,
+      tool: op.tool,
+      input: op.input,
       trace,
-      caller().origin,
-      grantOf(qualified),
-    )
-
-    if (called.kind === "not_run")
-      return yield* Effect.fail(
-        thrown(
-          `${shown} ${called.outcome === "refused" ? "was refused by OpenBelt" : "failed: its server didn't answer"}: ${called.message}`,
-          403,
-          "not_allowed",
-        ),
-      )
-
-    if (called.outcome === "tool_error")
-      return yield* Effect.fail(
-        thrown(
-          `${shown}: the server says it failed: ${textOf(called.result)}`,
-          502,
-          "upstream_failed",
-        ),
-      )
-
-    return toolValue(called.result.structuredContent, textOf(called.result))
+      readonly,
+    })
   })
 
   const codeDescribe = Effect.fnUntraced(function* (path: string, env: string | undefined) {
@@ -287,7 +243,12 @@ export const openWorkspaceAnswer = (ctx: McpContext) => {
     const [root = "", name = "", what = "", item = ""] = names
     const shown = root === "" ? "" : codePath(root, ...names.slice(1))
 
-    if (root === "connections" && name !== "" && what !== "") {
+    if (
+      platformPlugins.connections().enabled &&
+      root === "connections" &&
+      name !== "" &&
+      what !== ""
+    ) {
       const named = names.slice(2).join(".")
 
       const [view] = yield* remote(

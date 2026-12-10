@@ -81,7 +81,7 @@ SCIM handles lifecycle and groups, while sign-in (`OPENBELT_SIGNIN=email` with `
 
 ### Setup
 
-1. Open **Settings > People > Sync** (or run `openbelt scim token create` / `bun run workspace scim token --label okta`) to mint a SCIM bearer token (shown once).
+1. Open **Settings > People > Sync** (or run `openbelt scim token create --label okta`) to mint a SCIM bearer token (shown once).
 2. In your directory, configure a SCIM 2.0 app with base URL `https://<workspace host>/scim/v2`, Bearer token authentication, and `userName` mapped to the person's email.
 3. Enable push for user creation, updates, deactivation, and the groups you want synced. Ensure `/scim/v2` is reachable from your directory provider.
 
@@ -107,24 +107,32 @@ API tokens belong to one person in one workspace ([MCP](./mcp.md#tokens)). Each 
 
 ## Self-hosted CLI
 
-From a self-hosted checkout (or inside the Docker container), `bun run workspace` drives all workspace admin routes non-interactively against `--url <workspace-url> --token <token>`:
+On a self-hosted server, the [`openbelt` CLI](./cli.md) runs every workspace admin operation without prompts. Sign in once with an API token ([MCP](./mcp.md#tokens)); a server in local mode prints one with `openbelt-server token`:
 
 ```sh
-bun run workspace whoami --url https://acme.example.com --token "$OPENBELT_TOKEN"
-bun run workspace people list
-bun run workspace people invite dave@acme.com --role member
-bun run workspace people remove dave@acme.com
-bun run workspace people role dave@acme.com admin
-bun run workspace joining invite
-bun run workspace rename acme-labs
-bun run workspace groups create support
-bun run workspace groups add support dave@acme.com erin@acme.com
-bun run workspace tokens create --label laptop --days 30
-bun run workspace tokens list --workspace
-bun run workspace tokens revoke t_1a2b3c4d5e6f --workspace
-bun run workspace admins add ada@acme.com --admin-token "$OPENBELT_ADMIN_TOKEN"
-bun run workspace scim token --label okta
-bun run workspace scim
+openbelt login https://acme.example.com --token "$OPENBELT_TOKEN"
+openbelt whoami
+openbelt people list
+openbelt people invite dave@acme.com --role member
+openbelt people remove dave@acme.com
+openbelt people role dave@acme.com admin
+openbelt workspace joining invite
+openbelt workspace rename acme-labs
+openbelt group create support
+openbelt group add support dave@acme.com
+openbelt token create --label laptop --days 30
+openbelt token list --workspace
+openbelt token revoke t_1a2b3c4d5e6f --workspace
+openbelt scim token create --label okta
+openbelt scim status
+```
+
+`openbelt group add` takes one person per call. The operator's route has no CLI command; call it on the server itself with `OPENBELT_ADMIN_TOKEN` ([Self-hosting](./running.md#sign-in-and-access)):
+
+```sh
+curl -X POST http://127.0.0.1:1337/_ops/workspace-admins \
+  -H "Host: acme.example.com" -H "Authorization: Bearer $OPENBELT_ADMIN_TOKEN" \
+  -H "content-type: application/json" -d '{"email": "ada@acme.com"}'
 ```
 
 ## HTTP

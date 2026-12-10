@@ -7,6 +7,7 @@ import type { DurableObjectStorage, HoldingTurn, SqlValue } from "@openbelt/runt
 import type { ToolCalls } from "../activity/tool-calls.ts"
 import { NO_OWN, takesMine, takesWorkspace, type Facts, type Own, type Policy } from "./access.ts"
 import { Refused, type Json, type Role } from "@openbelt/model"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 import { callApi, decodeBinding, tagCounts, type ApiAuth } from "./apis.ts"
 import { connectUrl } from "./signins/context.ts"
 import { keyOf, scopesOf, type openSignIns } from "./signins/index.ts"
@@ -39,6 +40,7 @@ type SignIns = Effect.Success<ReturnType<typeof openSignIns>>
 type UpstreamClient = ReturnType<typeof upstreamClient>
 
 export const createConnectionsBase = (
+  workspaceId: string,
   storage: DurableObjectStorage,
   upstream: UpstreamClient,
   signins: SignIns,
@@ -343,6 +345,34 @@ export const createConnectionsBase = (
       app: call.app,
       outcome: call.outcome,
     })
+    yield* platformPlugins.hooks.fire("connection.call.after", {
+      workspaceId,
+      connection: call.connection,
+      tool: call.tool,
+      caller: call.person,
+      app: call.app === "" ? undefined : call.app,
+      runsAs: call.runs_as,
+      outcome: call.outcome,
+      ms: call.ms,
+      error: call.why === "" ? undefined : call.why,
+    })
+
+    try {
+      platformPlugins.audit.emit({
+        at: call.at,
+        workspaceId,
+        source: "connection",
+        actor: call.person,
+        tool: call.tool,
+        app: call.app === "" ? undefined : call.app,
+        connection: call.connection,
+        ok: call.outcome === "ok",
+        ms: call.ms,
+        summary: call.why === "" ? undefined : call.why.slice(0, 300),
+      })
+    } catch {
+      // An audit emit error must never roll back or fail connection call recording.
+    }
   })
 
   /** Who added each connection and when, and when it last refreshed itself: a connection page's line under its name. */
@@ -483,6 +513,7 @@ export const createConnectionsBase = (
   })
 
   return {
+    workspaceId,
     storage,
     sql,
     upstream,

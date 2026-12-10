@@ -1,6 +1,6 @@
 import * as Match from "effect/Match"
 import type { ConnectionView } from "@openbelt/model"
-import { aiProviderName, formatCreditSummary } from "../../ai/providers.ts"
+import { aiProviderName, formatCreditSummary } from "../../lib/ai-shared.ts"
 import { connectLink, RANK } from "../../connections/access.ts"
 import { connectionLabel, icon } from "../home/index.ts"
 import { aiChipHtml, aiStackHtml } from "../ui/ai-chips.ts"

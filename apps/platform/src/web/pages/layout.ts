@@ -7,6 +7,7 @@ import { renderClient } from "@openbelt/client/inline"
 import viewAsScriptSource from "@openbelt/client/pages-layout-view-as.browser.js" with { type: "text" }
 import { AGENT_MARK_CSS } from "../ui/agents.ts"
 import { AVATAR_CSS, TINT_STYLE_JS } from "../../lib/colors.ts"
+import { connectionsEnabled, desktopAuthEnabled } from "../../lib/features.ts"
 import {
   AVATAR_SCRIPT,
   headingHtml,
@@ -17,13 +18,14 @@ import {
   type Place,
   sub,
   switcherPreconnect,
-  TAB_SWITCH,
+  tabSwitch,
   workspacePages,
   workspaceShell,
 } from "../home/index.ts"
 import { html, rawHtml, renderHtml, type SafeHtml } from "../ui/html.ts"
 import { type GroupIcon, newMemberEmail, type ViewingAs } from "@openbelt/model"
 import { FAVICON_URL } from "../ui/favicon.ts"
+import { FONTS_CSS } from "../ui/fonts.ts"
 import { PWA_HEAD } from "../ui/pwa.ts"
 import { THEME_SCRIPT } from "../ui/theme.ts"
 import { avatar, FOOT_LOGO, groupGlyph, groupIcon, PAGE_SCRIPT, support } from "./shared.ts"
@@ -39,7 +41,6 @@ const PLACE: Record<NavPage, Place> = {
   connections: "connections",
   requests: "requests",
   events: "activity",
-  billing: "billing",
   workspace: "settings",
 }
 
@@ -216,8 +217,18 @@ export const frame = (page: {
   readonly script: string
 }): string => {
   const { counts } = page.top
-  const pages = workspacePages(page.top.billing)
+
+  const personalPages = PERSONAL_PAGES.filter(
+    (p) =>
+      (p.place !== "connections" || connectionsEnabled()) &&
+      (p.place !== "devices" || desktopAuthEnabled()),
+  )
+
+  const pages = workspacePages(page.top.extraPages)
+
   const adminPages = pages.filter((p) => p.admin)
+
+  const personalExtraPages = page.top.extraPages.filter((p) => !p.admin)
 
   const link = (p: (typeof pages)[number]): SafeHtml => {
     const n = Match.value(p.place).pipe(
@@ -282,30 +293,34 @@ export const frame = (page: {
       : html``
 
   const currentPage =
-    PERSONAL_PAGES.find((p) => p.place === page.here) ??
+    personalPages.find((p) => p.place === page.here) ??
+    personalExtraPages.find((p) => p.place === page.here) ??
     adminPages.find((p) => p.place === page.here)
 
   const currentLabel = currentPage?.name ?? "Settings"
   const currentGlyph = currentPage?.glyph ?? "settings"
 
-  const mobilePersonalLinks = PERSONAL_PAGES.map((p) => {
-    const trailing =
-      p.place === "connections"
-        ? counts.needs === 0
-          ? html``
-          : html`<span class="wsnav-dot-warn" aria-hidden="true"></span>`
-        : Match.value(p.place).pipe(
-            Match.when("agents", () =>
-              counts.agents === 0 ? html`` : html`<span class="count">${counts.agents}</span>`,
-            ),
-            Match.when("devices", () =>
-              counts.devices === 0 ? html`` : html`<span class="count">${counts.devices}</span>`,
-            ),
-            Match.orElse(() => html``),
-          )
+  const mobilePersonalLinks = [
+    ...personalPages.map((p) => {
+      const trailing =
+        p.place === "connections"
+          ? counts.needs === 0
+            ? html``
+            : html`<span class="wsnav-dot-warn" aria-hidden="true"></span>`
+          : Match.value(p.place).pipe(
+              Match.when("agents", () =>
+                counts.agents === 0 ? html`` : html`<span class="count">${counts.agents}</span>`,
+              ),
+              Match.when("devices", () =>
+                counts.devices === 0 ? html`` : html`<span class="count">${counts.devices}</span>`,
+              ),
+              Match.orElse(() => html``),
+            )
 
-    return mobileLink(p, trailing)
-  })
+      return mobileLink(p, trailing)
+    }),
+    ...personalExtraPages.map((p) => mobileLink(p, html``)),
+  ]
 
   const mobileWorkspaceSection =
     page.nav === "admin"
@@ -360,7 +375,7 @@ export const frame = (page: {
         ? null
         : html`<nav class="wsnav" aria-label="Settings">
               <span class="wsnav-label">Personal</span
-              >${PERSONAL_PAGES.map(personalLink)}${workspaceSection}
+              >${personalPages.map(personalLink)}${personalExtraPages.map(link)}${workspaceSection}
             </nav>
             ${page.nav === "admin" ? VIEW_AS_POPOVER : ""}`
 
@@ -397,7 +412,7 @@ export const frame = (page: {
         </script>
         ${switcherPreconnect(page.top.switcher)}
         <script>
-          ${rawHtml(TAB_SWITCH)}
+          ${rawHtml(tabSwitch())}
         </script>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -468,7 +483,7 @@ export const decisionPage = (title: string, body: SafeHtml, path: string, lead: 
         <title>${title} · OpenBelt</title>
         <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
         <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(STYLE)}${rawHtml(ALONE)}
+          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(STYLE)}${rawHtml(ALONE)}
             main.decide {
             max-width: 26rem;
           }

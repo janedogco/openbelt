@@ -10,8 +10,9 @@ import tokensCss from "../../../../../brand/css/tokens.css" with { type: "text" 
 import appInstallSource from "@openbelt/client/app-install.browser.js" with { type: "text" }
 import { renderClient } from "@openbelt/client/inline"
 import { appIconSvg } from "@openbelt/model/app-icons"
-import { nameOfSlug } from "../../check/cards.ts"
+import { nameOfSlug } from "../../lib/app-cards.ts"
 import { html, rawHtml, renderHtml } from "../ui/html.ts"
+import { FONTS_CSS } from "../ui/fonts.ts"
 import { INSTALL_GUIDE_CSS, INSTALL_GUIDE_PATHS } from "../ui/install.ts"
 import type { DesktopBlock, Theme } from "@openbelt/model"
 import { THEME_DATA, THEME_SCRIPT } from "../ui/theme.ts"
@@ -471,7 +472,7 @@ export const appInstallPage = (
         <link rel="manifest" href="/_pwa/manifest.webmanifest" crossorigin="use-credentials" />
         <link rel="apple-touch-icon" href="${appleIconHref}" />
         <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(APP_INSTALL_CSS)}
+          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(APP_INSTALL_CSS)}
         </style>
       </head>
       <body>

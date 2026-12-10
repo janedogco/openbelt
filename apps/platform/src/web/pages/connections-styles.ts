@@ -320,6 +320,18 @@ fieldset.field { margin: 0; padding: 0; border: 0; min-width: 0; }
 .agent-list { display: grid; gap: var(--openbelt-space-xl); }
 .agent-list > .tbar { margin-bottom: calc(var(--openbelt-space-lg) - var(--openbelt-space-xl)); }
 .tool-group { display: grid; gap: var(--openbelt-space-xs); }
+#tools .acc-grp { padding: 0; overflow: hidden; gap: 0; }
+#tools .acc-grp > .acc-head { display: flex; align-items: center; justify-content: space-between; gap: var(--openbelt-space-md); padding: var(--openbelt-space-xs) var(--openbelt-space-md); background: var(--openbelt-color-subtle); min-height: 46px; }
+#tools .acc-head > form, #tools .acc-body > .trow > form { display: flex; align-items: center; }
+#tools .acc-trigger { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 6px 0; border: 0; background: none; cursor: pointer; text-align: left; color: var(--openbelt-color-primary); }
+#tools .acc-trigger .icon { width: 15px; height: 15px; color: var(--openbelt-color-muted); transition: transform var(--openbelt-duration) var(--openbelt-ease); flex: none; }
+#tools .acc-grp[data-open="false"] .acc-trigger .icon { transform: rotate(-90deg); }
+#tools .acc-trigger b { font: var(--openbelt-type-label); color: var(--openbelt-color-primary); }
+#tools .acc-grp > .acc-body { padding: 0; border-top: 1px solid var(--openbelt-color-border); display: grid; }
+#tools .acc-grp[data-open="false"] > .acc-body { display: none; }
+#tools .acc-body > .trow { display: flex; align-items: center; gap: var(--openbelt-space-md); padding: var(--openbelt-space-xs) var(--openbelt-space-md); min-height: 48px; }
+#tools .acc-body > .trow:not([hidden]) ~ .trow:not([hidden]) { border-top: 1px solid var(--openbelt-color-border); }
+#tools .acc-body > .trow[hidden] { display: none; }
 .tool-group-head { display: flex; align-items: center; justify-content: space-between; gap: var(--openbelt-space-sm); }
 .tool-group-head h3 { margin: 0; font: var(--openbelt-type-label); color: var(--openbelt-color-muted); }
 .tool-group-head .btn { height: 28px; margin-block: -6px; }

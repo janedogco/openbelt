@@ -10,19 +10,14 @@ export { AGENT_EVENT_SPLITS, agentPage, type AgentView } from "./agent-access.ts
 export { agentsPage } from "./agents.ts"
 
 export {
-  checkoutPendingPage,
   claimPage,
   consentPage,
   createWorkspacePage,
-  desktopSignInPage,
-  devicePage,
   outcomePage,
   refusedPage,
   signInPage,
   workspacePickPage,
 } from "./auth.ts"
-
-export { billingPage } from "./billing.ts"
 
 export { connectionPage } from "./connection.ts"
 
@@ -32,13 +27,11 @@ export { ADMIN_EVENT_SPLITS, eventsPage } from "./events.ts"
 
 export { groupPage, MEMBERS_PAGE } from "./groups.ts"
 
-export { deniedPage, viewAsBand, viewAsGroups } from "./layout.ts"
+export { deniedPage, frame, viewAsBand, viewAsGroups } from "./layout.ts"
 
 export { personPage } from "./people.ts"
 
-export { connectionTokenPage, remixPage, secretPage } from "./remix-secret.ts"
-
-export { ownerSchedulePage } from "./owner-schedule.ts"
+export { connectionTokenPage, secretPage } from "./remix-secret.ts"
 
 export { requestPage, requestsPage } from "./requests.ts"
 

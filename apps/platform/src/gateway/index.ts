@@ -1,9 +1,8 @@
 import { faviconResponse } from "../web/ui/favicon.ts"
+import { fontsResponse } from "../web/ui/fonts.ts"
 import { drainBody } from "../objects/app/index.ts"
 import { openBase } from "./base.ts"
-import { CLI_ROUTE, cliResponse } from "../web/public/cli-dist.ts"
-import { DESKTOP_DOWNLOAD_ROUTE, openDesktopDownload } from "../web/public/desktop-download.ts"
-import { SERVER_INSTALL_ROUTE, serverInstallResponse } from "../web/public/server-install.ts"
+import { CLI_ROUTE, DESKTOP_DOWNLOAD_ROUTE, SERVER_INSTALL_ROUTE } from "../lib/downloads.ts"
 import { APP_SEPARATOR, appOrigin, isPagePath, workspaceOfApp } from "@openbelt/model/hosts"
 import {
   allowedHeadlessOrigin,
@@ -25,7 +24,7 @@ import * as Runtime from "@openbelt/runtime"
 import { SDK_JS, SDK_VERSION } from "../web/frame/sdk.ts"
 import { COOKIE } from "../auth/session.ts"
 import { THEME_DATA } from "../web/ui/theme.ts"
-import { workspaceAuthMd } from "../web/public/welcome.ts"
+import { workspaceAuthMd } from "../web/public/agent-text.ts"
 import { openGatewayAppHost } from "./app-host.ts"
 import { CLAIM_PATH, openGatewayAuth, SIGN_IN_ROUTE } from "./auth.ts"
 import {
@@ -49,12 +48,12 @@ import {
   signedOut,
   TOKEN_ONLY_ROUTE,
 } from "./context.ts"
-import { openGatewayDeviceRoutes } from "./device-routes.ts"
-import { openGatewayHeadless } from "./headless.ts"
 import { openGatewayHome } from "./home.ts"
 import { openGatewayOps } from "./ops.ts"
+import { openGatewayPlugins, wirePluginStorageBridge } from "./plugins.ts"
 import { openGatewaySettings } from "./settings.ts"
 import { openGatewayWorkspaceHost } from "./workspace-host.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Headers from "effect/http/Headers"
@@ -72,13 +71,15 @@ export default class Gateway extends Runtime.Worker(
   Effect.gen(function* () {
     const ctx = yield* openGatewayContext()
 
+    wirePluginStorageBridge(ctx)
+
     const {
       workspaces,
       apex,
       host,
       baseHost,
       commit,
-      billingConfig,
+      billing,
       studioAny,
       studioEnabled,
       headlessOrigins,
@@ -105,13 +106,21 @@ export default class Gateway extends Runtime.Worker(
       rememberVisit,
     } = ctx
 
+    const {
+      aiGateway,
+      connectionsRoutes,
+      desktopRoutes,
+      headlessRoutes,
+      ownerScheduleRoutes,
+      remixRoutes,
+      studioRoutes,
+    } = yield* openGatewayPlugins(ctx)
+
     const auth = openGatewayAuth(ctx)
     const ops = openGatewayOps(ctx)
-    const settingsRoutes = openGatewaySettings(ctx)
+    const settingsRoutes = openGatewaySettings(ctx, aiGateway)
     const homeRoutes = openGatewayHome(ctx)
-    const appHost = openGatewayAppHost(ctx)
-    const deviceRoutes = openGatewayDeviceRoutes(ctx)
-    const headlessRoutes = openGatewayHeadless(ctx)
+    const appHost = openGatewayAppHost(ctx, { aiGateway, connectionsRoutes })
 
     const workspaceRoutes = openGatewayWorkspaceHost(ctx, {
       auth,
@@ -119,9 +128,10 @@ export default class Gateway extends Runtime.Worker(
       settingsRoutes,
       homeRoutes,
       appHost,
+      studioRoutes,
+      ownerScheduleRoutes,
+      remixRoutes,
     })
-
-    const desktopDownload = yield* openDesktopDownload()
 
     const base = yield* openBase({
       session,
@@ -132,7 +142,7 @@ export default class Gateway extends Runtime.Worker(
       workspaceNamed: names.named,
       workspaceOrigin: (url, workspace) =>
         `${url.protocol}//${workspace.name}.${domainOf(url.hostname)}${url.port === "" ? "" : `:${url.port}`}`,
-      billingConfig,
+      billing,
       headlessOrigins,
     })
 
@@ -368,6 +378,12 @@ export default class Gateway extends Runtime.Worker(
 
           if (favicon !== null) return favicon
 
+          if (request.method === "GET" || request.method === "HEAD") {
+            const font = fontsResponse(path, url.searchParams.get("v"))
+
+            if (font !== null) return font
+          }
+
           if (
             (request.headers["user-agent"] ?? "").includes("OpenBeltCheck/") &&
             !["check", "test", "shot"].includes(
@@ -397,8 +413,13 @@ export default class Gateway extends Runtime.Worker(
           if (own === undefined && path === "/_theme" && request.method === "POST")
             return yield* settingsRoutes.themePost(url)
 
-          if (path === "/_billing/webhook" && request.method === "POST")
-            return yield* ops.stripeWebhook(trace)
+          const preBase = yield* billing.preBaseHost(url, trace, {
+            claimPaid: (workspaceName, founder) => apex.claimPaid(workspaceName, founder),
+            foundWorkspace: (id, founder) => workspaces.getByName(id).found(founder),
+            listed: (id, emails) => apex.listed(id, emails),
+          })
+
+          if (preBase !== undefined) return preBase
 
           const platformFamily = PLATFORM_CALLBACK.exec(path)?.[1]
 
@@ -426,23 +447,23 @@ export default class Gateway extends Runtime.Worker(
 
           if (
             own === undefined &&
-            path === SERVER_INSTALL_ROUTE &&
+            (path === SERVER_INSTALL_ROUTE || path === DESKTOP_DOWNLOAD_ROUTE) &&
             (request.method === "GET" || request.method === "HEAD")
-          )
-            return serverInstallResponse(origin)
+          ) {
+            const downloaded = yield* platformPlugins
+              .downloads()
+              .handleBaseOrWorkspace(path, origin)
 
-          if (
-            own === undefined &&
-            path === DESKTOP_DOWNLOAD_ROUTE &&
-            (request.method === "GET" || request.method === "HEAD")
-          )
-            return yield* desktopDownload()
+            if (downloaded !== undefined) return downloaded
+          }
 
           if (
             isApex(url.hostname) &&
             !OPERATOR_ROUTE.test(path) &&
-            !CLI_ROUTE.test(path) &&
-            path !== SERVER_INSTALL_ROUTE
+            !(
+              platformPlugins.downloads().enabled &&
+              (CLI_ROUTE.test(path) || path === SERVER_INSTALL_ROUTE)
+            )
           )
             return yield* base.route(url, trace)
 
@@ -465,15 +486,27 @@ export default class Gateway extends Runtime.Worker(
             (request.method === "GET" || request.method === "HEAD") &&
             (path === "/auth.md" || (path === "/" && wantsMarkdown(request.headers["accept"])))
           )
-            return markdown(workspaceAuthMd(workspace.name, workspaceOrigin))
-
-          if (place.kind === "workspace" && CLI_ROUTE.test(path))
-            return cliResponse(
-              path,
-              onBase
-                ? { kind: "workspace", origin: workspaceOrigin }
-                : { kind: "platform", origin },
+            return markdown(
+              workspaceAuthMd(
+                workspace.name,
+                workspaceOrigin,
+                platformPlugins.oauthDevices().enabled,
+                platformPlugins.downloads().enabled,
+              ),
             )
+
+          if (place.kind === "workspace" && CLI_ROUTE.test(path)) {
+            const cli = platformPlugins
+              .downloads()
+              .handleCli(
+                path,
+                onBase
+                  ? { kind: "workspace", origin: workspaceOrigin }
+                  : { kind: "platform", origin },
+              )
+
+            if (cli !== undefined) return cli
+          }
 
           if (own === undefined && path === "/_tls/ask") return yield* ops.tlsAsk(url)
 
@@ -491,8 +524,11 @@ export default class Gateway extends Runtime.Worker(
           if (signIn === "email" && own !== undefined && path === "/_signin/return")
             return yield* auth.signInReturn(workspace, workspaceOrigin, url)
 
-          if (own !== undefined && path === "/_signin/app-ticket" && request.method === "GET")
-            return yield* headlessRoutes.appTicketRedeem(workspace, own, url, trace)
+          if (own !== undefined && path === "/_signin/app-ticket" && request.method === "GET") {
+            const ticketAnswer = yield* headlessRoutes.appTicketRedeem(workspace, own, url, trace)
+
+            return ticketAnswer ?? HttpServerResponse.text("Not found.\n", { status: 404 })
+          }
 
           if (own === undefined && request.method === "OPTIONS" && isBearerCorsPath(path)) {
             const allowedOrigin = allowedHeadlessOrigin(request.headers["origin"], headlessOrigins)
@@ -512,15 +548,17 @@ export default class Gateway extends Runtime.Worker(
           if (signIn === "email" && own === undefined && path === "/_signin/return")
             return yield* auth.carried(workspace, url, trace)
 
-          if (own === undefined && path === "/_desktop/redeem" && request.method === "POST")
-            return yield* deviceRoutes.desktopRedeem(workspace, url, trace)
+          if (own === undefined) {
+            const desktopPreAuth = yield* desktopRoutes.routePreAuth(
+              workspace,
+              workspaceOrigin,
+              url,
+              path,
+              trace,
+            )
 
-          if (
-            own === undefined &&
-            path === "/_desktop/signin" &&
-            (request.method === "GET" || request.method === "HEAD")
-          )
-            return yield* deviceRoutes.desktopSignIn(workspace, workspaceOrigin, url, trace)
+            if (desktopPreAuth !== undefined) return desktopPreAuth
+          }
 
           const signedFile =
             own !== undefined &&
@@ -674,8 +712,17 @@ export default class Gateway extends Runtime.Worker(
               return yield* signedOut(workspaceOrigin, url, own, trace)
           }
 
-          if (own === undefined && path.startsWith("/_api/v1/"))
-            return yield* headlessRoutes.routeHeadless(workspace, workspaceOrigin, url, path, trace)
+          if (own === undefined && path.startsWith("/_api/v1/")) {
+            const headlessAnswer = yield* headlessRoutes.routeHeadless(
+              workspace,
+              workspaceOrigin,
+              url,
+              path,
+              trace,
+            )
+
+            return headlessAnswer ?? HttpServerResponse.text("Not found.\n", { status: 404 })
+          }
 
           if (own !== undefined && (request.method === "GET" || request.method === "HEAD")) {
             const pwa = yield* appHost.appPwaRoute(
@@ -697,28 +744,23 @@ export default class Gateway extends Runtime.Worker(
           if (path === "/_apps")
             return yield* ops.appsJson(workspace, workspaceOrigin, url, trace, own)
 
-          if (own === undefined && path === "/_desktop/connect" && request.method === "POST")
-            return yield* deviceRoutes.desktopConnect(workspace, workspaceOrigin, url, trace)
+          if (own === undefined && path.startsWith("/_desktop/studio-runner/")) {
+            const runnerAnswer = yield* studioRoutes.routeDesktopRunner(workspace, url, path, trace)
 
-          if (
-            own === undefined &&
-            path === "/_desktop/studio-runner/ticket" &&
-            request.method === "POST"
-          )
-            return yield* deviceRoutes.desktopStudioRunnerTicket(workspace, url, trace)
+            if (runnerAnswer !== undefined) return runnerAnswer
+          }
 
-          if (
-            own === undefined &&
-            path === "/_desktop/studio-runner/ws" &&
-            request.method === "GET"
-          )
-            return yield* deviceRoutes.desktopStudioRunnerWs(workspace, url, trace)
+          if (own === undefined) {
+            const desktopPostAuth = yield* desktopRoutes.routePostAuth(
+              workspace,
+              workspaceOrigin,
+              url,
+              path,
+              trace,
+            )
 
-          const desktopDevice =
-            own === undefined ? /^\/_desktop\/devices\/([^/]+)$/.exec(path)?.[1] : undefined
-
-          if (desktopDevice !== undefined)
-            return yield* deviceRoutes.desktopDevice(workspace, workspaceOrigin, url, desktopDevice)
+            if (desktopPostAuth !== undefined) return desktopPostAuth
+          }
 
           if (path === "/_me") return yield* ops.meJson(workspace, url, trace)
 

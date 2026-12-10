@@ -76,12 +76,21 @@ export type PageWho =
   | { readonly kind: "signed_out"; readonly by?: Person }
   | { readonly kind: "test_person"; readonly email: string; readonly by: Person }
 
+type OwnerScheduleVerifyResult =
+  | {
+      readonly ok: true
+      readonly person: Person
+      readonly tools: ReadonlyArray<string>
+    }
+  | { readonly ok: false; readonly reason: string }
+
 export type FunctionRunner =
   | { readonly kind: "person"; readonly person: Person; readonly present: boolean }
   | {
       readonly kind: "owner_schedule"
       readonly person: Person
       readonly allowedTools: ReadonlyArray<string>
+      readonly reverify: () => Effect.Effect<OwnerScheduleVerifyResult, never, HoldingTurn>
     }
   | { readonly kind: "test"; readonly person: Person; readonly test: string }
   | { readonly kind: "nobody"; readonly owner: Person }

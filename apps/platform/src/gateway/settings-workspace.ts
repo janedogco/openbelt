@@ -1,12 +1,14 @@
 import { parseEventsQuery } from "../activity/events.ts"
-import { htmlOf, WORKSPACE_PAGE } from "../lib/http.ts"
+import { htmlOf, json, WORKSPACE_PAGE } from "../lib/http.ts"
 import { type Want, type Workspace } from "@openbelt/model"
+import type { SettingsSlot } from "../plugins/contracts/index.ts"
+import { rawHtml } from "../web/ui/html.ts"
 import {
   ADMIN_EVENT_SPLITS,
   appearanceSettingsPage,
-  billingPage,
   devicesSettingsPage,
   eventsPage,
+  frame,
   groupPage,
   isConnectionsPage,
   MEMBERS_PAGE,
@@ -87,8 +89,6 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
 
     if (page.kind === "request")
       return yield* review(workspace, url, page.connection, page.want, trace, notice)
-
-    if (page.kind === "billing") return yield* billingView(workspace, url, trace, notice)
 
     const who = yield* pageWhoOf(workspace, url)
     const { viewer } = who
@@ -176,7 +176,8 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
     return htmlOf(made.html, { status: made.status, headers: WORKSPACE_PAGE })
   })
 
-  const billingView = Effect.fn("gateway.billing")(function* (
+  const renderSettingsSlot = Effect.fn("gateway.settingsSlot")(function* (
+    slot: SettingsSlot,
     workspace: Workspace,
     url: URL,
     trace: string,
@@ -185,34 +186,47 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
     const who = yield* pageWhoOf(workspace, url)
     const { viewer } = who
 
-    const [top, shown] = yield* Effect.all(
-      [topOf(workspace, url, who), workspaces.getByName(workspace.id).billingPage(viewer)],
-      { concurrency: 2 },
-    )
+    return yield* slot.renderPage({
+      workspace,
+      url,
+      trace,
+      viewer,
+      notice,
+      loadChrome: Effect.fnUntraced(function* () {
+        const top = yield* topOf(workspace, url, who)
 
-    if (shown.kind === "refused" || viewer === null)
-      return adminsOnly(
-        workspace.name,
-        top,
-        "Billing",
-        shown.kind === "refused" ? shown.admins : [],
-        trace,
-      )
-
-    const formToken = top.sidebar?.form ?? (yield* session.formToken(viewer.email, url.host))
-
-    return htmlOf(
-      billingPage(
-        workspace.name,
-        top,
-        shown.page,
-        formToken,
-        notice,
-        url.searchParams.get("checkout"),
-        url.host,
-      ),
-      { headers: WORKSPACE_PAGE },
-    )
+        return {
+          icon: top.icon,
+          workspaces: (top.workspaces ?? []).map((item) => ({
+            name: item.name,
+            current: item.current,
+            plan: item.plan,
+          })),
+          formToken: () =>
+            viewer === null
+              ? Effect.succeed("")
+              : top.sidebar?.form !== null && top.sidebar?.form !== undefined
+                ? Effect.succeed(top.sidebar.form)
+                : session.formToken(viewer.email, url.host),
+          adminsOnly: (title, admins) => adminsOnly(workspace.name, top, title, admins, trace),
+          renderFrame: (spec) =>
+            htmlOf(
+              frame({
+                title: spec.title,
+                css: spec.css,
+                top,
+                workspace: workspace.name,
+                nav: spec.nav,
+                here: spec.here,
+                body: rawHtml(spec.bodyHtml),
+                address: spec.address,
+                script: spec.script,
+              }),
+              { headers: WORKSPACE_PAGE },
+            ),
+        }
+      }),
+    })
   })
 
   const events = Effect.fn("gateway.events")(function* (
@@ -230,7 +244,7 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
       return htmlOf(
         refusedPage(
           "Invalid event filters",
-          "Choose a source, result, chart split (app, person or agent) and range (24h or 7d) from the Activity page, and a page number from 0 to 110.",
+          "Choose a source, result, chart split (app, person, agent or outcome) and range (24h or 7d) from the Activity page, and a page number from 0 to 110.",
           trace,
         ),
         { status: 400 },
@@ -253,6 +267,35 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
     return htmlOf(eventsPage(workspace.name, top, shown.page, notice), {
       headers: WORKSPACE_PAGE,
     })
+  })
+
+  const eventRunDetail = Effect.fn("gateway.eventRunDetail")(function* (
+    workspace: Workspace,
+    url: URL,
+    trace: string,
+  ) {
+    const appName = (url.searchParams.get("app") ?? "").trim().slice(0, 100)
+    const runId = (url.searchParams.get("id") ?? "").trim().slice(0, 64)
+
+    if (appName === "" || runId === "")
+      return json({ ok: false, error: "Provide app and id query parameters.", trace }, 400)
+
+    const who = yield* pageWhoOf(workspace, url)
+
+    const shown = yield* workspaces
+      .getByName(workspace.id)
+      .eventRunDetail(who.viewer, appName, runId)
+
+    if (shown.kind === "refused")
+      return json({ ok: false, error: "Activity is for a workspace's admins.", trace }, 403)
+
+    if (shown.kind === "missing")
+      return json({ ok: false, error: "That run is no longer kept by this app.", trace }, 404)
+
+    return HttpServerResponse.jsonUnsafe(
+      { ok: true, ...shown.detail },
+      { headers: { "cache-control": "no-store" } },
+    )
   })
 
   const requests = Effect.fn("gateway.requests")(function* (
@@ -358,6 +401,8 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
     settingsAppearance,
     settingsDevices,
     workspaceSettings,
+    renderSettingsSlot,
     events,
+    eventRunDetail,
   }
 }

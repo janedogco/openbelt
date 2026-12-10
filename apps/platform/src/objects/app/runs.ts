@@ -32,6 +32,7 @@ type RunRecord = {
   readonly result: string | null
   readonly logs: ReadonlyArray<string>
   readonly trace: string
+  readonly parentTrace: string | null
 }
 
 type Row = {
@@ -59,6 +60,7 @@ type Row = {
   result: string | null
   logs: string
   trace: string
+  parent_trace: string | null
 }
 
 const Logs = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.String)))
@@ -116,8 +118,17 @@ export const openRuns = Effect.fn("Runs.open")(function* (storage: DurableObject
     reads INTEGER NOT NULL, writes INTEGER NOT NULL, outcome TEXT NOT NULL, error_kind TEXT,
     error TEXT, key TEXT, replayed INTEGER NOT NULL, input_bytes INTEGER NOT NULL,
     input_hash TEXT NOT NULL, input_preview TEXT NOT NULL, result TEXT, logs TEXT NOT NULL,
-    trace TEXT NOT NULL)`)
+    trace TEXT NOT NULL, parent_trace TEXT)`)
+
+  const [parentTraceCol] = yield* (yield* sql.exec<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM pragma_table_info('runs') WHERE name = 'parent_trace'",
+  )).toArray()
+
+  if (parentTraceCol?.n === 0) yield* sql.exec("ALTER TABLE runs ADD COLUMN parent_trace TEXT")
+
   yield* sql.exec("CREATE INDEX IF NOT EXISTS runs_fn ON runs (fn, n)")
+  yield* sql.exec("CREATE INDEX IF NOT EXISTS runs_trace ON runs (trace, n)")
+  yield* sql.exec("CREATE INDEX IF NOT EXISTS runs_parent_trace ON runs (parent_trace, n)")
 
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS run_keys (
     scope TEXT NOT NULL, key TEXT NOT NULL, run TEXT NOT NULL, input_hash TEXT NOT NULL,
@@ -147,8 +158,8 @@ export const openRuns = Effect.fn("Runs.open")(function* (storage: DurableObject
       yield* sql.exec(
         `INSERT INTO runs (id, fn, trigger, caller, manual, version, enqueued_by, env, started, ms,
            attempts, reads, writes, outcome, error_kind, error, key, replayed, input_bytes,
-           input_hash, input_preview, result, logs, trace)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           input_hash, input_preview, result, logs, trace, parent_trace)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         run.id,
         run.fn,
         run.trigger,
@@ -173,6 +184,7 @@ export const openRuns = Effect.fn("Runs.open")(function* (storage: DurableObject
         result,
         JSON.stringify(run.logs.slice(-LOG_TAIL)),
         run.trace,
+        run.parentTrace,
       )
 
       // Trimmed every 50 runs, not after each: the table keeps KEEP_RUNS runs and up to 50 more.
@@ -194,6 +206,38 @@ export const openRuns = Effect.fn("Runs.open")(function* (storage: DurableObject
         options.trace ?? null,
         options.trace ?? null,
         options.limit,
+      )
+    }),
+
+    byId: Effect.fnUntraced(function* (id: string) {
+      const [found] = yield* (yield* sql.exec<Row>(
+        "SELECT * FROM runs WHERE id = ? LIMIT 1",
+        id,
+      )).toArray()
+
+      return found === undefined
+        ? undefined
+        : { view: viewOf(found), parentTrace: found.parent_trace }
+    }),
+
+    related: Effect.fnUntraced(function* (
+      runId: string,
+      trace: string,
+      parentTrace: string | null,
+      limit: number,
+    ) {
+      return yield* select(
+        `WHERE id != ?
+           AND (trace = ? OR parent_trace = ?
+             OR (? IS NOT NULL AND (trace = ? OR parent_trace = ?)))
+         ORDER BY started ASC LIMIT ?`,
+        runId,
+        trace,
+        trace,
+        parentTrace,
+        parentTrace,
+        parentTrace,
+        limit,
       )
     }),
 

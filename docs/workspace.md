@@ -7,7 +7,7 @@ order: 3
 
 # Manage a workspace
 
-Use the same MCP connection or `openbelt` CLI sign-in you use for apps. `whoami` returns your workspace, role, groups, and what this agent is permitted to do (access level, allowed apps, and workspace MCP URL). Search and CLI help list only operations your role can run; admins can manage workspace settings, while every member can manage their own connection preferences, API tokens, and app consent. Every call checks your live permissions.
+Use the same MCP connection or `openbelt` CLI sign-in you use for apps. `whoami()` returns your workspace, role, groups, and what this agent is permitted to do (access level, allowed apps, and workspace MCP URL). Search and CLI help list only operations your role can run; admins can manage workspace settings, while every member can manage their own connection preferences, API tokens, and app consent. Every call checks your live permissions.
 
 ## Find operations
 
@@ -112,7 +112,7 @@ Admins manage directory sync with `scim_status`, `scim_token_create`, and `scim_
 
 ## Reference: every operation
 
-Generated from `apps/platform/src/objects/mcp/management.ts` (`bun run docs:sync`):
+Generated from `apps/platform/src/objects/mcp/management.ts`:
 
 <!-- generated:management-ops:start -->
 

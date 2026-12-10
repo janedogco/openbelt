@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema"
 import { agentName, type ActivityHours } from "./hours.ts"
 import type { Json } from "@openbelt/model"
 import type { DurableObjectStorage, SqlValue } from "@openbelt/runtime"
+import { scrubSecretText } from "@openbelt/runtime/observe"
 
 /**
  * What became of a call: ok; failed (the tool ran the agent's code, or a function, and that threw: execute's or call_function's
@@ -131,10 +132,8 @@ export const appOfArgs = (args: Json) => {
   return Predicate.isString(app) ? app : ""
 }
 
-const Id = Schema.Union([Schema.String, Schema.Number])
-
 const Call = Schema.Struct({
-  id: Id,
+  id: Schema.optionalKey(Schema.Json),
   method: Schema.Literal("tools/call"),
   params: Schema.Struct({
     name: Schema.String,
@@ -142,7 +141,12 @@ const Call = Schema.Struct({
   }),
 })
 
-export type CallOnWire = { readonly id: string; readonly tool: string; readonly args: Json }
+export type CallOnWire = {
+  readonly id: string
+  readonly tool: string
+  readonly args: Json
+  readonly missingId: boolean
+}
 
 const decodeCall = Schema.decodeUnknownOption(Call)
 
@@ -155,8 +159,6 @@ export const idOf = (message: Json) => {
 
 /** The tools/call requests in a JSON-RPC body (one message, or a batch). */
 export const callsIn = (body: string): ReadonlyArray<CallOnWire> => {
-  if (!body.includes('"tools/call"')) return []
-
   const message = parsedJson(body)
 
   if (message === undefined) return []
@@ -166,9 +168,18 @@ export const callsIn = (body: string): ReadonlyArray<CallOnWire> => {
   return messages.flatMap((m) =>
     Option.match(decodeCall(m), {
       onNone: () => [],
-      onSome: (call) => [
-        { id: String(call.id), tool: call.params.name, args: call.params.arguments ?? {} },
-      ],
+      onSome: (call) => {
+        const validId = Predicate.isString(call.id) || Predicate.isNumber(call.id)
+
+        return [
+          {
+            id: validId ? String(call.id) : "",
+            tool: call.params.name,
+            args: call.params.arguments ?? {},
+            missingId: !validId,
+          },
+        ]
+      },
     }),
   )
 }
@@ -184,8 +195,6 @@ const AgentMeta = Schema.decodeUnknownOption(
 
 /** The agent a body's first tools/call names in its params._meta["openbelt/agent"], as text, or undefined when none does. */
 export const agentMetaIn = (body: string) => {
-  if (!body.includes('"openbelt/agent"')) return undefined
-
   const message = parsedJson(body)
   const messages = message === undefined ? [] : Array.isArray(message) ? message : [message]
 
@@ -506,10 +515,22 @@ type ActivityFilter = {
   readonly limit: number
 }
 
+export type ToolCallAuditRecord = {
+  readonly at: string
+  readonly source: "mcp" | "http"
+  readonly actor: string
+  readonly tool: string
+  readonly app?: string | undefined
+  readonly ok: boolean
+  readonly ms: number
+  readonly summary?: string | undefined
+}
+
 /** The workspace's tool_calls: kept in WorkspaceDO beside connection_calls, the newest KEEP_TOOL_CALLS. */
 export const openToolCalls = Effect.fn("ToolCalls.open")(function* (
   storage: DurableObjectStorage,
   hours: ActivityHours,
+  onRecord?: (record: ToolCallAuditRecord) => void,
 ) {
   const { sql } = storage
 
@@ -561,6 +582,26 @@ export const openToolCalls = Effect.fn("ToolCalls.open")(function* (
       app: call.app,
       outcome: call.outcome,
     })
+
+    if (onRecord !== undefined) {
+      try {
+        onRecord({
+          at: call.at,
+          source:
+            call.session === "" && (call.client === "api" || call.client === "page")
+              ? "http"
+              : "mcp",
+          actor: call.person,
+          tool: call.tool.slice(0, 100),
+          app: call.app === "" ? undefined : call.app,
+          ok: call.outcome === "ok",
+          ms: Math.round(call.ms),
+          summary: call.error === "" ? undefined : scrubSecretText(call.error).slice(0, 300),
+        })
+      } catch {
+        // An audit callback error must never roll back a DO transaction or fail tool call recording.
+      }
+    }
   })
 
   const list = (filter: ActivityFilter) =>

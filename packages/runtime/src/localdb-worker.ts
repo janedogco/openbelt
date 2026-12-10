@@ -46,6 +46,16 @@ type Exec = {
   readonly bindings: ReadonlyArray<unknown>
 }
 
+type Batch = {
+  readonly op: "batch"
+  readonly id: number
+  readonly key: string
+  readonly statements: ReadonlyArray<{
+    readonly query: string
+    readonly bindings: ReadonlyArray<unknown>
+  }>
+}
+
 type Close = {
   readonly op: "close"
   readonly id: number
@@ -58,7 +68,7 @@ type Checkpoint = { readonly op: "checkpoint"; readonly id: number; readonly loc
 /** A snapshot of every backed-up file that changed since its last (runtime/replicate.ts, every few minutes). */
 type Snapshots = { readonly op: "snapshots"; readonly id: number; readonly lock: string }
 
-type Message = (Open | Exec | Close | Checkpoint | Snapshots) & { readonly timed?: true }
+type Message = (Open | Exec | Batch | Close | Checkpoint | Snapshots) & { readonly timed?: true }
 
 const CHECKPOINT_EVERY = 1000
 
@@ -397,54 +407,93 @@ const clearQueryCache = (db: Database & { clearQueryCache?: () => void }) => {
   db.clearQueryCache?.()
 }
 
+const execOne = (
+  file: OpenFile,
+  query: string,
+  rawBindings: ReadonlyArray<unknown>,
+  shouldCapture: boolean,
+) => {
+  const { db } = file
+  const ddl = isDdl.test(query)
+
+  if (ddl) clearQueryCache(db)
+
+  const args = bindings(rawBindings)
+
+  if (ddl && args.length === 0) {
+    db.exec(query)
+
+    if (shouldCapture && !db.inTransaction) capture(file)
+
+    return { columns: [], rows: [], changes: 0 }
+  }
+
+  const statement = db.query(query)
+
+  if (statement.columnNames.length > 0) {
+    // SAFETY: values() returns one array of column values per row, in columnNames' order.
+    const rows = statement.values(...args) as Array<Array<unknown>>
+
+    // A write outside a transaction (INSERT ... RETURNING) committed on its own: its frames go now, not with a later COMMIT.
+    if (shouldCapture && !db.inTransaction) capture(file)
+
+    return { columns: statement.columnNames, rows }
+  }
+
+  const ran = statement.run(...args)
+
+  // wording: the statement sql.ts sends to end a transaction, not an error
+  if (/^\s*COMMIT\b/i.test(query)) {
+    file.written += 1
+
+    if (file.sync.t === "second") file.sync.unsynced = true
+  }
+
+  // Every commit's frames, a COMMIT's or a statement's on its own (outside a transaction) alike.
+  if (shouldCapture && !db.inTransaction) capture(file)
+
+  return { columns: [], rows: [], changes: ran.changes }
+}
+
 const exec = (message: Exec) => {
   const file = files.get(message.key)
 
   // wording: SQLite's own, for a database closed under a call
   if (file === undefined) throw new Error("Database is closed")
 
-  const { db } = file
+  try {
+    return execOne(file, message.query, message.bindings, true)
+  } catch (error) {
+    if (isCorruptionError(error)) {
+      const reason = `${file.path}: ${error instanceof Error ? error.message : String(error)}`
+
+      dropCorrupted(message.key, file, reason)
+      throw new DamagedFile(reason)
+    }
+
+    throw error
+  }
+}
+
+const execBatch = (message: Batch) => {
+  const file = files.get(message.key)
+
+  if (file === undefined) throw new Error("Database is closed")
 
   try {
-    const ddl = isDdl.test(message.query)
+    const results: Array<{
+      readonly columns: ReadonlyArray<string>
+      readonly rows: ReadonlyArray<ReadonlyArray<unknown>>
+      readonly changes?: number
+    }> = []
 
-    if (ddl) clearQueryCache(db)
-
-    const args = bindings(message.bindings)
-
-    if (ddl && args.length === 0) {
-      db.exec(message.query)
-
-      if (!db.inTransaction) capture(file)
-
-      return { columns: [], rows: [], changes: 0 }
+    for (const s of message.statements) {
+      results.push(execOne(file, s.query, s.bindings, false))
     }
 
-    const statement = db.query(message.query)
+    if (!file.db.inTransaction) capture(file)
 
-    if (statement.columnNames.length > 0) {
-      // SAFETY: values() returns one array of column values per row, in columnNames' order.
-      const rows = statement.values(...args) as Array<Array<unknown>>
-
-      // A write outside a transaction (INSERT ... RETURNING) committed on its own: its frames go now, not with a later COMMIT.
-      if (!db.inTransaction) capture(file)
-
-      return { columns: statement.columnNames, rows }
-    }
-
-    const ran = statement.run(...args)
-
-    // wording: the statement sql.ts sends to end a transaction, not an error
-    if (/^\s*COMMIT\b/i.test(message.query)) {
-      file.written += 1
-
-      if (file.sync.t === "second") file.sync.unsynced = true
-    }
-
-    // Every commit's frames, a COMMIT's or a statement's on its own (outside a transaction) alike.
-    if (!db.inTransaction) capture(file)
-
-    return { columns: [], rows: [], changes: ran.changes }
+    return results
   } catch (error) {
     if (isCorruptionError(error)) {
       const reason = `${file.path}: ${error instanceof Error ? error.message : String(error)}`
@@ -563,6 +612,8 @@ setInterval(syncWritten, 1000)
 
 const handle = (message: Message): unknown => {
   if (message.op === "exec") return exec(message)
+
+  if (message.op === "batch") return execBatch(message)
 
   if (message.op === "checkpoint") return checkpointAll(message.lock)
 

@@ -191,10 +191,12 @@ pub fn status(args: &[String]) -> Result<(), Error> {
         .filter(|a| a.configured() || a.installed())
         .collect();
     if shown.is_empty() {
-        println!(
-            "  {}",
-            dim("none configured (run `openbelt install` to add OpenBelt to your agents)")
-        );
+        let hint = if credentials.is_some() {
+            "none have OpenBelt's MCP server yet: `openbelt` commands work as they are; `openbelt install` adds it to your agents"
+        } else {
+            "none configured (run `openbelt install` to add OpenBelt to your agents)"
+        };
+        println!("  {}", dim(hint));
     } else {
         for a in shown {
             let mark = if a.configured() { "●" } else { "○" };

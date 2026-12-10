@@ -106,7 +106,7 @@ const relocate: Bun.BunPlugin = {
       loader: "js",
     }))
     build.onLoad(
-      { filter: /(?:packages\/(?:model|runtime|client)|apps\/platform)\/src\/.*\.ts$/ },
+      { filter: /(?:packages\/(?:model|plugin|runtime|client)|apps\/platform)\/src\/.*\.ts$/ },
       (a) => {
         const path = relative(ROOT, a.path)
         // The localdb Worker is the build's second entry point: its name in the binary is its path from the entry points'
@@ -136,6 +136,19 @@ const relocate: Bun.BunPlugin = {
   },
 }
 
+// Plugin web folders hashed by pwa.ts at boot (hosted plugins are absent in the public mirror).
+const PLUGIN_WEB_FILES = (["hosted", "builtin"] as const).flatMap((layer) => {
+  const dir = join(ROOT, "apps/platform/src/plugins", layer)
+
+  if (!existsSync(dir)) return []
+
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => `apps/platform/src/plugins/${layer}/${entry.name}/web`)
+    .filter((rel) => existsSync(join(ROOT, rel)))
+    .toSorted()
+})
+
 // What the code reads at run time, at the repo's paths. apps/www is private and absent in the public mirror.
 const FILES = [
   ...(existsSync(join(ROOT, "apps/www")) ? ["apps/www"] : []),
@@ -151,6 +164,7 @@ const FILES = [
   ...installed.map((name) => `apps/platform/node_modules/${name}`),
   // pwa.ts hashes the platform's web source files for its version
   "apps/platform/src/web",
+  ...PLUGIN_WEB_FILES,
   ...CLIS.map((c) => `apps/cli/dist/${c}`),
   "LICENSE",
   "NOTICE",

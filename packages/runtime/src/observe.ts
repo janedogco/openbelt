@@ -50,7 +50,7 @@ export type LogRecord = {
 }
 
 /** A finished span, as /_ops/trace gives it. */
-type SpanRecord = {
+export type SpanRecord = {
   readonly trace: string
   readonly span: string
   readonly parent: string | null
@@ -64,6 +64,129 @@ type SpanRecord = {
   readonly open?: true
   /** What the span is about, kept only when OpenBelt named it (openbelt.*): Effect's own may carry a call's parameters, secrets too. */
   readonly about?: Readonly<Record<string, string>>
+}
+
+const BEARER_SECRET = /Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi
+
+const OPENBELT_TOKEN_SECRET =
+  /\b(?:pr|pra|prr|prs|prc|prd|ob|st)_[A-Za-z0-9_-]{12,}(?![A-Za-z0-9_-])/g
+
+const API_KEY_SECRET = /\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g
+
+const JWT_SECRET = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g
+
+/** Redacts Bearer tokens, OpenBelt tokens, API keys, and JWTs from free-form text before sink dispatch. */
+export const scrubSecretText = (text: string): string =>
+  text
+    .replace(BEARER_SECRET, "Bearer [redacted]")
+    .replace(OPENBELT_TOKEN_SECRET, "[redacted]")
+    .replace(API_KEY_SECRET, "[redacted]")
+    .replace(JWT_SECRET, "[redacted]")
+
+const scrubSpanRecord = (record: SpanRecord): SpanRecord => ({
+  ...record,
+  ...(record.error === undefined ? {} : { error: scrubSecretText(record.error) }),
+  ...(record.about === undefined
+    ? {}
+    : {
+        about: Object.fromEntries(
+          Object.entries(record.about).map(([k, v]) => [k, scrubSecretText(v)]),
+        ),
+      }),
+})
+
+const scrubLogRecord = (record: LogRecord): LogRecord => {
+  const extra: Record<string, unknown> = {}
+
+  for (const [k, v] of Object.entries(record)) {
+    if (
+      k === "at" ||
+      k === "level" ||
+      k === "msg" ||
+      k === "trace" ||
+      k === "span" ||
+      k === "in" ||
+      k === "cause"
+    )
+      continue
+
+    extra[k] = typeof v === "string" ? scrubSecretText(v) : v
+  }
+
+  return {
+    ...extra,
+    at: record.at,
+    level: record.level,
+    msg: scrubSecretText(record.msg),
+    ...(record.trace === undefined ? {} : { trace: record.trace }),
+    ...(record.span === undefined ? {} : { span: record.span }),
+    ...(record.in === undefined ? {} : { in: record.in }),
+    ...(record.cause === undefined ? {} : { cause: scrubSecretText(record.cause) }),
+  }
+}
+
+export type RecordSink = {
+  readonly onSpanEnd?: ((record: SpanRecord) => void) | undefined
+  readonly onLog?: ((record: LogRecord) => void) | undefined
+}
+
+const recordSinks = new Set<RecordSink>()
+
+let dispatchingSpan = false
+
+let dispatchingLog = false
+
+/** Subscribe to post-filter scrubbed spans and log records; returns an unsubscribe callback. */
+export const registerRecordSink = (sink: RecordSink): (() => void) => {
+  recordSinks.add(sink)
+
+  return () => {
+    recordSinks.delete(sink)
+  }
+}
+
+const notifySpanSinks = (record: SpanRecord) => {
+  if (recordSinks.size === 0 || dispatchingSpan) return
+
+  dispatchingSpan = true
+
+  try {
+    const scrubbed = scrubSpanRecord(record)
+
+    for (const sink of recordSinks) {
+      if (sink.onSpanEnd === undefined) continue
+
+      try {
+        sink.onSpanEnd(scrubbed)
+      } catch {
+        // A failing record sink must never break span completion.
+      }
+    }
+  } finally {
+    dispatchingSpan = false
+  }
+}
+
+const notifyLogSinks = (record: LogRecord) => {
+  if (recordSinks.size === 0 || dispatchingLog) return
+
+  dispatchingLog = true
+
+  try {
+    const scrubbed = scrubLogRecord(record)
+
+    for (const sink of recordSinks) {
+      if (sink.onLog === undefined) continue
+
+      try {
+        sink.onLog(scrubbed)
+      } catch {
+        // A failing record sink must never break logging.
+      }
+    }
+  } finally {
+    dispatchingLog = false
+  }
 }
 
 /** A bounded ring: the newest `size` things, oldest first on read. */
@@ -130,6 +253,7 @@ const write = (record: LogRecord) => {
   if (LEVELS.indexOf(record.level) < LEVELS.indexOf(minimum)) return
 
   logs.add(record)
+  notifyLogSinks(record)
   // stderr: a script that imports the runtime (runtime/backups.ts, verify's launch) keeps stdout for its own answer.
   process.stderr.write(`${JSON.stringify(record)}\n`)
 }
@@ -289,7 +413,7 @@ const tracer = Tracer.make({
 
       const failed = Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)
 
-      spans.add({
+      const record: SpanRecord = {
         trace: span.traceId,
         span: span.spanId,
         parent: parentOf(span),
@@ -299,7 +423,10 @@ const tracer = Tracer.make({
         ok: !failed,
         ...about(span.attributes),
         ...(failed ? { error: (Cause.pretty(exit.cause).split("\n")[0] ?? "").slice(0, 300) } : {}),
-      })
+      }
+
+      spans.add(record)
+      notifySpanSinks(record)
 
       keepOnlyOpenBelt(span)
       end(endTime, exit)

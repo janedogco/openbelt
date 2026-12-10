@@ -15,10 +15,9 @@ browser / agent
       ▼
  Gateway (apps/platform/src/gateway/index.ts)        host -> workspace (+ app), trace id per request
    base host (email sign-in; gateway/base.ts):
-   ├─ /, /auth.md, /start.md, /llms.txt        marketing pages (apps/www/) and agent onboarding
+   ├─ /, /auth.md, /start.md, /llms.txt        agent onboarding and base host entry
    ├─ /signin, /_oauth/*, /start ───► ApexDO   base sign-ins, OAuth clients, workspace directory
-   ├─ /mcp, /_oauth/token ──────────► WorkspaceDO / McpDO  workspace-prefixed token routing
-   └─ /trial, /claim/* ─────────────► WorkspaceDO          trial workspaces (OPENBELT_TRIALS=on)
+   └─ /mcp, /_oauth/token ──────────► WorkspaceDO / McpDO  workspace-prefixed token routing
    workspace host:
    ├─ /mcp ─────────────────────────► McpDO (workspace/person)  MCP server calling WorkspaceDO & AppDO
    ├─ /.well-known/oauth-*, /_oauth/* ─► WorkspaceDO            MCP client OAuth
@@ -48,19 +47,18 @@ The codebase separates Layer-0 shared packages (`packages/`) from deployable app
 
 ```text
 packages/model/src/       Layer 0: pure schemas, IDs, errors, hosts, openbelt.json config, rules
+packages/plugin/src/      Layer 0: public plugin SDK (@openbelt/plugin): hooks, telemetry/audit sinks, file stores, app capabilities
 packages/runtime/src/     Layer 0: Durable Objects on SQLite, turns, jobs, sockets, QuickJS sandbox, Chromium
 packages/client/src/      Layer 0: browser scripts (*.browser.js, sdk.browser.js) and Solid Studio bundle
-apps/platform/src/        Server application in six strict layers:
-  lib/                    Layer 1: stateless helpers (HTTP, files, mail, outbound fetch, rate limits, redaction, skills)
-  activity/               Layer 2: domain modules (acyclic: check -> auth -> connections -> activity, ai -> connections; billing & people standalone)
-  ai/                              AI providers, streaming, classifier, SIWC
-  auth/                            email sign-in, OIDC, OAuth server, device sign-in, session, front door
-  billing/                         plans, usage billing, trial workspaces
-  check/                           check_app browser harness, steps, cards, reporter
+apps/platform/src/        Server application in strict layers:
+  plugins/                Layer 0.5: plugin contracts (contracts/), kernel (kernel/), and 25 built-in plugins (builtin/: ai, connections, studio, check, downloads, files-local/s3, owner-schedules, remix, auth-oauth-devices/desktop/headless/oidc/front-door, scim, skills, mail, push, catalogs, cdn)
+  lib/                    Layer 1: stateless helpers (HTTP, files, mail, outbound fetch, upstream egress, AI shared helpers, rate limits, redaction, skills)
+  activity/               Layer 2: domain modules (acyclic: auth -> connections -> activity; people standalone)
+  auth/                            email sign-in, OIDC, OAuth server, device/headless/desktop stores, session, front door
   connections/                     upstream MCP servers, APIs, OAuth signins/, access policy, provider catalog
-  people/                          people, groups, admission, tokens, avatars, SCIM
-  objects/                Layer 3: Durable Objects (apex/, app/, workspace/, mcp/, studio/)
-  web/                    Layer 4: SafeHtml views and static assets (ui/, public/, home/, studio/, frame/, pages/)
+  people/                          people, groups, admission, tokens, avatars
+  objects/                Layer 3: Durable Objects (apex/, app/, workspace/, mcp/) extended via WorkspaceObjectModule, ApexObjectModule, and McpToolPack
+  web/                    Layer 4: SafeHtml views and static assets (ui/, public/, home/, frame/, pages/) extended via registerInternalUiSlot
   gateway/                Layer 5: stateless HTTP & WebSocket router
   entry/                  Layer 6: server and compiled-binary entrypoints
 apps/desktop/             Electron desktop host, app shims and macOS packaging
@@ -121,41 +119,40 @@ A workspace's **id** (`WorkspaceId`) is its original creation name and never cha
 
 For every feature toggle and capability gate across dev, self-hosted, and hosted deploys, see [Feature flags](./feature-flags.md).
 
-| Setting                                                                    | Default                  | Purpose                                                                                                       |
-| -------------------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `OPENBELT_HOST`                                                            | `localhost`              | Wildcard domain for workspaces (`<ws>.`) and apps (`<app>--<ws>.`).                                           |
-| `OPENBELT_BASE_HOST`                                                       | `OPENBELT_HOST`          | Dedicated domain under email sign-in for landing pages, sign-in, and shared `/mcp`.                           |
-| `OPENBELT_PUBLIC_HOST`                                                     | none                     | Dedicated domain under email sign-in for `"public"` apps (`<app>--<ws>.<public-host>`).                       |
-| `OPENBELT_APP_PAGES`                                                       | `frame`                  | `frame` redirects app-host browser loads into `/a/<app>/...`; `host` serves directly.                         |
-| `OPENBELT_DEFAULT_WORKSPACE`                                               | `acme`                   | Workspace used for hosts without a workspace label.                                                           |
-| `OPENBELT_PORT`                                                            | `1337`                   | HTTP listen port.                                                                                             |
-| `OPENBELT_PROCESSES`                                                       | `1`                      | Worker count (`auto`: 1 per 2 CPUs, max 4; default in `compose.yaml`).                                        |
-| `OPENBELT_DATA`                                                            | `~/.openbelt/data`       | Root directory for per-object SQLite files ([Self-hosting](./running.md#the-data)).                           |
-| `OPENBELT_NAMESPACE`                                                       | `openbelt`               | Subdirectory inside `OPENBELT_DATA` for this instance.                                                        |
-| `OPENBELT_ADMIN_TOKEN`                                                     | required                 | Operator bearer token for `/_ops/*` routes.                                                                   |
-| `OPENBELT_SECRETS_KEY`                                                     | required                 | AES-GCM key sealing connection tokens, app secrets, and webhook secrets.                                      |
-| `OPENBELT_SESSION_SECRET`                                                  | `OPENBELT_ADMIN_TOKEN`   | Signs browser session cookies. Set separately in production.                                                  |
-| `OPENBELT_SIGNIN`                                                          | `local`                  | Viewer auth mode: `local` (loopback-only), `tailscale`, or `email`.                                           |
-| `OPENBELT_SIGNIN_ALLOW`                                                    | anyone                   | Comma-separated emails and `@domains` permitted under `OPENBELT_SIGNIN=email`.                                |
-| `OPENBELT_MAIL_TOKEN`                                                      | none                     | Cloudflare Email Sending token (`OPENBELT_MAIL_ACCOUNT`, `OPENBELT_MAIL_FROM`).                               |
-| `OPENBELT_UPLOADS`                                                         | `off`                    | Enable (`on`) or disable (`off`) app file uploads ([Self-hosting](./running.md#files)).                       |
-| `OPENBELT_FILES`                                                           | local disk               | File store backend: local disk or `s3://<key>:<secret>@<host>/<bucket>` ([Self-hosting](./running.md#files)). |
-| `OPENBELT_FILES_MAX_MB` / `_WORKSPACE_MB` / `_DISK_FLOOR_MB`               | `100` / `10240` / `2048` | Upload size cap, workspace file quota, and local disk headroom floor (MB).                                    |
-| `OPENBELT_FILES_IN_FLIGHT` / `_ORPHAN_HOURS` / `_SWEEP_SECONDS`            | `16` / `24` / `3600`     | Concurrent upload streams, orphan file TTL, and partial-upload sweep interval.                                |
-| `OPENBELT_PUBLIC_APP_WRITES_PER_MINUTE` / `_ADDRESS_SHARE` / `_DATA_SHARE` | `6000` / `2` / `50`      | Public-host rate cap, single-IP percent share, and max percent of app storage writable publicly.              |
-| `OPENBELT_CLI_DIR`                                                         | `apps/cli/dist`          | Directory of prebuilt `openbelt` CLI binaries served at `/install` and `/_cli/*`.                             |
-| `OPENBELT_CHROME_PATH`                                                     | auto-detected            | Path to local Chrome/Chromium executable for `check_app`.                                                     |
-| `OPENBELT_ALLOW_LOCAL_CONNECTIONS`                                         | off                      | `1` permits `http://localhost` MCP connections (local dev and verify only).                                   |
-| `OPENBELT_DOOR_PORT` / `OPENBELT_HTTPS_PORT`                               | none                     | Local `bun run dev` owner door and tailnet HTTPS ports.                                                       |
-| `OPENBELT_PREVIEW_TTL_SECONDS`                                             | 7 days                   | Idle lifetime before unused preview environments expire.                                                      |
-| `OPENBELT_HIDDEN_SOCKET_SECONDS`                                           | 5 minutes                | Delay before hidden browser tabs close WebSockets so apps can sleep.                                          |
-| `OPENBELT_CHECK_TIME_LIMIT_SECONDS` / `OPENBELT_FUNCTION_SECONDS`          | `30` / `30`              | Max wall time for `check_app` and function runs.                                                              |
-| `OPENBELT_SANDBOX_WARM_SECONDS` / `OPENBELT_LIVE_CLOCK_SECONDS`            | `30` / `60`              | Extra warm sandbox retention and live-query clock refresh interval.                                           |
-| `OPENBELT_REFRESH_HOLD_SECONDS` / `OPENBELT_REFRESH_BACKOFF_SECONDS`       | `60` / `30`              | OAuth refresh cooldown after a 401 and initial transient-error backoff.                                       |
-| `OPENBELT_OAUTH_ACCESS_TTL_SECONDS`                                        | 30 days                  | Sliding idle TTL for MCP OAuth access tokens.                                                                 |
-| `OPENBELT_WEB_ANALYTICS`                                                   | none                     | Cloudflare Web Analytics token for public marketing pages only.                                               |
-| `OPENBELT_INTERNAL_EMAILS`                                                 | nobody                   | Addresses and `@domains` tagged `kind=internal` in sign-up funnel logs.                                       |
-| `OPENBELT_JOURNAL` / `OPENBELT_TURNS_REPORT`                               | none                     | Diagnostic turn replay journal (`scripts/ops/replay/index.ts`) and turn-violation report output directories.  |
+| Setting                                                                    | Default                  | Purpose                                                                                                                                    |
+| -------------------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `OPENBELT_HOST`                                                            | `localhost`              | Wildcard domain for workspaces (`<ws>.`) and apps (`<app>--<ws>.`).                                                                        |
+| `OPENBELT_BASE_HOST`                                                       | `OPENBELT_HOST`          | Dedicated domain under email sign-in for landing pages, sign-in, and shared `/mcp`.                                                        |
+| `OPENBELT_PUBLIC_HOST`                                                     | none                     | Dedicated domain under email sign-in for `"public"` apps (`<app>--<ws>.<public-host>`).                                                    |
+| `OPENBELT_APP_PAGES`                                                       | `frame`                  | `frame` redirects app-host browser loads into `/a/<app>/...`; `host` serves directly.                                                      |
+| `OPENBELT_DEFAULT_WORKSPACE`                                               | `acme`                   | Workspace used for hosts without a workspace label.                                                                                        |
+| `OPENBELT_PORT`                                                            | `1337`                   | HTTP listen port.                                                                                                                          |
+| `OPENBELT_PROCESSES`                                                       | `1`                      | Worker count (`auto`: 1 per 2 CPUs, max 4; default in `compose.yaml`).                                                                     |
+| `OPENBELT_DATA`                                                            | `~/.openbelt/data`       | Root directory for per-object SQLite files ([Self-hosting](./running.md#the-data)).                                                        |
+| `OPENBELT_NAMESPACE`                                                       | `openbelt`               | Subdirectory inside `OPENBELT_DATA` for this instance.                                                                                     |
+| `OPENBELT_ADMIN_TOKEN`                                                     | required                 | Operator bearer token for `/_ops/*` routes.                                                                                                |
+| `OPENBELT_SECRETS_KEY`                                                     | required                 | AES-GCM key sealing connection tokens, app secrets, and webhook secrets.                                                                   |
+| `OPENBELT_SESSION_SECRET`                                                  | `OPENBELT_ADMIN_TOKEN`   | Signs browser session cookies. Set separately in production.                                                                               |
+| `OPENBELT_SIGNIN`                                                          | `local`                  | Viewer auth mode: `local` (loopback-only), `tailscale`, or `email`.                                                                        |
+| `OPENBELT_SIGNIN_ALLOW`                                                    | anyone                   | Comma-separated emails and `@domains` permitted under `OPENBELT_SIGNIN=email`.                                                             |
+| `OPENBELT_MAIL_TOKEN`                                                      | none                     | Cloudflare Email Sending token (`OPENBELT_MAIL_ACCOUNT`, `OPENBELT_MAIL_FROM`).                                                            |
+| `OPENBELT_UPLOADS`                                                         | `off`                    | Enable (`on`) or disable (`off`) app file uploads ([Self-hosting](./running.md#files)).                                                    |
+| `OPENBELT_FILES`                                                           | local disk               | File store backend: local disk or `s3://<key>:<secret>@<host>/<bucket>` ([Self-hosting](./running.md#files)).                              |
+| `OPENBELT_FILES_MAX_MB` / `_WORKSPACE_MB` / `_DISK_FLOOR_MB`               | `100` / `10240` / `2048` | Upload size cap, workspace file quota, and local disk headroom floor (MB).                                                                 |
+| `OPENBELT_FILES_IN_FLIGHT` / `_ORPHAN_HOURS` / `_SWEEP_SECONDS`            | `16` / `24` / `3600`     | Concurrent upload streams, orphan file TTL, and partial-upload sweep interval.                                                             |
+| `OPENBELT_PUBLIC_APP_WRITES_PER_MINUTE` / `_ADDRESS_SHARE` / `_DATA_SHARE` | `6000` / `2` / `50`      | Public-host rate cap, single-IP percent share, and max percent of app storage writable publicly.                                           |
+| `OPENBELT_CLI_DIR`                                                         | `apps/cli/dist`          | Directory of prebuilt `openbelt` CLI binaries served at `/install` and `/_cli/*`.                                                          |
+| `OPENBELT_CHROME_PATH`                                                     | auto-detected            | Path to local Chrome/Chromium executable for `check_app`.                                                                                  |
+| `OPENBELT_ALLOW_LOCAL_CONNECTIONS`                                         | off                      | `1` permits `http://localhost` MCP connections (local dev and verify only).                                                                |
+| `OPENBELT_DOOR_PORT` / `OPENBELT_HTTPS_PORT`                               | none                     | Local `bun run dev` owner door and tailnet HTTPS ports.                                                                                    |
+| `OPENBELT_PREVIEW_TTL_SECONDS`                                             | 7 days                   | Idle lifetime before unused preview environments expire.                                                                                   |
+| `OPENBELT_HIDDEN_SOCKET_SECONDS`                                           | 5 minutes                | Delay before hidden browser tabs close WebSockets so apps can sleep.                                                                       |
+| `OPENBELT_CHECK_TIME_LIMIT_SECONDS` / `OPENBELT_FUNCTION_SECONDS`          | `30` / `30`              | Max wall time for `check_app` and function runs.                                                                                           |
+| `OPENBELT_SANDBOX_WARM_SECONDS` / `OPENBELT_LIVE_CLOCK_SECONDS`            | `30` / `60`              | Extra warm sandbox retention and live-query clock refresh interval.                                                                        |
+| `OPENBELT_REFRESH_HOLD_SECONDS` / `OPENBELT_REFRESH_BACKOFF_SECONDS`       | `60` / `30`              | OAuth refresh cooldown after a 401 and initial transient-error backoff.                                                                    |
+| `OPENBELT_OAUTH_ACCESS_TTL_SECONDS`                                        | 30 days                  | Sliding idle TTL for MCP OAuth access tokens.                                                                                              |
+| `OPENBELT_JOURNAL` / `OPENBELT_TURNS_REPORT`                               | none                     | Diagnostic turn replay journal (`scripts/ops/replay/index.ts`) and turn-violation report output directories.                               |
+| `OPENBELT_PLUGINS` / `OPENBELT_PLUGIN_CONFIG` / `OPENBELT_PLUGIN_WATCH`    | none / `{}` / off        | Local platform plugin entry paths, JSON config map by plugin id, and `1` for dev file-watch hot-reload ([Platform plugins](./plugins.md)). |
 
 ## Current architectural limits
 

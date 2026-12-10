@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Option from "effect/Option"
 import * as Semaphore from "effect/Semaphore"
-import { type Cursor, cursorOf, type RawDb, type Row, run, rowsOf } from "./sql.ts"
+import { type Cursor, cursorOf, type RawDb, type Row, run, runBatch, rowsOf } from "./sql.ts"
 import { say } from "./observe.ts"
 import { pinTurn, storageFence } from "./events.ts"
 import { fromWire, toWire } from "./wire.ts"
@@ -37,6 +37,12 @@ export type Sql = {
     query: string,
     ...bindings: ReadonlyArray<unknown>
   ) => Effect.Effect<Cursor<T>, never, HoldingTurn>
+  readonly execBatch: (
+    statements: ReadonlyArray<{
+      readonly query: string
+      readonly bindings?: ReadonlyArray<unknown>
+    }>,
+  ) => Effect.Effect<ReadonlyArray<Cursor<Row>>, never, HoldingTurn>
 }
 
 export type DurableObjectStorage = {
@@ -152,8 +158,6 @@ const TRANSACTION_WAIT = "30 seconds"
  * sp_N in RELEASE sp_N", under load), so they take turns. One nested inside another (the same fiber) joins it as a savepoint.
  */
 export const makeStorage = async (db: RawDb): Promise<DurableObjectStorage> => {
-  let savepoints = 0
-
   const check: Check = (op) => storageFence(db, op)
 
   const token = {}
@@ -169,7 +173,7 @@ export const makeStorage = async (db: RawDb): Promise<DurableObjectStorage> => {
 
     const savepoint = Effect.acquireUseRelease(
       Effect.promise(async () => {
-        const name = `sp_${++savepoints}`
+        const name = `sp_${inside.size}`
 
         await run(db, `SAVEPOINT ${name}`)
 
@@ -218,6 +222,12 @@ export const makeStorage = async (db: RawDb): Promise<DurableObjectStorage> => {
 
           return run(db, query, bindings)
         }).pipe(Effect.map((r) => cursorOf<T>(r))),
+      execBatch: (statements) =>
+        Effect.promise(() => {
+          check("sql.exec")
+
+          return runBatch(db, statements)
+        }).pipe(Effect.map((results) => results.map((r) => cursorOf<Row>(r)))),
     },
     kv: checkedKv(store.kv, check),
     transaction,

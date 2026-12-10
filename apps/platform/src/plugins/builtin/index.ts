@@ -1,0 +1,54 @@
+import type { ProfilePluginEntry } from "../kernel/host.ts"
+import { aiPlugin } from "./ai/index.ts"
+import { aiClassifierPlugin } from "./ai-classifier/index.ts"
+import { aiProvidersPlugin } from "./ai-providers/index.ts"
+import { authDesktopPlugin } from "./auth-desktop/index.ts"
+import { authFrontDoorPlugin } from "./auth-front-door/index.ts"
+import { authHeadlessPlugin } from "./auth-headless/index.ts"
+import { authOAuthDevicesPlugin } from "./auth-oauth-devices/index.ts"
+import { authOidcPlugin } from "./auth-oidc/index.ts"
+import { catalogSourcesPlugin } from "./catalog-sources/index.ts"
+import { cdnCloudflarePlugin } from "./cdn-cloudflare/index.ts"
+import { checkPlugin } from "./check/index.ts"
+import { connProtocolsPlugin } from "./conn-protocols/index.ts"
+import { connectionsPlugin } from "./connections/index.ts"
+import { downloadsPlugin } from "./downloads/index.ts"
+import { filesLocalPlugin } from "./files-local/index.ts"
+import { filesS3Plugin } from "./files-s3/index.ts"
+import { mailCloudflarePlugin } from "./mail-cloudflare/index.ts"
+import { mailLogPlugin } from "./mail-log/index.ts"
+import { ownerSchedulesPlugin } from "./owner-schedules/index.ts"
+import { pushWebpushPlugin } from "./push-webpush/index.ts"
+import { remixPlugin } from "./remix/index.ts"
+import { scimPlugin } from "./scim/index.ts"
+import { skillsPlugin } from "./skills/index.ts"
+import { startersCatalogPlugin } from "./starters-catalog/index.ts"
+import { studioPlugin } from "./studio/index.ts"
+
+export const builtinPlugins: ReadonlyArray<ProfilePluginEntry> = [
+  { source: "builtin", plugin: mailCloudflarePlugin },
+  { source: "builtin", plugin: mailLogPlugin },
+  { source: "builtin", plugin: pushWebpushPlugin },
+  { source: "builtin", plugin: aiProvidersPlugin },
+  { source: "builtin", plugin: aiClassifierPlugin },
+  { source: "builtin", plugin: aiPlugin },
+  { source: "builtin", plugin: authFrontDoorPlugin },
+  { source: "builtin", plugin: authOidcPlugin },
+  { source: "builtin", plugin: authOAuthDevicesPlugin },
+  { source: "builtin", plugin: authDesktopPlugin },
+  { source: "builtin", plugin: authHeadlessPlugin },
+  { source: "builtin", plugin: startersCatalogPlugin },
+  { source: "builtin", plugin: catalogSourcesPlugin },
+  { source: "builtin", plugin: connProtocolsPlugin },
+  { source: "builtin", plugin: connectionsPlugin },
+  { source: "builtin", plugin: cdnCloudflarePlugin },
+  { source: "builtin", plugin: checkPlugin },
+  { source: "builtin", plugin: downloadsPlugin },
+  { source: "builtin", plugin: filesLocalPlugin },
+  { source: "builtin", plugin: filesS3Plugin },
+  { source: "builtin", plugin: ownerSchedulesPlugin },
+  { source: "builtin", plugin: remixPlugin },
+  { source: "builtin", plugin: scimPlugin },
+  { source: "builtin", plugin: skillsPlugin },
+  { source: "builtin", plugin: studioPlugin },
+]

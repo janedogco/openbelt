@@ -1,7 +1,31 @@
-import type { Op } from "./functions.ts"
+import * as Schema from "effect/Schema"
+
+export const NotifyOpSchema = Schema.Struct({
+  op: Schema.Literal("notify"),
+  to: Schema.Array(Schema.String),
+  title: Schema.String,
+  body: Schema.String,
+  path: Schema.String,
+})
+
+export type NotifyOp = typeof NotifyOpSchema.Type
+
+export const EmailOpSchema = Schema.Struct({
+  op: Schema.Literal("email"),
+  to: Schema.Array(Schema.String),
+  subject: Schema.String,
+  text: Schema.optionalKey(Schema.String),
+  html: Schema.optionalKey(Schema.String),
+  replyTo: Schema.optionalKey(Schema.String),
+  inReplyTo: Schema.optionalKey(Schema.String),
+  references: Schema.optionalKey(Schema.Array(Schema.String)),
+  idempotencyKey: Schema.optionalKey(Schema.String),
+})
+
+export type EmailOp = typeof EmailOpSchema.Type
 
 /** Why ctx.notify(to, { title, body, path }) can't send, or undefined. */
-export const noticeProblem = (op: Extract<Op, { op: "notify" }>) => {
+export const noticeProblem = (op: NotifyOp) => {
   if (op.to.length === 0 || op.to.length > 50)
     return "send to 1 to 50 of the workspace's people, by email: notify(email or [emails], { title, body, path })"
 
@@ -88,7 +112,7 @@ const htmlToPlainText = (html: string): string =>
     .trim()
 
 /** Why ctx.email.send(...) can't send, or undefined. */
-export const emailProblem = (op: Extract<Op, { op: "email" }>): string | undefined => {
+export const emailProblem = (op: EmailOp): string | undefined => {
   for (const raw of op.to) {
     if (HAS_CRLF.test(raw)) return "recipient addresses cannot contain line breaks or NUL bytes"
   }
@@ -165,7 +189,7 @@ export type PreparedEmail = {
 }
 
 /** Normalizes and sanitizes a validated email op before sending. */
-export const prepareEmail = (op: Extract<Op, { op: "email" }>): PreparedEmail => {
+export const prepareEmail = (op: EmailOp): PreparedEmail => {
   const to = [...new Set(op.to.map((e) => e.trim().toLowerCase()).filter(Boolean))]
   const subject = op.subject.trim()
   const html = op.html === undefined ? undefined : sanitizeEmailHtml(op.html)

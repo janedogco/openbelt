@@ -30,6 +30,7 @@ export {
 } from "./shared.ts"
 
 export const openConnections = Effect.fn("Connections.open")(function* (
+  workspaceId: string,
   storage: DurableObjectStorage,
   key: string,
   reach: Reach,
@@ -151,6 +152,7 @@ export const openConnections = Effect.fn("Connections.open")(function* (
   yield* sql.exec("DROP TABLE IF EXISTS access_checks")
 
   const base = createConnectionsBase(
+    workspaceId,
     storage,
     upstream,
     signins,

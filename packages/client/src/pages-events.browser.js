@@ -257,4 +257,286 @@
       plot.addEventListener("pointerleave", hide)
     }
   }
+
+  /** @param {string} text */
+  const formatJson = (text) => {
+    try {
+      return JSON.stringify(JSON.parse(text), null, 2)
+    } catch {
+      return text
+    }
+  }
+
+  /**
+   * @param {string} title
+   * @param {string} content
+   * @param {boolean} [isError]
+   */
+  const codeBlock = (title, content, isError = false) => {
+    const wrap = document.createElement("div")
+
+    if (isError) wrap.className = "is-error"
+
+    const h3 = document.createElement("h3")
+
+    h3.textContent = title
+
+    const pre = document.createElement("pre")
+
+    pre.textContent = content
+    wrap.append(h3, pre)
+
+    return wrap
+  }
+
+  const runItems = [...document.querySelectorAll(".event[data-run-id]")].filter(
+    (el) => el instanceof HTMLElement,
+  )
+
+  for (const item of runItems) {
+    const details = item.querySelector(":scope > details")
+    const slot = item.querySelector("[data-run-more]")
+
+    if (!(details instanceof HTMLDetailsElement) || !(slot instanceof HTMLElement)) continue
+
+    details.addEventListener("toggle", () => {
+      if (!details.open || item.dataset.runLoaded === "1") return
+
+      const app = item.dataset.runApp ?? ""
+      const id = item.dataset.runId ?? ""
+
+      if (app === "" || id === "") return
+
+      item.dataset.runLoaded = "1"
+
+      const url = `/admin/events/run?app=${encodeURIComponent(app)}&id=${encodeURIComponent(id)}`
+
+      const load = async () => {
+        try {
+          const res = await fetch(url, { credentials: "same-origin" })
+          const data = /** @type {Record<string, unknown>} */ (await res.json().catch(() => ({})))
+
+          if (!res.ok || data.ok !== true) {
+            const msg = typeof data.error === "string" ? data.error : "Could not load run details."
+            const p = document.createElement("p")
+
+            p.className = "small muted"
+            p.textContent = msg
+            slot.replaceChildren(p)
+
+            return
+          }
+
+          const run = /** @type {Record<string, unknown>} */ (data.run ?? {})
+          const appLogs = Array.isArray(data.logs) ? data.logs : []
+          const related = Array.isArray(data.related) ? data.related : []
+
+          /** @type {Array<HTMLElement>} */
+          const sections = []
+
+          const errorObj =
+            run.error && typeof run.error === "object"
+              ? /** @type {Record<string, unknown>} */ (run.error)
+              : null
+
+          if (errorObj && typeof errorObj.message === "string" && errorObj.message !== "") {
+            const existing = item.querySelector("[data-run-error] pre")
+
+            if (existing instanceof HTMLElement) {
+              existing.textContent =
+                typeof errorObj.kind === "string" && errorObj.kind !== ""
+                  ? `${errorObj.kind}: ${errorObj.message}`
+                  : errorObj.message
+            } else {
+              sections.push(codeBlock("Error", errorObj.message, true))
+            }
+          }
+
+          /** @type {Array<[string, string]>} */
+          const metaBits = []
+
+          if (typeof run.version === "string" && run.version !== "")
+            metaBits.push(["Version", run.version])
+
+          if (typeof run.attempts === "number" && run.attempts > 1)
+            metaBits.push(["Attempts", String(run.attempts)])
+
+          if (typeof run.enqueuedBy === "string" && run.enqueuedBy !== "")
+            metaBits.push(["Enqueued by", run.enqueuedBy])
+
+          if (typeof run.key === "string" && run.key !== "") metaBits.push(["Key", run.key])
+
+          if (metaBits.length > 0) {
+            const meta = document.createElement("div")
+
+            meta.className = "event-run-meta"
+
+            for (const [k, v] of metaBits) {
+              const span = document.createElement("span")
+              const code = document.createElement("code")
+
+              code.textContent = v
+              span.append(k + " ", code)
+              meta.append(span)
+            }
+
+            sections.push(meta)
+          }
+
+          const inputObj =
+            run.input && typeof run.input === "object"
+              ? /** @type {Record<string, unknown>} */ (run.input)
+              : null
+
+          if (
+            inputObj &&
+            typeof inputObj.preview === "string" &&
+            inputObj.preview !== "" &&
+            inputObj.preview !== "null"
+          ) {
+            const bytes = typeof inputObj.bytes === "number" ? inputObj.bytes : 0
+            const title = bytes > 0 ? `Input (${bytes.toLocaleString()} bytes)` : "Input"
+
+            sections.push(codeBlock(title, formatJson(inputObj.preview)))
+          }
+
+          if (typeof run.result === "string" && run.result !== "" && run.result !== "null")
+            sections.push(codeBlock("Result", formatJson(run.result)))
+
+          const consoleLogs = Array.isArray(run.logs)
+            ? run.logs.filter((l) => typeof l === "string")
+            : []
+
+          if (consoleLogs.length > 0) sections.push(codeBlock("Console", consoleLogs.join("\n")))
+
+          if (appLogs.length > 0) {
+            const wrap = document.createElement("div")
+            const h3 = document.createElement("h3")
+
+            h3.textContent = `App logs (${appLogs.length})`
+
+            const list = document.createElement("ul")
+
+            list.className = "event-run-logs"
+
+            for (const entry of appLogs) {
+              if (!entry || typeof entry !== "object") continue
+
+              const rec = /** @type {Record<string, unknown>} */ (entry)
+              const li = document.createElement("li")
+              const at = document.createElement("span")
+
+              at.className = "log-at"
+
+              const rawAt = typeof rec.at === "string" ? rec.at : ""
+              const parsedAt = Date.parse(rawAt)
+
+              at.textContent = Number.isNaN(parsedAt)
+                ? rawAt
+                : new Date(parsedAt).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    second: "2-digit",
+                  })
+
+              const lvl = document.createElement("span")
+              const level = typeof rec.level === "string" ? rec.level : "info"
+
+              lvl.className = `log-lvl${level === "warn" ? " is-warn" : level === "error" ? " is-error" : ""}`
+              lvl.textContent = level
+
+              const msg = document.createElement("span")
+
+              msg.className = "log-msg"
+              msg.textContent = typeof rec.message === "string" ? rec.message : ""
+              li.append(at, lvl, msg)
+              list.append(li)
+            }
+
+            wrap.append(h3, list)
+            sections.push(wrap)
+          }
+
+          if (related.length > 0) {
+            const wrap = document.createElement("div")
+            const h3 = document.createElement("h3")
+
+            h3.textContent = `Related runs in this trace (${related.length})`
+
+            const list = document.createElement("ul")
+
+            list.className = "event-run-related"
+
+            for (const entry of related) {
+              if (!entry || typeof entry !== "object") continue
+
+              const rec = /** @type {Record<string, unknown>} */ (entry)
+              const relId = typeof rec.id === "string" ? rec.id : ""
+              const relFn = typeof rec.function === "string" ? rec.function : ""
+
+              const relTrigger =
+                typeof rec.triggerLabel === "string" && rec.triggerLabel !== ""
+                  ? rec.triggerLabel
+                  : typeof rec.trigger === "string"
+                    ? rec.trigger
+                    : ""
+
+              const relOutcome = typeof rec.outcome === "string" ? rec.outcome : "ok"
+              const relMs = typeof rec.ms === "number" ? rec.ms : 0
+
+              const li = document.createElement("li")
+              const link = document.createElement("a")
+
+              link.href = `/admin/events?app=${encodeURIComponent(app)}&q=${encodeURIComponent(relId)}`
+
+              const code = document.createElement("code")
+
+              code.textContent = relFn
+
+              const trig = document.createElement("span")
+
+              trig.className = "rel-trigger"
+              trig.textContent = relTrigger
+
+              const state = document.createElement("span")
+
+              state.className = `state ${relOutcome === "ok" ? "is-success" : "is-error"}`
+              state.textContent = relOutcome === "ok" ? "Success" : "Failed"
+
+              const dur = document.createElement("span")
+
+              dur.className = "rel-ms"
+              dur.textContent =
+                relMs >= 1000 ? `${(relMs / 1000).toFixed(1)} s` : `${relMs.toLocaleString()} ms`
+
+              link.append(code, trig, state, dur)
+              li.append(link)
+              list.append(li)
+            }
+
+            wrap.append(h3, list)
+            sections.push(wrap)
+          }
+
+          if (sections.length === 0) {
+            const p = document.createElement("p")
+
+            p.className = "small muted"
+            p.textContent = "No input, result, or logs recorded for this run."
+            sections.push(p)
+          }
+
+          slot.replaceChildren(...sections)
+        } catch {
+          const p = document.createElement("p")
+
+          p.className = "small muted"
+          p.textContent = "Could not load run details."
+          slot.replaceChildren(p)
+        }
+      }
+
+      void load()
+    })
+  }
 }

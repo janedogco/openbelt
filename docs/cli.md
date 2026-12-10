@@ -19,10 +19,10 @@ openbelt app deploy ./standup
 
 ## Install and update
 
-Install `openbelt` from `openbelt.com` (or directly from your workspace's host to pin to that workspace):
+Install `openbelt` from `openbelt.com` (or directly from your workspace's host to pin to that workspace). At sign-in, someone new gets a workspace named for their email, and someone in several workspaces picks one:
 
 ```sh
-# Install and pick or create a workspace at sign-in
+# Install and sign in
 curl -fsSL https://openbelt.com/install | sh
 
 # Or pin directly to one workspace

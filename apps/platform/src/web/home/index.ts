@@ -1,6 +1,6 @@
 export { AGENT_CONNECT_CSS, agentConnectDialog } from "./agent-connect.ts"
 
-export { galleryParts } from "./cards.ts"
+export { galleryParts, sidebarDataOf, sidebarItemOf } from "./cards.ts"
 
 export { copyField, headingHtml, icon, LOGO_MARK, sub, tiles } from "./icons.ts"
 
@@ -14,6 +14,7 @@ export {
   realName,
   toolSaid,
   workspacePages,
+  type WorkspaceNavPage,
 } from "./labels.ts"
 
 export { homePage } from "./page.ts"
@@ -25,10 +26,10 @@ export {
   avatarEdit,
   avatarSpan,
   MAIN_SCRIPT,
-  NAV_PREFETCH,
+  navPrefetch,
   personMenu,
   switcherPreconnect,
-  TAB_SWITCH,
+  tabSwitch,
   viewerAvatar,
   workspaceMark,
   workspaceShell,
@@ -36,4 +37,4 @@ export {
 
 export { storePage } from "./store.ts"
 
-export type { Card, Place, SidebarData, SidebarItem, Top, WorkspaceChoice, You } from "./types.ts"
+export type { Card, Place, Top, WorkspaceChoice, You } from "./types.ts"

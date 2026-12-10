@@ -4,14 +4,21 @@ import logoCss from "../../../../../brand/css/logo.css" with { type: "text" }
 import tokensCss from "../../../../../brand/css/tokens.css" with { type: "text" }
 import { AGENT_MARK_CSS } from "../ui/agents.ts"
 import { AI_CHIP_CSS, aiChipHtml, aiGenericTileHtml } from "../ui/ai-chips.ts"
-import { AI_PROVIDERS, aiProviderName, formatCreditSummary } from "../../ai/providers.ts"
+import {
+  aiProviderName,
+  aiProviderNeedsBaseUrl,
+  aiProviders,
+  formatCreditSummary,
+} from "../../lib/ai-shared.ts"
 import { renderClient } from "@openbelt/client/inline"
 import aiConnectScriptSource from "@openbelt/client/pages-ai-connect.browser.js" with { type: "text" }
 import devicesScriptSource from "@openbelt/client/pages-devices.browser.js" with { type: "text" }
 import { colorOfName } from "../../lib/colors.ts"
-import { DESKTOP_DOWNLOAD_ROUTE } from "../public/desktop-download.ts"
+import { DESKTOP_DOWNLOAD_ROUTE, downloadsEnabled } from "../../lib/downloads.ts"
+import { connectionsEnabled } from "../../lib/features.ts"
 import { type Device, type DeviceInstall, DEVICE_ONLINE_MS } from "../../auth/devices.ts"
 import { FAVICON_URL } from "../ui/favicon.ts"
+import { FONTS_CSS } from "../ui/fonts.ts"
 import {
   avatarEdit,
   headingHtml,
@@ -420,6 +427,11 @@ const PLATFORMS = new Map([
   ["win32", "Windows"],
 ])
 
+const macLink = (cls: string) =>
+  html`<a class="btn ${cls}" href="${DESKTOP_DOWNLOAD_ROUTE}"
+    >${icon("download")}Download for Mac</a
+  >`
+
 const devicesList = (data: DevicesData, now = Date.now()): SafeHtml => {
   const apps = new Map(data.apps.map((a) => [a.name, a]))
 
@@ -538,6 +550,14 @@ const devicesList = (data: DevicesData, now = Date.now()): SafeHtml => {
     </div>`
   }
 
+  const emptyAction = downloadsEnabled()
+    ? html`<span class="dv-act">${macLink("btn-primary")}</span>`
+    : ""
+
+  const footAction = downloadsEnabled()
+    ? html`<div class="dv-foot">${macLink("btn-secondary")}</div>`
+    : ""
+
   return html`<section
     id="devices"
     class="dv-list you-list"
@@ -553,19 +573,10 @@ const devicesList = (data: DevicesData, now = Date.now()): SafeHtml => {
                 <b>OpenBelt Desktop</b
                 ><span class="small">Install apps on your Mac (Apple Silicon)</span>
               </div>
-              <span class="dv-act"
-                ><a class="btn btn-primary" href="${DESKTOP_DOWNLOAD_ROUTE}"
-                  >${icon("download")}Download for Mac</a
-                ></span
-              >
+              ${emptyAction}
             </div>
           </div>`
-        : html`${data.devices.map(card)}
-            <div class="dv-foot">
-              <a class="btn btn-secondary" href="${DESKTOP_DOWNLOAD_ROUTE}"
-                >${icon("download")}Download for Mac</a
-              >
-            </div>`
+        : html`${data.devices.map(card)}${footAction}`
     }
   </section>`
 }
@@ -654,7 +665,7 @@ export const settingsHomePage = (
 export const aiConnectPage = (workspace: string, view: AiConnectView) => {
   const isWorkspace = view.scope === "workspace"
   const where = isWorkspace ? workspace : view.app !== "" ? view.app : workspace
-  const defaultBack = "/connections?tab=ai"
+  const defaultBack = connectionsEnabled() ? "/connections?tab=ai" : "/settings"
   const backHref = view.returnTo !== "/_ai/connect" ? view.returnTo : defaultBack
   const dismissHref = view.returnTo === "/build" ? "/" : backHref
 
@@ -706,8 +717,10 @@ export const aiConnectPage = (workspace: string, view: AiConnectView) => {
     </div>
   </div>`
 
+  const providers = aiProviders()
+
   const providerGrid = html`<div class="dir-pick" id="ai-grid">
-    ${AI_PROVIDERS.map(
+    ${providers.map(
       (p) =>
         html`<button type="button" data-provider="${p.id}" data-auth="${p.authKind}">
           ${aiChipHtml(p.id)}
@@ -937,7 +950,7 @@ export const aiConnectPage = (workspace: string, view: AiConnectView) => {
           ${FOOT_LOGO}
         </main>`
 
-  const providersPayload = AI_PROVIDERS.map((p) => ({
+  const providersPayload = providers.map((p) => ({
     id: p.id,
     name: p.name,
     authKind: p.authKind,
@@ -945,6 +958,7 @@ export const aiConnectPage = (workspace: string, view: AiConnectView) => {
     keyUrlLabel: p.keyUrlLabel,
     keyPlaceholder: p.keyPlaceholder,
     defaultModel: p.defaultModels.balanced,
+    needsBaseUrl: aiProviderNeedsBaseUrl(p),
     chipHtml: renderHtml(aiChipHtml(p.id, "lg")),
   }))
 
@@ -972,7 +986,7 @@ export const aiConnectPage = (workspace: string, view: AiConnectView) => {
         <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
         ${rawHtml(PWA_HEAD)}
         <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(logoCss)}${rawHtml(AGENT_MARK_CSS)}${rawHtml(ALONE)}${rawHtml(OUTCOME)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(AI_CONNECT_CSS)}
+          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(logoCss)}${rawHtml(AGENT_MARK_CSS)}${rawHtml(ALONE)}${rawHtml(OUTCOME)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(AI_CONNECT_CSS)}
         </style>
       </head>
       <body>

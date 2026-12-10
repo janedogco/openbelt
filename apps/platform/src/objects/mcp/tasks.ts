@@ -1,8 +1,9 @@
-import { keepFields } from "../../connections/answers.ts"
 import { CHANGES_DEFAULT_LIMIT, CHANGES_WAIT_MAX_S } from "../app/index.ts"
 import { readerFor } from "../../auth/door.ts"
-import { type Json, Refused } from "@openbelt/model"
+import type { Refused } from "@openbelt/model"
+import { type Json } from "@openbelt/model"
 import * as Runtime from "@openbelt/runtime"
+import type { McpFastTaskOptions, McpToolPackHandle } from "../../plugins/contracts/index.ts"
 import {
   type ActiveTask,
   completeToolResponse,
@@ -10,7 +11,6 @@ import {
   MAX_ACTIVE_TASKS,
   missingTasksCapabilityResponse,
   newTaskId,
-  sleepAbortable,
   TASK_DEFAULT_POLL_MS,
   TASK_DEFAULT_TTL_MS,
   TASK_FAST_PATH_MS,
@@ -24,16 +24,6 @@ import {
 import { appOfArgs, keptArgs } from "../../activity/tool-calls.ts"
 import { type CallerSnapshot, type McpContext } from "./context.ts"
 import { envOf, remote, toolError, wireCallToolResult } from "./remote.ts"
-import {
-  decodeAppPicture,
-  decodeCheckApp,
-  encodeAppPicture,
-  encodeCheckApp,
-  type openCheckToolHandlers,
-  readCheck,
-  refusedCheck,
-  SentFields,
-} from "./tools-check.ts"
 import { decodeCollectionChanges, encodeCollectionChanges } from "./tools-data.ts"
 import {
   decodeCallFunction,
@@ -42,47 +32,31 @@ import {
   encodeExecute,
   type openRuntimeToolHandlers,
 } from "./tools-runtime.ts"
-import { calledResult, decodeConnectionCall } from "./tools-workspace.ts"
 import * as Deferred from "effect/Deferred"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
-import { Base64 } from "effect/encoding"
 import * as Exit from "effect/Exit"
 import { type HttpServerRequest } from "effect/http/HttpServerRequest"
 import * as Option from "effect/Option"
 import * as Result from "effect/Result"
 
-const CHECK_TASK_WAIT_MS = 60_000
-
-const CHECK_TASK_SLOT_STEP_MS = 2_000
-
-const PICTURE_TASK_WAIT_MS = 60_000
-
-const PICTURE_TASK_POLL_MS = 400
-
 export type McpTaskDeps = {
   readonly ctx: McpContext
-  readonly prepareCheckApp: ReturnType<typeof openCheckToolHandlers>["prepareCheckApp"]
+  readonly packTaskHandlers: ReadonlyArray<NonNullable<McpToolPackHandle["answerTaskableCall"]>>
   readonly callConcurrently: ReturnType<typeof openRuntimeToolHandlers>["callConcurrently"]
   readonly workspaceAnswer: ReturnType<typeof openRuntimeToolHandlers>["workspaceAnswer"]
   readonly clientOf: (session: string) => string
 }
 
 export const openMcpTasks = (deps: McpTaskDeps) => {
-  const { ctx, prepareCheckApp, callConcurrently, workspaceAnswer, clientOf } = deps
+  const { ctx, packTaskHandlers, callConcurrently, workspaceAnswer, clientOf } = deps
 
   const {
     state,
     workspaces,
-    checker,
     runCode,
-    checksAtOnce,
-    checksPerWorkspace,
-    tryTakeCheckSlot,
     tasks,
     caller,
-    grantOf,
-    connectionOff,
     pinCaller,
     atLevel,
     through,
@@ -252,295 +226,34 @@ export const openMcpTasks = (deps: McpTaskDeps) => {
     return taskAckResponse(rpc.id)
   })
 
+  const runPackFastOrTask = (options: McpFastTaskOptions) =>
+    runFastOrTask({
+      ...options,
+      work: ({ taskId, entry, snap }) =>
+        options.work({
+          taskId,
+          controller: entry.controller,
+          isCancelled: () => entry.cancelled,
+          setStatus: (status) => {
+            entry.statusMessage = status
+          },
+          setOnCancel: (fn) => {
+            entry.onCancel = fn
+          },
+          snap,
+        }),
+    })
+
   const answerTaskableCall = Effect.fnUntraced(function* (
     call: NonNullable<ReturnType<typeof taskableCallOf>>,
     session: string,
     credential: string,
     trace: string,
   ) {
-    if (call.name === "check_app") {
-      const noNotes: ReadonlyArray<string> = []
+    for (const handle of packTaskHandlers) {
+      const answered = yield* handle(call, session, credential, trace, runPackFastOrTask)
 
-      const read = Option.match(SentFields(call.args), {
-        onNone: () => ({ args: call.args, notes: noNotes }),
-        onSome: readCheck,
-      })
-
-      if ("refused" in read)
-        return completeToolResponse(
-          call.id,
-          wireCallToolResult(refusedCheck(read.refused, trace, undefined)),
-        )
-
-      const parsed = yield* Effect.result(
-        decodeCheckApp(read.args).pipe(
-          Effect.mapError(
-            (e) =>
-              new Refused({
-                message: `check_app's arguments don't fit its parameters: ${e.message.replaceAll(/\s*\n\s*/g, " ")}. Each step is { action, ... }; docs page debugging lists every action.`,
-              }),
-          ),
-        ),
-      )
-
-      if (Result.isFailure(parsed))
-        return completeToolResponse(
-          call.id,
-          wireCallToolResult(refusedCheck(parsed.failure.message, trace, undefined)),
-        )
-
-      const params = parsed.success
-      const prepared = yield* Effect.result(prepareCheckApp(params, trace))
-
-      if (Result.isFailure(prepared))
-        return completeToolResponse(
-          call.id,
-          wireCallToolResult(refusedCheck(prepared.failure.message, trace, params)),
-        )
-
-      const ready = prepared.success
-
-      return yield* runFastOrTask({
-        rpcId: call.id,
-        tool: "check_app",
-        args: call.args,
-        trace,
-        session,
-        credential,
-        initialStatus: `Checking ${ready.app}...`,
-        fastPathMs: TASK_FAST_PATH_MS,
-        work: Effect.fnUntraced(function* ({ entry }: TaskWorkContext) {
-          let slot: (() => void) | undefined
-          let full: "workspace" | "machine" = "machine"
-          const waitStart = Date.now()
-
-          while (slot === undefined && !entry.cancelled) {
-            const got = tryTakeCheckSlot(ready.workspaceSlot)
-
-            if (got.slot !== undefined) {
-              slot = got.slot
-              break
-            }
-
-            full = got.full
-
-            const waitedMs = Date.now() - waitStart
-
-            if (waitedMs >= CHECK_TASK_WAIT_MS) break
-
-            entry.statusMessage = `Waiting for a browser slot (${Math.floor(waitedMs / 1000)}s)...`
-
-            const chunkMs = Math.min(CHECK_TASK_SLOT_STEP_MS, CHECK_TASK_WAIT_MS - waitedMs)
-
-            yield* Runtime.away(sleepAbortable(chunkMs, entry.controller.signal))
-          }
-
-          if (entry.cancelled) {
-            if (slot !== undefined) slot()
-
-            return wireCallToolResult(refusedCheck("cancelled", trace, params))
-          }
-
-          if (slot === undefined) {
-            return wireCallToolResult(
-              refusedCheck(
-                full === "workspace"
-                  ? `${checksPerWorkspace} of ${ready.workspaceName}'s checks were running for ${CHECK_TASK_WAIT_MS / 1000} s: let one finish, then try check_app again.`
-                  : `${checksAtOnce} checks were running on this server for ${CHECK_TASK_WAIT_MS / 1000} s: try check_app again in a minute.`,
-                trace,
-                params,
-              ),
-            )
-          }
-
-          entry.statusMessage = `Running browser check on ${ready.app}...`
-
-          const checked = yield* checker
-            .check(ready.target)
-            .pipe(Effect.ensuring(Effect.sync(slot)))
-
-          const base = { app: ready.app, ...checked.report, trace }
-
-          const encoded = encodeCheckApp(
-            read.notes.length === 0 ? base : { ...base, notes: read.notes },
-          )
-
-          const content: Array<Json> = [{ type: "text", text: JSON.stringify(encoded) }]
-
-          if (checked.screenshot !== undefined) {
-            content.push({
-              type: "image",
-              data: Base64.encode(checked.screenshot),
-              mimeType: "image/jpeg",
-            })
-          }
-
-          return { structuredContent: encoded, content }
-        }),
-      })
-    }
-
-    if (call.name === "app_picture") {
-      const parsed = yield* Effect.result(decodeAppPicture(call.args))
-
-      if (Result.isFailure(parsed))
-        return completeToolResponse(
-          call.id,
-          wireCallToolResult(
-            toolError(
-              `app_picture's arguments don't fit its parameters: ${parsed.failure.message.replaceAll(/\s*\n\s*/g, " ")} (trace ${trace})`,
-            ),
-          ),
-        )
-
-      const { app, theme } = parsed.success
-      const found = yield* Effect.result(appOf(app))
-
-      if (Result.isFailure(found))
-        return completeToolResponse(
-          call.id,
-          wireCallToolResult(toolError(`${found.failure.message} (trace ${trace})`)),
-        )
-
-      const { target } = found.success
-      const wantTheme = theme ?? "light"
-      let picture = yield* remote(target.picture(wantTheme))
-
-      if (picture !== null) {
-        const encoded = encodeAppPicture({
-          app,
-          picture: { theme: picture.theme, version: picture.version, taken: picture.at },
-          trace,
-        })
-
-        return completeToolResponse(call.id, {
-          structuredContent: encoded,
-          content: [
-            { type: "text", text: JSON.stringify(encoded) },
-            { type: "image", data: picture.image, mimeType: "image/webp" },
-          ],
-        })
-      }
-
-      return yield* runFastOrTask({
-        rpcId: call.id,
-        tool: "app_picture",
-        args: call.args,
-        trace,
-        session,
-        credential,
-        initialStatus: `Capturing picture for ${app}...`,
-        fastPathMs: 0,
-        work: Effect.fnUntraced(function* ({ entry }: TaskWorkContext) {
-          const deadline = Date.now() + PICTURE_TASK_WAIT_MS
-
-          while (picture === null && !entry.cancelled && Date.now() < deadline) {
-            yield* Runtime.away(
-              sleepAbortable(
-                Math.min(PICTURE_TASK_POLL_MS, Math.max(50, deadline - Date.now())),
-                entry.controller.signal,
-              ),
-            )
-
-            if (entry.cancelled) break
-
-            picture = yield* remote(target.picture(wantTheme))
-          }
-
-          const encoded = encodeAppPicture({
-            app,
-            picture:
-              picture === null
-                ? null
-                : { theme: picture.theme, version: picture.version, taken: picture.at },
-            trace,
-          })
-
-          const content: Array<Json> = [{ type: "text", text: JSON.stringify(encoded) }]
-
-          if (picture !== null)
-            content.push({ type: "image", data: picture.image, mimeType: "image/webp" })
-
-          return { structuredContent: encoded, content }
-        }),
-      })
-    }
-
-    if (call.name === "connection_call") {
-      const parsed = yield* Effect.result(decodeConnectionCall(call.args))
-
-      if (Result.isFailure(parsed))
-        return completeToolResponse(
-          call.id,
-          wireCallToolResult(
-            calledResult(
-              "",
-              {
-                kind: "not_run",
-                outcome: "refused",
-                message: `connection_call's arguments don't fit its parameters: ${parsed.failure.message.replaceAll(/\s*\n\s*/g, " ")}`,
-                connect: undefined,
-                ms: 0,
-              },
-              trace,
-            ),
-          ),
-        )
-
-      const params = parsed.success
-      const snap = caller()
-      const grant = grantOf(params.tool)
-      const off = connectionOff(params.tool)
-
-      if (off !== undefined)
-        return completeToolResponse(
-          call.id,
-          wireCallToolResult(
-            calledResult(
-              params.tool,
-              { kind: "not_run", outcome: "refused", message: off, connect: undefined, ms: 0 },
-              trace,
-            ),
-          ),
-        )
-
-      const ws = workspaces.getByName(snap.workspace)
-      const mcpActor = state.id.toString()
-
-      return yield* runFastOrTask({
-        rpcId: call.id,
-        tool: "connection_call",
-        args: call.args,
-        trace,
-        session,
-        credential,
-        initialStatus: `Calling ${params.tool}...`,
-        fastPathMs: TASK_FAST_PATH_MS,
-        work: Effect.fnUntraced(function* ({ taskId, entry }: TaskWorkContext) {
-          entry.onCancel = () => Runtime.tell(ws.connectionCallCancel(taskId).pipe(Effect.ignore))
-
-          const called = yield* ws.connectionCall(
-            snap.person,
-            params.tool,
-            params.input ?? {},
-            params.as,
-            trace,
-            snap.origin,
-            grant,
-            { id: taskId, mcpActor },
-          )
-
-          return wireCallToolResult(
-            calledResult(
-              params.tool,
-              called.kind === "not_run"
-                ? called
-                : { ...called, result: keepFields(called.result, params.fields) },
-              trace,
-            ),
-          )
-        }),
-      })
+      if (answered !== undefined) return answered
     }
 
     if (call.name === "collection_changes") {

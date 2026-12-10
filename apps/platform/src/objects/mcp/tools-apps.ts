@@ -1,10 +1,12 @@
 import { can, readerFor } from "../../auth/door.ts"
+import { APP_CATEGORY_IDS } from "@openbelt/model/categories"
 import { appUrl, hostProblem } from "@openbelt/model/hosts"
 import { appNameProblem, type AppView, envNameProblem, Refused } from "@openbelt/model"
 import { publicUrl } from "../../lib/public.ts"
 import * as Runtime from "@openbelt/runtime"
-import { STARTERS } from "../workspace/starters.ts"
+import { starterOf, startersList } from "../workspace/starters.ts"
 import { type McpContext } from "./context.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 import { envOf, newTrace, remote } from "./remote.ts"
 import {
   APP_LIST_DEFAULT,
@@ -18,7 +20,6 @@ import {
   DeployApp,
   PreviewReset,
   PromoteApp,
-  RemixApp,
   StarterAdd,
   StarterList,
   appDiffCall,
@@ -37,7 +38,6 @@ export {
   DeployApp,
   PreviewReset,
   PromoteApp,
-  RemixApp,
   StarterAdd,
   StarterList,
 }
@@ -47,7 +47,6 @@ export const openAppToolHandlers = (ctx: McpContext) => {
     apps,
     publicHost,
     uploads,
-    workspaceNames,
     caller,
     atLevel,
     workspace,
@@ -88,6 +87,18 @@ export const openAppToolHandlers = (ctx: McpContext) => {
         return yield* new Refused({
           message: `${seed === undefined ? "note" : 'seed: "live"'} goes with preview: "<env>": it's about the preview environment you deploy into`,
         })
+      }
+
+      const beforeDeploy = yield* platformPlugins.hooks.triggerAway("deploy.before", {
+        workspace: caller().workspaceName,
+        workspaceId: caller().workspace,
+        app,
+        env: env ?? "live",
+        by: caller().user,
+      })
+
+      if (beforeDeploy.denyReason !== undefined) {
+        return yield* new Refused({ message: beforeDeploy.denyReason })
       }
 
       yield* deployAllowed()
@@ -162,6 +173,7 @@ export const openAppToolHandlers = (ctx: McpContext) => {
             }
 
       const deployedConfig = yield* apps.getByName(record.id).config(deployed.version)
+      const invalidCategory = yield* apps.getByName(record.id).invalidCategory(deployed.version)
       const { tools } = deployedConfig
       const unset = yield* apps.getByName(record.id).unsetSecrets(deployed.version)
       const widenedSecrets = yield* apps.getByName(record.id).widenedSecrets(deployed.version)
@@ -178,14 +190,16 @@ export const openAppToolHandlers = (ctx: McpContext) => {
               `preview ${env} was already someone else's work in progress: ${theirs.map((o) => `${o.owner} deployed ${o.app}`).join(", ")} (last deploy or write ${before.lastWrite}${before.note === "" ? "" : `; the environment's note: "${before.note}"`}). If your change isn't part of theirs, deploy it into an environment of its own (a new name).`,
             ]
           : []),
-        ...(tools === undefined ? [] : yield* remote(workspace().toolWarnings(tools))),
+        ...(tools === undefined
+          ? []
+          : yield* platformPlugins.connections().toolWarnings(caller().workspace, tools)),
         ...unset.map(
           (secret) =>
             `the secret ${secret} isn't set yet, so a function that sends it is refused: set_secret({ app: "${app}", name: "${secret}" }) returns a link where the person types its value (never ask for it, in chat or a file)`,
         ),
         ...widenedSecrets,
         ...(yield* apps.getByName(record.id).exposedFunctions(deployed.version)),
-        ...(yield* apps.getByName(record.id).sdkMisuse(deployed.version, deployed.changed)),
+        ...(yield* apps.getByName(record.id).sourceWarnings(deployed.version, deployed.changed)),
         ...(yield* apps.getByName(record.id).webhookRaces(deployed.version)),
         ...(env !== undefined && outside && !(yield* workspace().previewLive(env))
           ? [
@@ -207,11 +221,16 @@ export const openAppToolHandlers = (ctx: McpContext) => {
               `a preview is never public: openbelt.json "public" applies once this version is live (promote_app), at ${publicUrl(caller().origin, app, caller().workspaceName, publicHost)}`,
             ]
           : []),
+        ...(invalidCategory !== null
+          ? [
+              `openbelt.json category "${invalidCategory.slice(0, 60)}" isn't one of ${APP_CATEGORY_IDS.join(", ")}, so it was ignored and OpenBelt will classify the app instead; use one of those values to set it explicitly`,
+            ]
+          : []),
         ...(deployedConfig.icon === undefined
           ? [
               'openbelt.json names no icon, so the app\'s tile shows its first letter: add "icon", the name of a Lucide icon that says what the app does (lucide.dev/icons, e.g. "scissors" for a video editor), "color" to go behind it, "title" for its human-readable display name, and "category" (one of productivity, business, finance, communication, data, creative, websites, developer, personal, games)',
             ]
-          : deployedConfig.category === undefined
+          : deployedConfig.category === undefined && invalidCategory === null
             ? [
                 'openbelt.json names no category: add "category" (one of productivity, business, finance, communication, data, creative, websites, developer, personal, games) and optional "tags" for search',
               ]
@@ -228,6 +247,14 @@ export const openAppToolHandlers = (ctx: McpContext) => {
       if (env === undefined) {
         yield* describe(app, record.id)
         yield* apps.getByName(record.id).shootSoon(appUrl(caller().origin, app))
+        yield* platformPlugins.hooks.fire("deploy.after", {
+          workspace: caller().workspaceName,
+          workspaceId: caller().workspace,
+          app,
+          version: deployed.version,
+          env: "live",
+          by: caller().user,
+        })
 
         return {
           app,
@@ -243,6 +270,15 @@ export const openAppToolHandlers = (ctx: McpContext) => {
       }
 
       yield* workspace().join(env, record.id, caller().user, note)
+
+      yield* platformPlugins.hooks.fire("deploy.after", {
+        workspace: caller().workspaceName,
+        workspaceId: caller().workspace,
+        app,
+        version: deployed.version,
+        env,
+        by: caller().user,
+      })
 
       return {
         app,
@@ -305,6 +341,20 @@ export const openAppToolHandlers = (ctx: McpContext) => {
         }),
       )
 
+      for (const target of targets) {
+        const beforePromote = yield* platformPlugins.hooks.triggerAway("deploy.before", {
+          workspace: caller().workspaceName,
+          workspaceId: caller().workspace,
+          app: target.app,
+          env: "live",
+          by: caller().user,
+        })
+
+        if (beforePromote.denyReason !== undefined) {
+          return yield* new Refused({ message: beforePromote.denyReason })
+        }
+      }
+
       const done: Array<{
         readonly id: string
         readonly previous: string | null
@@ -341,6 +391,17 @@ export const openAppToolHandlers = (ctx: McpContext) => {
         ),
       )
 
+      for (const item of promoted) {
+        yield* platformPlugins.hooks.fire("deploy.after", {
+          workspace: caller().workspaceName,
+          workspaceId: caller().workspace,
+          app: item.app,
+          version: item.version,
+          env: "live",
+          by: caller().user,
+        })
+      }
+
       return { promoted, reach: yield* reach(), trace }
     }),
 
@@ -370,7 +431,7 @@ export const openAppToolHandlers = (ctx: McpContext) => {
       const added = yield* remote(workspace().startersAdded(caller().person))
 
       return {
-        starters: STARTERS.map((s) => ({
+        starters: startersList().map((s) => ({
           starter: s.name,
           description: s.description,
           added: added[s.name]?.app ?? null,
@@ -405,7 +466,7 @@ export const openAppToolHandlers = (ctx: McpContext) => {
         ),
       )
 
-      const offered = STARTERS.find((s) => s.name === starter)?.next ?? null
+      const offered = starterOf(starter)?.next ?? null
 
       return {
         app: name,
@@ -416,72 +477,6 @@ export const openAppToolHandlers = (ctx: McpContext) => {
             ? 'Send the person the url and one line: "Ask me for any change."'
             : `Send the person the url, then these next steps, exactly:\n\n${offered}\n\nWhen they pick one, do it, then offer the next steps again.`
         } To write to it as they watch, its skill (skill://${name}/SKILL.md) says how. Change it like any app, checked before it goes live: app_files({ app: "${name}" }), deploy_app with edits and preview: "<change>", check_app there as test people (people: ["alice", "bob"]; its controls show only to people signed in), then promote_app.`,
-        trace,
-      }
-    }),
-
-    remix_app: Effect.fn("tool.remix_app")(function* ({
-      app,
-      workspace: from,
-      as,
-    }: typeof RemixApp.parametersSchema.Type) {
-      const trace = newTrace()
-
-      yield* atLevel("live", "remix an app (the remix goes live)")
-      const me = caller()
-      const name = as ?? (yield* workspace().remixName(app, me.workspaceName))
-      const problem = appNameProblem(name) ?? hostProblem(name, me.workspaceName)
-
-      if (problem !== undefined) return yield* new Refused({ message: problem })
-
-      yield* deployAllowed()
-
-      if (!(yield* mayUse(name))) return yield* outsideApps(name)
-
-      // This workspace by its id, whatever name asked for it: a name it had before a rename is still this one, and its
-      // apps are this agent's only as far as its own apps go.
-      const asked =
-        from === undefined || from === me.workspaceName ? null : yield* workspaceNames.named(from)
-
-      const there = asked === null || asked.id === me.workspace ? null : asked
-
-      if (there !== null && publicHost === "")
-        return yield* new Refused({
-          message:
-            "this OpenBelt has no public host, so no app of another workspace is public here: remix an app of this workspace (leave workspace out)",
-        })
-
-      // An app of this workspace the caller's sign-in or token doesn't reach is no source either.
-      if (there === null && !(yield* mayUse(app))) return yield* outsideApps(app)
-
-      const made = yield* remote(
-        workspace().remix(
-          there === null
-            ? { workspace: me.workspace, app, url: url(app) }
-            : {
-                workspace: there.id,
-                app,
-                url: publicUrl(me.origin, app, there.name, publicHost),
-              },
-          name,
-          { email: me.user, person: me.person },
-          {
-            origin: me.origin,
-            workspaceName: me.workspaceName,
-            reach: me.level === "all",
-            apps: me.apps,
-          },
-          trace,
-        ),
-      )
-
-      return {
-        app: name,
-        url: url(name),
-        files: made.files,
-        docs: made.docs,
-        needs: made.needs,
-        next: `Send the person the url.${made.needs.length === 0 ? "" : ` Its functions name ${made.needs.join(", ")}, and a remix copies no secret: call set_secret({ app: "${name}", name }) for each and give the person the link it returns, where they type the value.`} Change it like any app, checked before it goes live: app_files({ app: "${name}" }), deploy_app with edits and preview: "<change>", check_app there, then promote_app.`,
         trace,
       }
     }),

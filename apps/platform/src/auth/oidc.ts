@@ -6,12 +6,19 @@
 // TLS, as the answer to a code and the client's secret, so its claims are checked (issuer, audience, expiry, nonce, a verified
 // email) but not its signature (OpenID Connect Core 3.1.3.7). OPENBELT_GOOGLE_ISSUER is Google unless a check points it at a
 // stand-in.
-import * as Config from "effect/Config"
+import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Redacted from "effect/Redacted"
 import * as Schema from "effect/Schema"
 import { exchange, textUpTo } from "../lib/outbound.ts"
+import {
+  isValidOidcSlug,
+  type OidcProviderConfig,
+  type OidcProviderPlugin,
+  type OidcProviderSlug,
+} from "../plugins/contracts/index.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 
 const TIMEOUT_MS = 10_000
 
@@ -26,58 +33,77 @@ export const oidcCookie = (state: string) =>
 export const CLEARED_OIDC_COOKIE = `${OIDC_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`
 
 /** Which provider: its paths are /_signin/<slug>, /_signin/<slug>/callback and /_signin/<slug>/other. */
-export type ProviderSlug = "google" | "sso"
+export type ProviderSlug = OidcProviderSlug
 
-export const PROVIDER_SLUGS: ReadonlyArray<ProviderSlug> = ["google", "sso"]
+/** Whether `slug` is a valid non-reserved OIDC slug currently registered by any provider plugin. */
+export const isRegisteredProviderSlug = (slug: string): boolean =>
+  isValidOidcSlug(slug) && platformPlugins.oidcProviders().some((p) => p.slug === slug)
 
-export type Provider = {
-  readonly slug: ProviderSlug
-  /** What its button and pages call it: "Continue with <name>". */
-  readonly name: string
-  readonly client: string
-  readonly secret: Redacted.Redacted
-  readonly issuer: string
-}
+export type Provider = OidcProviderConfig
 
 /** What a sign-in page shows of a provider. */
 export type ProviderButton = { readonly slug: ProviderSlug; readonly name: string }
 
-const providerOf = (
-  slug: ProviderSlug,
-  name: string,
-  client: string,
-  secret: Option.Option<Redacted.Redacted>,
-  issuer: string,
-): Provider | null =>
-  client === "" || issuer === "" || Option.isNone(secret) || Redacted.value(secret.value) === ""
-    ? null
-    : { slug, name, client, secret: secret.value, issuer: issuer.replace(/\/$/, "") }
+let cachedProviderListRef: ReadonlyArray<OidcProviderPlugin> | undefined
 
-/** The providers set up, Google first; none, and the base host signs in with codes alone. */
-export const PROVIDERS = Config.all({
-  googleClient: Config.String("OPENBELT_GOOGLE_CLIENT_ID").pipe(Config.withDefault("")),
-  googleSecret: Config.Redacted("OPENBELT_GOOGLE_CLIENT_SECRET").pipe(Config.option),
-  googleIssuer: Config.String("OPENBELT_GOOGLE_ISSUER").pipe(
-    Config.withDefault("https://accounts.google.com"),
-  ),
-  ssoClient: Config.String("OPENBELT_SSO_CLIENT_ID").pipe(Config.withDefault("")),
-  ssoSecret: Config.Redacted("OPENBELT_SSO_CLIENT_SECRET").pipe(Config.option),
-  ssoIssuer: Config.String("OPENBELT_SSO_ISSUER").pipe(Config.withDefault("")),
-  ssoName: Config.String("OPENBELT_SSO_NAME").pipe(Config.withDefault("")),
-}).pipe(
-  Config.map((c): ReadonlyArray<Provider> =>
-    [
-      providerOf("google", "Google", c.googleClient, c.googleSecret, c.googleIssuer),
-      providerOf(
-        "sso",
-        c.ssoName.trim() || "single sign-on",
-        c.ssoClient,
-        c.ssoSecret,
-        c.ssoIssuer,
-      ),
-    ].filter((p) => p !== null),
-  ),
-)
+let cachedProviders: ReadonlyArray<Provider> = []
+
+/** The providers set up, in plugin order; cached per plugin snapshot and reloaded automatically on plugin reload/unload. */
+export const loadProviders = Effect.fn("Oidc.loadProviders")(function* (): Effect.fn.Return<
+  ReadonlyArray<Provider>
+> {
+  const registered = platformPlugins.oidcProviders()
+
+  if (cachedProviderListRef === registered) return cachedProviders
+
+  let anyFailed = false
+
+  const loaded = yield* Effect.forEach(registered, (provider) =>
+    Effect.suspend(() => provider.load()).pipe(
+      Effect.flatMap((cfg) => {
+        if (cfg === null) return Effect.succeed(null)
+
+        if (cfg.slug !== provider.slug || cfg.name.trim() === "") {
+          anyFailed = true
+
+          return Effect.logWarning(
+            `oidc provider ${provider.id} returned invalid config (slug="${cfg.slug}", expected "${provider.slug}")`,
+          ).pipe(Effect.as(null))
+        }
+
+        return Effect.succeed(cfg)
+      }),
+      Effect.catchCause((cause) => {
+        anyFailed = true
+
+        return Effect.logWarning(
+          `oidc provider ${provider.id} failed to load: ${Cause.pretty(cause)}`,
+        ).pipe(Effect.as(null))
+      }),
+    ),
+  )
+
+  const providers = loaded.filter((p): p is Provider => p !== null)
+
+  if (!anyFailed) {
+    cachedProviderListRef = registered
+    cachedProviders = providers
+  }
+
+  return providers
+})
+
+export const providerButtons = Effect.fn("Oidc.providerButtons")(function* (): Effect.fn.Return<
+  ReadonlyArray<ProviderButton>
+> {
+  return (yield* loadProviders()).map(({ slug, name }) => ({ slug, name }))
+})
+
+export const providerNameOf = Effect.fn("Oidc.providerNameOf")(function* (
+  slug: ProviderSlug,
+): Effect.fn.Return<string> {
+  return (yield* loadProviders()).find((p) => p.slug === slug)?.name ?? slug
+})
 
 /** Where the base host's sign-in with `slug` comes back. */
 const redirectOf = (origin: string, slug: ProviderSlug) => `${origin}/_signin/${slug}/callback`

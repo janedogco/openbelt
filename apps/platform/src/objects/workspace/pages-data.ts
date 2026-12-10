@@ -20,6 +20,8 @@ import {
   type WorkspaceName,
 } from "@openbelt/model"
 import type { Member } from "../../people/index.ts"
+import type { SettingsSlot } from "../../plugins/contracts/index.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 import { AddedConnection, EVERYONE, refusalSaid, Renamed, type WorkspaceBase } from "./context.ts"
 import { openWorkspacePagesAccount } from "./pages-account.ts"
 import {
@@ -56,16 +58,18 @@ export type PagesDataDeps = {
 export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps) => {
   const {
     appDirectory,
+    app,
+    appDOs,
     devices,
     hours,
     toolCalls,
+    functionRuns,
     recordedChange,
     connections,
     oauth,
     people,
     joinAsks,
     seenFor,
-    billingSnapshot,
     directory,
     pageWho,
     results,
@@ -121,6 +125,8 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
             : { group: field("group"), people: field("people").split(",") },
         ),
         Match.when("groups/remove", () => ({ group: field("group"), person: field("person") })),
+      )
+      .pipe(
         Match.when("access", () => ({
           connection: field("connection"),
           who: field("who"),
@@ -162,11 +168,6 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
             ),
           ),
         ),
-      )
-      .pipe(
-        Match.when(Match.is("billing/checkout", "billing/portal"), (a) =>
-          a === "billing/checkout" ? { plan: field("plan") } : {},
-        ),
         Match.exhaustive,
       )
 
@@ -186,18 +187,6 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
     if (answer.status !== 200) return refusedNotice(refusalSaid(answer.body))
 
     const renamed = action === "rename" ? Renamed(answer.body) : Option.none()
-
-    if (action === "billing/checkout" || action === "billing/portal") {
-      const redirected = Schema.decodeUnknownOption(Schema.Struct({ url: Schema.String }))(
-        answer.body,
-      )
-
-      if (Option.isSome(redirected))
-        return {
-          ...doneNotice(adminSaid(action, told, answer.body, workspace)),
-          go: redirected.value.url,
-        }
-    }
 
     // Renamed: the page goes on at the workspace's new host (its old one sends pages there anyway).
     if (Option.isSome(renamed)) {
@@ -331,7 +320,32 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
     )
   })
 
-  const pagesAccount = openWorkspacePagesAccount(base, { adminAction })
+  const slotAction = Effect.fnUntraced(function* (
+    workspace: WorkspaceName,
+    caller: Person,
+    slot: SettingsSlot,
+    action: string,
+    fields: Readonly<Record<string, string>>,
+    trace: string,
+    origin: string,
+  ) {
+    const decoded = slot.decodeAction(action, fields)
+
+    if (decoded === undefined) return refusedNotice("There's no such change.")
+
+    const text = JSON.stringify(decoded.body)
+
+    const answer = yield* recordedChange(
+      { client: "page", person: caller.email, tool: `/_${decoded.route}`, text, trace },
+      deps.act(workspace, origin, caller, decoded.route, "POST", text, trace, HOLDS_ALL),
+    )
+
+    if (answer.status !== 200) return refusedNotice(refusalSaid(answer.body))
+
+    return slot.noticeFor(action, fields, answer.body, workspace)
+  })
+
+  const pagesAccount = openWorkspacePagesAccount(base, { adminAction, slotAction })
 
   const workspacePage = Effect.fn("WorkspaceDO.workspacePage")(function* (
     viewer: Viewer | null,
@@ -350,7 +364,7 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
       me: who.person.id,
       joining: people.joining(),
       asks: yield* joinAsks.pending(),
-      scim: yield* people.scimStatus(50),
+      scim: yield* platformPlugins.scim().scimStatus(base.state.storage, 50),
       seen: yield* people.seenAll(),
       people: yield* Effect.map(people.avatarsAll(), (avatars) =>
         everyone.map((p) => ({ ...p, avatar: avatars[p.id] ?? null })),
@@ -368,16 +382,6 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
     }
 
     return { kind: "page" as const, page }
-  })
-
-  const billingPage = Effect.fn("WorkspaceDO.billingPage")(function* (viewer: Viewer | null) {
-    const who = yield* pageWho(viewer, null, null)
-    const admins = yield* people.admins()
-
-    if (who.kind !== "person" || who.person.role !== "admin")
-      return { kind: "refused" as const, admins }
-
-    return { kind: "page" as const, page: yield* billingSnapshot() }
   })
 
   const eventsPage = Effect.fn("WorkspaceDO.eventsPage")(function* (
@@ -398,8 +402,76 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
       limit: 5000,
     })
 
+    const wantFunctions = asked.source === "all" || asked.source === "functions"
     const calls = yield* connections.activity(undefined, undefined, undefined, 500)
+
+    const storedRuns = wantFunctions
+      ? yield* functionRuns.list({ app: undefined, person: undefined, limit: 2000 })
+      : []
+
     const labels = new Map((yield* people.tokenLabels()).map((t) => [t.id, t.label] as const))
+    const now = Date.now()
+    const counts = yield* hours.since(hourOf(new Date(now - 7 * 86_400_000).toISOString()))
+
+    const targetApp = wantFunctions && asked.app !== "" ? yield* app(asked.app) : null
+
+    const liveRuns =
+      targetApp === null
+        ? []
+        : yield* appDOs
+            .getByName(targetApp.id)
+            .runs({ fn: undefined, limit: 1000, failed: false, trace: undefined })
+            .pipe(Effect.orElseSucceed(() => []))
+
+    const seenRunIds = new Set<string>()
+    const functionEvents: Array<WorkspaceEvent> = []
+
+    if (targetApp !== null) {
+      for (const run of liveRuns) {
+        seenRunIds.add(run.id)
+        functionEvents.push({
+          source: "functions" as const,
+          at: run.started,
+          tool: run.function,
+          person: run.caller ?? "",
+          client: run.trigger,
+          token: "",
+          app: asked.app,
+          trace: run.trace,
+          outcome: run.outcome,
+          ms: run.ms,
+          args: "",
+          error: run.error?.message ?? "",
+          runId: run.id,
+          env: run.env ?? "",
+          reads: run.reads,
+          writes: run.writes,
+        })
+      }
+    }
+
+    for (const run of storedRuns) {
+      if (seenRunIds.has(run.id)) continue
+
+      functionEvents.push({
+        source: "functions" as const,
+        at: run.at,
+        tool: run.fn,
+        person: run.person,
+        client: run.trigger,
+        token: "",
+        app: run.app,
+        trace: run.trace,
+        outcome: run.outcome,
+        ms: run.ms,
+        args: "",
+        error: run.error,
+        runId: run.id,
+        env: run.env,
+        reads: run.reads,
+        writes: run.writes,
+      })
+    }
 
     const all: ReadonlyArray<WorkspaceEvent> = [
       ...tools.map((call) => ({
@@ -421,12 +493,31 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
         args: "",
         error: call.why,
       })),
+      ...functionEvents,
     ]
 
-    const now = Date.now()
-    const counts = yield* hours.since(hourOf(new Date(now - 7 * 86_400_000).toISOString()))
-
     return { kind: "page" as const, page: buildEventsData(all, counts, asked, now) }
+  })
+
+  const eventRunDetail = Effect.fn("WorkspaceDO.eventRunDetail")(function* (
+    viewer: Viewer | null,
+    appName: string,
+    runId: string,
+  ) {
+    const who = yield* pageWho(viewer, null, null)
+
+    if (who.kind !== "person" || who.person.role !== "admin") return { kind: "refused" as const }
+
+    const target = yield* app(appName)
+
+    if (target === null) return { kind: "missing" as const }
+
+    const detail = yield* appDOs
+      .getByName(target.id)
+      .runDetail(runId)
+      .pipe(Effect.orElseSucceed(() => null))
+
+    return detail === null ? { kind: "missing" as const } : { kind: "ok" as const, detail }
   })
 
   /** A connection's last few uses, newest first, for its page: admins only, as Activity is. */
@@ -509,6 +600,7 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
     })
 
     const calls = yield* connections.activity(undefined, person.email, undefined, 5)
+    const runs = yield* functionRuns.list({ app: undefined, person: person.email, limit: 5 })
 
     const uses = [
       ...tools.map((t) => ({ at: t.at, tool: t.tool, app: t.app, outcome: t.outcome })),
@@ -518,6 +610,7 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
         app: c.app,
         outcome: c.outcome,
       })),
+      ...runs.map((r) => ({ at: r.at, tool: r.fn, app: r.app, outcome: r.outcome })),
     ]
       .toSorted((a, b) => b.at.localeCompare(a.at))
       .slice(0, 5)
@@ -665,8 +758,8 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
   return {
     ...pagesAccount,
     workspacePage,
-    billingPage,
     eventsPage,
+    eventRunDetail,
     recentUses,
     agentEvents,
     personDetail,

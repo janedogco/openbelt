@@ -311,6 +311,9 @@ const printStartPretty = (info: {
   console.log(`${green("◆")}  ${bold(info.url)}`)
   console.log(`${rail}  ${dim(`Logs → ${tilde(info.logPath)}`)}`)
   console.log(
+    `${rail}  ${dim("After a reboot it does not start by itself: run")} ${cyan("openbelt-server start")}`,
+  )
+  console.log(
     `${dim("└")}  ${green("●")} Running ${dim("·")} ${cyan("openbelt-server status | logs | stop")}`,
   )
 }
@@ -546,7 +549,10 @@ const statusCommand = async (args: ReadonlyArray<string>) => {
 
   if (state === undefined || !isAlive(state.pid)) {
     if (jsonOut) console.log(JSON.stringify({ running: false }))
-    else console.log(`${dim("○")} OpenBelt server is not running.`)
+    else
+      console.log(
+        `${dim("○")} OpenBelt server is not running. Start it with ${cyan("openbelt-server start")} (it does not start by itself after a reboot).`,
+      )
 
     process.exit(1)
   }
@@ -704,14 +710,15 @@ export const printHelp = (build: BuildInfo) => {
 
 Usage:
   openbelt-server                 Run the server in the foreground (Docker, systemd)
-  openbelt-server start           Start in the background (auto-picks free port if 1337 is busy)
+  openbelt-server start           Start in the background (auto-picks free port if 1337 is busy; --port <n>, --json)
   openbelt-server restart         Restart the background server
-  openbelt-server status          Show whether the background server is running
-  openbelt-server logs [-f]       Show server logs (-f to follow, --raw for JSON)
+  openbelt-server status          Show whether the background server is running (--json)
+  openbelt-server logs [-f]       Show server logs (-f to follow, -n <lines>, --raw for JSON)
   openbelt-server stop            Stop the background server
-  openbelt-server token           Mint a local MCP API token for the running server
-  openbelt-server data <cmd>      Backup or restore SQLite data
-  openbelt-server --version       Print version and commit`)
+  openbelt-server token           Mint a local MCP API token for the running server (--email <address>)
+  openbelt-server data <cmd>      Backup or restore SQLite data (data --help)
+  openbelt-server --version       Print version and commit
+  openbelt-server <cmd> --help    Print this and do nothing else`)
 }
 
 export const runDaemonCommand = async (
@@ -720,6 +727,13 @@ export const runDaemonCommand = async (
   build: BuildInfo,
   opts?: DaemonRunOptions,
 ): Promise<boolean> => {
+  // Asking for help never runs the command it follows.
+  if (cmd === "help" || [cmd, ...args].some((arg) => arg === "--help" || arg === "-h")) {
+    printHelp(build)
+
+    return true
+  }
+
   switch (cmd) {
     case "start":
       await startCommand(args, build, opts)
@@ -743,12 +757,6 @@ export const runDaemonCommand = async (
       return true
     case "token":
       await tokenCommand(args)
-
-      return true
-    case "--help":
-    case "-h":
-    case "help":
-      printHelp(build)
 
       return true
     default:

@@ -1,14 +1,9 @@
 import { cappedBody, CUT_OFF, MAX_WRITE_BODY } from "../objects/app/index.ts"
 import { appIconSvg } from "@openbelt/model/app-icons"
-import {
-  newWorkspaceFromEvent,
-  verifyStripeWebhook,
-  workspaceIdFromEvent,
-} from "../billing/index.ts"
 import { appUrl } from "@openbelt/model/hosts"
 import { bearer, json, sameHost } from "../lib/http.ts"
 import type { Json, Workspace } from "@openbelt/model"
-import { scimError } from "../people/scim-protocol.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 import { PageTiming, recordPageTiming, TIMING_BYTES } from "../lib/timing.ts"
 import { cardOf, type GatewayContext, PICK_ALL } from "./context.ts"
 import * as Effect from "effect/Effect"
@@ -28,11 +23,9 @@ const reply = (status: number, body: Readonly<Record<string, Json>> | null) =>
 
 export const openGatewayOpsIntegrations = (ctx: GatewayContext) => {
   const {
-    apex,
     workspaces,
     host,
     baseHost,
-    billingConfig,
     domainOf,
     hereOf,
     workspaceAt,
@@ -53,10 +46,12 @@ export const openGatewayOpsIntegrations = (ctx: GatewayContext) => {
     const token = bearer(request.headers["authorization"])
 
     if (token === undefined) {
-      const refusal = scimError(
-        401,
-        `send a SCIM token: Authorization: Bearer <token>, made on the People page's Sync tab or with bun run workspace scim token`,
-      )
+      const refusal = platformPlugins
+        .scim()
+        .errorResponse(
+          401,
+          `send a SCIM token: Authorization: Bearer <token>, made on the People page's Sync tab or with bun run workspace scim token`,
+        )
 
       return reply(refusal.status, refusal.body)
     }
@@ -64,17 +59,20 @@ export const openGatewayOpsIntegrations = (ctx: GatewayContext) => {
     const body = yield* cappedBody(request, MAX_WRITE_BODY)
 
     if (body.kind !== "read") {
-      const refusal = scimError(
-        body.kind === "over" ? 413 : 400,
-        body.kind === "over" ? `the body is over ${MAX_WRITE_BODY} bytes` : CUT_OFF,
-      )
+      const refusal = platformPlugins
+        .scim()
+        .errorResponse(
+          body.kind === "over" ? 413 : 400,
+          body.kind === "over" ? `the body is over ${MAX_WRITE_BODY} bytes` : CUT_OFF,
+        )
 
       return reply(refusal.status, refusal.body)
     }
 
-    const answer = yield* workspaces
-      .getByName(workspace.id)
-      .scim(
+    const answer = yield* platformPlugins
+      .scim()
+      .scimRpc(
+        workspace.id,
         workspace.name,
         token,
         request.method,
@@ -86,66 +84,6 @@ export const openGatewayOpsIntegrations = (ctx: GatewayContext) => {
       )
 
     return reply(answer.status, answer.body)
-  })
-
-  const stripeWebhook = Effect.fn("gateway.stripeWebhook")(function* (trace: string) {
-    const request = yield* HttpServerRequest
-    const body = yield* cappedBody(request, 256 * 1024)
-
-    if (body.kind !== "read")
-      return json({ error: "Stripe webhook payload is too large or incomplete.", trace }, 400)
-
-    const verified = yield* verifyStripeWebhook(
-      billingConfig,
-      request.headers["stripe-signature"],
-      body.bytes,
-    )
-
-    if (!verified.ok) return json({ error: verified.error, trace }, verified.status)
-
-    const target = workspaceIdFromEvent(verified.event)
-
-    // Not one of OpenBelt's (another product on the same Stripe account): a 200, so Stripe doesn't send it again for days.
-    if (target === undefined) {
-      yield* Effect.logInfo(
-        `billing: Stripe event ${verified.event.id} (${verified.event.type}) names no workspace, ignored`,
-      ).pipe(Effect.annotateLogs({ trace }))
-
-      return json({ received: true, handled: false, ignored: "no metadata.workspaceId", trace })
-    }
-
-    const creating = newWorkspaceFromEvent(verified.event)
-
-    if (creating !== undefined) {
-      const claimed = yield* apex.claimPaid(creating.workspaceName, creating.founder)
-
-      if (claimed.kind !== "claimed") {
-        yield* Effect.logWarning(
-          `billing: Stripe checkout ${verified.event.id} for taken workspace ${creating.workspaceName}, ignored`,
-        ).pipe(Effect.annotateLogs({ trace, workspace: target, person: creating.founder.email }))
-
-        return json({ received: true, handled: false, ignored: "workspace name taken", trace })
-      }
-
-      yield* workspaces.getByName(target).found(creating.founder)
-      yield* apex.listed(target, [creating.founder.email])
-
-      yield* Effect.logInfo(
-        `billing: Stripe checkout created Pro workspace ${creating.workspaceName} for ${creating.founder.email}`,
-      ).pipe(Effect.annotateLogs({ trace, workspace: target, person: creating.founder.email }))
-    }
-
-    const applied = yield* workspaces.getByName(target).applyStripeEvent(verified.event, trace)
-
-    return json({
-      received: true,
-      duplicate: applied.duplicate,
-      handled: applied.handled,
-      workspaceId: target,
-      plan: applied.record.plan,
-      status: applied.record.status,
-      trace,
-    })
   })
 
   const tlsAsk = Effect.fn("gateway.tlsAsk")(function* (url: URL) {
@@ -354,7 +292,6 @@ export const openGatewayOpsIntegrations = (ctx: GatewayContext) => {
 
   return {
     scimRoute,
-    stripeWebhook,
     tlsAsk,
     recordTiming,
     agentApps,

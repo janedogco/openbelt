@@ -1,5 +1,4 @@
 import * as Effect from "effect/Effect"
-import type { Plan, StripeEventPayload } from "../../billing/index.ts"
 import {
   type AgentApps,
   DEFAULT_LEVEL,
@@ -30,7 +29,7 @@ export const openWorkspaceAuthOAuth = (base: WorkspaceBase) => {
   const {
     state,
     apex,
-    billing,
+    quota,
     oauth,
     people,
     login,
@@ -305,11 +304,11 @@ export const openWorkspaceAuthOAuth = (base: WorkspaceBase) => {
     return yield* oauth.token(form, basic, people.isActive, issuer)
   })
 
-  /** Where someone stands here, for the base host's consent page and free-workspace limit (people.ts standing, billing.ts limits). */
+  /** Where someone stands here, for the base host's consent page and free-workspace limit. */
   const standing = Effect.fn("WorkspaceDO.standing")(function* (email: string) {
     return {
       ...(yield* people.standing(email)),
-      plan: (yield* billing.limits()).id,
+      plan: yield* quota.planId(),
     }
   })
 
@@ -364,76 +363,6 @@ export const openWorkspaceAuthOAuth = (base: WorkspaceBase) => {
       "allowed at the base host",
       elsewhere,
     )
-  })
-
-  const scim = Effect.fn("WorkspaceDO.scim")(function* (
-    workspace: WorkspaceName,
-    token: string,
-    method: string,
-    path: string,
-    search: string,
-    text: string,
-    trace: string,
-    origin: string,
-  ) {
-    return yield* people.scim(
-      workspace,
-      token,
-      method,
-      path,
-      new URLSearchParams(search),
-      text,
-      trace,
-      origin,
-    )
-  })
-
-  const applyStripeEvent = Effect.fn("WorkspaceDO.applyStripeEvent")(function* (
-    event: StripeEventPayload,
-    trace: string,
-  ) {
-    const applied = yield* billing.applyEvent(event)
-
-    yield* Effect.logInfo(
-      `billing: Stripe event ${event.id} (${event.type}) ${applied.duplicate ? "duplicate ignored" : applied.handled ? `applied -> ${applied.record.plan} (${applied.record.status})` : "recorded (ignored type)"}`,
-    ).pipe(
-      Effect.annotateLogs({
-        trace,
-        workspace: state.id.toString(),
-        event: "billing_stripe",
-        stripe_event: event.type,
-        plan: applied.record.plan,
-        status: applied.record.status,
-      }),
-    )
-
-    if (applied.handled && !applied.duplicate)
-      yield* apex.setWorkspaceSummary(
-        state.id.toString(),
-        (yield* billing.limits()).id,
-        yield* people.activeCount(),
-      )
-
-    return applied
-  })
-
-  const setBillingPlan = Effect.fn("WorkspaceDO.setBillingPlan")(function* (
-    plan: Plan,
-    trace: string,
-  ) {
-    const record = yield* billing.setPlan(plan)
-
-    yield* Effect.logInfo(`billing: the operator set the plan to ${plan}`).pipe(
-      Effect.annotateLogs({ trace, workspace: state.id.toString() }),
-    )
-
-    yield* apex.setWorkspaceSummary(
-      state.id.toString(),
-      (yield* billing.limits()).id,
-      yield* people.activeCount(),
-    )
-
-    return record
   })
 
   const credentialActive = Effect.fnUntraced(function* (credential: string) {
@@ -566,8 +495,5 @@ export const openWorkspaceAuthOAuth = (base: WorkspaceBase) => {
     standing,
     askToJoin,
     oauthIssue,
-    scim,
-    applyStripeEvent,
-    setBillingPlan,
   }
 }

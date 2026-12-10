@@ -43,7 +43,7 @@ type AppOwnerRow = {
   view: string
 }
 
-export type OwnerScheduleGrantSummary = {
+type OwnerScheduleGrantSummary = {
   readonly fn: string
   readonly ownerPersonId: string
   readonly codeDigest: string

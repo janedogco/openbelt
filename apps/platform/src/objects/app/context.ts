@@ -2,8 +2,8 @@ import * as Runtime from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Option from "effect/Option"
-import type { AI_CONFIG } from "../../ai/index.ts"
 import { nonceBook, openSecrets } from "./capabilities.ts"
+import { openActivityReport } from "./activity-report.ts"
 import { openAppCache } from "./cache.ts"
 import type { Purger } from "../../lib/cdn.ts"
 import { type InputReads, observe, readPart } from "@openbelt/model/contracts"
@@ -24,7 +24,7 @@ import type { openSchedules } from "./schedules.ts"
 import type { openShots } from "./shots.ts"
 import { openTrees } from "./trees.ts"
 import { type Opener, openUsage } from "./usage.ts"
-import { type Reach } from "../../connections/upstream.ts"
+import { type Reach } from "../../lib/upstream-egress.ts"
 import type { openVersions } from "./versions.ts"
 import {
   type ChangeWaiter,
@@ -52,15 +52,12 @@ export type AppSchedules = Effect.Success<ReturnType<typeof openSchedules>>
 
 type AppState = Effect.Success<typeof Runtime.DurableObjectState>
 
-type AiConfig = Effect.Success<typeof AI_CONFIG>
-
 export type AppConfigValues = {
   readonly secretsKey: string
   readonly reach: Reach
   readonly publicHost: string
   readonly purger: Purger
   readonly hiddenMs: number
-  readonly aiConfig: AiConfig
   readonly uploads: boolean
 }
 
@@ -178,9 +175,14 @@ export const createAppBase = Effect.fnUntraced(function* (
   const runs = yield* openRuns(state.storage)
   const appCache = yield* openAppCache(state.storage)
   const appUsage = yield* openUsage(state.storage)
+  const activityReport = openActivityReport(state, workspaceId)
 
-  // Opens not written yet are written on graceful sleep (with a turn); forced retirement holds no turn and rolls back.
-  yield* Effect.addFinalizer((exit) => (Exit.isSuccess(exit) ? appUsage.flush() : Effect.void))
+  // Opens and buffered function-run activity are written on graceful sleep (with a turn); forced retirement holds no turn and rolls back.
+  yield* Effect.addFinalizer((exit) =>
+    Exit.isSuccess(exit)
+      ? Effect.andThen(appUsage.flush(), activityReport.flushOnSleep())
+      : Effect.void,
+  )
 
   /** When each person's open was last sent to the workspace (its Jump back in), so a busy page sends one a minute per person at most. */
   const openSent = new Map<string, number>()
@@ -302,6 +304,7 @@ export const createAppBase = Effect.fnUntraced(function* (
     runs,
     appCache,
     appUsage,
+    activityReport,
     pageOpened,
     trees,
     opened,

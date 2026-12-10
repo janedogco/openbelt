@@ -125,15 +125,25 @@ export const bornOf = (cursor: string) => {
   }
 }
 
-export const sized = (data: Json) => {
+export const sizeOfDoc = (
+  data: Json,
+):
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly message: string } => {
   const text = JSON.stringify(data)
-  const bytes = new TextEncoder().encode(text).length
+  const bytes = Buffer.byteLength(text)
 
   return bytes > MAX_DOC
-    ? Effect.fail(
-        new Refused({ message: `documents are limited to 64 KB; this one is ${bytes} bytes` }),
-      )
-    : Effect.succeed(text)
+    ? { ok: false, message: `documents are limited to 64 KB; this one is ${bytes} bytes` }
+    : { ok: true, text }
+}
+
+export const sized = (data: Json) => {
+  const checked = sizeOfDoc(data)
+
+  return checked.ok
+    ? Effect.succeed(checked.text)
+    : Effect.fail(new Refused({ message: checked.message }))
 }
 
 export const missing = (collection: string, id: string) =>
@@ -205,6 +215,7 @@ export type PlannedWrite =
       readonly op: "put"
       readonly id: string
       readonly data: Json
+      readonly text?: string
       readonly before: Doc | null
       readonly stamp: Stamp
       readonly fresh?: true

@@ -250,6 +250,25 @@ export const openLocal = async (
         )
       }
     },
+    executeBatch: async (statements): Promise<ReadonlyArray<RawResult>> => {
+      try {
+        // SAFETY: the worker answers a batch with a ReadonlyArray<RawResult> (localdb-worker.ts execBatch).
+        return (await ask(worker, {
+          op: "batch",
+          key: actorId,
+          statements,
+        })) as ReadonlyArray<RawResult>
+      } catch (error) {
+        const first = statements[0]?.query.slice(0, 120) ?? ""
+
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)} (in batch: ${first})`,
+          {
+            cause: error,
+          },
+        )
+      }
+    },
   }
 }
 

@@ -142,13 +142,15 @@ export const openWorkspaceConnections = (base: WorkspaceBase, deps: WorkspaceCon
                 `${qualified}: owner-authorized schedule authority cannot cross app boundaries`,
               )
 
-            const verified = yield* deps.verifyOwnerScheduleCall({
+            const verifyArgs = {
               appId: record.id,
               scheduleFn: os.scheduleFn,
               ownerPersonId: os.ownerPersonId,
               codeDigest: os.codeDigest,
               epoch: os.epoch,
-            })
+            }
+
+            const verified = yield* deps.verifyOwnerScheduleCall(verifyArgs)
 
             if (!verified.ok) return yield* Effect.fail(`${qualified}: ${verified.reason}`)
 
@@ -156,6 +158,7 @@ export const openWorkspaceConnections = (base: WorkspaceBase, deps: WorkspaceCon
               kind: "owner_schedule",
               person: verified.person,
               allowedTools: verified.tools,
+              reverify: () => deps.verifyOwnerScheduleCall(verifyArgs),
             } satisfies FunctionRunner
           }),
         }),

@@ -12,15 +12,17 @@ import {
   heldFromForm,
   HOLDS_ALL,
   isAdminAction,
+  isOwnAction,
   onApps,
   type Person,
   Refused,
-  type SettingsAction,
   type Viewer,
   type WorkspaceName,
 } from "@openbelt/model"
 import { bytesUpTo, exchange } from "../../lib/outbound.ts"
 import { refusalOf } from "../../people/index.ts"
+import type { SettingsSlot } from "../../plugins/contracts/index.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 import { and, AVATAR_MOST, AVATAR_TYPES, backOf, type WorkspaceBase } from "./context.ts"
 import {
   type AccountData,
@@ -36,6 +38,15 @@ type PagesAccountDeps = {
     workspace: WorkspaceName,
     caller: Person,
     action: AdminAction,
+    fields: Readonly<Record<string, string>>,
+    trace: string,
+    origin: string,
+  ) => Effect.Effect<Notice, Refused, Runtime.HoldingTurn>
+  readonly slotAction: (
+    workspace: WorkspaceName,
+    caller: Person,
+    slot: SettingsSlot,
+    action: string,
     fields: Readonly<Record<string, string>>,
     trace: string,
     origin: string,
@@ -244,7 +255,7 @@ export const openWorkspacePagesAccount = (base: WorkspaceBase, deps: PagesAccoun
   const accountAction = Effect.fn("WorkspaceDO.accountAction")(function* (
     workspace: WorkspaceName,
     viewer: Viewer | null,
-    action: SettingsAction,
+    action: string,
     fields: Readonly<Record<string, string>>,
     trace: string,
     origin: string,
@@ -258,6 +269,15 @@ export const openWorkspacePagesAccount = (base: WorkspaceBase, deps: PagesAccoun
 
     if (isAdminAction(action))
       return yield* deps.adminAction(workspace, person, action, fields, trace, origin)
+
+    if (!isOwnAction(action)) {
+      const slot = platformPlugins.settingsSlots().find((s) => s.actions.includes(action))
+
+      if (slot === undefined) return refusedNotice("There's no such change.")
+
+      return yield* deps.slotAction(workspace, person, slot, action, fields, trace, origin)
+    }
+
     const field = (name: string) => fields[name] ?? ""
 
     /**
@@ -465,13 +485,26 @@ export const openWorkspacePagesAccount = (base: WorkspaceBase, deps: PagesAccoun
             )
           }),
         ),
-        Match.when("mine/tool", () =>
+        Match.when(Match.is("mine/tool", "mine/tools"), (asked) =>
           Effect.gen(function* () {
             const on = field("on") === "true"
 
-            yield* connections.setOwn(person, connection, { tool: field("tool"), on }, log)
+            if (asked === "mine/tool") {
+              yield* connections.setOwn(person, connection, { tool: field("tool"), on }, log)
 
-            return doneNotice(`${connection}.${field("tool")} is ${on ? "on" : "off"} for you.`)
+              return doneNotice(`${connection}.${field("tool")} is ${on ? "on" : "off"} for you.`)
+            }
+
+            const group = field("group")
+
+            if (group !== "read" && group !== "edit")
+              return refusedNotice("choose read or edit tools to turn on or off")
+
+            yield* connections.setOwn(person, connection, { group, on }, log)
+
+            return doneNotice(
+              `${group === "read" ? "Read" : "Edit"} tools are ${on ? "on" : "off"} for you.`,
+            )
           }),
         ),
         Match.when("mine/ask", () =>

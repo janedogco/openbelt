@@ -2,7 +2,7 @@ import type { DurableObjectStorage, HoldingTurn } from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import { type Held, type PersonId, storedApps } from "@openbelt/model"
-import type { Reach } from "../connections/upstream.ts"
+import type { Reach } from "../lib/upstream-egress.ts"
 import { openOAuthDevices } from "./oauth-devices.ts"
 import {
   type Authorize,

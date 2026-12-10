@@ -60,7 +60,7 @@ export type Request = Sending & {
     | {
         readonly kind: Named
         /**
-         * Where the host was found when it was checked to be public (connections/upstream-egress.ts, `pinned`): the request goes
+         * Where the host was found when it was checked to be public (lib/upstream-egress.ts, `pinned`): the request goes
          * to that address, so a name that points elsewhere a moment later reaches nothing else. `undefined` for a URL that names
          * an address itself, or localhost.
          */

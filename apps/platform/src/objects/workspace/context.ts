@@ -5,11 +5,16 @@ import * as Option from "effect/Option"
 import * as Redacted from "effect/Redacted"
 import * as Schema from "effect/Schema"
 import { openActivityHours } from "../../activity/hours.ts"
-import type { AI_CONFIG } from "../../ai/index.ts"
+import type { AI_CONFIG } from "../../lib/ai-shared.ts"
 import type ApexDO from "../apex/index.ts"
 import type AppDO from "../app/index.ts"
-import { type BILLING_CONFIG, type BillingSnapshot, openBilling } from "../../billing/index.ts"
-import type { ClassifierConfig } from "../../ai/classifier.ts"
+import {
+  UNLIMITED_WORKSPACE_QUOTA,
+  type WorkspaceModulePhase1,
+  type WorkspaceModulePhase2,
+  type WorkspaceQuota,
+  type WorkspaceUsage,
+} from "../../plugins/contracts/index.ts"
 import { openClaims } from "./claims.ts"
 import {
   type CallingApp,
@@ -35,16 +40,17 @@ import {
   Refused,
   type StoredView,
   type Viewer,
-  WorkspaceId,
   WorkspaceName,
 } from "@openbelt/model"
 import { ACCESS_PREFIX, openOAuth } from "../../auth/oauth.ts"
 import { type Admission, openPeople, type TokenCheck } from "../../people/index.ts"
 import { openPush } from "./push.ts"
 import type { openHosts } from "../../auth/session.ts"
+import { openFunctionRuns } from "../../activity/function-runs.ts"
 import { keptArgs, openToolCalls } from "../../activity/tool-calls.ts"
-import { openTrial, shutUntilClaimed } from "../../billing/trials.ts"
-import { type Reach } from "../../connections/upstream.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
+import { openTrial, shutUntilClaimed } from "./trials.ts"
+import { type Reach } from "../../lib/upstream-egress.ts"
 import type { WhoHas } from "./view-models.ts"
 
 export type Row = {
@@ -187,7 +193,11 @@ type ApexNamespace = Effect.Success<typeof ApexDO>
 
 type ApexStub = ReturnType<ApexNamespace["getByName"]>
 
-type BillingConfig = Effect.Success<typeof BILLING_CONFIG>
+type OpenedWorkspaceModule = {
+  readonly id: string
+  readonly memberNames: ReadonlyArray<string>
+  readonly initQuota: WorkspaceModulePhase1
+}
 
 type AiConfig = Effect.Success<typeof AI_CONFIG>
 
@@ -198,9 +208,8 @@ export type WorkspaceConfig = {
   readonly accessMs: number
   readonly outside: ReturnType<typeof openHosts>
   readonly localAdmin: string | null
-  readonly billingConfig: BillingConfig
+  readonly openedModules: ReadonlyArray<OpenedWorkspaceModule>
   readonly aiConfig: AiConfig
-  readonly classifierConfig: ClassifierConfig
   readonly appMailer: Mailer
 }
 
@@ -233,7 +242,25 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
     return row?.n ?? 0
   })
 
-  const billing = yield* openBilling(state.storage, config.billingConfig)
+  let quota: WorkspaceQuota = UNLIMITED_WORKSPACE_QUOTA
+
+  const modulePhase2s: Array<{
+    readonly id: string
+    readonly memberNames: ReadonlyArray<string>
+    readonly initMembers: WorkspaceModulePhase2
+  }> = []
+
+  for (const mod of config.openedModules) {
+    const p1 = yield* mod.initQuota(state.storage, state.getWebSockets)
+
+    if (p1.quota !== undefined) quota = p1.quota
+
+    modulePhase2s.push({
+      id: mod.id,
+      memberNames: mod.memberNames,
+      initMembers: p1.initMembers,
+    })
+  }
 
   const appDirectory = yield* openDirectory(state.storage)
 
@@ -300,8 +327,6 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
       yield* devices.dropPerson(email)
       yield* sql.exec("DELETE FROM app_auto_update WHERE email = ?", email)
       yield* sql.exec("DELETE FROM app_pins WHERE person = ?", email)
-      yield* sql.exec("DELETE FROM ai_credentials WHERE person = ?", email)
-      yield* sql.exec("DELETE FROM ai_pending WHERE person = ?", email)
     }
 
     const closed = yield* Runtime.away(
@@ -317,7 +342,14 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
 
   const hours = yield* openActivityHours(state.storage)
 
-  const toolCalls = yield* openToolCalls(state.storage, hours)
+  const toolCalls = yield* openToolCalls(state.storage, hours, (entry) => {
+    platformPlugins.audit.emit({
+      ...entry,
+      workspaceId: state.id.toString(),
+    })
+  })
+
+  const functionRuns = yield* openFunctionRuns(state.storage, hours)
 
   /**
    * A change made over HTTP, a token's POST to /_workspace/... or /_me/... (client "api") or a settings page's form (client
@@ -364,13 +396,14 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
   })
 
   const connections = yield* openConnections(
+    state.id.toString(),
     state.storage,
     Redacted.value(config.secretsKey),
     config.reach,
     config.outside,
     toolCalls,
     hours,
-    billing.checkConnectionAccessControls,
+    quota.checkConnectionAccessControls,
   )
 
   yield* hours.fill()
@@ -395,10 +428,40 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
     (grant) => (onGrantRevoked === undefined ? Effect.void : onGrantRevoked(grant)),
   )
 
+  let extraHiddenAppNames:
+    | (() => Effect.Effect<ReadonlyArray<string>, never, Runtime.HoldingTurn>)
+    | undefined
+
+  let extraOnPersonRemoved:
+    | ((person: PersonId, by: string) => Effect.Effect<void, never, Runtime.HoldingTurn>)
+    | undefined
+
+  let extraOnGrantRevoked:
+    | ((grant: string) => Effect.Effect<void, never, Runtime.HoldingTurn>)
+    | undefined
+
+  const setModuleHooks = (hooks: {
+    readonly hiddenAppNames?:
+      | (() => Effect.Effect<ReadonlyArray<string>, never, Runtime.HoldingTurn>)
+      | undefined
+    readonly onPersonRemoved?:
+      | ((person: PersonId, by: string) => Effect.Effect<void, never, Runtime.HoldingTurn>)
+      | undefined
+    readonly onGrantRevoked?:
+      | ((grant: string) => Effect.Effect<void, never, Runtime.HoldingTurn>)
+      | undefined
+  }) => {
+    extraHiddenAppNames = hooks.hiddenAppNames
+    extraOnPersonRemoved = hooks.onPersonRemoved
+    extraOnGrantRevoked = hooks.onGrantRevoked
+  }
+
   const forget = Effect.fnUntraced(function* (person: PersonId, by: string) {
     yield* oauth.signOutPerson(person, `the person was removed from the workspace by ${by}`)
     yield* endSessionsOf(state.storage, person)
     yield* onPersonRemoved(person)
+
+    if (extraOnPersonRemoved !== undefined) yield* extraOnPersonRemoved(person, by)
 
     if (revokePersonStudioWs !== undefined) yield* revokePersonStudioWs(person, by)
 
@@ -413,11 +476,12 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
     listed,
     () => shutUntilClaimed(state.storage),
     {
-      checkAddPerson: billing.checkPeopleLimit,
-      checkScim: billing.checkScim,
+      checkAddPerson: quota.checkPeopleLimit,
+      checkScim: quota.checkScim,
     },
     (tokenId) => (onTokenRevoked === undefined ? Effect.void : onTokenRevoked(tokenId)),
     config.localAdmin,
+    state.id.toString(),
   )
 
   const login = yield* openLogin(state.storage, people)
@@ -461,6 +525,8 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
 
     yield* disconnectStudioActors(actors, grant, "its OAuth sign-in was revoked")
 
+    if (extraOnGrantRevoked !== undefined) yield* extraOnGrantRevoked(grant)
+
     for (const email of yield* login.endParent(`grant:${grant}`)) {
       const ids = (yield* (yield* sql.exec<{ app: string }>(
         "SELECT v.app FROM visits v JOIN people p ON p.id = v.person WHERE p.email = ?",
@@ -502,12 +568,17 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
     const person = found === null || found.status === "removed" ? null : found
     const seen = seenBy(person)
 
-    const activeOnly =
-      "NOT (NOT EXISTS (SELECT 1 FROM directory d2 WHERE d2.app_id = a.id AND d2.updated IS NOT NULL) AND EXISTS (SELECT 1 FROM studio_sessions s WHERE s.app = a.name AND s.archived_at IS NOT NULL))"
+    const hiddenNames =
+      extraHiddenAppNames === undefined ? [] : [...new Set(yield* extraHiddenAppNames())]
+
+    const hiddenClause =
+      hiddenNames.length === 0
+        ? ""
+        : ` AND a.name NOT IN (${hiddenNames.map(() => "?").join(", ")})`
 
     const visible = {
-      where: `(${seen.where}) AND ${activeOnly}`,
-      bindings: seen.bindings,
+      where: `(${seen.where})${hiddenClause}`,
+      bindings: [...seen.bindings, ...hiddenNames],
     }
 
     if (apps === "every") return visible
@@ -635,7 +706,7 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
     }
   })
 
-  const billingSnapshot = Effect.fnUntraced(function* () {
+  const workspaceUsage = Effect.fnUntraced(function* () {
     const [peopleRow] = yield* (yield* sql.exec<{ n: number }>(
       "SELECT COUNT(*) AS n FROM people WHERE removed IS NULL",
     )).toArray()
@@ -648,19 +719,12 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
     const dataBytes = yield* dataUsed()
 
     return {
-      workspaceId: Schema.decodeUnknownSync(WorkspaceId)(state.id.toString()),
-      enabled: billing.enabled,
-      record: yield* billing.record(),
-      limits: yield* billing.limits(),
-      usage: {
-        people: peopleRow?.n ?? 0,
-        apps: appsRow?.n ?? 0,
-        dataBytes,
-        fileBytes,
-        storageBytes: dataBytes + fileBytes,
-      },
-      priceConfigured: billing.priceConfigured,
-    } satisfies BillingSnapshot
+      people: peopleRow?.n ?? 0,
+      apps: appsRow?.n ?? 0,
+      dataBytes,
+      fileBytes,
+      storageBytes: dataBytes + fileBytes,
+    } satisfies WorkspaceUsage
   })
 
   const checkToken = Effect.fnUntraced(function* (token: string) {
@@ -849,7 +913,9 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
     config,
     filesUsed,
     dataUsed,
-    billing,
+    quota,
+    modulePhase2s,
+    setModuleHooks,
     appDirectory,
     app,
     standable,
@@ -861,6 +927,7 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
     devices,
     hours,
     toolCalls,
+    functionRuns,
     recordedChange,
     connections,
     oauth,
@@ -875,7 +942,7 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
     outsideOf,
     sidebarOf,
     panelOf,
-    billingSnapshot,
+    workspaceUsage,
     checkToken,
     callingApp,
     directory,

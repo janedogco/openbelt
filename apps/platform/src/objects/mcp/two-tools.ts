@@ -128,15 +128,21 @@ const unwrapOne = (message: Json): Json => {
 }
 
 /** A JSON-RPC body with each call({ tool, args }) turned into that operation's own tools/call. */
-export const unwrapCall = (body: string) => {
-  if (!body.includes('"call"')) return body
-
-  return Option.match(decodeJson(body), {
+export const unwrapCall = (body: string) =>
+  Option.match(decodeJson(body), {
     onNone: () => body,
-    onSome: (message) =>
-      JSON.stringify(Array.isArray(message) ? message.map(unwrapOne) : unwrapOne(message)),
+    onSome: (message) => {
+      if (Array.isArray(message)) {
+        const mapped = message.map(unwrapOne)
+
+        return mapped.some((item, i) => item !== message[i]) ? JSON.stringify(mapped) : body
+      }
+
+      const unwrapped = unwrapOne(message)
+
+      return unwrapped === message ? body : JSON.stringify(unwrapped)
+    },
   })
-}
 
 const BASE64_HEADER = "=?base64?"
 
@@ -167,7 +173,6 @@ export const mcpNameOf = (body: string): string | undefined =>
 
 /** Whether a JSON-RPC body is a tools/list request. */
 export const isToolsList = (body: string) =>
-  body.includes('"tools/list"') &&
   Option.match(decodeJson(body), {
     onNone: () => false,
     onSome: (m) => isNode(m) && m["method"] === "tools/list",
@@ -325,8 +330,6 @@ const disallowedDirectoryOne = (message: Json): Json | undefined => {
  * InvalidParams error response; otherwise undefined.
  */
 export const disallowedDirectoryReply = (body: string): Json | undefined => {
-  if (!body.includes('"tools/call"')) return undefined
-
   const parsed = Option.getOrUndefined(decodeJson(body))
 
   if (parsed === undefined) return undefined

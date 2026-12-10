@@ -84,6 +84,13 @@ type HttpDataDeps = {
     actor: Actor,
     trace: string,
   ) => Effect.Effect<Doc, Refused | Denied | Missing | Conflict, Runtime.HoldingTurn>
+  readonly writeMany: (
+    env: string | undefined,
+    collection: string,
+    writes: ReadonlyArray<BatchWrite>,
+    actor: Actor,
+    trace: string,
+  ) => Effect.Effect<Array<Doc>, Refused | Denied | Missing | Conflict, Runtime.HoldingTurn>
   readonly writeProblem: (
     target: Target,
     collection: string,
@@ -291,6 +298,29 @@ export const openHttpDataHandlers = (base: AppBase, deps: HttpDataDeps) => {
 
         return failure(403, refused.code, refused.message, trace)
       }
+    }
+
+    if (id === "_batch" && request.method === "POST") {
+      return yield* respond(
+        trace,
+        Effect.gen(function* () {
+          yield* takes(query, [], "adding a batch takes no parameters")
+
+          const body = yield* jsonBody("an array of 1-500 documents to add")
+
+          if (!Array.isArray(body) || body.length === 0 || body.length > 500) {
+            return yield* new Refused({
+              message:
+                "POST /_db/<collection>/_batch takes a JSON array of 1 to 500 documents (all or none)",
+            })
+          }
+
+          const writes: ReadonlyArray<BatchWrite> = body.map((item) => ({ op: "add", data: item }))
+          const docs = yield* deps.writeMany(env, collection, writes, actor, trace)
+
+          return asker.audience === "workspace" ? docs : yield* Effect.forEach(docs, wrote)
+        }),
+      )
     }
 
     if (id === undefined) {

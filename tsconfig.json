@@ -2,6 +2,7 @@
   "files": [],
   "references": [
     { "path": "packages/model" },
+    { "path": "packages/plugin" },
     { "path": "packages/runtime" },
     { "path": "packages/client" },
     { "path": "packages/client/tsconfig.client.json" },

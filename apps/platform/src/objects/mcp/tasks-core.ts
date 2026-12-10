@@ -161,8 +161,6 @@ export type TaskableCall = {
  * Multi-round-trip continuations (carrying requestState or inputResponses) stay on Effect's McpServer.
  */
 export const taskableCallOf = (body: string): TaskableCall | undefined => {
-  if (!body.includes(TASKS_EXTENSION) || !body.includes('"tools/call"')) return undefined
-
   const parsed = Option.getOrUndefined(decodeTaskableCall(body))
 
   if (parsed === undefined) return undefined

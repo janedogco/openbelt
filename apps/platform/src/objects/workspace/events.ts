@@ -26,7 +26,7 @@ import {
   MAX_SUBS_PER_APP,
   MAX_SUBS_PER_PERSON,
   pinnedWebhookPost,
-} from "../../connections/mcp-events.ts"
+} from "../../lib/mcp-events.ts"
 import { Refused } from "@openbelt/model"
 import * as Runtime from "@openbelt/runtime"
 import type { WorkspaceBase } from "./context.ts"

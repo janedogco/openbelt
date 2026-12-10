@@ -18,7 +18,7 @@ import {
   type WorkspaceId,
 } from "@openbelt/model"
 import { publicLabel } from "../../lib/public.ts"
-import { secretsIn } from "./remix.ts"
+import { secretsIn } from "../../lib/publish-secrets.ts"
 import {
   appSkill,
   appSkillEntry,
@@ -31,7 +31,7 @@ import {
   skillFileOf,
   skillUri,
 } from "../../lib/skills.ts"
-import { STARTERS } from "../workspace/starters.ts"
+import { starterOf } from "../workspace/starters.ts"
 import { type DeployRequest, type PromoteUndo, settingsOf } from "./versions.ts"
 import { webhookRaces } from "./races.ts"
 import { functionPath } from "./functions-protocol.ts"
@@ -46,6 +46,7 @@ import {
   publicHides,
   publicOpener,
   SCAN_FILE,
+  minifiedSourceIn,
   sdkMisuseIn,
   SEED_CAP,
   servedAt,
@@ -293,7 +294,7 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     const { versions } = deps.access()
     const origin = kv.get<string>("origin") ?? ""
 
-    if (purger.kind === "off" || publicHost === "" || !URL.canParse(origin)) return
+    if (publicHost === "" || !URL.canParse(origin)) return
 
     const now = settingsOf(yield* versions.config()).public !== undefined
     const was = kv.get<boolean>("edge-public") === true
@@ -646,12 +647,7 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     // A public app's files kept at the CDN's edge go now, not a minute later (before its name and origin go below).
     const origin = kv.get<string>("origin") ?? ""
 
-    if (
-      purger.kind !== "off" &&
-      publicHost !== "" &&
-      URL.canParse(origin) &&
-      kv.get<boolean>("edge-public") === true
-    )
+    if (publicHost !== "" && URL.canParse(origin) && kv.get<boolean>("edge-public") === true)
       yield* purgeHost(
         purger,
         `${publicLabel(name(), new URL(origin).hostname.split(".")[0] ?? "")}.${publicHost}`,
@@ -718,7 +714,7 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     root: string,
   ) {
     const shots = deps.shots()
-    const found = STARTERS.find((s) => s.name === starter)
+    const found = starterOf(starter)
     const picture = found?.picture
 
     if (found !== undefined && picture?.kind === "current")
@@ -744,7 +740,7 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     return (yield* skillFile(path)) ?? null
   })
 
-  const sdkMisuse = Effect.fn("AppDO.sdkMisuse")(function* (
+  const sourceWarnings = Effect.fn("AppDO.sourceWarnings")(function* (
     version: string,
     changed: ReadonlyArray<string>,
   ) {
@@ -755,13 +751,19 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     for (const path of changed) {
       const entry = files.get(path)
 
-      if (entry === undefined || !/\.(?:html?|m?js)$/.test(path)) continue
+      if (entry === undefined || !/\.(?:html?|css|m?js)$/i.test(path)) continue
 
       const bytes = yield* versions.body(entry.hash)
 
       if (bytes === undefined) continue
 
-      for (const problem of sdkMisuseIn(path, new TextDecoder().decode(bytes))) found.push(problem)
+      const text = new TextDecoder().decode(bytes)
+
+      if (/\.(?:html?|m?js)$/i.test(path)) {
+        for (const problem of sdkMisuseIn(path, text)) found.push(problem)
+      }
+
+      for (const problem of minifiedSourceIn(path, text)) found.push(problem)
     }
 
     return found
@@ -884,7 +886,7 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     )
   })
 
-  /** Keys written into the live version's files (remix.ts secretsIn): what making it public, and so remixable, would hand out. */
+  /** Keys written into the live version's files (lib/publish-secrets.ts secretsIn): what making it public, and so remixable, would hand out. */
   const secretsFound = Effect.fn("AppDO.secretsFound")(function* () {
     const { versions } = deps.access()
     const current = yield* versions.live()
@@ -926,7 +928,7 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     listing,
     skillsMethod,
     skillFileMethod,
-    sdkMisuse,
+    sourceWarnings,
     webhookRaces: racesMethod,
     publish,
     publicPage,

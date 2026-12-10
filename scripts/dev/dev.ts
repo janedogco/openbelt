@@ -209,6 +209,9 @@ const child = Bun.spawn(["bun", "--watch", join(ROOT, "apps/platform/src/entry/s
     OPENBELT_SIGNIN: "email",
     // Uploads (files.ts UPLOADS) are on here, off on prod until they're ready.
     OPENBELT_UPLOADS: process.env.OPENBELT_UPLOADS ?? "on",
+    OPENBELT_BILLING:
+      process.env.OPENBELT_BILLING ??
+      ((process.env.OPENBELT_STRIPE_SECRET_KEY ?? "").trim() === "" ? "off" : "on"),
     OPENBELT_HOST: domain?.domain ?? "localhost",
     OPENBELT_PUBLIC_HOST: PUBLIC_HOST,
     OPENBELT_HTTPS_PORT: String(HTTPS_PORT),

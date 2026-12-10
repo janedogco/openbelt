@@ -1,9 +1,9 @@
 import * as Match from "effect/Match"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
-import type { AiProviderId, AiScope } from "../../ai/providers.ts"
+import type { AiProviderId, AiScope } from "../../lib/ai-shared.ts"
 import type { Device } from "../../auth/devices.ts"
-import type { Top } from "../home/index.ts"
+import type { Top, WorkspaceNavPage } from "../home/index.ts"
 import type { Inbox } from "../../auth/inbox.ts"
 import {
   type AgentApps,
@@ -15,12 +15,7 @@ import {
   type WorkspaceId,
 } from "@openbelt/model"
 import type { ProviderButton } from "../../auth/oidc.ts"
-import type {
-  Member,
-  NavCounts,
-  Notice,
-  WorkspaceData,
-} from "../../objects/workspace/view-models.ts"
+import type { Member, NavCounts, WorkspaceData } from "../../objects/workspace/view-models.ts"
 
 export {
   doneNotice,
@@ -46,7 +41,7 @@ export type Section = typeof Section.Type
 
 export type Nav = "none" | "member" | "admin"
 
-export type NavPage = Section | "connections" | "requests" | "billing" | "workspace"
+export type NavPage = Section | "connections" | "requests" | "workspace"
 
 export type WorkspacePage =
   | { readonly kind: "people" }
@@ -61,7 +56,6 @@ export type WorkspacePage =
   | { readonly kind: "import" }
   | { readonly kind: "provider"; readonly id: string }
   | { readonly kind: "address" }
-  | { readonly kind: "billing" }
   | { readonly kind: "settings" }
 
 export const isConnectionsPage = (page: WorkspacePage) =>
@@ -103,7 +97,6 @@ export const workspacePageAt = (below: string): WorkspacePage | undefined => {
     Match.when("connections/add", () => ({ kind: "catalog" as const })),
     Match.when("connections/import", () => ({ kind: "import" as const })),
     Match.when("connections/address", () => ({ kind: "address" as const })),
-    Match.when("billing", () => ({ kind: "billing" as const })),
     Match.when("workspace", () => ({ kind: "settings" as const })),
     Match.orElse(() => undefined),
   )
@@ -145,6 +138,7 @@ export const pageAfter = (
         "asks/dismiss",
         "mine/level",
         "mine/tool",
+        "mine/tools",
         "mine/ask",
         "mine/unask",
       ),
@@ -222,24 +216,14 @@ export const pageAfter = (
         ? { kind: "address" as const }
         : { kind: "provider" as const, id: provider }
     }),
-    Match.when(Match.is("billing/checkout", "billing/portal"), () => ({
-      kind: "billing" as const,
-    })),
     Match.exhaustive,
   )
-
-export const warnNotice = (message: string): Notice => ({
-  ok: true,
-  message,
-  made: null,
-  tone: "warning",
-})
 
 /** The top bar's facts, and the counts for Settings' list. */
 export type SettingsTop = Top & {
   readonly counts: NavCounts
-  /** Whether this server bills (OPENBELT_STRIPE_SECRET_KEY set): the list shows Billing. */
-  readonly billing: boolean
+  /** Extra admin settings pages contributed by active profile slots (e.g. Billing). */
+  readonly extraPages: ReadonlyArray<WorkspaceNavPage>
 }
 
 export type AiProviderSummary = {
@@ -435,13 +419,3 @@ export type SignInView =
   | { readonly step: "signed_out"; readonly workspace: string; readonly door: string | null }
   // A new server's claim link (claims.ts): the email typed becomes the workspace's admin, signed in.
   | { readonly step: "claim"; readonly workspace: string; readonly problem: string | null }
-
-/** The page a device sign-in (`openbelt login`) is approved on: the code to check against the terminal, or a box to type it in. */
-export type DeviceView =
-  | {
-      readonly kind: "confirm"
-      readonly client: string
-      readonly userCode: string
-      readonly authorize: string
-    }
-  | { readonly kind: "enter"; readonly problem: string | null }

@@ -1,12 +1,17 @@
 import * as Effect from "effect/Effect"
-import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
-import { type Json, Refused } from "@openbelt/model"
+import { Refused } from "@openbelt/model"
 import { exchange, type Sending, textUpTo } from "../lib/outbound.ts"
-import { correlation, pinned, type Reach, urlProblem } from "./upstream-egress.ts"
+import {
+  isJsonNode as isNode,
+  jsonList as list,
+  jsonNode as node,
+  jsonText as text,
+  tagCounts,
+  type JsonNode as Node,
+} from "../plugins/contracts/index.ts"
+import { correlation, pinned, type Reach, urlProblem } from "../lib/upstream-egress.ts"
 import type { UpstreamTool } from "./upstream-wire.ts"
-
-const MAX_UNPICKED = 300
 
 /**
  * A spec bigger than this isn't read (GitHub's is 14 MB): it's read in the workspace's Durable Object,
@@ -17,8 +22,6 @@ const MAX_SPEC_BYTES = 32_000_000
 export const MAX_ANSWER_BYTES = 10_000_000
 
 export const MAX_BODY_CHARS = 1_000_000
-
-export const MAX_INPUT_CHARS = 16_000
 
 const SPEC_MS = 30_000
 
@@ -48,8 +51,6 @@ const Param = Schema.Struct({
   name: Schema.String,
   in: Schema.Literals(["path", "query", "header"]),
 })
-
-export type Param = typeof Param.Type
 
 const Binding = Schema.Union([
   Schema.Struct({
@@ -86,30 +87,7 @@ export type Read = {
   readonly title: string
 }
 
-export type Node = Schema.JsonObject
-
-const EMPTY: Node = {}
-
-export const isNode = (v: Json | undefined): v is Node =>
-  v !== undefined &&
-  v !== null &&
-  !Predicate.isString(v) &&
-  !Predicate.isNumber(v) &&
-  !Predicate.isBoolean(v) &&
-  !Array.isArray(v)
-
-export const node = (v: Json | undefined): Node => (isNode(v) ? v : EMPTY)
-
-export const list = (v: Json | undefined): ReadonlyArray<Json> => (Array.isArray(v) ? v : [])
-
-export const text = (v: Json | undefined): string | undefined =>
-  Predicate.isString(v) ? v : undefined
-
-export const short = (s: string, n: number) => {
-  const line = s.trim().split("\n")[0] ?? ""
-
-  return line.length > n ? `${line.slice(0, n - 3)}...` : line
-}
+export { isNode, list, node, tagCounts, text, type Node }
 
 export const fetchText = Effect.fnUntraced(function* (
   url: string,
@@ -180,58 +158,6 @@ export const withToken = (url: URL, headers: Headers, auth: ApiAuth, token: stri
       auth.name,
       `${auth.prefix}${auth.prefix === "Basic " && token.includes(":") ? btoa(token) : token}`,
     )
-}
-
-export const tagCounts = (tools: ReadonlyArray<{ readonly tags: ReadonlyArray<string> }>) => {
-  const counts = new Map<string, number>()
-
-  for (const t of tools)
-    for (const tag of t.tags.length === 0 ? ["(untagged)"] : t.tags)
-      counts.set(tag, (counts.get(tag) ?? 0) + 1)
-
-  return [...counts].toSorted((a, b) => b[1] - a[1])
-}
-
-export const pick = <T extends { readonly tags: ReadonlyArray<string> }>(
-  connection: string,
-  tools: ReadonlyArray<T>,
-  tags: ReadonlyArray<string> | null,
-): Effect.Effect<ReadonlyArray<T>, Refused> => {
-  const counts = tagCounts(tools)
-
-  const shown = counts
-    .slice(0, 40)
-    .map(([tag, n]) => `${tag} (${n})`)
-    .join(", ")
-
-  if (tags === null) {
-    if (tools.length <= MAX_UNPICKED) return Effect.succeed(tools)
-
-    return Effect.fail(
-      new Refused({
-        message: `${connection}'s spec has ${tools.length} operations, past the ${MAX_UNPICKED} a workspace takes without picking: pick the tags it needs with tags (bun run workspace connections add ... --tags repos,users), or tags ["*"] for every one. Its tags: ${shown}${counts.length > 40 ? ", ..." : ""}`,
-      }),
-    )
-  }
-
-  if (tags.includes("*")) return Effect.succeed(tools)
-
-  const unknown = tags.filter((t) => !counts.some(([tag]) => tag === t))
-
-  if (unknown.length > 0)
-    return Effect.fail(
-      new Refused({
-        message: `${connection}'s spec has no tag ${unknown.map((t) => `"${t}"`).join(", ")}: its tags are ${shown}`,
-      }),
-    )
-
-  return Effect.succeed(
-    tools.filter(
-      (t) =>
-        t.tags.some((tag) => tags.includes(tag)) ||
-        (t.tags.length === 0 && tags.includes("(untagged)")),
-    ),
-  )
 }
 
 export const baseProblem = (base: string | undefined, reach: Reach) =>

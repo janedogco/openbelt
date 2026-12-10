@@ -18,6 +18,7 @@ import {
   type Writer,
 } from "@openbelt/model"
 import { grantedNow } from "../../lib/public.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 import { hashOf, newRunId } from "./runs.ts"
 import type { Tree } from "./trees.ts"
 import { settingsOf } from "./versions.ts"
@@ -63,6 +64,7 @@ export const openFunctionsExecute = (
     runs,
     appCache,
     appUsage,
+    activityReport,
     trees,
     envVersion,
     functions,
@@ -184,8 +186,25 @@ export const openFunctionsExecute = (
         extra.replayed
           ? Effect.void
           : Effect.andThen(
-              Runtime.recordRun(outcome.ok ? "ok" : "error", via, outcome.ms),
-              env === undefined ? appUsage.ran(outcome.ok) : Effect.void,
+              Effect.andThen(
+                Runtime.recordRun(outcome.ok ? "ok" : "error", via, outcome.ms),
+                env === undefined ? appUsage.ran(outcome.ok) : Effect.void,
+              ),
+              activityReport.record({
+                id: outcome.run,
+                at: new Date(started).toISOString(),
+                trace,
+                app: name(),
+                fn,
+                trigger: via,
+                person: caller?.email ?? "",
+                env: env ?? "",
+                outcome: outcome.ok ? "ok" : "error",
+                ms: outcome.ms,
+                reads: outcome.reads,
+                writes: outcome.ok ? outcome.writes : 0,
+                error: outcome.ok ? "" : outcome.error.slice(0, 300),
+              }),
             ),
         runs.record({
           id: outcome.run,
@@ -210,6 +229,7 @@ export const openFunctionsExecute = (
           result: outcome.ok ? JSON.stringify(outcome.result) : null,
           logs: outcome.logs.map((l) => `${l.level}: ${l.text}`),
           trace,
+          parentTrace: spec.parentTrace ?? null,
         }),
       )
 
@@ -774,6 +794,18 @@ export const openFunctionsExecute = (
       )
 
       yield* record(outcome, { replayed: false })
+
+      if (!outcome.ok && outcome.kind !== "check_readonly") {
+        yield* platformPlugins.hooks.fire("function.failed", {
+          workspaceId: base.workspaceId(),
+          app: name(),
+          fn,
+          env: env ?? "live",
+          trigger: via,
+          kind: outcome.kind,
+          error: outcome.error,
+        })
+      }
 
       return outcome.ok && unread !== undefined ? { ...outcome, unread } : outcome
     }).pipe(

@@ -131,16 +131,22 @@ export const decodePersonId = Schema.decodeUnknownSync(PersonId)
 
 type McpPath = "/mcp" | "/mcp/directory"
 
-export const metadataOf = (origin: string, workspace: string, mcpPath: McpPath = "/mcp") => ({
-  resource: {
+export const metadataOf = (
+  origin: string,
+  workspace: string,
+  mcpPath: McpPath = "/mcp",
+  oauthDevicesEnabled = true,
+) => {
+  const resource = {
     resource: `${origin}${mcpPath}`,
     authorization_servers: [origin],
     scopes_supported: [SCOPE],
     bearer_methods_supported: ["header"],
     resource_name: `OpenBelt (${workspace})`,
     resource_documentation: `${origin}/agents`,
-  },
-  server: {
+  }
+
+  const serverBase = {
     issuer: origin,
     authorization_endpoint: `${origin}/_oauth/authorize`,
     token_endpoint: `${origin}/_oauth/token`,
@@ -149,8 +155,9 @@ export const metadataOf = (origin: string, workspace: string, mcpPath: McpPath =
     scopes_supported: [...SUPPORTED_SCOPES],
     response_types_supported: ["code"],
     response_modes_supported: ["query"],
-    grant_types_supported: ["authorization_code", "refresh_token", DEVICE_GRANT],
-    device_authorization_endpoint: `${origin}/_oauth/device_authorization`,
+    grant_types_supported: oauthDevicesEnabled
+      ? ["authorization_code", "refresh_token", DEVICE_GRANT]
+      : ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
     revocation_endpoint_auth_methods_supported: [
@@ -160,8 +167,15 @@ export const metadataOf = (origin: string, workspace: string, mcpPath: McpPath =
     ],
     client_id_metadata_document_supported: true,
     authorization_response_iss_parameter_supported: true,
-  },
-})
+  }
+
+  return {
+    resource,
+    server: oauthDevicesEnabled
+      ? { ...serverBase, device_authorization_endpoint: `${origin}/_oauth/device_authorization` }
+      : serverBase,
+  }
+}
 
 /** The workspace an MCP address names (`/mcp?workspace=<name>` on the base host), or undefined. */
 export const workspaceHintOf = (address: string | undefined) => {

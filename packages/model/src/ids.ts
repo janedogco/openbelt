@@ -174,3 +174,60 @@ export const secretNameProblem = (name: string) =>
 export const SecretName = Schema.String.check(
   Schema.makeFilter((name: string) => secretNameProblem(name) ?? true),
 )
+
+const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"))
+
+const RAND_POOL_BYTES = 4096
+
+const randPool = new Uint8Array(RAND_POOL_BYTES)
+
+let randOffset = RAND_POOL_BYTES
+
+let lastUuidMs = 0
+
+let lastUuidSeq = 0
+
+/**
+ * A monotonic RFC 9562 UUIDv7 document id: 48-bit Unix millisecond timestamp, 12-bit sub-millisecond counter, and 62 bits of
+ * CSPRNG randomness. Appends sequentially to SQLite's PRIMARY KEY (collection, id) B-tree instead of splitting random pages.
+ */
+export const newDocId = (): string => {
+  const now = Date.now()
+
+  if (now > lastUuidMs) {
+    lastUuidMs = now
+    lastUuidSeq = 0
+  } else {
+    lastUuidSeq += 1
+
+    if (lastUuidSeq > 0xfff) {
+      lastUuidMs += 1
+      lastUuidSeq = 0
+    }
+  }
+
+  if (randOffset + 8 > RAND_POOL_BYTES) {
+    crypto.getRandomValues(randPool)
+    randOffset = 0
+  }
+
+  const r0 = ((randPool[randOffset] ?? 0) & 0x3f) | 0x80
+  const r1 = randPool[randOffset + 1] ?? 0
+  const r2 = randPool[randOffset + 2] ?? 0
+  const r3 = randPool[randOffset + 3] ?? 0
+  const r4 = randPool[randOffset + 4] ?? 0
+  const r5 = randPool[randOffset + 5] ?? 0
+  const r6 = randPool[randOffset + 6] ?? 0
+  const r7 = randPool[randOffset + 7] ?? 0
+
+  randOffset += 8
+
+  const tsHi = Math.floor(lastUuidMs / 0x10000)
+    .toString(16)
+    .padStart(8, "0")
+
+  const tsLo = (lastUuidMs & 0xffff).toString(16).padStart(4, "0")
+  const verSeq = (0x7000 | lastUuidSeq).toString(16).padStart(4, "0")
+
+  return `${tsHi}-${tsLo}-${verSeq}-${HEX[r0] ?? "80"}${HEX[r1] ?? "00"}-${HEX[r2] ?? "00"}${HEX[r3] ?? "00"}${HEX[r4] ?? "00"}${HEX[r5] ?? "00"}${HEX[r6] ?? "00"}${HEX[r7] ?? "00"}`
+}

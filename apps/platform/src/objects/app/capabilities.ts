@@ -8,7 +8,7 @@ import type { Json, SecretDeclared } from "@openbelt/model"
 import { type Address, destinationOf, fetchInit } from "../../lib/outbound.ts"
 import { byteString, fromByteString, redactor, Unchecked } from "../../lib/redaction.ts"
 import { saysWho } from "../../auth/session.ts"
-import { pinned, type Reach, urlProblem } from "../../connections/upstream.ts"
+import { pinned, type Reach, urlProblem } from "../../lib/upstream-egress.ts"
 import {
   carriedIn,
   carriedMessage,
@@ -39,6 +39,7 @@ export {
   secretsNamedIn,
   secretValueProblem,
   tooShort,
+  unopenable,
   unsignable,
   widened,
 } from "./capabilities-secrets.ts"

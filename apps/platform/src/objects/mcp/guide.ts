@@ -12,9 +12,18 @@ import viewersMd from "../../../../../docs/viewers.md" with { type: "text" }
 import workspaceMd from "../../../../../docs/workspace.md" with { type: "text" }
 import { allSections, section } from "./docs.ts"
 import { Refused } from "@openbelt/model"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 
-const INSTRUCTIONS =
-  'OpenBelt builds and runs small web and desktop apps for a workspace (pages, data, functions, connections). Two tools: search({ query }) finds the operations for a task with input schemas, plus matching apps and connections; call({ tool, args }) runs one operation. Run operations named in docs or refusals (deploy_app, check_app…) with call. Personal and workspace settings are separate; every call checks permissions. For an app: search existing apps and connections, then read the docs pages apps and sdk (call({ tool: "docs", args: { page: "apps" } })) before deploying. Use preview data for browser writes; check_app proves the result. Public apps: docs apps, Public apps. Desktop apps (floating windows, menu-bar, shortcuts, capture): docs desktop. Workspace settings: docs workspace. Never ask for credentials in chat: call connection_connect or set_secret to open OpenBelt\'s secure prompt. For a trial, return its claim_url. If OpenBelt fails or misleads you, report it once with call({ tool: "feedback_submit", args: { category: "bug" | "not_possible" | "confusing" | "other", summary, goal, details } }) and carry on.'
+const BASE_INSTRUCTIONS =
+  'OpenBelt builds and runs small web and desktop apps for a workspace (pages, data, functions, connections). Two tools: search({ query }) finds the operations for a task with input schemas, plus matching apps and connections; call({ tool, args }) runs one operation. Run operations named in docs or refusals (deploy_app, check_app…) with call. Personal and workspace settings are separate; every call checks permissions. For an app: search existing apps and connections, then read the docs pages apps and sdk (call({ tool: "docs", args: { page: "apps" } })) before deploying. Use preview data for browser writes; check_app proves the result. Public apps: docs apps, Public apps. Desktop apps (floating windows, menu-bar, shortcuts, capture): docs desktop. Workspace settings: docs workspace. Never ask for credentials in chat: call connection_connect or set_secret to open OpenBelt\'s secure prompt.'
+
+export const currentGuideInstructions = () =>
+  `${BASE_INSTRUCTIONS}${platformPlugins
+    .mcpGuideFragments()
+    .map((f) => f.text)
+    .join("")}`
+
+const instructions = currentGuideInstructions
 
 const PAGE_NAMES = [
   "start",
@@ -65,13 +74,44 @@ const PAGE_OF = {
   people: "workspace",
 } as const satisfies Record<string, PageName>
 
-type DocPage = keyof typeof PAGE_OF
+/**
+ * A name that means one section of its page: docs({ page }) returns that section, not the page from its top, then where the
+ * page the section points at is, since it is not one of these.
+ */
+const SECTION_OF: Partial<
+  Record<keyof typeof PAGE_OF, { readonly section: string; readonly more: string }>
+> = {
+  people: {
+    section: "People and groups",
+    more: "The People & groups page it names is on the web: https://openbelt.com/docs/people",
+  },
+}
 
-export const DOC_PAGES = Object.keys(PAGE_OF).filter((name): name is DocPage => name in PAGE_OF)
+/** Names asked for that no docs page covers: docs({ page }) says where each is, instead of refusing the name. */
+const ELSEWHERE = {
+  pricing:
+    "Pricing is not one of the docs pages. OpenBelt is free and self-hosted under the MIT license.",
+} as const
+
+const isElsewhere = (name: string): name is keyof typeof ELSEWHERE => name in ELSEWHERE
+
+type DocPage = keyof typeof PAGE_OF | keyof typeof ELSEWHERE
+
+export const DOC_PAGES = [...Object.keys(PAGE_OF), ...Object.keys(ELSEWHERE)].filter(
+  (name): name is DocPage => name in PAGE_OF || isElsewhere(name),
+)
+
+/** A link to a docs page this tool doesn't have (mcp, people, running, tailnet): its web address, since docs({ page }) refuses the name. */
+const onTheWeb = (text: string) =>
+  text.replaceAll(/\]\(\.\/([a-z-]+)\.md(#[^)]*)?\)/g, (link, name: string, anchor = "") =>
+    PAGE_NAMES.some((served) => served === name)
+      ? link
+      : `](https://openbelt.com/docs/${name}${anchor})`,
+  )
 
 const page = (markdown: string, sections: ReadonlyArray<string>) => ({
   about: /^description: (.*)$/m.exec(markdown)?.[1] ?? "",
-  sections,
+  sections: sections.map(onTheWeb),
 })
 
 /**
@@ -281,9 +321,10 @@ const norm = (text: string) =>
 /** The instructions and the docs tool as an agent on this OpenBelt reads them: uploads in them only when they're on. */
 const build = (uploads: boolean) => {
   const pages = pagesFor(uploads)
+  const guideText = instructions()
 
   const index = [
-    INSTRUCTIONS,
+    guideText,
     "",
     'OpenBelt\'s docs, a page at a time: docs({ page: "apps" }) returns that page, docs({ page: "functions", section: "Limits" }) one section of it. Before your first deploy_app, read apps and sdk.',
     "",
@@ -296,9 +337,15 @@ const build = (uploads: boolean) => {
   ].join("\n")
 
   const docsFor = (sent: { readonly page?: DocPage; readonly section?: string }) => {
+    if (sent.page !== undefined && isElsewhere(sent.page))
+      return Effect.succeed(ELSEWHERE[sent.page])
+
+    const part =
+      sent.page === undefined || sent.section !== undefined ? undefined : SECTION_OF[sent.page]
+
     const asked = {
       page: sent.page === undefined ? undefined : PAGE_OF[sent.page],
-      section: sent.section,
+      section: sent.section ?? part?.section,
     }
 
     if (asked.section === undefined)
@@ -316,7 +363,8 @@ const build = (uploads: boolean) => {
 
     const [only] = found
 
-    if (found.length === 1 && only !== undefined) return Effect.succeed(only.text)
+    if (found.length === 1 && only !== undefined)
+      return Effect.succeed(part === undefined ? only.text : `${only.text}\n\n${part.more}`)
 
     const named = (found.length > 1 ? found : all).map((s) => `${s.name}: "${headingOf(s.text)}"`)
 
@@ -332,10 +380,16 @@ const build = (uploads: boolean) => {
     )
   }
 
-  return { instructions: INSTRUCTIONS, docsFor }
+  return { instructions: guideText, docsFor }
 }
 
-const GUIDES = { on: build(true), off: build(false) }
+let cachedGuides:
+  | { readonly on: ReturnType<typeof build>; readonly off: ReturnType<typeof build> }
+  | undefined
 
 /** What agents read on this OpenBelt: OPENBELT_UPLOADS on or off (files.ts). */
-export const guideFor = (uploads: boolean) => GUIDES[uploads ? "on" : "off"]
+export const guideFor = (uploads: boolean) => {
+  cachedGuides ??= { on: build(true), off: build(false) }
+
+  return cachedGuides[uploads ? "on" : "off"]
+}

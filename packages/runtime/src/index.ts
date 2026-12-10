@@ -19,13 +19,22 @@ export {
 
 export { damagedIn } from "./damaged.ts"
 
-export { stopOnSignals, stopping } from "./shutdown.ts"
+export { keepStopSignals, stopOnSignals, stopping } from "./shutdown.ts"
 
 export { Browser } from "./browser.ts"
 
 export { type Callback, makeCallback } from "./jobs.ts"
 
-export { DurableObject, keyedBy, type Namespace, namespaceOf, type Stub } from "./object.ts"
+export {
+  attachObjectMembers,
+  DurableObject,
+  keyedBy,
+  type Namespace,
+  namespaceOf,
+  type ObjectMembers,
+  type ObjectServices,
+  type Stub,
+} from "./object.ts"
 
 export {
   NESTED_RUN,
@@ -43,22 +52,33 @@ export {
   captureConsole,
   LogLevel,
   observed,
+  registerRecordSink,
   startExport,
   say,
   tracedHere,
+  type LogRecord,
+  type RecordSink,
+  type SpanRecord,
 } from "./observe.ts"
+
+export { dataDir } from "./localdb.ts"
+
+export { dataDiskFree, dataLimits } from "./data-limits.ts"
 
 export {
   checkFileStore,
-  dataDiskFree,
-  dataLimits,
   diskFree,
   fileLimits,
   fileStore,
+  fileStoreSchemeFromEnv,
+  makeReplayStubFileStore,
+  openHostFile,
+  openS3Client,
+  setActiveFileStore,
   sweepStoreEvery,
 } from "./files.ts"
 
-export type { Opened, Stored } from "./files.ts"
+export type { FileFailed, FileStore, Opened, StoreFailure, Stored } from "./files.ts"
 
 export {
   recordFileDownload,

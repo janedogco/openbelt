@@ -19,8 +19,8 @@ import * as Runtime from "@openbelt/runtime"
 import { COOKIE, GATEWAY_HEADERS } from "../auth/session.ts"
 import { refusedPage } from "../web/pages/index.ts"
 import { deleteUpload, storeUpload } from "../objects/app/uploads.ts"
+import type { AiGatewayHandle, ConnectionsGatewayHandle } from "../plugins/contracts/index.ts"
 import { openGatewayAppPublic } from "./app-public.ts"
-import { AI_ROUTE, openGatewayAppTools, TOOLS_ROUTE } from "./app-tools.ts"
 import { type GatewayContext, HOOK_ROUTE, refererEnv, refused, SHARED_ROUTE } from "./context.ts"
 import * as Effect from "effect/Effect"
 import * as Headers from "effect/http/Headers"
@@ -35,6 +35,10 @@ const FN_ROUTE = /^(?:_preview\/[^/]+\/)?_(?:fn|http)(?:\/|$)/
 
 const HTTP_ROUTE = /^(?:_preview\/[^/]+\/)?_http(?:\/|$)/
 
+const TOOLS_ROUTE = /^(?:_preview\/([^/]+)\/)?_tools(\/call)?$/
+
+const AI_ROUTE = /^(?:_preview\/([^/]+)\/)?_ai\/(status|step)$/
+
 type DeferredRateLimit = {
   readonly write: boolean
   readonly forwarded: boolean
@@ -42,10 +46,15 @@ type DeferredRateLimit = {
   readonly remote: string | undefined
 }
 
-export const openGatewayAppHost = (ctx: GatewayContext) => {
+export const openGatewayAppHost = (
+  ctx: GatewayContext,
+  routes: {
+    readonly aiGateway: AiGatewayHandle
+    readonly connectionsRoutes: ConnectionsGatewayHandle
+  },
+) => {
   const { apps, workspaces, apex, host, uploads, session, viewerOf, admit, refusedOverLimit } = ctx
-
-  const { pageTools, pageAi } = openGatewayAppTools(ctx)
+  const { aiGateway, connectionsRoutes } = routes
 
   const forward = Effect.fnUntraced(function* (
     id: string,
@@ -750,10 +759,28 @@ export const openGatewayAppHost = (ctx: GatewayContext) => {
     }
 
     if (TOOLS_ROUTE.test(path.slice(1)))
-      return yield* pageTools(workspace, own, path.slice(1), origin, workspaceOrigin, trace)
+      return (
+        (yield* connectionsRoutes.routeAppTools(
+          workspace,
+          own,
+          path.slice(1),
+          origin,
+          workspaceOrigin,
+          trace,
+        )) ?? HttpServerResponse.text("Not found.\n", { status: 404 })
+      )
 
     if (AI_ROUTE.test(path.slice(1)))
-      return yield* pageAi(workspace, own, path.slice(1), origin, workspaceOrigin, trace)
+      return (
+        (yield* aiGateway.routeAppAi(
+          workspace,
+          own,
+          path.slice(1),
+          origin,
+          workspaceOrigin,
+          trace,
+        )) ?? HttpServerResponse.text("Not found.\n", { status: 404 })
+      )
 
     if (/^\/(?:_preview\/[^/]*\/)?_hook(?:\/|$)/.test(path)) {
       const hookEnv = /^\/_preview\/([^/]+)\//.exec(path)?.[1]

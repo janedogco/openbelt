@@ -4,7 +4,7 @@ import {
   eventRpcOf,
   isServerDiscover,
   withEventsCapability,
-} from "../../connections/mcp-events.ts"
+} from "../../lib/mcp-events.ts"
 import { agentNameProblem, type Json, WhoAmI } from "@openbelt/model"
 import * as Runtime from "@openbelt/runtime"
 import { taskableCallOf, taskErrorResponse, taskRpcOf } from "./tasks-core.ts"
@@ -37,6 +37,9 @@ import {
 } from "./two-tools.ts"
 import { type McpContext } from "./context.ts"
 import { openMcpEvents } from "./events.ts"
+import { currentGuideInstructions } from "./guide.ts"
+import { openMcpPluginOverlay } from "./plugins.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 import {
   acceptsMcpPost,
   AGENT_HEADER,
@@ -60,9 +63,9 @@ import {
   whole,
 } from "./remote.ts"
 import { openMcpTasks } from "./tasks.ts"
-import { type openCheckToolHandlers } from "./tools-check.ts"
 import { type openRuntimeToolHandlers } from "./tools-runtime.ts"
 import { type openWorkspaceToolHandlers } from "./tools-workspace.ts"
+import type { McpToolPackHandle } from "../../plugins/contracts/index.ts"
 import * as Deferred from "effect/Deferred"
 import * as Effect from "effect/Effect"
 import * as HttpEffect from "effect/http/HttpEffect"
@@ -71,8 +74,11 @@ import { fromWeb, HttpServerRequest } from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Match from "effect/Match"
 import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
 import type * as Scope from "effect/Scope"
+
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))
 
 export type McpSessionDeps = {
   readonly ctx: McpContext
@@ -83,8 +89,8 @@ export type McpSessionDeps = {
     HttpServerRequest | Scope.Scope
   >
   readonly management: ReturnType<typeof openWorkspaceToolHandlers>["management"]
-  readonly answerSkills: ReturnType<typeof openWorkspaceToolHandlers>["answerSkills"]
-  readonly prepareCheckApp: ReturnType<typeof openCheckToolHandlers>["prepareCheckApp"]
+  readonly answerSkills: McpToolPackHandle["answerSkills"]
+  readonly packTaskHandlers: ReadonlyArray<NonNullable<McpToolPackHandle["answerTaskableCall"]>>
   readonly callConcurrently: ReturnType<typeof openRuntimeToolHandlers>["callConcurrently"]
   readonly workspaceAnswer: ReturnType<typeof openRuntimeToolHandlers>["workspaceAnswer"]
 }
@@ -96,7 +102,7 @@ export const openMcpSession = (deps: McpSessionDeps) => {
     serve,
     management,
     answerSkills,
-    prepareCheckApp,
+    packTaskHandlers,
     callConcurrently,
     workspaceAnswer,
   } = deps
@@ -117,7 +123,8 @@ export const openMcpSession = (deps: McpSessionDeps) => {
   const adopt = (session: SavedSession) =>
     saveSessions([session, ...saved()].slice(0, KEEP_SESSIONS))
 
-  const cachedTools = new Map<"directory" | "agent" | "cli:admin" | "cli:member", Json>()
+  let cachedToolsRevision = -1
+  const cachedTools = new Map<string, Json>()
 
   /**
    * `body` to the MCP server as a request like `template`, on `session` when given, answered whole.
@@ -268,7 +275,9 @@ export const openMcpSession = (deps: McpSessionDeps) => {
     const app = appOfArgs(call.args)
 
     const tool =
-      toolNames.has(call.tool) || management.some((entry) => entry.tool.name === call.tool)
+      toolNames.has(call.tool) ||
+      management.some((entry) => entry.tool.name === call.tool) ||
+      platformPlugins.getMcpTool(call.tool) !== undefined
         ? call.tool
         : "unknown"
 
@@ -303,6 +312,15 @@ export const openMcpSession = (deps: McpSessionDeps) => {
               ),
             ),
         ),
+        platformPlugins.hooks.fire("mcp.tool.after", {
+          workspace: who.workspaceName,
+          workspaceId: who.workspace,
+          user: who.user,
+          tool: call.tool,
+          outcome: judged.outcome === "ok" ? "ok" : "error",
+          ms,
+          error: judged.error === "" ? undefined : judged.error,
+        }),
       ],
       { discard: true },
     )
@@ -377,18 +395,6 @@ export const openMcpSession = (deps: McpSessionDeps) => {
   })
 
   const answer = Effect.fnUntraced(function* (request: HttpServerRequest, trace: string) {
-    putHeader("workspace", request.headers["x-openbelt-workspace"] ?? "")
-    putHeader("workspaceName", request.headers["x-openbelt-workspace-name"] ?? "")
-    putHeader("user", request.headers["x-openbelt-user"] ?? "")
-    putHeader("person", request.headers["x-openbelt-person"] ?? "")
-    putHeader("origin", request.headers["x-openbelt-origin"] ?? "")
-    putHeader("oauthClient", decodeURIComponent(request.headers["x-openbelt-oauth-client"] ?? ""))
-    putHeader("apps", decodeURIComponent(request.headers["x-openbelt-apps"] ?? ""))
-    putHeader("level", request.headers["x-openbelt-level"] ?? "")
-    putHeader("connections", decodeURIComponent(request.headers["x-openbelt-connections"] ?? ""))
-    putHeader("scopes", request.headers["x-openbelt-scopes"] ?? "")
-    putHeader("mcpSurface", request.headers["x-openbelt-mcp-surface"] ?? "")
-
     const rawBody = yield* request.text.pipe(Effect.orElseSucceed(() => ""))
     const claimed = request.headers[SESSION]
 
@@ -398,11 +404,26 @@ export const openMcpSession = (deps: McpSessionDeps) => {
     const session =
       claimed === undefined ? { label: "", name: "", protocol: undefined } : sessionClient(claimed)
 
-    putHeader("agentProblem", named === undefined ? "" : (agentNameProblem(named) ?? ""))
-    putHeader(
-      "agent",
-      named ?? knownAgent(session.name)?.id ?? knownAgent(getHeader("oauthClient"))?.id ?? "",
-    )
+    const applyRequestHeaders = () => {
+      putHeader("workspace", request.headers["x-openbelt-workspace"] ?? "")
+      putHeader("workspaceName", request.headers["x-openbelt-workspace-name"] ?? "")
+      putHeader("user", request.headers["x-openbelt-user"] ?? "")
+      putHeader("person", request.headers["x-openbelt-person"] ?? "")
+      putHeader("origin", request.headers["x-openbelt-origin"] ?? "")
+      putHeader("oauthClient", decodeURIComponent(request.headers["x-openbelt-oauth-client"] ?? ""))
+      putHeader("apps", decodeURIComponent(request.headers["x-openbelt-apps"] ?? ""))
+      putHeader("level", request.headers["x-openbelt-level"] ?? "")
+      putHeader("connections", decodeURIComponent(request.headers["x-openbelt-connections"] ?? ""))
+      putHeader("scopes", request.headers["x-openbelt-scopes"] ?? "")
+      putHeader("mcpSurface", request.headers["x-openbelt-mcp-surface"] ?? "")
+      putHeader("agentProblem", named === undefined ? "" : (agentNameProblem(named) ?? ""))
+      putHeader(
+        "agent",
+        named ?? knownAgent(session.name)?.id ?? knownAgent(getHeader("oauthClient"))?.id ?? "",
+      )
+    }
+
+    applyRequestHeaders()
 
     const directory = request.headers["x-openbelt-mcp-surface"] === "directory"
 
@@ -440,7 +461,15 @@ export const openMcpSession = (deps: McpSessionDeps) => {
     const advertiseEvents =
       isServerDiscover(body) || (isInitialize(body) && initializeProtocolOf(body) === "2026-07-28")
 
-    if (advertiseEvents || (directory && isInitialize(body))) {
+    const advertisePrompts = isInitialize(body) && platformPlugins.mcpPrompts().length > 0
+    const refreshInstructions = !directory && isInitialize(body)
+
+    if (
+      advertiseEvents ||
+      advertisePrompts ||
+      refreshInstructions ||
+      (directory && isInitialize(body))
+    ) {
       const started = yield* respond(request, body, claimed, trace)
 
       const rewritten = yield* settleBody(
@@ -448,7 +477,11 @@ export const openMcpSession = (deps: McpSessionDeps) => {
         (reply) => {
           let out = directory && isInitialize(body) ? withDirectoryInstructions(reply) : reply
 
+          if (refreshInstructions) out = withGuideInstructions(out, currentGuideInstructions())
+
           if (advertiseEvents) out = withEventsCapability(out)
+
+          if (advertisePrompts) out = withPromptsCapability(out)
 
           return Effect.succeed(out)
         },
@@ -464,6 +497,13 @@ export const openMcpSession = (deps: McpSessionDeps) => {
 
       if (directory) surface = "directory"
       else if (cliListing) surface = isWorkspaceAdmin() ? "cli:admin" : "cli:member"
+
+      const pluginRevision = platformPlugins.revision()
+
+      if (pluginRevision !== cachedToolsRevision) {
+        cachedTools.clear()
+        cachedToolsRevision = pluginRevision
+      }
 
       const cached = cachedTools.get(surface)
       const fastId = fastToolsListId(body)
@@ -507,14 +547,16 @@ export const openMcpSession = (deps: McpSessionDeps) => {
           const out = Match.value(surface).pipe(
             Match.when("directory", () => directoryOnly(reply)),
             Match.when("agent", () => listedOnly(reply)),
-            Match.when("cli:admin", () => reply),
-            Match.when("cli:member", () => reply),
+            Match.when("cli:admin", () => appendPluginTools(reply, true)),
+            Match.when("cli:member", () => appendPluginTools(reply, false)),
             Match.exhaustive,
           )
 
           const parsed = toolsListResultOf(out)
 
-          if (Option.isSome(parsed)) cachedTools.set(surface, parsed.value.result)
+          if (Option.isSome(parsed) && platformPlugins.revision() === cachedToolsRevision) {
+            cachedTools.set(surface, parsed.value.result)
+          }
 
           return Effect.succeed(out)
         },
@@ -525,6 +567,177 @@ export const openMcpSession = (deps: McpSessionDeps) => {
     }
 
     if (calls.length === 0) return yield* respond(request, body, claimed, trace)
+
+    if (calls.some((call) => call.missingId)) {
+      return HttpServerResponse.jsonUnsafe(
+        {
+          jsonrpc: "2.0",
+          id: null,
+          error: {
+            code: -32600,
+            message: 'Invalid Request: "tools/call" requires a string or number "id".',
+          },
+        },
+        { status: 400 },
+      )
+    }
+
+    if (platformPlugins.hooks.count("mcp.tool.before") > 0) {
+      if (claimed !== undefined) {
+        const resumed = yield* resume(request, claimed)
+
+        if (Resumed.$is("Lost")(resumed)) {
+          const { reason, unknown } = resumed
+
+          yield* Effect.logWarning(
+            `MCP session ${claimed} can't be resumed: ${reason}; ${unknown ? "the gateway looks for it where it lived before people, else the client starts a new session" : "told the client to start a new session"}`,
+          )
+
+          return unknown
+            ? HttpServerResponse.setHeader(
+                lostSession(body, claimed, reason, trace),
+                UNKNOWN_SESSION,
+                "1",
+              )
+            : lostSession(body, claimed, reason, trace)
+        }
+      }
+
+      const started = Date.now()
+      const me = caller()
+      const admin = isWorkspaceAdmin()
+      const deniedReasons = new Map<string, string>()
+
+      for (const call of calls) {
+        const before = yield* platformPlugins.hooks.triggerAway("mcp.tool.before", {
+          workspace: me.workspaceName,
+          workspaceId: me.workspace,
+          user: me.user,
+          isAdmin: admin,
+          level: me.level,
+          tool: call.tool,
+          args: call.args,
+        })
+
+        if (before.denyReason !== undefined && !deniedReasons.has(call.id)) {
+          deniedReasons.set(call.id, before.denyReason)
+        }
+      }
+
+      // Restore per-request headers and admin flag after yielding McpDO's turn in triggerAway
+      // so an interleaved request for the same person with another token cannot clobber them.
+      applyRequestHeaders()
+      setWorkspaceAdmin(admin)
+
+      if (deniedReasons.size > 0) {
+        const parsedBody = Option.getOrUndefined(decodeJson(body))
+        const isBatch = Array.isArray(parsedBody)
+
+        if (isBatch && session.protocol !== undefined && session.protocol !== "2025-03-26") {
+          return HttpServerResponse.jsonUnsafe(
+            {
+              jsonrpc: "2.0",
+              id: null,
+              error: {
+                code: -32600,
+                message: "JSON-RPC batches are not supported",
+              },
+            },
+            { status: 400 },
+          )
+        }
+
+        const ms = Date.now() - started
+        const headers = claimed === undefined ? undefined : { [SESSION]: claimed }
+        const credential = request.headers["x-openbelt-credential"] ?? ""
+        const rawItems = isBatch ? parsedBody : parsedBody === undefined ? [] : [parsedBody]
+        const rawIds = new Map<string, string | number>()
+
+        for (const item of rawItems) {
+          if (!Predicate.isObject(item) || Array.isArray(item)) continue
+
+          const rawId = item["id"]
+
+          if (Predicate.isString(rawId) || Predicate.isNumber(rawId)) {
+            rawIds.set(String(rawId), rawId)
+          }
+        }
+
+        const buildDenied = (call: CallOnWire, reason: string) => ({
+          jsonrpc: "2.0" as const,
+          id: rawIds.get(call.id) ?? call.id,
+          result: {
+            isError: true,
+            structuredContent: { error: reason, code: "not_allowed", trace },
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify({ error: reason, code: "not_allowed", trace }),
+              },
+            ],
+          },
+        })
+
+        const callReplies = new Map<string, ReturnType<typeof buildDenied>>()
+
+        for (const call of calls) {
+          const reason =
+            deniedReasons.get(call.id) ??
+            "Batch aborted because another tool call was denied by policy."
+
+          callReplies.set(call.id, buildDenied(call, reason))
+
+          yield* note(
+            call,
+            { outcome: "refused", error: reason, trace },
+            ms,
+            claimed ?? "",
+            credential,
+            trace,
+          )
+        }
+
+        if (!isBatch) {
+          const first = calls[0]
+
+          return HttpServerResponse.jsonUnsafe(
+            first === undefined ? null : (callReplies.get(first.id) ?? null),
+            headers === undefined ? undefined : { headers },
+          )
+        }
+
+        const batchReplies: Array<Json> = []
+
+        for (const item of rawItems) {
+          if (!Predicate.isObject(item) || Array.isArray(item)) continue
+
+          const rawId = item["id"]
+
+          if (!Predicate.isString(rawId) && !Predicate.isNumber(rawId)) continue
+
+          const key = String(rawId)
+          const toolReply = callReplies.get(key)
+
+          if (toolReply !== undefined) {
+            batchReplies.push(toolReply)
+          } else {
+            batchReplies.push({
+              jsonrpc: "2.0",
+              id: rawId,
+              error: {
+                code: -32000,
+                message: "Batch aborted because a tool call in the batch was denied by policy.",
+              },
+            })
+          }
+        }
+
+        return HttpServerResponse.jsonUnsafe(
+          batchReplies,
+          headers === undefined ? undefined : { headers },
+        )
+      }
+    }
 
     const tools = calls.map((c) => c.tool).join(",")
 
@@ -551,11 +764,19 @@ export const openMcpSession = (deps: McpSessionDeps) => {
 
   const { answerTaskRpc, answerTaskableCall } = openMcpTasks({
     ctx,
-    prepareCheckApp,
+    packTaskHandlers,
     callConcurrently,
     workspaceAnswer,
     clientOf,
   })
+
+  const {
+    withGuideInstructions,
+    withPromptsCapability,
+    appendPluginTools,
+    answerPluginPromptRpc,
+    answerPluginToolCall,
+  } = openMcpPluginOverlay(ctx, toolNames)
 
   const respond = Effect.fnUntraced(function* (
     request: HttpServerRequest,
@@ -563,9 +784,16 @@ export const openMcpSession = (deps: McpSessionDeps) => {
     claimed: string | undefined,
     trace: string,
   ) {
+    const pluginPromptAnswer = yield* answerPluginPromptRpc(body, claimed, trace)
+
+    if (pluginPromptAnswer !== undefined) return pluginPromptAnswer
+
+    const pluginAnswer = yield* answerPluginToolCall(body, claimed, trace)
+
+    if (pluginAnswer !== undefined) return pluginAnswer
     const skillRpc = skillRpcOf(body)
 
-    if (skillRpc !== undefined)
+    if (skillRpc !== undefined && answerSkills !== undefined)
       return yield* answerSkills(skillRpc).pipe(
         Effect.catchCause((cause) =>
           Effect.logError(`${skillRpc.method} failed`, cause).pipe(

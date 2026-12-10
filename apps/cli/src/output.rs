@@ -241,6 +241,10 @@ fn translate_all(v: &Value, cmds: &[Command]) -> Value {
 
 /// The server's hints say MCP calls (`function_runs({ app: "x" })`, `` `app_info` ``); here they
 /// become the commands that make them (`openbelt fn runs x`, `` `openbelt app info` ``).
+/// A name alone in backticks is a tool only when it has an underscore: `docs`, `search`,
+/// `connections`, `skills` and `whoami` are also ordinary words (a result's `docs` array,
+/// openbelt.json's `search` key, a function's `ctx.connections`), so those stay as written and
+/// only their calls (`search({ query })`, `connections()`) become commands.
 pub fn translate(text: &str, cmds: &[Command]) -> String {
     let mut out = String::with_capacity(text.len());
     let b = text.as_bytes();
@@ -263,7 +267,11 @@ pub fn translate(text: &str, cmds: &[Command]) -> String {
                         i = end;
                         continue 'scan;
                     }
-                } else if i > 0 && b[i - 1] == b'`' && b.get(after) == Some(&b'`') {
+                } else if c.tool.contains('_')
+                    && i > 0
+                    && b[i - 1] == b'`'
+                    && b.get(after) == Some(&b'`')
+                {
                     let first = cmds.iter().find(|x| x.tool == c.tool).unwrap();
                     out.push_str(&format!(
                         "openbelt {}{}",

@@ -12,9 +12,15 @@ import ApexDO, {
   workDomainOf,
 } from "../objects/apex/index.ts"
 import { cappedBody } from "../objects/app/index.ts"
-import { type BillingConfig, freeWorkspaceRefusalMessage, planSubtitle } from "../billing/index.ts"
 import { htmlOf, WORKSPACE_PAGE, sameHost, withOAuthCors } from "../lib/http.ts"
-import { type Json, type Workspace, WorkspaceId, WorkspaceName, type Viewer } from "@openbelt/model"
+import {
+  type Json,
+  planSubtitle,
+  type Workspace,
+  WorkspaceId,
+  WorkspaceName,
+  type Viewer,
+} from "@openbelt/model"
 import { idOfNewWorkspace } from "../objects/apex/workspace-names.ts"
 import WorkspaceDO from "../objects/workspace/index.ts"
 import type { sessions } from "../auth/session.ts"
@@ -24,7 +30,8 @@ import {
   workspacePickPage,
   refusedPage,
 } from "../web/pages/index.ts"
-import { funnel } from "../objects/apex/funnel.ts"
+import type { BillingGatewayHandle } from "../plugins/contracts/index.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 
 export type Answer = HttpServerResponse.HttpServerResponse
 
@@ -52,7 +59,7 @@ export type BaseDeps = {
   readonly workspaceNamed: (name: WorkspaceName) => Effect.Effect<Workspace>
   /** A workspace's own host, from a request to this one (same scheme and port). */
   readonly workspaceOrigin: (url: URL, workspace: Workspace) => string
-  readonly billingConfig: BillingConfig
+  readonly billing: BillingGatewayHandle
   readonly headlessOrigins: ReadonlySet<string>
 }
 
@@ -196,14 +203,14 @@ export const openBaseShared = Effect.fnUntraced(function* (deps: BaseDeps) {
         ? all
         : { open: all.open.filter((o) => o.workspace.name === named), colleagues: [] }
 
-    const freeLimit = deps.billingConfig.enabled
+    const freeLimit = deps.billing.enabled
       ? (all.open.find(
           (o) =>
             o.standing.status === "active" && o.standing.admin && o.standing.plan === "personal",
         )?.workspace ?? null)
       : null
 
-    const proCheckoutReady = deps.billingConfig.enabled && deps.billingConfig.pricePro !== ""
+    const proCheckoutReady = deps.billing.proCheckoutReady
 
     return htmlOf(
       workspacePickPage({
@@ -212,9 +219,7 @@ export const openBaseShared = Effect.fnUntraced(function* (deps: BaseDeps) {
         workspaces: choices.open.map((o) => ({
           ...o,
           origin: deps.workspaceOrigin(url, o.workspace),
-          subtitle: deps.billingConfig.enabled
-            ? planSubtitle(o.standing.plan, o.standing.people)
-            : null,
+          subtitle: deps.billing.enabled ? planSubtitle(o.standing.plan, o.standing.people) : null,
         })),
         colleagues: choices.colleagues,
         name:
@@ -265,10 +270,12 @@ export const openBaseShared = Effect.fnUntraced(function* (deps: BaseDeps) {
       if (claimed.kind === "limit")
         return {
           kind: "again",
-          problem: freeWorkspaceRefusalMessage(
-            claimed.workspace.name,
-            `${deps.workspaceOrigin(url, claimed.workspace)}/admin/billing`,
-          ),
+          problem: platformPlugins
+            .apexQuota()
+            .freeWorkspaceRefusalMessage(
+              claimed.workspace.name,
+              `${deps.workspaceOrigin(url, claimed.workspace)}/admin/billing`,
+            ),
           name: typed,
         } satisfies Decided
 
@@ -288,7 +295,10 @@ export const openBaseShared = Effect.fnUntraced(function* (deps: BaseDeps) {
         Effect.annotateLogs({ trace, workspace: workspace.id }),
       )
 
-      yield* funnel("workspace", undefined, trace, { email: viewer.email, detail: `made ${name}` })
+      yield* platformPlugins.funnel().funnel("workspace", undefined, trace, {
+        email: viewer.email,
+        detail: `made ${name}`,
+      })
 
       return { kind: "workspace", workspace } satisfies Decided
     }

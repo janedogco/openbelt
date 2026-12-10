@@ -1,4 +1,8 @@
+import { isLoopbackAddress } from "@openbelt/runtime/admission"
+import { isAdminBearer } from "../auth/session.ts"
 import { bearer } from "../lib/http.ts"
+import { matchPluginRoute, platformPlugins } from "../plugins/kernel/index.ts"
+import { dispatchPluginRoute } from "./helpers.ts"
 import { isSlug, type Workspace } from "@openbelt/model"
 import type { openGatewayAppHost } from "./app-host.ts"
 import { CLAIM_PATH, type openGatewayAuth } from "./auth.ts"
@@ -8,15 +12,16 @@ import {
   FRAMED,
   type GatewayContext,
   OLD_ADDRESS,
+  signedOut,
   starterPicture,
 } from "./context.ts"
 import type { openGatewayHome } from "./home.ts"
 import { OAUTH_ROUTE, openGatewayOAuth } from "./oauth.ts"
-import { openGatewayOwnerSchedules } from "./owner-schedules.ts"
 import { OBSERVE_ROUTE, type openGatewayOps } from "./ops.ts"
 import { openGatewayPanel } from "./panel.ts"
 import type { openGatewaySettings } from "./settings.ts"
-import { openGatewayStudio } from "./studio.ts"
+import type { OwnerSchedulesGatewayHandle, RemixGatewayHandle } from "../plugins/contracts/index.ts"
+import type { StudioGatewayHandle } from "../plugins/contracts/studio.ts"
 import * as Effect from "effect/Effect"
 import { HttpServerRequest } from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
@@ -28,15 +33,27 @@ type WorkspaceHostDeps = {
   readonly settingsRoutes: ReturnType<typeof openGatewaySettings>
   readonly homeRoutes: ReturnType<typeof openGatewayHome>
   readonly appHost: ReturnType<typeof openGatewayAppHost>
+  readonly studioRoutes: StudioGatewayHandle
+  readonly ownerScheduleRoutes: OwnerSchedulesGatewayHandle
+  readonly remixRoutes: RemixGatewayHandle
 }
 
 export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHostDeps) => {
-  const { workspaces, studioEnabled, signIn, viewerOf } = ctx
-  const { auth, ops, settingsRoutes, homeRoutes, appHost } = deps
+  const { workspaces, studioEnabled, signIn, throughFrontDoor, viewerOf, admit } = ctx
+
+  const {
+    auth,
+    ops,
+    settingsRoutes,
+    homeRoutes,
+    appHost,
+    studioRoutes,
+    ownerScheduleRoutes,
+    remixRoutes,
+  } = deps
+
   const oauth = openGatewayOAuth(ctx)
-  const ownerScheduleRoutes = openGatewayOwnerSchedules(ctx)
   const panelRoutes = openGatewayPanel(ctx)
-  const studioRoutes = openGatewayStudio(ctx)
 
   const routeWorkspaceHost = Effect.fnUntraced(function* (
     workspace: Workspace,
@@ -61,7 +78,7 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
 
     const directory = /^\/scim\/v2(\/.*)?$/.exec(path)
 
-    if (directory !== null)
+    if (directory !== null && platformPlugins.scim().enabled)
       return yield* ops.scimRoute(
         workspace,
         origin,
@@ -81,8 +98,11 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
     if (path === "/_ops/signin-links" && request.method === "POST")
       return yield* ops.admin(workspace, origin, "signin-links", trace)
 
-    if (path === "/_ops/billing-plan" && request.method === "POST")
-      return yield* ops.admin(workspace, origin, "billing-plan", trace)
+    const billingOps = yield* ctx.billing.workspaceOps(workspace, url, trace, (header) =>
+      isAdminBearer(header, ctx.adminToken),
+    )
+
+    if (billingOps !== undefined) return billingOps
 
     if (path === "/_ops/claims" && request.method === "POST")
       return yield* ops.admin(workspace, origin, "claims", trace)
@@ -94,13 +114,11 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
 
     if (path === "/_ops/inventory") return yield* ops.inventory(workspace, trace)
 
-    if (path === "/_ops/feedback" && request.method === "GET")
-      return yield* ops.feedback(url, trace)
+    const feedbackOps = yield* platformPlugins
+      .feedback()
+      .workspaceOps(path, url, trace, (header) => isAdminBearer(header, ctx.adminToken))
 
-    const feedbackImg = /^\/_ops\/feedback\/(\d+)\/image$/.exec(path)
-
-    if (feedbackImg !== null && request.method === "GET")
-      return yield* ops.feedbackImage(Number(feedbackImg[1]), trace)
+    if (feedbackOps !== undefined) return feedbackOps
 
     if (OBSERVE_ROUTE.test(path)) return yield* ops.observe(path, url, trace)
 
@@ -167,28 +185,15 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
         trace,
       )
 
-    const ownerSchedAt = /^\/owner-schedules\/([^/]+)\/([^/]+)$/.exec(path)
+    const ownerScheduleAnswer = yield* ownerScheduleRoutes.route(
+      workspace,
+      workspaceOrigin,
+      url,
+      path,
+      trace,
+    )
 
-    if (
-      ownerSchedAt !== null &&
-      isSlug(ownerSchedAt[1] ?? "") &&
-      (request.method === "GET" || request.method === "POST")
-    ) {
-      const fn = Option.liftThrowable(decodeURIComponent)(ownerSchedAt[2] ?? "")
-
-      if (Option.isNone(fn)) return HttpServerResponse.text("Bad request.\n", { status: 400 })
-
-      return yield* ownerScheduleRoutes.route(
-        workspace,
-        workspaceOrigin,
-        url,
-        {
-          app: ownerSchedAt[1] ?? "",
-          fn: fn.value,
-        },
-        trace,
-      )
-    }
+    if (ownerScheduleAnswer !== undefined) return ownerScheduleAnswer
 
     const secretAt = /^\/secrets\/([^/]+)\/([^/]+)$/.exec(path)
 
@@ -205,8 +210,11 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
         trace,
       )
 
-    if (path === "/remix" && (request.method === "GET" || request.method === "POST"))
-      return yield* homeRoutes.remixRoute(workspace, workspaceOrigin, url, trace)
+    if (path === "/remix" && (request.method === "GET" || request.method === "POST")) {
+      const remixAnswer = yield* remixRoutes.routeRemix(workspace, workspaceOrigin, url, trace)
+
+      if (remixAnswer !== undefined) return remixAnswer
+    }
 
     const stored = /^\/_apps\/([^/]+)$/.exec(path)
 
@@ -222,8 +230,24 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
     if (path === "/_sidebar" && request.method === "GET")
       return yield* homeRoutes.sidebarJson(workspace, url, trace)
 
-    if (path === "/_feedback" && request.method === "POST")
-      return yield* homeRoutes.feedbackPost(workspace, url, trace)
+    if (path === "/_feedback" && request.method === "POST" && platformPlugins.feedback().enabled) {
+      const who = yield* viewerOf(false, url.host)
+      const refusal = yield* admit(workspace, who, true, trace)
+
+      if (refusal !== undefined) return refusal
+
+      const feedbackRes = yield* platformPlugins.feedback().workspacePost(url, trace, {
+        workspace,
+        viewer: who.checked ? null : who.viewer,
+        checkForm: (viewer, form) =>
+          Effect.map(
+            ctx.session.formToken(viewer.email, url.host),
+            (expected) => form === expected,
+          ),
+      })
+
+      if (feedbackRes !== undefined) return feedbackRes
+    }
 
     const drafted = DRAFTED.exec(path)
 
@@ -265,6 +289,68 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
           status: 301,
           headers: OLD_ADDRESS,
         })
+    }
+
+    const hasWorkspacePluginRoute = platformPlugins
+      .routes()
+      .some(
+        (route) =>
+          route.host === "workspace" &&
+          matchPluginRoute(route.path, path) !== undefined &&
+          (route.method === undefined || route.method === "*" || route.method === request.method),
+      )
+
+    if (hasWorkspacePluginRoute) {
+      if (
+        signIn === "local" &&
+        (!isLoopbackAddress(request.remoteAddress.pipe(Option.getOrUndefined)) ||
+          request.headers["x-forwarded-for"] !== undefined)
+      ) {
+        return HttpServerResponse.text(
+          `This OpenBelt runs in local mode (OPENBELT_SIGNIN=local) and only accepts direct requests from this machine. Set OPENBELT_SIGNIN=tailscale or OPENBELT_SIGNIN=email to serve through a proxy or over a network (docs/viewers.md).\n`,
+          { status: 403 },
+        )
+      }
+
+      if (signIn === "tailscale" && !(yield* throughFrontDoor())) {
+        return HttpServerResponse.text(
+          `This OpenBelt says who is viewing at its front door, and this request didn't come through it: open ${origin} through the front door (the address people use), not this machine's port. A proxy elsewhere is the front door when it sends x-openbelt-front-door with OPENBELT_FRONT_DOOR_SECRET (docs/viewers.md).\n`,
+          { status: 403 },
+        )
+      }
+
+      const pluginWho = yield* viewerOf(false, url.host)
+
+      if (pluginWho.viewer === null && !pluginWho.checked) {
+        if (signIn === "email") return yield* signedOut(workspaceOrigin, url, undefined, trace)
+
+        return HttpServerResponse.text(
+          `This OpenBelt says who is viewing at its front door, and this request didn't come through it: open ${origin} through the front door (the address people use), not this machine's port. A proxy elsewhere is the front door when it sends x-openbelt-front-door with OPENBELT_FRONT_DOOR_SECRET (docs/viewers.md).\n`,
+          { status: 403 },
+        )
+      }
+
+      const wantsHtml =
+        (request.method === "GET" || request.method === "HEAD") &&
+        (request.headers["accept"] ?? "").includes("text/html")
+
+      const refusal = yield* admit(workspace, pluginWho, !wantsHtml, trace)
+
+      if (refusal !== undefined) return refusal
+
+      const pluginViewer = pluginWho.checked ? null : pluginWho.viewer
+
+      const pluginRouteRes = yield* dispatchPluginRoute(
+        "workspace",
+        url,
+        path,
+        trace,
+        { id: workspace.id, name: workspace.name },
+        pluginViewer === null ? undefined : { email: pluginViewer.email, name: pluginViewer.name },
+        pluginWho.session !== null,
+      )
+
+      if (pluginRouteRes !== undefined) return pluginRouteRes
     }
 
     return HttpServerResponse.text("Not found.\n", { status: 404 })

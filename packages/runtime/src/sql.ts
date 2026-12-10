@@ -13,11 +13,20 @@ export type RawResult = {
   readonly changes?: number
 }
 
+/** One statement and its positional bindings for a batched database call. */
+export type RawStatement = {
+  readonly query: string
+  readonly bindings: ReadonlyArray<unknown>
+}
+
 /** The object's database, asked over its thread (localdb.ts). */
 export type RawDb = {
   /** The object's class (AppDO, WorkspaceDO, ...): its commits are counted under it. */
   readonly cls: string
   readonly execute: (query: string, bindings?: ReadonlyArray<unknown>) => Promise<RawResult>
+  readonly executeBatch?: (
+    statements: ReadonlyArray<RawStatement>,
+  ) => Promise<ReadonlyArray<RawResult>>
 }
 
 /** Every statement of a database, in the order it was asked for: kv writes are queued without waiting, and a read after them sees them. */
@@ -139,6 +148,29 @@ const count = (phase: Extract<BatchPhase, { readonly t: "open" }>, statement: st
   else if (/^\s*RELEASE\b/i.test(statement)) phase.savepoints = Math.max(0, phase.savepoints - 1)
 }
 
+const advanceBatch = (db: RawDb, batch: Batch, statement: string) => {
+  if (batch.phase.t !== "open") return
+
+  if (/^\s*COMMIT\b/i.test(statement)) {
+    batch.phase = { t: "closed" }
+    ended(batch, true)
+  } else if (FULL_ROLLBACK.test(statement)) {
+    batch.phase = { t: "closed" }
+    ended(batch, false)
+  } else {
+    const hadSavepoints = batch.phase.savepoints > 0
+
+    count(batch.phase, statement)
+
+    if (hadSavepoints && batch.phase.savepoints === 0 && batch.phase.flush.t === "deferred") {
+      const share = batch.phase.flush.share
+
+      batch.phase.flush = { t: "idle" }
+      void flush(db, share)
+    }
+  }
+}
+
 /** One statement in the object's transaction (opened by the first write; a read alone runs outside one). */
 const inBatch = async (
   db: RawDb,
@@ -149,34 +181,64 @@ const inBatch = async (
   const alone = batch.phase.t === "closed" && READS.test(statement)
 
   if (batch.phase.t === "closed" && !alone) {
+    if (db.executeBatch !== undefined) {
+      batch.phase = { t: "open", savepoints: 0, flush: { t: "idle" } }
+
+      const [, result] = await db.executeBatch([
+        { query: "BEGIN", bindings: [] },
+        { query: statement, bindings },
+      ])
+
+      advanceBatch(db, batch, statement)
+
+      return result ?? {}
+    }
+
     await db.execute("BEGIN", [])
     batch.phase = { t: "open", savepoints: 0, flush: { t: "idle" } }
   }
 
   const result = await db.execute(statement, bindings)
 
-  if (batch.phase.t === "open") {
-    if (/^\s*COMMIT\b/i.test(statement)) {
-      batch.phase = { t: "closed" }
-      ended(batch, true)
-    } else if (FULL_ROLLBACK.test(statement)) {
-      batch.phase = { t: "closed" }
-      ended(batch, false)
-    } else {
-      const hadSavepoints = batch.phase.savepoints > 0
-
-      count(batch.phase, statement)
-
-      if (hadSavepoints && batch.phase.savepoints === 0 && batch.phase.flush.t === "deferred") {
-        const share = batch.phase.flush.share
-
-        batch.phase.flush = { t: "idle" }
-        void flush(db, share)
-      }
-    }
-  }
+  advanceBatch(db, batch, statement)
 
   return result
+}
+
+/** Several statements run in order in one worker round-trip (localdb-worker.ts execBatch). */
+const manyInBatch = async (
+  db: RawDb,
+  statements: ReadonlyArray<RawStatement>,
+): Promise<ReadonlyArray<RawResult>> => {
+  if (statements.length === 0) return []
+
+  if (db.executeBatch === undefined) {
+    const out: Array<RawResult> = []
+
+    for (const s of statements) {
+      // oxlint-disable-next-line no-await-in-loop -- statements run in order
+      out.push(await one(db, s.query, s.bindings))
+    }
+
+    return out
+  }
+
+  const batch = batchOf(db)
+  const needsBegin = batch.phase.t === "closed" && statements.some((s) => !READS.test(s.query))
+  const mapped: Array<RawStatement> = needsBegin ? [{ query: "BEGIN", bindings: [] }] : []
+
+  for (const s of statements) {
+    mapped.push({ query: s.query, bindings: s.bindings.map(toBinding) })
+  }
+
+  if (needsBegin) batch.phase = { t: "open", savepoints: 0, flush: { t: "idle" } }
+
+  const raw = await db.executeBatch(mapped)
+  const results = needsBegin ? raw.slice(1) : raw
+
+  for (const s of statements) advanceBatch(db, batch, s.query)
+
+  return results
 }
 
 /** Commit the object's open transaction, unless a savepoint is still open (an event waiting outside mid-transaction): its settle commits. */
@@ -475,18 +537,41 @@ export const run = (
       if (statements.length <= 1) return one(db, query, bindings)
 
       let used = 0
-      let last: RawResult = {}
+      const parts: Array<RawStatement> = []
 
       for (const statement of statements) {
         const n = (statement.match(/\?/g) ?? []).length
 
-        // oxlint-disable-next-line no-await-in-loop -- statements run in order
-        last = await one(db, statement, bindings.slice(used, used + n))
+        parts.push({ query: statement, bindings: bindings.slice(used, used + n) })
         used += n
       }
 
-      return last
+      const results = await manyInBatch(db, parts)
+
+      return results[results.length - 1] ?? {}
     }),
+  )
+}
+
+/** Several independent statements sent in one round-trip to the database thread. */
+export const runBatch = (
+  db: RawDb,
+  statements: ReadonlyArray<{
+    readonly query: string
+    readonly bindings?: ReadonlyArray<unknown>
+  }>,
+): Promise<ReadonlyArray<RawResult>> => {
+  if (statements.length === 0) return Promise.resolve([])
+
+  for (const s of statements) watcher?.(db, s.query, s.bindings ?? [])
+
+  return withDbContext(() =>
+    enqueue(db, () =>
+      manyInBatch(
+        db,
+        statements.map((s) => ({ query: s.query, bindings: s.bindings ?? [] })),
+      ),
+    ),
   )
 }
 

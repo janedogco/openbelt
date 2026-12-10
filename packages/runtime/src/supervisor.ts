@@ -23,8 +23,11 @@ import { newInternalKey } from "./internal-key.ts"
 import { endSandboxes, type PoolMessage, servePool } from "./sandbox.ts"
 import { closeLine } from "./turns.ts"
 
-/** What a platform process and its supervisor say about starting. */
-export type StartMessage = { readonly t: "ready" } | { readonly t: "go" }
+/** What a platform process and its supervisor say about starting or broadcasting reloads. */
+export type StartMessage =
+  | { readonly t: "ready" }
+  | { readonly t: "go" }
+  | { readonly t: "plugin-reload"; readonly force?: boolean | undefined }
 
 const wanted = () => {
   const set = (process.env["OPENBELT_PROCESSES"] ?? "1").trim()
@@ -128,7 +131,17 @@ export const runSupervisor = async (serverEntry: string) => {
       ipc: (message: PoolMessage | StartMessage | PeerMessage) => {
         if (message.t === "ready") ready(child)
         else if (message.t === "peer") peer(index, message.port)
-        else if (message.t !== "go" && message.t !== "peers") pool.onMessage(message)
+        else if (message.t === "plugin-reload") {
+          for (const c of children) {
+            if (c.index === index) continue
+
+            try {
+              c.process.send(message)
+            } catch {
+              // ended meanwhile
+            }
+          }
+        } else if (message.t !== "go" && message.t !== "peers") pool.onMessage(message)
       },
     })
 

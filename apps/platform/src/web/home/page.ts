@@ -12,7 +12,7 @@ import { card, galleryCards } from "./cards.ts"
 import { STORE_CSS, STYLE } from "./gallery-styles.ts"
 import { headingHtml, icon, pictures, sub } from "./icons.ts"
 import { MAIN_CSS } from "./shell-styles.ts"
-import { MAIN_SCRIPT, switcherPreconnect, TAB_SWITCH, workspaceShell } from "./shell.ts"
+import { MAIN_SCRIPT, switcherPreconnect, tabSwitch, workspaceShell } from "./shell.ts"
 import {
   start,
   STARTER_ERROR,
@@ -21,14 +21,9 @@ import {
   startersTab,
   starterTile,
 } from "./starters.ts"
-import {
-  ARCHIVED_TAB,
-  archivedTab,
-  STUDIO_ARCHIVED_CSS,
-  STUDIO_ARCHIVED_SCRIPT,
-} from "../studio/archived.ts"
-import { studioDockSlot } from "../studio/dock.ts"
-import type { Home, SidebarData } from "./types.ts"
+import { ARCHIVED_TAB } from "../../plugins/contracts/index.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
+import type { Home, PluginBanner, SidebarData } from "./types.ts"
 
 const SCRIPT = [
   "{",
@@ -70,6 +65,43 @@ const asksNotice = (asks: ReadonlyArray<string>): SafeHtml =>
         ${asks.length === 1 ? `${asks[0] ?? ""} asked to join.` : `${asks.length} people asked to join.`}
         <a href="/admin/people#asks">Invite</a>
       </p>`
+
+const safeBannerHref = (href: string | undefined): string | undefined => {
+  if (href === undefined) return undefined
+  const trimmed = href.trim()
+
+  if (
+    (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.startsWith("/\\")) ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("http://")
+  )
+    return trimmed
+
+  return undefined
+}
+
+const pluginBannersNotice = (banners: ReadonlyArray<PluginBanner>): SafeHtml =>
+  banners.length === 0
+    ? html``
+    : html`${banners.map((banner) => {
+        const href = safeBannerHref(banner.href)
+
+        return html`<aside
+          class="plugin-banner${banner.tone === "warn" ? " plugin-banner-warn" : ""}"
+          data-plugin-banner="${banner.id}"
+          role="note"
+        >
+          <div class="plugin-banner-text">
+            <strong>${banner.title}</strong>
+            <span>${banner.body}</span>
+          </div>
+          ${
+            href === undefined
+              ? ""
+              : html`<a class="plugin-banner-link" href="${href}">${banner.linkLabel ?? "Open"}</a>`
+          }
+        </aside>`
+      })}`
 
 const NEW_APP_AGENTS = AGENTS.filter((a) =>
   ["claude-code", "codex", "cursor", "opencode", "pi"].includes(a.id),
@@ -272,6 +304,7 @@ export const homePage = ({
   archived = [],
   band,
   sidebar,
+  pluginBanners = [],
 }: Home) => {
   const { cards, total, q, sort, category, categories } = gallery
   const email = viewer?.email ?? null
@@ -356,6 +389,7 @@ export const homePage = ({
       </aside>`
 
   const showArchivedTab = studioEnabled && tab === "archived"
+  const archivedSlots = showArchivedTab ? platformPlugins.internalUiSlots("home-archived-tab") : []
   const empty = tab === "apps" && total === 0 && q === "" && !mine && category === null
 
   const connectAgentBtn =
@@ -636,7 +670,7 @@ export const homePage = ({
                 /></label>
               </div>
             </div>
-            ${archivedTab(archived)}`
+            ${rawHtml(archivedSlots.map((slot) => slot.render(archived)).join(""))}`
         : empty
           ? html`${asksNotice(asks)}
               <div class="head">
@@ -767,6 +801,16 @@ export const homePage = ({
 
   const dialogs = html`${CONFIRM_DELETE}${viewer !== null && (needsNewAppChoice || (!studioEnabled && !empty)) ? newAppDialog(needsNewAppChoice) : ""}${changing === null ? "" : changeDialog(changing)}${viewer === null && !empty ? "" : agentConnectDialog(workspaceOrigin, mcp)}`
 
+  const studioDockParts =
+    studioEnabled && viewer !== null
+      ? platformPlugins
+          .internalUiSlots("shell-dock")
+          .map((slot) => slot.render(form))
+          .filter((part): part is string => part !== undefined)
+      : []
+
+  const studioDockHtml = studioDockParts.length === 0 ? undefined : studioDockParts.join("")
+
   return renderHtml(html`<!doctype html>
     <html lang="en" data-theme="system">
       <head>
@@ -775,7 +819,7 @@ export const homePage = ({
         </script>
         ${switcherPreconnect(switcher)}
         <script>
-          ${rawHtml(TAB_SWITCH)}
+          ${rawHtml(tabSwitch())}
         </script>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -783,7 +827,7 @@ export const homePage = ({
         <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
         ${rawHtml(PWA_HEAD)}
         <style data-page-style>
-          ${rawHtml(MAIN_CSS)}${rawHtml(AGENT_MARK_CSS)}${rawHtml(AGENT_CONNECT_CSS)}${rawHtml(STYLE)}${rawHtml(STORE_CSS)}${showArchivedTab ? rawHtml(STUDIO_ARCHIVED_CSS) : ""}
+          ${rawHtml(MAIN_CSS)}${rawHtml(AGENT_MARK_CSS)}${rawHtml(AGENT_CONNECT_CSS)}${rawHtml(STYLE)}${rawHtml(STORE_CSS)}${rawHtml(archivedSlots.map((slot) => slot.css).join(""))}
         </style>
       </head>
       <body>
@@ -798,7 +842,7 @@ export const homePage = ({
             band,
             admin,
             here: "apps",
-            studioDock: studioEnabled && viewer !== null ? studioDockSlot(form) : undefined,
+            studioDock: studioDockHtml === undefined ? undefined : rawHtml(studioDockHtml),
             sidebar: {
               ...sidebar,
               form,
@@ -815,7 +859,7 @@ export const homePage = ({
               },
             },
           },
-          html`<main class="page ${tab}">${body}</main>`,
+          html`<main class="page ${tab}">${pluginBannersNotice(pluginBanners)}${body}</main>`,
         )}
         ${dialogs}
         <script type="application/json" id="data">
@@ -825,9 +869,9 @@ export const homePage = ({
           ${rawHtml(SCRIPT)}
         </script>
         ${
-          showArchivedTab
+          archivedSlots.length > 0
             ? html`<script>
-                ${rawHtml(STUDIO_ARCHIVED_SCRIPT)}
+                ${rawHtml(archivedSlots.map((slot) => slot.script).join("\n"))}
               </script>`
             : ""
         }

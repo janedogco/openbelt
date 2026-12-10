@@ -3,7 +3,7 @@ import { connectionsOf, decodeAgentApps, levelOf } from "@openbelt/model"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Result from "effect/Result"
-import { pinned, type Reach, urlProblem } from "../connections/upstream.ts"
+import { pinned, type Reach, urlProblem } from "../lib/upstream-egress.ts"
 import { exchange, textUpTo } from "../lib/outbound.ts"
 import {
   ACCESS_PREFIX,

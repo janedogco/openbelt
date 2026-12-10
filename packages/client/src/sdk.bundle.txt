@@ -739,6 +739,7 @@ var appApi = (base) => ({
     const list = (options) => request(base, path + queryOf(options));
     return {
       add: (data) => request(base, path, json("POST", data)),
+      addMany: (docs) => request(base, path + "/_batch", json("POST", docs)),
       get: (id) => request(base, one(id), { headers: { "x-openbelt-missing": "null" } }),
       set: (id, data, options) => request(base, one(id) + queryOf(options), json("PUT", data)),
       update: (id, patch, options) => request(base, one(id) + queryOf(options), json("PATCH", patch)),

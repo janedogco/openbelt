@@ -10,11 +10,13 @@ import { tokenRefusal } from "../people/index.ts"
 import { isLoopback, overLimit } from "../lib/rate.ts"
 import * as Runtime from "@openbelt/runtime"
 import { isAdminBearer } from "../auth/session.ts"
+import { platformPlugins, reloadPluginsEffect } from "../plugins/kernel/index.ts"
+import type { StartMessage } from "@openbelt/runtime/supervisor"
 import { type GatewayContext, signInFirst } from "./context.ts"
 import { openGatewayOpsAdmin } from "./ops-admin.ts"
 import { openGatewayOpsIntegrations } from "./ops-integrations.ts"
 import { openMcpEventStream } from "./mcp-events-stream.ts"
-import { eventStreamRpcOf } from "../connections/mcp-events.ts"
+import { eventStreamRpcOf } from "../lib/mcp-events.ts"
 import * as Effect from "effect/Effect"
 import * as Headers from "effect/http/Headers"
 import { fromWeb, HttpServerRequest } from "effect/http/HttpServerRequest"
@@ -76,7 +78,7 @@ const bookMcpBody = (who: string, bytes: number) => {
 
 /** The operator's view of the running platform (gateway.observe). */
 export const OBSERVE_ROUTE =
-  /^\/_ops\/(logs|trace|metrics|turns(\/release)?|inflight|actors(\/sleep)?|journal(\/capture|\/bundles\/[\w.-]+)?|catalog\/refresh)$/
+  /^\/_ops\/(logs|trace|metrics|turns(\/release)?|inflight|actors(\/sleep)?|journal(\/capture|\/bundles\/[\w.-]+)?|catalog\/refresh|plugins(\/reload)?)$/
 
 /** POST /_ops/journal/capture: which objects (actor ids or `cls/name`), a trace id, or a time range (ms since the epoch). */
 const CaptureAsk = Schema.fromJsonString(
@@ -150,7 +152,7 @@ export const openGatewayOps = (ctx: GatewayContext) => {
 
       yield* probe ? line.pipe(Effect.annotateLogs("probe", "true")) : line
 
-      const why = tokenRefusal(workspace.name, check) ?? ""
+      const why = tokenRefusal(workspace.name, check, token) ?? ""
 
       return HttpServerResponse.setHeader(
         json({ error: why, code: "unauthorized", trace }, 401),
@@ -455,9 +457,81 @@ export const openGatewayOps = (ctx: GatewayContext) => {
       })
     }
 
+    if (path === "/_ops/plugins" && request.method === "GET") {
+      return HttpServerResponse.jsonUnsafe({
+        worker: Runtime.text("OPENBELT_PROCESS", "0"),
+        profile: platformPlugins.profileName(),
+        revision: platformPlugins.revision(),
+        hooks: {
+          total: platformPlugins.hooks.count(),
+          "mail.send": platformPlugins.hooks.count("mail.send"),
+          "signin.before": platformPlugins.hooks.count("signin.before"),
+          "signin.after": platformPlugins.hooks.count("signin.after"),
+          "invite.created": platformPlugins.hooks.count("invite.created"),
+          "workspace.create.before": platformPlugins.hooks.count("workspace.create.before"),
+          "deploy.before": platformPlugins.hooks.count("deploy.before"),
+          "deploy.after": platformPlugins.hooks.count("deploy.after"),
+          "function.failed": platformPlugins.hooks.count("function.failed"),
+          "mcp.tool.before": platformPlugins.hooks.count("mcp.tool.before"),
+          "mcp.tool.after": platformPlugins.hooks.count("mcp.tool.after"),
+          "connection.call.before": platformPlugins.hooks.count("connection.call.before"),
+          "connection.call.after": platformPlugins.hooks.count("connection.call.after"),
+          "app.publish.before": platformPlugins.hooks.count("app.publish.before"),
+          "app.publish.after": platformPlugins.hooks.count("app.publish.after"),
+        },
+        routes: platformPlugins
+          .routes()
+          .map((r) => `${r.method ?? "*"} ${r.host}:${r.path} (${r.pluginId})`),
+        mcpTools: platformPlugins.mcpTools().map((t) => `${t.name} (${t.pluginId})`),
+        mcpPrompts: platformPlugins.mcpPrompts().map((p) => `${p.name} (${p.pluginId})`),
+        mcpGuideFragments: platformPlugins.mcpGuideFragments().map((f) => f.id),
+        uiSlots: [
+          ...platformPlugins
+            .uiSlots("workspace-banner")
+            .map((s) => `workspace-banner:${s.id} (${s.pluginId})`),
+          ...platformPlugins
+            .uiSlots("signin-footer")
+            .map((s) => `signin-footer:${s.id} (${s.pluginId})`),
+        ],
+        settingsPages: platformPlugins.settingsPages().map((p) => `${p.slug} (${p.pluginId})`),
+        mailTransports: platformPlugins.mailTransports().map((t) => `${t.id}@${t.priority}`),
+        aiProviders: platformPlugins.aiProviders().map((p) => p.id),
+        oidcProviders: platformPlugins.oidcProviders().map((p) => p.slug),
+        frontDoors: platformPlugins.frontDoors().map((f) => `${f.id}@${f.priority}`),
+        connectionProtocols: platformPlugins.connectionProtocols().map((p) => p.kind),
+        cdnPurgers: platformPlugins.cdnPurgers().map((p) => `${p.id}@${p.priority}`),
+        telemetrySinks: platformPlugins.telemetrySinks().length,
+        auditSinks: platformPlugins.audit.count(),
+        fileStores: platformPlugins.fileStores().map((s) => `${s.scheme} (${s.pluginId})`),
+        sealedFileStore: platformPlugins.sealedFileStore(),
+        appCapabilities: platformPlugins.appCapabilities().map((c) => `${c.name} (${c.pluginId})`),
+        disabled: platformPlugins.disabledIds(),
+        configError: platformPlugins.configError(),
+        plugins: platformPlugins.list(),
+      })
+    }
+
+    if (path === "/_ops/plugins/reload" && request.method === "POST") {
+      const force = url.searchParams.get("force") === "1"
+      const reloaded = yield* reloadPluginsEffect(force)
+
+      if (process.send !== undefined) {
+        const msg: StartMessage = force
+          ? { t: "plugin-reload", force: true }
+          : { t: "plugin-reload" }
+
+        process.send(msg)
+      }
+
+      return HttpServerResponse.jsonUnsafe({
+        worker: Runtime.text("OPENBELT_PROCESS", "0"),
+        ...reloaded,
+      })
+    }
+
     return json(
       {
-        error: `no ${request.method} ${path}: /_ops/logs, /_ops/trace, /_ops/metrics, /_ops/turns, POST /_ops/turns/release, /_ops/inflight, /_ops/actors, POST /_ops/actors/sleep, /_ops/journal, POST /_ops/journal/capture, /_ops/journal/bundles/<id>.obb, POST /_ops/catalog/refresh`,
+        error: `no ${request.method} ${path}: /_ops/logs, /_ops/trace, /_ops/metrics, /_ops/turns, POST /_ops/turns/release, /_ops/inflight, /_ops/actors, POST /_ops/actors/sleep, /_ops/journal, POST /_ops/journal/capture, /_ops/journal/bundles/<id>.obb, POST /_ops/catalog/refresh, /_ops/plugins, POST /_ops/plugins/reload`,
         code: "missing",
         trace,
       },

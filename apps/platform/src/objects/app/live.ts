@@ -456,5 +456,57 @@ export const openLive = (hooks: Hooks) => {
         ),
       )
     }),
+
+    changedMany: Effect.fnUntraced(function* (
+      env: string | undefined,
+      changes: ReadonlyArray<Change>,
+      fromPublic: boolean,
+    ) {
+      if (changes.length === 0) return
+
+      yield* rebuild()
+
+      if (entries.size === 0) return
+
+      const dataset = env === undefined ? "live" : envDataset(env)
+      const due: Array<Entry> = []
+
+      for (const entry of entries.values()) {
+        if (entry.spec.dataset !== dataset) continue
+
+        const reads = readsOf(entry.result)
+
+        if (reads !== null && !changes.some((change) => touches(reads, change))) continue
+
+        if (fromPublic && entry.charge === "free") entry.charge = APP
+
+        switch (entry.run.kind) {
+          case "debouncing":
+            break
+
+          case "running":
+            entry.run.dirtyWhileRunning = true
+            break
+
+          case "idle":
+            entry.run = { kind: "debouncing" }
+            due.push(entry)
+            break
+        }
+      }
+
+      if (due.length === 0) return
+
+      yield* hooks.soon(
+        "live refresh",
+        LIVE_LIMITS.debounceMs,
+        Effect.forEach(
+          due,
+          (entry) =>
+            current(entry) && entry.run.kind === "debouncing" ? refresh(entry) : Effect.void,
+          { discard: true },
+        ),
+      )
+    }),
   }
 }

@@ -23,6 +23,7 @@ import {
 import type { Tree } from "./trees.ts"
 import type { AppBase } from "./context.ts"
 import { docKey, inMs, type Seat, type Unseen, workspaceStub } from "./shared.ts"
+import { findInternalAppCapabilityByOp } from "./app-messaging.ts"
 
 export type AttemptRun = {
   readonly attemptId: string
@@ -87,6 +88,9 @@ export const overspent = (tree: Tree, op: Op) => {
   const within = `${tree.root} and every run it ctx.call'd or its writes triggered, together`
   const most = `the most one call tree may${tree.reruns === 0 ? "" : ` (counting ${tree.reruns} ${tree.reruns === 1 ? "attempt" : "attempts"} run again because what they read changed)`}`
 
+  const internalBudget =
+    op.op === "internalCapability" ? findInternalAppCapabilityByOp(op.opName)?.budget : undefined
+
   if (op.op === "call") {
     if (tree.runs >= limits.runs)
       return `ctx.call("${op.fn}"): ${within}, made ${limits.runs} runs, ${most}. Call once with a list instead of once per item, or spread the work over runs of their own with ctx.later`
@@ -94,11 +98,9 @@ export const overspent = (tree: Tree, op: Op) => {
     tree.runs += 1
   } else if (
     op.op === "fetch" ||
-    op.op === "tool" ||
-    op.op === "notify" ||
-    op.op === "email" ||
-    op.op === "ai" ||
-    op.op === "fileFromUrl"
+    op.op === "fileFromUrl" ||
+    op.op === "pluginCapability" ||
+    internalBudget === "requests"
   ) {
     if (tree.requests >= limits.requests)
       return `${within}, made ${limits.requests} fetches and connection calls, ${most}: make fewer, or spread them over runs of their own with ctx.later`
@@ -106,9 +108,9 @@ export const overspent = (tree: Tree, op: Op) => {
     tree.requests += 1
   } else if (
     op.op !== "hmac" &&
-    op.op !== "aiStatus" &&
     op.op !== "cachePut" &&
-    op.op !== "cacheAbort"
+    op.op !== "cacheAbort" &&
+    internalBudget !== "none"
   ) {
     if (tree.calls >= limits.calls)
       return `${within}, made ${limits.calls} db calls, ${most}: make fewer (list takes a limit up to 1000), or spread them over runs of their own with ctx.later`

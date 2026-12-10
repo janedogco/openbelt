@@ -7,8 +7,9 @@ import framePublicMenuSource from "@openbelt/client/frame-public-menu.browser.js
 import frameRemixedSource from "@openbelt/client/frame-remixed.browser.js" with { type: "text" }
 import studioLoaderSource from "@openbelt/client/studio-loader.browser.js" with { type: "text" }
 import { APPLE_TOUCH_ICON_URL, FAVICON_URL } from "../ui/favicon.ts"
+import { FONTS_CSS } from "../ui/fonts.ts"
 import { PWA_HEAD, STUDIO_SCRIPT_URL } from "../ui/pwa.ts"
-import { STUDIO_CSS } from "../studio/page.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 import { DEVICE_SCRIPT } from "./device.ts"
 import markSvg from "../../../../../brand/logo/tile-light.svg" with { type: "text" }
 import { THEME_SCRIPT } from "../ui/theme.ts"
@@ -26,7 +27,7 @@ import {
   icon,
   MAIN_CSS,
   MAIN_SCRIPT,
-  TAB_SWITCH,
+  tabSwitch,
   switcherPreconnect,
   workspaceShell,
   type Top,
@@ -324,6 +325,7 @@ const nameMenu = (
   canShare: boolean,
   canEdit: boolean,
   tile: FrameShell["tile"],
+  workspaceName: string,
 ): SafeHtml => {
   const page = new URL(src)
 
@@ -360,9 +362,19 @@ const nameMenu = (
         ${icon("copy")}<span>Copy link</span>
       </button>
       <div class="menu-sep" role="separator"></div>
-      <a class="menu-item mi" role="menuitem" href="${`/remix?from=${encodeURIComponent(name)}`}"
-        >${icon("gitFork")}<span>Remix</span></a
-      ><a
+      ${rawHtml(
+        platformPlugins
+          .internalUiSlots("app-panel-section")
+          .map((slot) =>
+            slot.render({
+              appName: name,
+              workspaceName,
+              canManage: canShare,
+            }),
+          )
+          .filter((part): part is string => part !== undefined)
+          .join(""),
+      )}<a
         class="menu-item mi"
         id="name-open"
         role="menuitem"
@@ -430,7 +442,7 @@ export const appFrame = (name: string, src: string, panel: FramePanel, shell: Fr
   </a>`
 
   const canvasHeader = html`<header class="head">
-    ${appBack}${studio !== undefined ? html`<div class="st-back" id="studio-back"></div>` : ""}${nameMenu(name, displayTitle, src, panel.access === "manage", studio !== undefined, shell.tile)}${studio !== undefined ? html`<div class="st-ctl" id="studio-header"></div>` : ""}${shown ? html`<button class="panel-toggle" id="panel-toggle" data-act="toggle" aria-expanded="false" aria-controls="panel" aria-label="App details" title="App details">${icon("panelRight")}</button>` : ""}
+    ${appBack}${studio !== undefined ? html`<div class="st-back" id="studio-back"></div>` : ""}${nameMenu(name, displayTitle, src, panel.access === "manage", studio !== undefined, shell.tile, panel.workspace)}${studio !== undefined ? html`<div class="st-ctl" id="studio-header"></div>` : ""}${shown ? html`<button class="panel-toggle" id="panel-toggle" data-act="toggle" aria-expanded="false" aria-controls="panel" aria-label="App details" title="App details">${icon("panelRight")}</button>` : ""}
   </header>`
 
   const content = html`${studio !== undefined ? html`<div class="st-banner-slot" id="studio-banner"></div>` : ""}
@@ -462,7 +474,7 @@ export const appFrame = (name: string, src: string, panel: FramePanel, shell: Fr
         ${switcherPreconnect(shell.top.switcher)}
         <link rel="preconnect" href="${new URL(src).origin}" />
         <script>
-          ${rawHtml(TAB_SWITCH)}
+          ${rawHtml(tabSwitch())}
         </script>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -470,7 +482,16 @@ export const appFrame = (name: string, src: string, panel: FramePanel, shell: Fr
         <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
         ${rawHtml(PWA_HEAD)}
         <style data-page-style>
-          ${rawHtml(MAIN_CSS)}${rawHtml(APP_FRAME_CSS)}${rawHtml(NAME_MENU_CSS)}${shown ? rawHtml(PANEL_CSS) : ""}${studio !== undefined ? rawHtml(STUDIO_CSS) : ""}
+          ${rawHtml(MAIN_CSS)}${rawHtml(APP_FRAME_CSS)}${rawHtml(NAME_MENU_CSS)}${shown ? rawHtml(PANEL_CSS) : ""}${
+            studio !== undefined
+              ? rawHtml(
+                  platformPlugins
+                    .internalUiSlots("frame-css")
+                    .map((slot) => slot.css)
+                    .join(""),
+                )
+              : ""
+          }
         </style>
       </head>
       <body>
@@ -547,7 +568,7 @@ export const publicFrame = (name: string, home: string, remix: string) =>
         <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
         <link rel="apple-touch-icon" href="${APPLE_TOUCH_ICON_URL}" />
         <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(PUBLIC_MENU_KIT_CSS)}${rawHtml(PUBLIC_FRAME_CSS)}${rawHtml(NAME_MENU_CSS)}
+          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(PUBLIC_MENU_KIT_CSS)}${rawHtml(PUBLIC_FRAME_CSS)}${rawHtml(NAME_MENU_CSS)}
         </style>
       </head>
       <body>
@@ -624,7 +645,7 @@ export const frameSignIn = (url: string) =>
           ${rawHtml(THEME_SCRIPT)}
         </script>
         <style>
-          ${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(FRAME_SIGNIN_CSS)}
+          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(FRAME_SIGNIN_CSS)}
         </style>
       </head>
       <body>

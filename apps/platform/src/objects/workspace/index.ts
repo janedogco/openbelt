@@ -2,16 +2,32 @@ import * as Runtime from "@openbelt/runtime"
 import { localViewer } from "@openbelt/runtime/admission"
 import * as Config from "effect/Config"
 import * as Effect from "effect/Effect"
-import { AI_CONFIG } from "../../ai/index.ts"
+import * as HttpServerResponse from "effect/http/HttpServerResponse"
+import * as Option from "effect/Option"
+import * as Schema from "effect/Schema"
+import { AI_CONFIG } from "../../lib/ai-shared.ts"
 import ApexDO, { APEX } from "../apex/index.ts"
 import AppDO from "../app/index.ts"
-import { BILLING_CONFIG, type Plan } from "../../billing/index.ts"
-import { CLASSIFIER_CONFIG } from "../../ai/classifier.ts"
 import { APP_MAILER } from "../../lib/mail.ts"
-import type { PersonId, Viewer, WorkspaceId } from "@openbelt/model"
+import {
+  type Json,
+  type PersonId,
+  type Plan,
+  Refused,
+  type Viewer,
+  WorkspaceId,
+} from "@openbelt/model"
+import type {
+  WorkspaceApiAnswerHandler,
+  WorkspaceManagementHandler,
+  WorkspaceModuleEvents,
+  WorkspacePorts,
+  WorkspaceTokenCheck,
+} from "../../plugins/contracts/index.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 import { personRate } from "../../lib/rate.ts"
 import { openHosts, SIGNIN } from "../../auth/session.ts"
-import { REACH } from "../../connections/upstream.ts"
+import { REACH } from "../../lib/upstream-egress.ts"
 import { openWorkspaceApps } from "./apps.ts"
 import { openWorkspaceAuthApi } from "./auth-api.ts"
 import { openWorkspaceConnections } from "./connections-ops.ts"
@@ -20,8 +36,6 @@ import { initWorkspaceEventsSchema, openWorkspaceEvents } from "./events.ts"
 import { initOwnerScheduleGrantsSchema, openWorkspaceOwnerSchedules } from "./owner-schedules.ts"
 import { openWorkspacePagesData } from "./pages-data.ts"
 import { openRemixStarters } from "./remix-starters.ts"
-import { initWorkspaceStudioSchema, openWorkspaceStudio, STUDIO_LEASE_PREFIX } from "./studio.ts"
-import { openWorkspaceStudioRunner } from "./studio-runner.ts"
 
 class WorkspaceObject extends Runtime.DurableObject(
   "WorkspaceDO",
@@ -50,11 +64,15 @@ class WorkspaceObject extends Runtime.DurableObject(
     const outside = openHosts(signIn)
     const localAdmin = signIn === "local" ? localViewer().email : null
 
-    const billingConfig = yield* BILLING_CONFIG.pipe(Effect.orDie)
+    const openedModules = yield* Effect.forEach(platformPlugins.workspaceModules(), (mod) =>
+      Effect.map(mod.open(), (initQuota) => ({
+        id: mod.id,
+        memberNames: mod.memberNames,
+        initQuota,
+      })),
+    )
 
     const aiConfig = yield* AI_CONFIG.pipe(Effect.orDie)
-
-    const classifierConfig = yield* CLASSIFIER_CONFIG.pipe(Effect.orDie)
 
     const appMailer = yield* APP_MAILER.pipe(Effect.orDie)
 
@@ -64,6 +82,9 @@ class WorkspaceObject extends Runtime.DurableObject(
       yield* sql.exec(`CREATE TABLE IF NOT EXISTS apps (
         name TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, owner TEXT NOT NULL, created TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '')`)
+
+      yield* sql.exec(`CREATE TABLE IF NOT EXISTS plugin_kv (
+        plugin TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (plugin, key))`)
 
       const [ownerPerson] = yield* (yield* sql.exec<{ n: number }>(
         "SELECT COUNT(*) AS n FROM pragma_table_info('apps') WHERE name = 'owner_person'",
@@ -110,67 +131,11 @@ class WorkspaceObject extends Runtime.DurableObject(
         email TEXT NOT NULL, app_id TEXT NOT NULL, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
         changed TEXT NOT NULL, PRIMARY KEY (email, app_id))`)
 
-      yield* sql.exec(`CREATE TABLE IF NOT EXISTS ai_credentials (
-        person TEXT PRIMARY KEY,
-        provider TEXT NOT NULL,
-        client_id TEXT NOT NULL,
-        host_id TEXT NOT NULL,
-        email TEXT,
-        scopes TEXT NOT NULL,
-        access_token TEXT NOT NULL,
-        refresh_token TEXT NOT NULL,
-        expires_at INTEGER NOT NULL,
-        updated TEXT NOT NULL)`)
-
-      const aiCredCols = new Set(
-        (yield* (yield* sql.exec<{ name: string }>(
-          "SELECT name FROM pragma_table_info('ai_credentials')",
-        )).toArray()).map((c) => c.name),
-      )
-
-      if (!aiCredCols.has("base_url"))
-        yield* sql.exec("ALTER TABLE ai_credentials ADD COLUMN base_url TEXT")
-
-      if (!aiCredCols.has("model"))
-        yield* sql.exec("ALTER TABLE ai_credentials ADD COLUMN model TEXT")
-
-      if (!aiCredCols.has("label"))
-        yield* sql.exec("ALTER TABLE ai_credentials ADD COLUMN label TEXT")
-
-      if (!aiCredCols.has("meta"))
-        yield* sql.exec("ALTER TABLE ai_credentials ADD COLUMN meta TEXT")
-
-      yield* sql.exec(`CREATE TABLE IF NOT EXISTS ai_pending (
-        state TEXT PRIMARY KEY,
-        person TEXT NOT NULL,
-        verifier TEXT NOT NULL,
-        nonce TEXT NOT NULL,
-        redirect_uri TEXT NOT NULL,
-        client_id TEXT,
-        host_id TEXT NOT NULL,
-        return_to TEXT NOT NULL,
-        created INTEGER NOT NULL)`)
-
-      const aiPendingCols = new Set(
-        (yield* (yield* sql.exec<{ name: string }>(
-          "SELECT name FROM pragma_table_info('ai_pending')",
-        )).toArray()).map((c) => c.name),
-      )
-
-      if (!aiPendingCols.has("provider"))
-        yield* sql.exec(
-          "ALTER TABLE ai_pending ADD COLUMN provider TEXT NOT NULL DEFAULT 'chatgpt'",
-        )
-
-      if (!aiPendingCols.has("scope"))
-        yield* sql.exec("ALTER TABLE ai_pending ADD COLUMN scope TEXT NOT NULL DEFAULT 'personal'")
-
       yield* sql.exec(`CREATE TABLE IF NOT EXISTS environments (
         name TEXT PRIMARY KEY, note TEXT NOT NULL, touched INTEGER NOT NULL, touched_by TEXT NOT NULL)`)
       yield* sql.exec(`CREATE TABLE IF NOT EXISTS environment_apps (
         env TEXT NOT NULL, app_id TEXT NOT NULL, PRIMARY KEY (env, app_id))`)
 
-      yield* initWorkspaceStudioSchema(sql)
       yield* initWorkspaceEventsSchema(sql)
       yield* initOwnerScheduleGrantsSchema(sql)
 
@@ -239,9 +204,8 @@ class WorkspaceObject extends Runtime.DurableObject(
           accessMs,
           outside,
           localAdmin,
-          billingConfig,
+          openedModules,
           aiConfig,
-          classifierConfig,
           appMailer,
         },
         listed,
@@ -257,7 +221,7 @@ class WorkspaceObject extends Runtime.DurableObject(
       readSummary = () =>
         Effect.gen(function* () {
           return {
-            plan: (yield* base.billing.limits()).id,
+            plan: yield* base.quota.planId(),
             people: yield* base.people.activeCount(),
           }
         })
@@ -270,6 +234,7 @@ class WorkspaceObject extends Runtime.DurableObject(
         trial,
         ownerClaim,
         toolCalls,
+        functionRuns,
         app,
         panelOf,
         describe,
@@ -279,33 +244,7 @@ class WorkspaceObject extends Runtime.DurableObject(
       if (state.storage.kv.get("apex_listed") !== true)
         yield* listJob.schedule("all", { after: "1 second", payload: "*" }).pipe(Effect.orDie)
 
-      const remixStarters = openRemixStarters(base)
-
-      const appsOps = openWorkspaceApps(base, {
-        scheduleFill: (waitMs) =>
-          fillJob.schedule("next", { at: Date.now() + waitMs, payload: {} }).pipe(Effect.orDie),
-        scheduleExpiry: (at) =>
-          expiryJob.schedule("previews", { at, payload: {} }).pipe(Effect.orDie),
-        onAppPrivate: eventsOps.revokePrivateApp,
-        remixedOf: remixStarters.remixedOf,
-        startersHere: remixStarters.startersHere,
-        startersTaken: remixStarters.startersTaken,
-      })
-
-      const fillNow = (): Effect.Effect<void, never, Runtime.HoldingTurn> => appsOps.fill()
-      const fillJob = yield* Runtime.makeCallback("directory_fill", fillNow)
-
-      if (
-        (yield* appDirectory.unentered(1)).length > 0 ||
-        (yield* appDirectory.unindexed(1)).length > 0 ||
-        (appsOps.classifierEnabled() && (yield* appDirectory.unclassified(1)).length > 0)
-      )
-        yield* fillJob.schedule("next", { at: Date.now() + 1000, payload: {} }).pipe(Effect.orDie)
-
-      const expireNow = (): Effect.Effect<void, never, Runtime.HoldingTurn> => appsOps.expire()
-      const expiryJob = yield* Runtime.makeCallback("preview_expiry", expireNow)
-
-      yield* appsOps.schedule()
+      const workspaceId = Schema.decodeUnknownSync(WorkspaceId)(state.id.toString())
 
       let loginViewerRef:
         | ((session: string) => Effect.Effect<Viewer | null, never, Runtime.HoldingTurn>)
@@ -323,247 +262,495 @@ class WorkspaceObject extends Runtime.DurableObject(
         }),
       })
 
+      const remixStarters = openRemixStarters(base)
+
+      const ports: WorkspacePorts = {
+        workspaceId,
+        usage: base.workspaceUsage,
+        pageWhoAdmin: Effect.fnUntraced(function* (viewer: Viewer | null) {
+          const who = yield* base.pageWho(viewer, null, null)
+
+          if (who.kind !== "person" || who.person.role !== "admin")
+            return { ok: false as const, admins: yield* base.people.admins() }
+
+          return { ok: true as const }
+        }),
+        activePeopleCount: base.people.activeCount,
+        setWorkspaceSummary: (plan, activePeople) =>
+          apex.setWorkspaceSummary(workspaceId, plan, activePeople),
+        outsideOf: base.outsideOf,
+        standable: base.standable,
+        checkScim: base.quota.checkScim,
+        getWebSockets: state.getWebSockets,
+        people: base.people.port,
+        startSessionFor: base.login.startSessionFor,
+        ownerSchedule: {
+          checkGrant: (...args) => ownerSchedules.checkGrant(...args),
+          verifyForCall: (...args) => ownerSchedules.verifyForCall(...args),
+          consumeDailyAiBudget: (...args) => ownerSchedules.consumeDailyAiBudget(...args),
+          listGrantsForApp: (...args) => ownerSchedules.listGrantsForApp(...args),
+          revokeGrant: (...args) => ownerSchedules.revokeGrant(...args),
+          grantFromBrowser: (...args) => ownerSchedules.grantFromBrowser(...args),
+        },
+        claimApp: remixStarters.claimApp,
+        settleApp: remixStarters.settleApp,
+        checkAppLimit: base.quota.checkAppLimit,
+        publicApps: base.quota.publicApps,
+        refreshDirectoryEntry: Effect.fnUntraced(function* (appId: string) {
+          yield* appDirectory.put(appId, yield* appDOs.getByName(appId).entry())
+        }),
+      }
+
+      const extraMembers: Array<Runtime.ObjectMembers> = []
+      const managementHandlers: Array<WorkspaceManagementHandler> = []
+      const apiAnswerHandlers: Array<WorkspaceApiAnswerHandler> = []
+      const moduleEvents: Array<WorkspaceModuleEvents> = []
+
+      const onAppDeleteHooks: Array<
+        (appName: string, appId: string) => Effect.Effect<void, never, Runtime.HoldingTurn>
+      > = []
+
+      const onAppUpdatedHooks: Array<
+        (appName: string, appId: string) => Effect.Effect<void, never, Runtime.HoldingTurn>
+      > = []
+
+      const pinnedEnvHooks: Array<
+        () => Effect.Effect<ReadonlyArray<string>, never, Runtime.HoldingTurn>
+      > = []
+
+      const hiddenAppHooks: Array<
+        () => Effect.Effect<ReadonlyArray<string>, never, Runtime.HoldingTurn>
+      > = []
+
+      const customTokenChecks: Array<
+        (
+          token: string,
+        ) => Effect.Effect<WorkspaceTokenCheck | undefined, never, Runtime.HoldingTurn>
+      > = []
+
+      const onPersonRemovedHooks: Array<
+        (person: PersonId, by: string) => Effect.Effect<void, never, Runtime.HoldingTurn>
+      > = []
+
+      const onGrantRevokedHooks: Array<
+        (grant: string) => Effect.Effect<void, never, Runtime.HoldingTurn>
+      > = []
+
+      for (const mod of base.modulePhase2s) {
+        const built = mod.initMembers(ports)
+        const expected = new Set(mod.memberNames)
+
+        for (const name of Object.keys(built.members)) {
+          if (!expected.has(name))
+            throw new Error(
+              `WorkspaceObjectModule "${mod.id}" returned undeclared member "${name}"`,
+            )
+        }
+
+        extraMembers.push(built.members)
+
+        if (built.management !== undefined) managementHandlers.push(built.management)
+
+        if (built.apiAnswer !== undefined) apiAnswerHandlers.push(built.apiAnswer)
+
+        if (built.events !== undefined) moduleEvents.push(built.events)
+
+        if (built.onAppDelete !== undefined) onAppDeleteHooks.push(built.onAppDelete)
+
+        if (built.onAppUpdated !== undefined) onAppUpdatedHooks.push(built.onAppUpdated)
+
+        if (built.pinnedEnvironments !== undefined) pinnedEnvHooks.push(built.pinnedEnvironments)
+
+        if (built.hiddenAppNames !== undefined) hiddenAppHooks.push(built.hiddenAppNames)
+
+        if (built.checkCustomToken !== undefined) customTokenChecks.push(built.checkCustomToken)
+
+        if (built.onPersonRemoved !== undefined) onPersonRemovedHooks.push(built.onPersonRemoved)
+
+        if (built.onGrantRevoked !== undefined) onGrantRevokedHooks.push(built.onGrantRevoked)
+      }
+
+      base.setModuleHooks({
+        hiddenAppNames:
+          hiddenAppHooks.length === 0
+            ? undefined
+            : Effect.fnUntraced(function* () {
+                const out: Array<string> = []
+
+                for (const hook of hiddenAppHooks) out.push(...(yield* hook()))
+
+                return out
+              }),
+        onPersonRemoved:
+          onPersonRemovedHooks.length === 0
+            ? undefined
+            : Effect.fnUntraced(function* (person, by) {
+                for (const hook of onPersonRemovedHooks) yield* hook(person, by)
+              }),
+        onGrantRevoked:
+          onGrantRevokedHooks.length === 0
+            ? undefined
+            : Effect.fnUntraced(function* (grant) {
+                for (const hook of onGrantRevokedHooks) yield* hook(grant)
+              }),
+      })
+
+      const appsOps = openWorkspaceApps(base, {
+        scheduleFill: (waitMs) =>
+          fillJob.schedule("next", { at: Date.now() + waitMs, payload: {} }).pipe(Effect.orDie),
+        scheduleExpiry: (at) =>
+          expiryJob.schedule("previews", { at, payload: {} }).pipe(Effect.orDie),
+        onAppPrivate: eventsOps.revokePrivateApp,
+        remixedOf: () => platformPlugins.remix().remixedOf(state.storage),
+        startersHere: remixStarters.startersHere,
+        startersTaken: remixStarters.startersTaken,
+        onAppDelete:
+          onAppDeleteHooks.length === 0
+            ? undefined
+            : Effect.fnUntraced(function* (appName, appId) {
+                for (const hook of onAppDeleteHooks) yield* hook(appName, appId)
+              }),
+        onAppUpdated:
+          onAppUpdatedHooks.length === 0
+            ? undefined
+            : Effect.fnUntraced(function* (appName, appId) {
+                for (const hook of onAppUpdatedHooks) yield* hook(appName, appId)
+              }),
+        pinnedEnvironments:
+          pinnedEnvHooks.length === 0
+            ? undefined
+            : Effect.fnUntraced(function* () {
+                const out: Array<string> = []
+
+                for (const hook of pinnedEnvHooks) out.push(...(yield* hook()))
+
+                return out
+              }),
+      })
+
+      const fillNow = (): Effect.Effect<void, never, Runtime.HoldingTurn> => appsOps.fill()
+      const fillJob = yield* Runtime.makeCallback("directory_fill", fillNow)
+
+      if (
+        (yield* appDirectory.unentered(1)).length > 0 ||
+        (yield* appDirectory.unindexed(1)).length > 0 ||
+        ((yield* appsOps.classifierEnabled()) && (yield* appDirectory.unclassified(1)).length > 0)
+      )
+        yield* fillJob.schedule("next", { at: Date.now() + 1000, payload: {} }).pipe(Effect.orDie)
+
+      const expireNow = (): Effect.Effect<void, never, Runtime.HoldingTurn> => appsOps.expire()
+      const expiryJob = yield* Runtime.makeCallback("preview_expiry", expireNow)
+
+      yield* appsOps.schedule()
+
       const connectionsOps = openWorkspaceConnections(base, {
         verifyOwnerScheduleCall: ownerSchedules.verifyForCall,
       })
 
       const authApi = openWorkspaceAuthApi(base, {
         setView: appsOps.setView,
-        verifyOwnerScheduleCall: ownerSchedules.verifyForCall,
-        consumeDailyAiBudget: ownerSchedules.consumeDailyAiBudget,
-        listOwnerScheduleGrants: ownerSchedules.listGrantsForApp,
-        revokeOwnerSchedule: ownerSchedules.revokeGrant,
+        managementHandlers,
+        apiAnswerHandlers,
       })
 
       loginViewerRef = authApi.loginViewer
       const pagesData = openWorkspacePagesData(base, { act: authApi.act })
-      const studioOps = openWorkspaceStudio(base)
-      const studioRunner = openWorkspaceStudioRunner(base)
 
-      return {
-        environment: appsOps.environment,
-        pushKey: appsOps.pushKey,
-        pushDevice: appsOps.pushDevice,
-        notify: appsOps.notify,
-        sendEmail: appsOps.sendEmail,
-        pushApp: appsOps.pushApp,
-        environments: appsOps.environments,
-        join: appsOps.join,
-        touch: Effect.fn("WorkspaceDO.touch")(appsOps.touch),
-        publicApp: appsOps.publicApp,
-        publicAppsAllowed: appsOps.publicAppsAllowed,
-        panelOf,
-        autoUpdate: appsOps.autoUpdate,
-        setAutoUpdate: appsOps.setAutoUpdate,
-        appDevices: appsOps.appDevices,
-        setAppDevice: appsOps.setAppDevice,
-        panelAbout: appsOps.panelAbout,
-        deleteApp: appsOps.deleteApp,
-        route: appsOps.route,
-        alarm: () => appsOps.expire(),
-        admit: Effect.fn("WorkspaceDO.admit")(people.admit),
-        admitWithLimit: Effect.fn("WorkspaceDO.admitWithLimit")(function* (
-          viewer: Viewer | null,
-          write: boolean,
-        ) {
-          const admission = yield* people.admit(viewer)
+      return Runtime.attachObjectMembers(
+        {
+          environment: appsOps.environment,
+          pushKey: appsOps.pushKey,
+          pushDevice: appsOps.pushDevice,
+          notify: appsOps.notify,
+          sendEmail: appsOps.sendEmail,
+          pushApp: appsOps.pushApp,
+          environments: appsOps.environments,
+          join: appsOps.join,
+          touch: Effect.fn("WorkspaceDO.touch")(appsOps.touch),
+          publicApp: appsOps.publicApp,
+          publicAppsAllowed: appsOps.publicAppsAllowed,
+          panelOf,
+          autoUpdate: appsOps.autoUpdate,
+          setAutoUpdate: appsOps.setAutoUpdate,
+          appDevices: appsOps.appDevices,
+          setAppDevice: appsOps.setAppDevice,
+          panelAbout: appsOps.panelAbout,
+          deleteApp: appsOps.deleteApp,
+          route: appsOps.route,
+          alarm: () => appsOps.expire(),
+          admit: Effect.fn("WorkspaceDO.admit")(people.admit),
+          admitWithLimit: Effect.fn("WorkspaceDO.admitWithLimit")(function* (
+            viewer: Viewer | null,
+            write: boolean,
+          ) {
+            const admission = yield* people.admit(viewer)
 
-          const over =
-            admission.kind === "member"
-              ? personRate(state.storage, admission.person.id, write)
-              : null
+            const over =
+              admission.kind === "member"
+                ? personRate(state.storage, admission.person.id, write)
+                : null
 
-          return { admission, over }
-        }),
-        requestLimit: Effect.fn("WorkspaceDO.requestLimit")((personId: PersonId, write: boolean) =>
-          Effect.sync(() => personRate(state.storage, personId, write)),
-        ),
-        viewingAs: authApi.viewingAs,
-        viewAsPeople: authApi.viewAsPeople,
-        groupCandidates: authApi.groupCandidates,
-        groupMembers: authApi.groupMembers,
-        loginViewer: authApi.loginViewer,
-        loginSessionInfo: Effect.fn("WorkspaceDO.loginSessionInfo")(login.sessionInfo),
-        loginParent: Effect.fn("WorkspaceDO.loginParent")(login.parent),
-        loginEndParent: authApi.loginEndParent,
-        loginSignOut: authApi.loginSignOut,
-        /** The apps that may frame this workspace's other apps (the gateway's frame-ancestors). */
-        embedding: Effect.fn("WorkspaceDO.embedding")(() => Effect.sync(people.embedding)),
-        loginLink: Effect.fn("WorkspaceDO.loginLink")(login.link),
-        loginLinkFor: Effect.fn("WorkspaceDO.loginLinkFor")(login.linkFor),
-        loginRedeemLink: Effect.fn("WorkspaceDO.loginRedeemLink")(login.redeemLink),
-        loginHandoff: Effect.fn("WorkspaceDO.loginHandoff")(login.handoff),
-        loginRedeemHandoff: Effect.fn("WorkspaceDO.loginRedeemHandoff")(login.redeemHandoff),
-        loginCarry: Effect.fn("WorkspaceDO.loginCarry")(login.carry),
-        loginRedeemCarry: Effect.fn("WorkspaceDO.loginRedeemCarry")(login.redeemCarry),
-        loginDesktopConnect: Effect.fn("WorkspaceDO.loginDesktopConnect")(login.desktopConnect),
-        loginRedeemDesktopConnect: Effect.fn("WorkspaceDO.loginRedeemDesktopConnect")(
-          login.redeemDesktopConnect,
-        ),
-        checkToken: Effect.fn("WorkspaceDO.checkToken")(function* (token: string) {
-          if (token.startsWith(STUDIO_LEASE_PREFIX)) {
-            return yield* studioOps.checkStudioMcpLease(token)
-          }
-
-          return yield* checkToken(token)
-        }),
-        oauthRegister: Effect.fn("WorkspaceDO.oauthRegister")(oauth.register),
-        oauthAuthorize: authApi.oauthAuthorize,
-        oauthDecide: authApi.oauthDecide,
-        oauthToken: authApi.oauthToken,
-        headlessTicketMake: authApi.headlessTicketMake,
-        headlessTicketRedeemWs: authApi.headlessTicketRedeemWs,
-        headlessStudioWsTrack: authApi.headlessStudioWsTrack,
-        headlessTicketRedeemApp: authApi.headlessTicketRedeemApp,
-        oauthRevoke: Effect.fn("WorkspaceDO.oauthRevoke")(oauth.revoke),
-        oauthDeviceStart: Effect.fn("WorkspaceDO.oauthDeviceStart")(oauth.deviceStart),
-        oauthDeviceFind: Effect.fn("WorkspaceDO.oauthDeviceFind")(oauth.deviceFind),
-        oauthDeviceDone: Effect.fn("WorkspaceDO.oauthDeviceDone")(oauth.deviceDone),
-        standing: authApi.standing,
-        askToJoin: authApi.askToJoin,
-        trialStart: Effect.fn("WorkspaceDO.trialStart")(trial.start),
-        trialUnclaimed: Effect.fn("WorkspaceDO.trialUnclaimed")(trial.unclaimed),
-        trialClaim: Effect.fn("WorkspaceDO.trialClaim")(trial.claim),
-        ownerClaimMake: Effect.fn("WorkspaceDO.ownerClaimMake")(ownerClaim.make),
-        ownerClaimUsable: Effect.fn("WorkspaceDO.ownerClaimUsable")(ownerClaim.usable),
-        ownerClaimRedeem: Effect.fn("WorkspaceDO.ownerClaimRedeem")(ownerClaim.redeem),
-        found: Effect.fn("WorkspaceDO.found")(people.found),
-        oauthIssue: authApi.oauthIssue,
-        tokenFor: Effect.fn("WorkspaceDO.tokenFor")(people.tokenFor),
-        makeAdmin: Effect.fn("WorkspaceDO.makeAdmin")(people.makeAdmin),
-        whoami: Effect.fn("WorkspaceDO.whoami")(people.whoami),
-        scim: authApi.scim,
-        api: authApi.api,
-        management: authApi.management,
-        toolOnlyReads: connectionsOps.toolOnlyReads,
-        functionTool: connectionsOps.functionTool,
-        previewLive: connectionsOps.previewLiveMethod,
-        setPreviewLive: connectionsOps.setPreviewLive,
-        catalogFor: connectionsOps.catalogFor,
-        connectionCount: connectionsOps.connectionCount,
-        findConnections: connectionsOps.findConnections,
-        connections: connectionsOps.connectionsMethod,
-        connectionSkills: connectionsOps.connectionSkills,
-        connectionSkillRead: connectionsOps.connectionSkillRead,
-        connectionCall: connectionsOps.connectionCall,
-        connectionCallCancel: connectionsOps.connectionCallCancel,
-        pageTools: connectionsOps.pageTools,
-        account: pagesData.account,
-        avatarImage: pagesData.avatarImage,
-        avatarOf: Effect.fn("WorkspaceDO.avatarOf")(people.avatarOf),
-        iconOf: Effect.fn("WorkspaceDO.iconOf")(people.iconOf),
-        iconImage: pagesData.iconImage,
-        adoptPicture: pagesData.adoptPicture,
-        connectionIcon: connectionsOps.connectionIcon,
-        clientDocumented: connectionsOps.clientDocumented,
-        signInReturned: connectionsOps.signInReturned,
-        accountAction: pagesData.accountAction,
-        workspacePage: pagesData.workspacePage,
-        billingPage: pagesData.billingPage,
-        applyStripeEvent: authApi.applyStripeEvent,
-        setBillingPlan: authApi.setBillingPlan,
-        eventsPage: pagesData.eventsPage,
-        recentUses: pagesData.recentUses,
-        agentEvents: pagesData.agentEvents,
-        personDetail: pagesData.personDetail,
-        navCounts: pagesData.navCounts,
-        requestPage: pagesData.requestPage,
-        devicesPage: pagesData.devicesPage,
-        desktopDevice: pagesData.desktopDevice,
-        asksPage: pagesData.asksPage,
-        toolWarnings: connectionsOps.toolWarnings,
-        apps: appsOps.apps,
-        appsSeenBy: appsOps.appsSeenBy,
-        list: appsOps.list,
-        gallery: appsOps.gallery,
-        sidebar: appsOps.sidebar,
-        pinApp: appsOps.pinApp,
-        classifyApp: appsOps.classifyApp,
-        classifierEnabled: Effect.fn("WorkspaceDO.classifierEnabled")(() =>
-          Effect.succeed(appsOps.classifierEnabled()),
-        ),
-        palette: appsOps.palette,
-        appOpened: appDirectory.opened,
-        findApps: appsOps.findApps,
-        appUsed: appDirectory.used,
-        toolCalled: toolCalls.record,
-        recentToolCalls: (person: string, limit: number) =>
-          toolCalls.list({
-            person,
-            credential: undefined,
-            app: undefined,
-            tool: undefined,
-            outcome: undefined,
-            limit,
+            return { admission, over }
           }),
-        recentApps: appsOps.recentApps,
-        ownApps: appDirectory.ownedBy,
-        appsPage: appsOps.appsPage,
-        skilledApps: appsOps.skilledApps,
-        agentPicks: appsOps.agentPicks,
-        agentAppCounts: appsOps.agentAppCountsMethod,
-        outsideApps: appsOps.outsideApps,
-        inUse: appsOps.inUse,
-        tokens: appsOps.tokens,
-        app,
-        appStanding: appsOps.appStanding,
-        describe,
-        filesReserve: appsOps.filesReserve,
-        dataReserve: appsOps.dataReserve,
-        dataUsage: appsOps.dataUsage,
-        filesRelease: appsOps.filesRelease,
-        filesRenew: appsOps.filesRenew,
-        filesSettle: appsOps.filesSettle,
-        filesUnhold: appsOps.filesUnhold,
-        filesUsage: appsOps.filesUsage,
-        crossRead: appsOps.crossRead,
-        claim: remixStarters.claimApp,
-        settle: remixStarters.settleApp,
-        addStarter: remixStarters.addStarter,
-        remixOffer: remixStarters.remixOffer,
-        remixLook: remixStarters.remixLook,
-        remixName: remixStarters.remixName,
-        remix: remixStarters.remix,
-        remixedFrom: remixStarters.remixedFrom,
-        startersAdded: remixStarters.startersHere,
-        aiStatusFor: authApi.aiStatusFor,
-        aiResolveStep: authApi.aiResolveStep,
-        aiResolveFunction: authApi.aiResolveFunction,
-        aiResolveOwnerSchedule: authApi.aiResolveOwnerSchedule,
-        aiResolveAgent: authApi.aiResolveAgent,
-        aiConnectInfo: authApi.aiConnectInfo,
-        aiOpenRouterFinish: authApi.aiOpenRouterFinish,
-        aiKeySave: authApi.aiKeySave,
-        aiSiwcStart: authApi.aiSiwcStart,
-        aiSiwcFinish: authApi.aiSiwcFinish,
-        studioTouch: studioOps.studioTouch,
-        studioMcpLease: studioOps.studioMcpLease,
-        studioClaimSlug: studioOps.studioClaimSlug,
-        studioHasSession: studioOps.studioHasSession,
-        studioClearArchived: studioOps.studioClearArchived,
-        studioArchive: studioOps.studioArchive,
-        studioRestore: studioOps.studioRestore,
-        studioClear: studioOps.studioClear,
-        leaveEnv: appsOps.leaveEnv,
-        studioIsArchived: studioOps.studioIsArchived,
-        studioSessions: studioOps.studioSessions,
-        studioArchivedFor: studioOps.studioArchivedFor,
-        studioRunnerTicketMake: studioRunner.studioRunnerTicketMake,
-        studioRunnerTicketRedeem: studioRunner.studioRunnerTicketRedeem,
-        studioRunnerStatus: studioRunner.studioRunnerStatus,
-        studioRunnerConnectedForEmail: studioRunner.studioRunnerConnectedForEmail,
-        studioRunnerDispatch: studioRunner.studioRunnerDispatch,
-        studioRunnerStop: studioRunner.studioRunnerStop,
-        fetch: studioRunner.fetch,
-        webSocketMessage: studioRunner.webSocketMessage,
-        webSocketClose: studioRunner.webSocketClose,
-        eventSubscribe: eventsOps.subscribe,
-        eventUnsubscribe: eventsOps.unsubscribe,
-        eventDeliveryResult: eventsOps.deliveryResult,
-        checkOwnerScheduleGrant: ownerSchedules.checkGrant,
-        grantOwnerScheduleFromBrowser: ownerSchedules.grantFromBrowser,
-        ownerScheduleGrantsForApp: ownerSchedules.listGrantsForApp,
-      }
+          requestLimit: Effect.fn("WorkspaceDO.requestLimit")(
+            (personId: PersonId, write: boolean) =>
+              Effect.sync(() => personRate(state.storage, personId, write)),
+          ),
+          viewingAs: authApi.viewingAs,
+          viewAsPeople: authApi.viewAsPeople,
+          groupCandidates: authApi.groupCandidates,
+          groupMembers: authApi.groupMembers,
+          loginViewer: authApi.loginViewer,
+          loginSessionInfo: Effect.fn("WorkspaceDO.loginSessionInfo")(login.sessionInfo),
+          loginParent: Effect.fn("WorkspaceDO.loginParent")(login.parent),
+          loginEndParent: authApi.loginEndParent,
+          loginSignOut: authApi.loginSignOut,
+          /** The apps that may frame this workspace's other apps (the gateway's frame-ancestors). */
+          embedding: Effect.fn("WorkspaceDO.embedding")(() => Effect.sync(people.embedding)),
+          loginLink: Effect.fn("WorkspaceDO.loginLink")(login.link),
+          loginLinkFor: Effect.fn("WorkspaceDO.loginLinkFor")(login.linkFor),
+          loginRedeemLink: Effect.fn("WorkspaceDO.loginRedeemLink")(login.redeemLink),
+          loginHandoff: Effect.fn("WorkspaceDO.loginHandoff")(login.handoff),
+          loginRedeemHandoff: Effect.fn("WorkspaceDO.loginRedeemHandoff")(login.redeemHandoff),
+          loginCarry: Effect.fn("WorkspaceDO.loginCarry")(login.carry),
+          loginRedeemCarry: Effect.fn("WorkspaceDO.loginRedeemCarry")(login.redeemCarry),
+          loginDesktopConnect: Effect.fn("WorkspaceDO.loginDesktopConnect")(login.desktopConnect),
+          loginRedeemDesktopConnect: Effect.fn("WorkspaceDO.loginRedeemDesktopConnect")(
+            login.redeemDesktopConnect,
+          ),
+          checkToken: Effect.fn("WorkspaceDO.checkToken")(function* (token: string) {
+            for (const customCheck of customTokenChecks) {
+              const matched = yield* customCheck(token)
+
+              if (matched !== undefined) return matched
+            }
+
+            return yield* checkToken(token)
+          }),
+          oauthRegister: Effect.fn("WorkspaceDO.oauthRegister")(oauth.register),
+          oauthAuthorize: authApi.oauthAuthorize,
+          oauthDecide: authApi.oauthDecide,
+          oauthToken: authApi.oauthToken,
+          headlessTicketMake: authApi.headlessTicketMake,
+          headlessTicketRedeemWs: authApi.headlessTicketRedeemWs,
+          headlessStudioWsTrack: authApi.headlessStudioWsTrack,
+          headlessTicketRedeemApp: authApi.headlessTicketRedeemApp,
+          oauthRevoke: Effect.fn("WorkspaceDO.oauthRevoke")(oauth.revoke),
+          oauthDeviceStart: Effect.fn("WorkspaceDO.oauthDeviceStart")(oauth.deviceStart),
+          oauthDeviceFind: Effect.fn("WorkspaceDO.oauthDeviceFind")(oauth.deviceFind),
+          oauthDeviceDone: Effect.fn("WorkspaceDO.oauthDeviceDone")(oauth.deviceDone),
+          standing: authApi.standing,
+          askToJoin: authApi.askToJoin,
+          trialStart: Effect.fn("WorkspaceDO.trialStart")(trial.start),
+          trialUnclaimed: Effect.fn("WorkspaceDO.trialUnclaimed")(trial.unclaimed),
+          trialClaim: Effect.fn("WorkspaceDO.trialClaim")(trial.claim),
+          ownerClaimMake: Effect.fn("WorkspaceDO.ownerClaimMake")(ownerClaim.make),
+          ownerClaimUsable: Effect.fn("WorkspaceDO.ownerClaimUsable")(ownerClaim.usable),
+          ownerClaimRedeem: Effect.fn("WorkspaceDO.ownerClaimRedeem")(ownerClaim.redeem),
+          found: Effect.fn("WorkspaceDO.found")(people.found),
+          oauthIssue: authApi.oauthIssue,
+          tokenFor: Effect.fn("WorkspaceDO.tokenFor")(people.tokenFor),
+          makeAdmin: Effect.fn("WorkspaceDO.makeAdmin")(people.makeAdmin),
+          whoami: Effect.fn("WorkspaceDO.whoami")(people.whoami),
+          api: authApi.api,
+          management: authApi.management,
+          toolOnlyReads: connectionsOps.toolOnlyReads,
+          functionTool: connectionsOps.functionTool,
+          previewLive: connectionsOps.previewLiveMethod,
+          setPreviewLive: connectionsOps.setPreviewLive,
+          catalogFor: connectionsOps.catalogFor,
+          connectionCount: connectionsOps.connectionCount,
+          findConnections: connectionsOps.findConnections,
+          connections: connectionsOps.connectionsMethod,
+          connectionSkills: connectionsOps.connectionSkills,
+          connectionSkillRead: connectionsOps.connectionSkillRead,
+          connectionCall: connectionsOps.connectionCall,
+          connectionCallCancel: connectionsOps.connectionCallCancel,
+          pageTools: connectionsOps.pageTools,
+          account: pagesData.account,
+          avatarImage: pagesData.avatarImage,
+          avatarOf: Effect.fn("WorkspaceDO.avatarOf")(people.avatarOf),
+          iconOf: Effect.fn("WorkspaceDO.iconOf")(people.iconOf),
+          iconImage: pagesData.iconImage,
+          adoptPicture: pagesData.adoptPicture,
+          connectionIcon: connectionsOps.connectionIcon,
+          clientDocumented: connectionsOps.clientDocumented,
+          signInReturned: connectionsOps.signInReturned,
+          accountAction: pagesData.accountAction,
+          workspacePage: pagesData.workspacePage,
+          eventsPage: pagesData.eventsPage,
+          eventRunDetail: pagesData.eventRunDetail,
+          recentUses: pagesData.recentUses,
+          agentEvents: pagesData.agentEvents,
+          personDetail: pagesData.personDetail,
+          navCounts: pagesData.navCounts,
+          requestPage: pagesData.requestPage,
+          devicesPage: pagesData.devicesPage,
+          desktopDevice: pagesData.desktopDevice,
+          asksPage: pagesData.asksPage,
+          toolWarnings: connectionsOps.toolWarnings,
+          apps: appsOps.apps,
+          appsSeenBy: appsOps.appsSeenBy,
+          list: appsOps.list,
+          gallery: appsOps.gallery,
+          sidebar: appsOps.sidebar,
+          pinApp: appsOps.pinApp,
+          classifyApp: appsOps.classifyApp,
+          classifierEnabled: appsOps.classifierEnabled,
+          palette: appsOps.palette,
+          appOpened: appDirectory.opened,
+          findApps: appsOps.findApps,
+          appUsed: appDirectory.used,
+          toolCalled: toolCalls.record,
+          appRunsRecorded: functionRuns.recordBatch,
+          recentToolCalls: (person: string, limit: number) =>
+            toolCalls.list({
+              person,
+              credential: undefined,
+              app: undefined,
+              tool: undefined,
+              outcome: undefined,
+              limit,
+            }),
+          recentApps: appsOps.recentApps,
+          ownApps: appDirectory.ownedBy,
+          appsPage: appsOps.appsPage,
+          skilledApps: appsOps.skilledApps,
+          agentPicks: appsOps.agentPicks,
+          agentAppCounts: appsOps.agentAppCountsMethod,
+          outsideApps: appsOps.outsideApps,
+          inUse: appsOps.inUse,
+          tokens: appsOps.tokens,
+          app,
+          appStanding: appsOps.appStanding,
+          describe,
+          filesReserve: appsOps.filesReserve,
+          dataReserve: appsOps.dataReserve,
+          dataUsage: appsOps.dataUsage,
+          filesRelease: appsOps.filesRelease,
+          filesRenew: appsOps.filesRenew,
+          filesSettle: appsOps.filesSettle,
+          filesUnhold: appsOps.filesUnhold,
+          filesUsage: appsOps.filesUsage,
+          crossRead: appsOps.crossRead,
+          claim: remixStarters.claimApp,
+          settle: remixStarters.settleApp,
+          addStarter: remixStarters.addStarter,
+          startersAdded: remixStarters.startersHere,
+          leaveEnv: appsOps.leaveEnv,
+          fetch: Effect.gen(function* () {
+            for (const ev of moduleEvents) {
+              if (ev.fetch === undefined) continue
+
+              const response = yield* ev.fetch()
+
+              if (response !== undefined) return response
+            }
+
+            return HttpServerResponse.text("Not found.\n", { status: 404 })
+          }),
+          webSocketMessage: Effect.fn("WorkspaceDO.webSocketMessage")(function* (
+            socket: Runtime.Socket,
+            raw: string | ArrayBuffer,
+          ) {
+            for (const ev of moduleEvents) {
+              if (ev.webSocketMessage !== undefined) yield* ev.webSocketMessage(socket, raw)
+            }
+          }),
+          webSocketClose: Effect.fn("WorkspaceDO.webSocketClose")(function* (
+            socket: Runtime.Socket,
+          ) {
+            for (const ev of moduleEvents) {
+              if (ev.webSocketClose !== undefined) yield* ev.webSocketClose(socket)
+            }
+          }),
+          eventSubscribe: eventsOps.subscribe,
+          eventUnsubscribe: eventsOps.unsubscribe,
+          eventDeliveryResult: eventsOps.deliveryResult,
+          checkOwnerScheduleGrant: ownerSchedules.checkGrant,
+          grantOwnerScheduleFromBrowser: ownerSchedules.grantFromBrowser,
+          ownerScheduleGrantsForApp: ownerSchedules.listGrantsForApp,
+          pluginKvGet: Effect.fn("workspace.pluginKvGet")(function* (plugin: string, key: string) {
+            const rows = yield* (yield* sql.exec<{ value: string }>(
+              "SELECT value FROM plugin_kv WHERE plugin = ? AND key = ?",
+              plugin,
+              key,
+            )).toArray()
+
+            const raw = rows[0]?.value
+
+            if (raw === undefined) return null
+
+            const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))(raw)
+
+            return Option.isSome(decoded) ? decoded.value : null
+          }),
+          pluginKvSet: Effect.fn("workspace.pluginKvSet")(function* (
+            plugin: string,
+            key: string,
+            value: Json,
+          ) {
+            const encoded = JSON.stringify(value)
+            const bytes = new TextEncoder().encode(encoded).byteLength
+
+            if (bytes > 256 * 1024) {
+              yield* new Refused({
+                message: `plugin_kv value for "${key}" is ${bytes} bytes, over the 262144-byte limit`,
+              })
+            }
+
+            yield* sql.exec(
+              "INSERT INTO plugin_kv (plugin, key, value) VALUES (?, ?, ?) ON CONFLICT(plugin, key) DO UPDATE SET value = excluded.value",
+              plugin,
+              key,
+              encoded,
+            )
+          }),
+          pluginKvDelete: Effect.fn("workspace.pluginKvDelete")(function* (
+            plugin: string,
+            key: string,
+          ) {
+            yield* sql.exec("DELETE FROM plugin_kv WHERE plugin = ? AND key = ?", plugin, key)
+          }),
+          pluginKvList: Effect.fn("workspace.pluginKvList")(function* (
+            plugin: string,
+            prefix?: string,
+            limit?: number,
+          ) {
+            const capped = Math.max(1, Math.min(500, Math.floor(limit ?? 100)))
+            const rawPrefix = prefix ?? ""
+
+            const rows =
+              rawPrefix.length === 0
+                ? yield* (yield* sql.exec<{ key: string; value: string }>(
+                    "SELECT key, value FROM plugin_kv WHERE plugin = ? ORDER BY key ASC LIMIT ?",
+                    plugin,
+                    capped,
+                  )).toArray()
+                : yield* (yield* sql.exec<{ key: string; value: string }>(
+                    "SELECT key, value FROM plugin_kv WHERE plugin = ? AND key >= ? AND substr(key, 1, length(?)) = ? ORDER BY key ASC LIMIT ?",
+                    plugin,
+                    rawPrefix,
+                    rawPrefix,
+                    rawPrefix,
+                    capped,
+                  )).toArray()
+
+            const out: Array<{ readonly key: string; readonly value: Json }> = []
+
+            for (const row of rows) {
+              const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))(
+                row.value,
+              )
+
+              out.push({ key: row.key, value: Option.isSome(decoded) ? decoded.value : null })
+            }
+
+            return out
+          }),
+        },
+        extraMembers,
+      )
     })
   }),
 ) {}

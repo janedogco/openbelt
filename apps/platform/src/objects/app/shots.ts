@@ -3,8 +3,8 @@ import * as Runtime from "@openbelt/runtime"
 import type { DurableObjectStorage, HoldingTurn } from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
-import { type CardAsk, ColorSource } from "../../check/cards.ts"
-import type { Checker } from "../../check/index.ts"
+import { type CardAsk, type Checker, ColorSource } from "../../plugins/contracts/index.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 import { APP_SEPARATOR } from "@openbelt/model/hosts"
 import { type LogLine, newTrace } from "@openbelt/model"
 
@@ -174,6 +174,8 @@ export const openShots = Effect.fn("Shots.open")(function* (
     })
 
   const due = Effect.fnUntraced(function* (inMs: number) {
+    if (!platformPlugins.checker().enabled) return
+
     const ring = kv.get<number>(DUE)
     const at = Date.now() + inMs
 
@@ -186,7 +188,7 @@ export const openShots = Effect.fn("Shots.open")(function* (
     kv.delete(DUE)
     const trace = newTrace()
 
-    if (root === undefined) return
+    if (root === undefined || !platformPlugins.checker().enabled) return
 
     if (taking) {
       yield* book(Date.now() + 2_000)

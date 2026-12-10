@@ -4,10 +4,11 @@ import homeMainSource from "@openbelt/client/home-main.browser.js" with { type: 
 import homeTabSwitchSource from "@openbelt/client/home-tab-switch.browser.js" with { type: "text" }
 import homeTopSource from "@openbelt/client/home-top.browser.js" with { type: "text" }
 import { tintStyle } from "../../lib/colors.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 import { OPT_FRAME_CSS } from "../ui/frame-css.ts"
 import { html, rawHtml, renderHtml, type SafeHtml } from "../ui/html.ts"
 import { PALETTE_ICONS, paletteJs, type PaletteApp } from "../ui/palette.ts"
-import { headingHtml, icon, LOGO_WORDMARK, sub } from "./icons.ts"
+import { icon, LOGO_WORDMARK } from "./icons.ts"
 import { initials, initialsOf, PERSONAL_PAGES, workspacePages } from "./labels.ts"
 import type { Home, Place, Top, WorkspaceChoice } from "./types.ts"
 
@@ -268,21 +269,11 @@ export const personMenu = (
         >`
       : ""
 
+  const accountMenuSlots =
+    !page && opts?.canFeedback ? platformPlugins.internalUiSlots("account-menu-item") : []
+
   const feedbackItem =
-    !page && opts?.canFeedback
-      ? html`<button
-          type="button"
-          class="menu-item"
-          role="menuitem"
-          id="fb-open"
-          data-fb-open
-          aria-haspopup="dialog"
-          aria-expanded="false"
-          aria-controls="fb-pop"
-        >
-          ${icon("messageSquare")}<span>Send feedback</span>
-        </button>`
-      : ""
+    accountMenuSlots.length > 0 ? rawHtml(accountMenuSlots.map((slot) => slot.html).join("")) : ""
 
   const themeGroup = html`<div class="menu-sep" role="separator"></div>
     <div class="menu-group">
@@ -364,6 +355,7 @@ export const workspaceShell = (
   const requests = top.admin ? (sb?.requests ?? 0) : 0
   const form = sb?.form ?? null
   const canFeedback = top.viewer !== null && form !== null
+  const popoverSlots = canFeedback ? platformPlugins.internalUiSlots("shell-popover") : []
   const isAppFrame = top.shellClass?.includes("ob-app-shell") === true
 
   const settingsCurrent =
@@ -375,7 +367,7 @@ export const workspaceShell = (
     top.here === "people" ||
     top.here === "requests" ||
     top.here === "activity" ||
-    top.here === "billing" ||
+    (top.here !== null && top.here.startsWith("slot:")) ||
     top.here === "settings"
 
   const shellCls = top.shellClass ? `ob-shell ${top.shellClass}` : "ob-shell"
@@ -393,57 +385,8 @@ export const workspaceShell = (
           >${icon("settings")}${requests > 0 || needs > 0 ? html`<span class="gear-badge" aria-hidden="true"></span>` : ""}</a
         >`
 
-  const feedbackPop = !canFeedback
-    ? ""
-    : html`<div class="fb-scrim" id="fb-scrim" data-fb-close hidden></div>
-        <section class="fb-pop" id="fb-pop" role="dialog" aria-labelledby="fb-title" hidden>
-          <div class="fb-head">
-            <div>
-              ${headingHtml("h2", "Send feedback", sub("Goes to the OpenBelt team"), { id: "fb-title", cls: "fb-sub" })}
-            </div>
-            <button type="button" class="btn btn-ghost btn-square" data-fb-close aria-label="Close">
-              ${icon("x")}
-            </button>
-          </div>
-          <div class="fb-pills" role="group" aria-label="Category">
-            <button type="button" class="fb-pill" data-fb-kind="bug" aria-pressed="false">
-              ${icon("bug")}Bug</button
-            ><button type="button" class="fb-pill" data-fb-kind="idea" aria-pressed="false">
-              ${icon("lightbulb")}Idea</button
-            ><button type="button" class="fb-pill" data-fb-kind="confusing" aria-pressed="false">
-              ${icon("helpCircle")}Confusing
-            </button>
-          </div>
-          <textarea
-            class="input fb-ta"
-            id="fb-text"
-            rows="4"
-            maxlength="4000"
-            aria-label="Feedback"
-            placeholder="What's broken or missing?"
-          ></textarea>
-          <div class="fb-img" id="fb-img" hidden>
-            <img id="fb-img-thumb" alt="" /><span id="fb-img-name"></span
-            ><button type="button" class="fb-img-rm" data-fb-rm-img aria-label="Remove image">
-              ${icon("x")}
-            </button>
-          </div>
-          <p class="fb-err" id="fb-err" role="alert" hidden></p>
-          <div class="fb-foot">
-            <input type="file" accept="image/*" id="fb-file" hidden />
-            <button
-              type="button"
-              class="fb-attach"
-              data-fb-add-img
-              title="Pick an image or paste with ⌘V"
-            >
-              ${icon("image")}<span>Add image</span>
-            </button>
-            <button type="button" class="btn btn-primary fb-send" id="fb-send" disabled>
-              <span>Send</span><span class="kbd"><span class="cmd">⌘</span>↵</span>
-            </button>
-          </div>
-        </section>`
+  const feedbackPop =
+    popoverSlots.length > 0 ? rawHtml(popoverSlots.map((slot) => slot.html).join("")) : ""
 
   const acctMenu = personMenu(top.viewer, top.signOut, false, {
     canFeedback,
@@ -526,43 +469,66 @@ const SETTINGS_SUB_EXACT = [
   "/admin/connections/address",
 ] as const
 
-const TAB_SWITCH_SETTINGS = [
+const tabSwitchSettings = () => [
   ...new Set([
     ...PERSONAL_PAGES.map((p) => p.href),
-    ...workspacePages(true).map((p) => p.href),
+    ...workspacePages().map((p) => p.href),
+    ...platformPlugins.settingsSlots().map((slot) => slot.nav.href),
+    ...platformPlugins
+      .settingsPages()
+      .map((page) => (page.adminOnly === false ? `/settings/${page.slug}` : `/admin/${page.slug}`)),
     ...SETTINGS_SUB_EXACT,
   ]),
 ]
+
+let cachedTabSwitch: string | undefined
+
+let cachedTabSwitchRevision = -1
 
 /**
  * Apps tabs, Settings pages, App info, and framed apps (/a/<app>) switch without a full page reload: visible in-page tabs
  * and sidebar links warm in the background and on hover/focus/press, and app cards preconnect on hover and open the optimistic
  * app shell immediately while hydrating full frame chrome in place.
  */
-export const TAB_SWITCH = renderClient(homeTabSwitchSource, {
-  __OPT_FRAME_CSS__: JSON.stringify(OPT_FRAME_CSS),
-  __SETTINGS_EXACT__: JSON.stringify(TAB_SWITCH_SETTINGS),
-})
+export const tabSwitch = (): string => {
+  const rev = platformPlugins.revision()
 
-/** Speculation Rules for pages without TAB_SWITCH (Studio /build). */
-export const NAV_PREFETCH: SafeHtml = html`<script type="speculationrules">
-  ${rawHtml(
-    JSON.stringify({
-      prefetch: [
-        {
-          source: "document",
-          where: {
-            selector_matches: ["/", "/?mine=1", "/?tab=starters", ...TAB_SWITCH_SETTINGS]
-              .map((path) => `a[href="${path}"]`)
-              .concat("a[data-app]", "[data-app] > a.cover", "[data-app] a.btn-secondary")
-              .join(", "),
+  if (cachedTabSwitch === undefined || cachedTabSwitchRevision !== rev) {
+    cachedTabSwitchRevision = rev
+    cachedTabSwitch = renderClient(homeTabSwitchSource, {
+      __OPT_FRAME_CSS__: JSON.stringify(OPT_FRAME_CSS),
+      __SETTINGS_EXACT__: JSON.stringify(tabSwitchSettings()),
+    })
+  }
+
+  return cachedTabSwitch
+}
+
+let cachedNavPrefetch: SafeHtml | undefined
+
+/** Speculation Rules for pages without tabSwitch() (Studio /build). */
+export const navPrefetch = (): SafeHtml => {
+  cachedNavPrefetch ??= html`<script type="speculationrules">
+    ${rawHtml(
+      JSON.stringify({
+        prefetch: [
+          {
+            source: "document",
+            where: {
+              selector_matches: ["/", "/?mine=1", "/?tab=starters", ...tabSwitchSettings()]
+                .map((path) => `a[href="${path}"]`)
+                .concat("a[data-app]", "[data-app] > a.cover", "[data-app] a.btn-secondary")
+                .join(", "),
+            },
+            eagerness: "moderate",
           },
-          eagerness: "moderate",
-        },
-      ],
-    }),
-  )}
-</script>`
+        ],
+      }),
+    )}
+  </script>`
+
+  return cachedNavPrefetch
+}
 
 export const switcherPreconnect = (switcher: string): SafeHtml =>
   switcher.startsWith("/")

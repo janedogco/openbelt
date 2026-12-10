@@ -1,7 +1,7 @@
 import type { DurableObjectStorage, HoldingTurn } from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
-import { dataLimits, dataDiskFree } from "@openbelt/runtime/files"
+import { dataLimits, dataDiskFree } from "@openbelt/runtime/data-limits"
 import { recordRefused } from "@openbelt/runtime/metrics"
 import { sizeOf } from "../../lib/files.ts"
 import { Refused, type LogLine, type VersionEntry } from "@openbelt/model"

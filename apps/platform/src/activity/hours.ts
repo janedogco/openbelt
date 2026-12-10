@@ -2,13 +2,14 @@
 // outcome, kept for KEEP_DAYS. tool_calls and connection_calls keep the newest calls, however long ago; these counts keep the
 // last days, however many calls they held, so the chart reads a few thousand rows at most whatever the traffic.
 import * as Effect from "effect/Effect"
+import * as Match from "effect/Match"
 import { agentOf } from "../lib/agents.ts"
 import type { DurableObjectStorage, SqlValue } from "@openbelt/runtime"
 
 /** Days of counts kept: the chart's longest range and a day over. */
 const KEEP_DAYS = 8
 
-export type CallSource = "tools" | "connections"
+export type CallSource = "tools" | "connections" | "functions"
 
 /** One hour's calls with the same source, person, agent, credential, tool, app and outcome. */
 export type HourCount = {
@@ -30,18 +31,34 @@ export type HourScope = {
   readonly credential?: string
 }
 
+/** Human label for how an app function was triggered (used in Activity's Client column, chart and filters). */
+export const triggerLabel = (trigger: string) =>
+  Match.value(trigger).pipe(
+    Match.when("schedule", () => "Schedule"),
+    Match.when("later", () => "Later"),
+    Match.when("page", () => "Browser"),
+    Match.when("webhook", () => "Webhook"),
+    Match.when("http", () => "HTTP route"),
+    Match.when("data", () => "Data trigger"),
+    Match.when("agent", () => "Agent"),
+    Match.when("app", () => "App"),
+    Match.orElse(() => trigger),
+  )
+
 /**
  * The agent a client is ("claude-code 2.1.3" is Claude Code), named as Activity's Client column names it ("page" is Browser,
- * "api" is HTTP API), or its name without the version; "" for a connection call.
+ * "api" is HTTP API), or its name without the version; "" for a connection call; the trigger label for an app function run.
  */
 export const agentName = (source: CallSource, client: string) =>
   source === "connections"
     ? ""
-    : client === "page"
-      ? "Browser"
-      : client === "api"
-        ? "HTTP API"
-        : (agentOf(client)?.name ?? client.trim().split(/\s+/)[0] ?? "")
+    : source === "functions"
+      ? triggerLabel(client)
+      : client === "page"
+        ? "Browser"
+        : client === "api"
+          ? "HTTP API"
+          : (agentOf(client)?.name ?? client.trim().split(/\s+/)[0] ?? "")
 
 /** The hour a time falls in, as its ISO prefix: "2026-11-20T17". */
 export const hourOf = (at: string) => at.slice(0, 13)
@@ -259,17 +276,35 @@ export const openActivityHours = Effect.fn("ActivityHours.open")(function* (
 
   let trimmed = ""
 
-  /** One call counted; the first call of each hour drops the hours past KEEP_DAYS. */
-  const count = Effect.fnUntraced(function* (call: Call) {
-    yield* add(call, 1)
+  /** A batch of pre-aggregated hourly counts (e.g. flushed from an AppDO), pruning old hours once. */
+  const countBatch = Effect.fnUntraced(function* (
+    entries: ReadonlyArray<{ readonly call: Call; readonly calls: number }>,
+  ) {
+    if (entries.length === 0) return
 
-    const hour = hourOf(call.at)
+    let newest = ""
 
-    if (hour !== trimmed) {
-      trimmed = hour
-      yield* sql.exec("DELETE FROM activity_hours WHERE hour < ?", cutoff(Date.parse(call.at)))
+    for (const entry of entries) {
+      if (entry.calls <= 0) continue
+
+      yield* add(entry.call, entry.calls)
+
+      const hour = hourOf(entry.call.at)
+
+      if (hour > newest) newest = hour
+    }
+
+    if (newest !== "" && newest !== trimmed) {
+      trimmed = newest
+      yield* sql.exec(
+        "DELETE FROM activity_hours WHERE hour < ?",
+        cutoff(Date.parse(`${newest}:00:00Z`)),
+      )
     }
   })
+
+  /** One call counted; the first call of each hour drops the hours past KEEP_DAYS. */
+  const count = (call: Call) => countBatch([{ call, calls: 1 }])
 
   /** Every count since an hour (its ISO prefix), oldest first, optionally narrowed to one source, person or credential. */
   const since = (hour: string, scope?: HourScope) =>
@@ -286,7 +321,7 @@ export const openActivityHours = Effect.fn("ActivityHours.open")(function* (
       scope?.credential ?? null,
     )
 
-  return { count, since, fill }
+  return { count, countBatch, since, fill }
 })
 
 export type ActivityHours = Effect.Success<ReturnType<typeof openActivityHours>>

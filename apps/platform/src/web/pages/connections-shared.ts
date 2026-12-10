@@ -74,7 +74,7 @@ export const needsAppOf = (view: ConnectionView, admin: boolean) => admin && vie
 
 export const scopeWords = (scope: string) =>
   /write|modify|manage|admin|delete|send|compose/i.test(scope)
-    ? "write access"
+    ? "edit access"
     : /read/i.test(scope)
       ? "read access"
       : "more access"
@@ -294,6 +294,103 @@ export const doing = (
 
 export const toolTitle = (t: ConnectionView["tools"][number]): SafeHtml =>
   html`<span class="tname" title="${t.tool}">${toolSaid(t.tool, t.description).name}</span>`
+
+export const byTitle = (tools: ConnectionView["tools"]) =>
+  tools.toSorted(
+    (x, y) =>
+      toolSaid(x.tool, x.description).name.localeCompare(toolSaid(y.tool, y.description).name) ||
+      x.tool.localeCompare(y.tool),
+  )
+
+/** A connection's tools for someone who doesn't have it: what reads and what edits, A to Z, five of each until Show all. */
+export const toolsOffHtml = (tools: ConnectionView["tools"]): SafeHtml => {
+  const sorted = byTitle(tools)
+  const reads = sorted.filter((t) => t.readOnly)
+  const edits = sorted.filter((t) => !t.readOnly)
+  const each = reads.length > 0 && edits.length > 0 ? 5 : 10
+
+  const group = (title: string, list: typeof tools): SafeHtml =>
+    list.length === 0
+      ? html``
+      : html`<div class="tgroup">
+          <h3>${title} <span class="n">${list.length}</span></h3>
+          <ul>
+            ${list.map((t, i) => html`<li${i < each ? "" : html` hidden`}>${toolTitle(t)}</li>`)}
+          </ul>
+        </div>`
+
+  return html`<section id="tools" class="tools-off">
+    <header><h2>Tools</h2></header>
+    <div class="tgroups">${group("Read", reads)}${group("Edit", edits)}</div>
+    ${
+      reads.length > each || edits.length > each
+        ? html`<button class="btn btn-secondary" type="button" data-showall>
+            Show all ${tools.length} tools
+          </button>`
+        : ""
+    }
+  </section>`
+}
+
+/** Past this many tools, a connection's list gets a search field. */
+const TOOLS_FILTERED = 8
+
+const toolGroup = (
+  kind: "read" | "edit",
+  title: string,
+  list: ReadonlyArray<SafeHtml>,
+  open: boolean,
+  toggle: SafeHtml = html``,
+): SafeHtml =>
+  list.length === 0
+    ? html``
+    : html`<div class="tool-group" data-group="${kind}">
+        <div class="list trows acc-grp" data-open="${open ? "true" : "false"}">
+          <div class="acc-head">
+            <button class="acc-trigger" type="button" aria-expanded="${open ? "true" : "false"}">
+              ${icon("chevronDown")}<b>${title}</b>
+            </button>
+            ${toggle}
+          </div>
+          <div class="acc-body">${list}</div>
+        </div>
+      </div>`
+
+type ToolSection = {
+  readonly rows: ReadonlyArray<SafeHtml>
+  readonly open: boolean
+  readonly toggle: SafeHtml
+}
+
+/**
+ * A connection's Tools: for a long list, a search field, then collapsible Read and Edit cards with a master switch
+ * and a switch per tool (TOOLS_SCRIPT filters rows, expands matches, and toggles cards in the page).
+ */
+export const toolsHtml = (read: ToolSection, edit: ToolSection): SafeHtml => {
+  const n = read.rows.length + edit.rows.length
+
+  const bar =
+    n <= TOOLS_FILTERED
+      ? html``
+      : html`<div class="tbar">
+          <label class="find"
+            >${icon("search")}<input
+              class="input"
+              id="tool-find"
+              type="search"
+              placeholder="Find a tool"
+              autocomplete="off"
+              aria-label="Find a tool"
+          /></label>
+        </div>`
+
+  return html`<section id="tools">
+    <header><h2>Tools</h2></header>
+    ${bar}
+    ${toolGroup("read", "Read", read.rows, read.open, read.toggle)}${toolGroup("edit", "Edit", edit.rows, edit.open, edit.toggle)}
+    <p class="muted" id="tools-none" hidden>No tool matches.</p>
+  </section>`
+}
 
 export const workspaceTokenRow = (
   view: ConnectionView,

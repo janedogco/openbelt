@@ -91,6 +91,7 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
   const QUOTA_CACHE_MS = 10_000
   const QUOTA_HEADROOM = 64 * 1024
   let reported = { bytes: -1, at: 0, workspace: 0 }
+  let untrackedBytes = 0
 
   const storageFull: (
     trace: string,
@@ -150,6 +151,7 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
         workspace: yield* workspaceStub(workspace).dataUsage(state.id.toString(), bytes),
       }
     else reported = { bytes, at: Date.now(), workspace: 0 }
+    untrackedBytes = 0
 
     const full =
       free !== undefined && free < limits.floor
@@ -183,10 +185,30 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
     return full.message
   })
 
-  const storageCommit: () => Effect.Effect<void, Refused, Runtime.HoldingTurn> = Effect.fnUntraced(
-    function* () {
+  const storageCommit: (addedBytes?: number) => Effect.Effect<void, Refused, Runtime.HoldingTurn> =
+    Effect.fnUntraced(function* (addedBytes?: number) {
       const { live } = deps.access()
       const limits = Runtime.dataLimits
+      const free = yield* Effect.promise(Runtime.dataDiskFree)
+
+      if (addedBytes !== undefined && reported.bytes >= 0) {
+        // Conservative 4x upper bound (row + 3 secondary indexes + page overhead) so skipping PRAGMA page_count can never cross a cap.
+        const delta = Math.max(4096, addedBytes * 4)
+        const projected = reported.bytes + untrackedBytes + delta
+        const projectedWorkspace = reported.workspace + untrackedBytes + delta
+
+        if (
+          Date.now() - reported.at < QUOTA_CACHE_MS &&
+          free !== undefined &&
+          free >= limits.floor &&
+          (limits.app === 0 || projected < limits.app) &&
+          (limits.workspace === 0 || projectedWorkspace < limits.workspace)
+        ) {
+          untrackedBytes += delta
+
+          return undefined
+        }
+      }
 
       const used = sql
         .exec<{ n: number }>(
@@ -208,7 +230,6 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
       }
 
       const workspace = workspaceId()
-      const free = yield* Effect.promise(Runtime.dataDiskFree)
       let message: string | undefined
 
       if (free === undefined || free < limits.floor)
@@ -236,8 +257,16 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
             message =
               reserved.message ??
               `the workspace's apps hold or would hold ${sizeOf(reserved.total)}, over the workspace cap (OPENBELT_DATA_WORKSPACE_MB). Nothing was written; use a smaller batch or delete documents.`
-          else reported = { bytes, at: now, workspace: reserved.total }
+          else {
+            reported = { bytes, at: now, workspace: reserved.total }
+            untrackedBytes = 0
+          }
+        } else {
+          untrackedBytes = 0
         }
+      } else {
+        reported = { bytes, at: Date.now(), workspace: 0 }
+        untrackedBytes = 0
       }
 
       if (message !== undefined) {
@@ -247,8 +276,7 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
       }
 
       return undefined
-    },
-  )
+    })
 
   const configOf = Effect.fnUntraced(function* (env: string | undefined) {
     const { versions, dataOf } = deps.access()

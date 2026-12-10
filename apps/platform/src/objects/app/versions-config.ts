@@ -1,12 +1,13 @@
 import type { HoldingTurn } from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
-import * as Option from "effect/Option"
+import * as Predicate from "effect/Predicate"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import { connectionsNamedIn, hostsFetchedIn, secretsNamedIn } from "./capabilities.ts"
+import { isAppCategory } from "@openbelt/model/categories"
 import { member } from "@openbelt/model/contracts"
 import { functionPath } from "./functions-protocol.ts"
-import type { VersionEntry } from "@openbelt/model"
+import type { Json, VersionEntry } from "@openbelt/model"
 import {
   aiEnabledOf,
   aiWebSearchOf,
@@ -99,6 +100,12 @@ export const pathProblem = (path: string) => {
 
 const decodeConfig = Schema.decodeUnknownResult(Schema.fromJsonString(AppConfig))
 
+const decodeObject = Schema.decodeUnknownResult(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
+)
+
+const decodeKnown = Schema.decodeUnknownResult(AppConfig)
+
 const CONFIG_EXAMPLE = `{"description": "one line about the app", "collections": {"expenses": "one doc per expense: {payer, cents, for: [names]}"}, "writable": ["expenses"]}`
 
 const MAX_CONFIG_DEPTH = 32
@@ -122,55 +129,180 @@ const depthOf = (text: string) => {
   return deepest
 }
 
-const decodeObjectOf = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
-)
-
 const decodePublic = Schema.decodeUnknownResult(PublicBlock)
 
 const PUBLIC_EXAMPLE = `"public": {"collections": {"scores": ["read", "create"]}, "functions": {"play": {"secrets": [], "uses": []}}}`
 
+type JsonObject = Readonly<Record<string, Json>>
+
+const isJsonObject = (value: Json | undefined): value is JsonObject =>
+  Predicate.isObject(value) && !Array.isArray(value)
+
+const normalizeCategory = (object: JsonObject) => {
+  const raw = object["category"]
+
+  if (!Predicate.isString(raw) || isAppCategory(raw)) {
+    return { normalized: object, invalidCategory: undefined }
+  }
+
+  const normalized: Record<string, Json> = Object.fromEntries(
+    Object.entries(object).filter(([key]) => key !== "category"),
+  )
+
+  return { normalized, invalidCategory: raw }
+}
+
+const findUnsupportedSchemaKeyword = (
+  node: Json | undefined,
+  path: string,
+  depth = 0,
+): { readonly path: string; readonly key: "pattern" | "format" } | undefined => {
+  if (depth > MAX_CONFIG_DEPTH || !isJsonObject(node)) return undefined
+
+  for (const key of ["pattern", "format"] as const) {
+    if (Object.hasOwn(node, key)) return { path: `${path}.${key}`, key }
+  }
+
+  const props = node["properties"]
+
+  if (isJsonObject(props)) {
+    for (const [prop, child] of Object.entries(props)) {
+      const hit = findUnsupportedSchemaKeyword(child, `${path}.properties.${prop}`, depth + 1)
+
+      if (hit !== undefined) return hit
+    }
+  }
+
+  if (Object.hasOwn(node, "items")) {
+    const hit = findUnsupportedSchemaKeyword(node["items"], `${path}.items`, depth + 1)
+
+    if (hit !== undefined) return hit
+  }
+
+  const anyOf = node["anyOf"]
+
+  if (Array.isArray(anyOf)) {
+    for (let i = 0; i < anyOf.length; i++) {
+      const hit = findUnsupportedSchemaKeyword(anyOf[i], `${path}.anyOf[${i}]`, depth + 1)
+
+      if (hit !== undefined) return hit
+    }
+  }
+
+  const additional = node["additionalProperties"]
+
+  if (isJsonObject(additional)) {
+    const hit = findUnsupportedSchemaKeyword(additional, `${path}.additionalProperties`, depth + 1)
+
+    if (hit !== undefined) return hit
+  }
+
+  return undefined
+}
+
+const specificConfigHint = (object: JsonObject): string | undefined => {
+  if (Object.hasOwn(object, "name")) {
+    return 'unknown key "name": use "title" for the display name shown on cards and in the header (the app\'s URL slug is set by deploy_app\'s app parameter)'
+  }
+
+  const collections = object["collections"]
+
+  if (isJsonObject(collections)) {
+    for (const [col, entry] of Object.entries(collections)) {
+      if (!isJsonObject(entry)) continue
+
+      if (Object.hasOwn(entry, "about")) {
+        return `unknown key "about" at collections.${col}: use "description"`
+      }
+
+      if (Object.hasOwn(entry, "schema")) {
+        const hit = findUnsupportedSchemaKeyword(entry["schema"], `collections.${col}.schema`)
+
+        if (hit !== undefined) {
+          return `"${hit.key}" at ${hit.path} isn't supported in OpenBelt JSON Schemas: validate format in your code or describe it in "description"`
+        }
+      }
+    }
+  }
+
+  const functions = object["functions"]
+
+  if (isJsonObject(functions)) {
+    for (const [fn, entry] of Object.entries(functions)) {
+      if (!isJsonObject(entry)) continue
+
+      for (const field of ["input", "output"] as const) {
+        if (!Object.hasOwn(entry, field)) continue
+
+        const hit = findUnsupportedSchemaKeyword(entry[field], `functions.${fn}.${field}`)
+
+        if (hit !== undefined) {
+          return `"${hit.key}" at ${hit.path} isn't supported in OpenBelt JSON Schemas: validate format in your code or describe it in "description"`
+        }
+      }
+    }
+  }
+
+  return undefined
+}
+
 /** openbelt.json "public" alone, so a mistake there is told in its own words rather than as the whole file's shape. */
-const publicBlockProblem = (text: string) => {
-  const object = decodeObjectOf(text)
+const publicBlockProblem = (object: JsonObject) => {
+  if (!Object.hasOwn(object, "public")) return undefined
 
-  if (Option.isNone(object) || !Object.hasOwn(object.value, "public")) return undefined
-
-  return Result.match(decodePublic(object.value["public"], { onExcessProperty: "error" }), {
+  return Result.match(decodePublic(object["public"], { onExcessProperty: "error" }), {
     onSuccess: () => undefined,
     onFailure: (e) =>
       `openbelt.json "public" isn't valid: ${e.message.replaceAll("Expected no excess property", "unknown key").replaceAll(/\s*\n\s*/g, " ")}. Its shape is ${PUBLIC_EXAMPLE}: each collection with the ops anyone may do there ("read", "create", "update", "delete"), each function with the secrets and connections ("uses") it may use when anyone calls it, [] for none. "public": {} makes only the app's files public (docs({ page: "apps", section: "Public apps" }))`,
   })
 }
 
-const parseWhole = (text: string, publicProblem: string | undefined) =>
-  publicProblem !== undefined
-    ? Result.fail(publicProblem)
-    : depthOf(text) > MAX_CONFIG_DEPTH
-      ? Result.fail(
-          `openbelt.json nests ${depthOf(text)} levels deep, more than the ${MAX_CONFIG_DEPTH} it may: a function's input or output schema rarely needs more than a few. Flatten it, or describe the deep part as {"type": "object"}`,
-        )
-      : Result.mapError(
-          decodeConfig(text, { onExcessProperty: "error" }),
-          (e) =>
-            `openbelt.json isn't valid: ${e.message.replaceAll("Expected no excess property", "unknown key").replaceAll(/\s*\n\s*/g, " ")}. All of it is optional; its shape is ${CONFIG_EXAMPLE} (collections: what a document in each holds, a line or {"description": "...", "schema": {JSON Schema}} that every write there must fit (a JSON Schema here or in a function takes type, properties, required, additionalProperties, items, enum, const, anyOf, minimum, maximum, minLength, maxLength, minItems, maxItems and description, not pattern or format); writable: collections other apps' pages may write to; rules: who may read, create, update and delete in each collection, all four when it has any, e.g. "rules": {"polls": {"read": "anyone", "create": "signedIn", "update": "doc.author == me", "delete": "doc.author == me"}}, see docs({ page: "rules" }); tools: the connection tools its pages call with tools.call, and whose credential each runs with, e.g. "tools": {"linear.list_issues": "viewer", "deepwiki.ask_wiki_question": "workspace"}; functions: each server function, functions/<name>.js, with a line on what it does, its input and result, e.g. "functions": {"vote": "records the caller's vote. input: {option}; returns {counts}"}; schedules: functions the live version runs on a cron, e.g. "schedules": {"digest": {"cron": "0 9 * * 1-5", "timezone": "America/Denver"}}; webhooks: functions outside systems POST to, e.g. "webhooks": {"build": {"verify": "hmac-sha256"}}; triggers: functions run after a change to a collection, e.g. "triggers": {"notify": {"on": "add:members"}}; secrets: API keys its functions send, set with set_secret, e.g. "secrets": {"MAPS_API_KEY": "the maps service's key"} or {"MAPS_API_KEY": {"for": "the maps service's key", "hosts": ["api.example.com"]}}; network: the hosts its functions may fetch, e.g. "network": ["api.example.com", "localhost:4599"]; uses: the workspace's connections its functions call, e.g. "uses": {"deepwiki": "answers questions about a repo"}; card: what a link preview shows to someone not signed in, "private" (the default: the workspace only) or "public" (the app's own card: its name, description and a look at its page); color: its colour, behind its icon and on its link preview card, e.g. "color": "#2563eb"; icon: a Lucide icon for its tile, e.g. "icon": "scissors"; title: its human-readable display name shown on cards and in the header, separate from its URL slug, e.g. "title": "STL Studio"; category: its category on the Apps page, one of "productivity", "business", "finance", "communication", "data", "creative", "websites", "developer", "personal", "games"; tags: up to ${CONFIG_LIMITS.tags} short lowercase search tags, e.g. "tags": ["video", "3d"]; desktop: optional OpenBelt Desktop capabilities (floating, tray, menuBar, startAtLogin, shortcuts, notify, capture, clipboard, width, height, titleBar), e.g. "desktop": {"floating": true, "tray": true, "shortcuts": ["Alt+Shift+J"], "notify": true, "capture": true, "clipboard": true}; public: the app for anyone on the public host, with what they may reach, e.g. ${PUBLIC_EXAMPLE}; a function's entry can also be {"description": "...", "kind": "query", "internal": true, "http": true, "input": {JSON Schema}, "output": {JSON Schema}}, where internal: true lets only the app's own code run it and http: true (or {"methods": ["GET", "POST"]}) serves it at /_http/<name> with a Web Request and Response). Limits: title up to ${CONFIG_LIMITS.title} characters, description up to ${CONFIG_LIMITS.description} characters, each collection's line up to ${CONFIG_LIMITS.collection}, each function's up to ${CONFIG_LIMITS.function}; collection names are 1-40 lowercase letters, digits, "_" and "-".`,
-        )
+const configInvalidMessage = (detail: string) =>
+  `openbelt.json isn't valid: ${detail}. All of it is optional; its shape is ${CONFIG_EXAMPLE} (collections: what a document in each holds, a line or {"description": "...", "schema": {JSON Schema}} that every write there must fit (a JSON Schema here or in a function takes type, properties, required, additionalProperties, items, enum, const, anyOf, minimum, maximum, minLength, maxLength, minItems, maxItems and description, not pattern or format); writable: collections other apps' pages may write to; rules: who may read, create, update and delete in each collection, all four when it has any, e.g. "rules": {"polls": {"read": "anyone", "create": "signedIn", "update": "doc.author == me", "delete": "doc.author == me"}}, see docs({ page: "rules" }); tools: the connection tools its pages call with tools.call, and whose credential each runs with, e.g. "tools": {"linear.list_issues": "viewer", "deepwiki.ask_wiki_question": "workspace"}; functions: each server function, functions/<name>.js, with a line on what it does, its input and result, e.g. "functions": {"vote": "records the caller's vote. input: {option}; returns {counts}"}; schedules: functions the live version runs on a cron, e.g. "schedules": {"digest": {"cron": "0 9 * * 1-5", "timezone": "America/Denver"}}; webhooks: functions outside systems POST to, e.g. "webhooks": {"build": {"verify": "hmac-sha256"}}; triggers: functions run after a change to a collection, e.g. "triggers": {"notify": {"on": "add:members"}}; secrets: API keys its functions send, set with set_secret, e.g. "secrets": {"MAPS_API_KEY": "the maps service's key"} or {"MAPS_API_KEY": {"for": "the maps service's key", "hosts": ["api.example.com"]}}; network: the hosts its functions may fetch, e.g. "network": ["api.example.com", "localhost:4599"]; uses: the workspace's connections its functions call, e.g. "uses": {"deepwiki": "answers questions about a repo"}; card: what a link preview shows to someone not signed in, "private" (the default: the workspace only) or "public" (the app's own card: its name, description and a look at its page); color: its colour, behind its icon and on its link preview card, e.g. "color": "#2563eb"; icon: a Lucide icon for its tile, e.g. "icon": "scissors"; title: its human-readable display name shown on cards and in the header, separate from its URL slug, e.g. "title": "STL Studio"; category: its category on the Apps page, one of "productivity", "business", "finance", "communication", "data", "creative", "websites", "developer", "personal", "games"; tags: up to ${CONFIG_LIMITS.tags} short lowercase search tags, e.g. "tags": ["video", "3d"]; desktop: optional OpenBelt Desktop capabilities (floating, tray, menuBar, startAtLogin, shortcuts, notify, capture, clipboard, width, height, titleBar), e.g. "desktop": {"floating": true, "tray": true, "shortcuts": ["Alt+Shift+J"], "notify": true, "capture": true, "clipboard": true}; public: the app for anyone on the public host, with what they may reach, e.g. ${PUBLIC_EXAMPLE}; a function's entry can also be {"description": "...", "kind": "query", "internal": true, "http": true, "input": {JSON Schema}, "output": {JSON Schema}}, where internal: true lets only the app's own code run it and http: true (or {"methods": ["GET", "POST"]}) serves it at /_http/<name> with a Web Request and Response). Limits: title up to ${CONFIG_LIMITS.title} characters, description up to ${CONFIG_LIMITS.description} characters, each collection's line up to ${CONFIG_LIMITS.collection}, each function's up to ${CONFIG_LIMITS.function}; collection names are 1-40 lowercase letters, digits, "_" and "-".`
 
-const parseConfig = (text: string) => parseWhole(text, publicBlockProblem(text))
+const parseConfig = (text: string) => {
+  if (depthOf(text) > MAX_CONFIG_DEPTH) {
+    return Result.fail(
+      `openbelt.json nests ${depthOf(text)} levels deep, more than the ${MAX_CONFIG_DEPTH} it may: a function's input or output schema rarely needs more than a few. Flatten it, or describe the deep part as {"type": "object"}`,
+    )
+  }
+
+  const parsedObject = decodeObject(text)
+
+  if (Result.isFailure(parsedObject)) {
+    return Result.mapError(decodeConfig(text, { onExcessProperty: "error" }), (e) =>
+      configInvalidMessage(
+        e.message
+          .replaceAll("Expected no excess property", "unknown key")
+          .replaceAll(/\s*\n\s*/g, " "),
+      ),
+    )
+  }
+
+  const publicProblem = publicBlockProblem(parsedObject.success)
+
+  if (publicProblem !== undefined) return Result.fail(publicProblem)
+
+  const { normalized } = normalizeCategory(parsedObject.success)
+
+  return Result.mapError(decodeKnown(normalized, { onExcessProperty: "error" }), (e) =>
+    configInvalidMessage(
+      specificConfigHint(normalized) ??
+        e.message
+          .replaceAll("Expected no excess property", "unknown key")
+          .replaceAll(/\s*\n\s*/g, " "),
+    ),
+  )
+}
 
 const KNOWN_KEYS = new Set(Object.keys(AppConfig.fields))
-
-const decodeObject = Schema.decodeUnknownResult(
-  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
-)
-
-const decodeKnown = Schema.decodeUnknownResult(AppConfig)
 
 export type StoredConfig =
   | {
       readonly kind: "read"
       readonly config: AppConfig
       readonly skipped: ReadonlyArray<string>
+      readonly invalidCategory?: string | undefined
     }
   | { readonly kind: "unreadable"; readonly problem: string }
 
@@ -182,21 +314,24 @@ export const readConfig = (text: string, version: string): StoredConfig => {
 
   return Result.match(decodeObject(text), {
     onFailure: (e) => unreadable(e.message),
-    onSuccess: (object) =>
-      Result.match(
-        decodeKnown(
-          Object.fromEntries(Object.entries(object).filter(([key]) => KNOWN_KEYS.has(key))),
-          { onExcessProperty: "error" },
-        ),
-        {
-          onFailure: (e) => unreadable(e.message),
-          onSuccess: (config): StoredConfig => ({
-            kind: "read",
-            config,
-            skipped: Object.keys(object).filter((key) => !KNOWN_KEYS.has(key)),
-          }),
+    onSuccess: (object) => {
+      const known = Object.fromEntries(
+        Object.entries(object).filter(([key]) => KNOWN_KEYS.has(key)),
+      )
+
+      const { normalized, invalidCategory } = normalizeCategory(known)
+
+      return Result.match(decodeKnown(normalized, { onExcessProperty: "error" }), {
+        onFailure: (e) => unreadable(e.message),
+        onSuccess: (config): StoredConfig => {
+          const skipped = Object.keys(object).filter((key) => !KNOWN_KEYS.has(key))
+
+          if (invalidCategory === undefined) return { kind: "read", config, skipped }
+
+          return { kind: "read", config, skipped, invalidCategory }
         },
-      ),
+      })
+    },
   })
 }
 

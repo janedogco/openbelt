@@ -288,13 +288,14 @@ export const jsonBody = Effect.fnUntraced(function* (what: string) {
   if (bytes.kind === "cut") return yield* new Refused({ message: `${CUT_OFF}: ${what}` })
 
   const text = new TextDecoder().decode(bytes.bytes)
-  const body = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))(text)
 
-  if (Option.isNone(body)) {
+  try {
+    const parsed: Json = JSON.parse(text)
+
+    return parsed
+  } catch {
     return yield* new Refused({ message: `the body must be JSON: ${what}` })
   }
-
-  return body.value
 })
 
 /** The ops a write method may be on the public host (a PUT creates a missing document, else updates it). */

@@ -2,6 +2,7 @@ import { renderClient } from "@openbelt/client/inline"
 import addPeopleScriptSource from "@openbelt/client/pages-groups-add.browser.js" with { type: "text" }
 import membersScriptSource from "@openbelt/client/pages-groups-members.browser.js" with { type: "text" }
 import { TINT_STYLE_JS } from "../../lib/colors.ts"
+import { connectionsEnabled } from "../../lib/features.ts"
 import { connectionLabel, headingHtml, icon, sub, tiles } from "../home/index.ts"
 import { html, joinHtml, renderHtml, type SafeHtml } from "../ui/html.ts"
 import type { Level } from "@openbelt/model"
@@ -455,10 +456,14 @@ export const groupPage = (
       ${foot}
     </section>
     ${addSheet}
-    <section id="levels" class="pp-levels">
-      <header class="sect"><h2>What this group can use</h2></header>
-      ${levels}
-    </section>
+    ${
+      connectionsEnabled()
+        ? html`<section id="levels" class="pp-levels">
+            <header class="sect"><h2>What this group can use</h2></header>
+            ${levels}
+          </section>`
+        : ""
+    }
     ${remove} ${iconForm}`
 
   return shell(

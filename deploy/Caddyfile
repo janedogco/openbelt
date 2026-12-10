@@ -12,6 +12,17 @@ https:// {
 	tls {$OPENBELT_TLS:} {
 		on_demand
 	}
+	# The operator's routes (/_ops/*: tokens, sign-in links, logs, metrics) are not served through this proxy: anyone asking gets a
+	# 404 before the platform sees the request, so a leaked OPENBELT_ADMIN_TOKEN is no use from the internet. Call them on this
+	# machine instead, at the platform's own port, which compose.yaml publishes on 127.0.0.1 (OPENBELT_BIND):
+	#   curl http://127.0.0.1:1337/_ops/logs -H "Host: acme.<OPENBELT_HOST>" -H "X-Forwarded-Proto: https" \
+	#     -H "Authorization: Bearer <OPENBELT_ADMIN_TOKEN>"
+	@ops path /_ops/*
+	respond @ops 404
+	# A visitor's own claim of who they are is dropped: OpenBelt believes these headers from the proxy in front of it.
+	request_header -Tailscale-User-Login
+	request_header -Tailscale-User-Name
+	request_header -Tailscale-User-Profile-Pic
 	# Requests wait while the platform restarts (an upgrade: docker compose up -d), as scripts/ops/deploy/proxy.ts has it for a server.
 	reverse_proxy openbelt:{$OPENBELT_PORT:1337} {
 		lb_try_duration 30s

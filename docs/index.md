@@ -71,5 +71,6 @@ Each app runs in its own Durable Object backed by SQLite, keeping its files, ver
 - **[Run on Tailscale](./tailnet.md)**: Run OpenBelt on macOS or Linux for your Tailscale tailnet with automatic Tailscale sign-in, safe upgrades, rollbacks, and local backups.
 - **[Feature flags](./feature-flags.md)**: Every OpenBelt feature toggle and capability gate, its defaults across dev, self-hosted, and hosted deploys, and how to add a new flag.
 - **[Architecture](./architecture.md)**: How OpenBelt is built: the gateway, Durable Objects on per-object SQLite files, the turn-based runtime, QuickJS sandboxes, and configuration reference.
+- **[Platform plugins](./plugins.md)**: Extend a self-hosted OpenBelt server with local plugins: lifecycle hooks, HTTP routes, MCP tools and prompts, workspace banners, KV storage, and live hot-reload.
 
 <!-- generated:docs-index:end -->

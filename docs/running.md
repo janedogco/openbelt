@@ -48,8 +48,10 @@ One configured domain may never be a subdomain of another; OpenBelt refuses that
 Run the bundled Caddy proxy (`deploy/Caddyfile`) on ports 80 and 443 while keeping OpenBelt bound to `127.0.0.1`:
 
 ```sh
-OPENBELT_HOST=openbelt.example.com OPENBELT_BIND=127.0.0.1 docker compose --profile tls up -d
+OPENBELT_SIGNIN=email OPENBELT_HOST=openbelt.example.com OPENBELT_BIND=127.0.0.1 docker compose --profile tls up -d
 ```
+
+The bundled proxy needs `OPENBELT_SIGNIN=email`. Under Compose's default (`tailscale`), OpenBelt answers `403` to every page that comes through this proxy, because the proxy says nothing about who is viewing.
 
 - **On-demand certificates.** Caddy queries `/_tls/ask` before issuing a Let's Encrypt certificate. OpenBelt approves only `OPENBELT_HOST`, `OPENBELT_BASE_HOST`, the default workspace, active workspaces, and existing apps, so random hostnames cost nothing.
 - **Wildcard certificates.** Let's Encrypt caps new certificates at 50 per registered domain per week. Once you host more than a few dozen apps, or when serving `OPENBELT_PUBLIC_HOST`, use a DNS-challenge build of Caddy (`deploy/caddy.Dockerfile`) with `CLOUDFLARE_DNS_API_TOKEN` for a single `*.<domain>` certificate, or place the domain behind Cloudflare's proxy.
@@ -66,10 +68,18 @@ Choose how OpenBelt identifies people with `OPENBELT_SIGNIN` (see [Who is viewin
 | `email`     | 6-digit email codes, optional Google OAuth, and optional company OIDC SSO.                                                    | `OPENBELT_MAIL_TOKEN`, `OPENBELT_MAIL_ACCOUNT`, `OPENBELT_GOOGLE_CLIENT_ID` / `_SECRET`, `OPENBELT_SSO_ISSUER` / `_CLIENT_ID` / `_SECRET`.       |
 | `local`     | Automatic loopback-only sign-in as your local OS user (`<user>@localhost`, workspace admin).                                  | Binds `127.0.0.1` by default; refuses non-loopback `OPENBELT_BIND` or proxied requests. Optional: `OPENBELT_LOCAL_EMAIL`, `OPENBELT_LOCAL_NAME`. |
 
+- **Who can join.** A workspace made on your own server (one claimed with the `/_ops/claims` link below) starts open: under `OPENBELT_SIGNIN=email`, anyone who signs in with any email address joins it as a member on their first visit. To let in only the people you invite, run `openbelt workspace joining invite` or change it on **Settings > People** ([Joining](./people.md#joining-open-or-invite-only)).
 - **Closing sign-ups.** Under `OPENBELT_SIGNIN=email`, set `OPENBELT_SIGNIN_ALLOW` to a comma-separated list of allowed emails and `@domains` (for example, `ada@acme.com,@acme.com`) to restrict new sign-ins without logging out existing sessions.
-- **Operator routes.** `/_ops/*` routes require `Authorization: Bearer <OPENBELT_ADMIN_TOKEN>`. Restrict `/_ops/*` to loopback or your private tailnet at the reverse proxy.
+- **Operator routes.** `/_ops/*` routes require `Authorization: Bearer <OPENBELT_ADMIN_TOKEN>`. The bundled proxy (`deploy/Caddyfile`) answers `404` to `/_ops/*`, so a leaked admin token is no use from the internet. Call these routes on the server itself, at OpenBelt's own port. `Host` names the workspace, and `X-Forwarded-Proto: https` makes the links in the answer use your public address. On a new server under `OPENBELT_SIGNIN=email`, this makes the link that signs in the first workspace admin:
+
+```sh
+curl -X POST http://127.0.0.1:1337/_ops/claims \
+  -H "Host: acme.openbelt.example.com" -H "X-Forwarded-Proto: https" \
+  -H "Authorization: Bearer $OPENBELT_ADMIN_TOKEN"
+```
+
+- **Your own proxy.** Refuse `/_ops/*` there too, or allow it only from loopback or your private tailnet.
 - **Sessions.** Set `OPENBELT_SESSION_SECRET` separately from `OPENBELT_ADMIN_TOKEN` so an admin token leak cannot forge browser sessions.
-- **Trial workspaces.** `OPENBELT_TRIALS=on` (under `OPENBELT_SIGNIN=email`, off by default) lets unauthenticated agents create temporary unclaimed workspaces via `POST /trial`. Leave this off on public hosts unless you have dedicated domains and proxy-enforced rate limits.
 
 ### Processes, sandboxes, and browsers
 
@@ -87,7 +97,7 @@ Pull the new image and recreate the container while keeping the `openbelt-data` 
 docker compose pull && docker compose up -d
 ```
 
-On `SIGTERM`, the server performs an ordered shutdown (`packages/runtime/src/shutdown.ts`): `/_health` returns `503` for 600 ms while requests finish (up to 5 s), Durable Objects flush and sleep (up to 6 s), sandbox processes stop, and OTLP batches flush (typically 1 to 4 seconds, 22 s maximum). Keep `stop_grace_period` at `30s` or higher so Docker never cuts a clean shutdown short.
+On `SIGTERM`, the server performs an ordered shutdown (`packages/runtime/src/shutdown.ts`): `/_health` returns `503` for 600 ms while requests finish (up to 5 s), Durable Objects flush and sleep (up to 6 s), sandbox processes stop, and OTLP batches flush (typically 1 to 4 seconds, 22 s maximum). Keep `stop_grace_period` at `30s` or higher so Docker never cuts a clean shutdown short. With `OPENBELT_PROCESSES` above 1, a `SIGTERM` that arrives while the processes are still starting is kept until each one serves, then the same shutdown runs: a process that has not started serving yet can already hold objects the others call.
 
 To upgrade without client errors, configure your reverse proxy to hold incoming requests while the container restarts and retry once `/_health` returns `200`:
 
@@ -119,7 +129,7 @@ Install and start the latest compiled server archive in one command:
 curl -fsSL https://openbelt.com/server | sh
 ```
 
-The installer verifies `SHA256SUMS`, unpacks the release under `~/.local/share/openbelt/server`, links `~/.local/bin/openbelt-server` (and `~/.local/bin/openbelt` from the bundled CLI if not already installed), starts the server in the background at `http://acme.localhost:1337` with `OPENBELT_SIGNIN=local` on `127.0.0.1` (automatically picking the next free port if `1337` is busy), and offers to connect local AI agents in the same terminal. Pass `--dry-run` to check the download, `--install-only` to install without starting it, `--foreground` to stay attached, or `--no-agents` to skip agent setup (`apps/platform/src/web/public/server-install.sh`).
+The installer verifies `SHA256SUMS`, unpacks the release under `~/.local/share/openbelt/server`, links `~/.local/bin/openbelt-server` (and `~/.local/bin/openbelt` from the bundled CLI if not already installed), starts the server in the background at `http://acme.localhost:1337` with `OPENBELT_SIGNIN=local` on `127.0.0.1` (automatically picking the next free port if `1337` is busy), and offers to connect local AI agents in the same terminal. Run without a terminal (CI, an agent's shell), it prints `Connect an agent: openbelt install <url>` instead of asking. Pass `--dry-run` to check the download, `--install-only` to install without starting it, `--foreground` to stay attached, or `--no-agents` to skip agent setup (`apps/platform/src/plugins/builtin/downloads/server-install.sh`).
 
 Manage the background server or run it manually in the foreground (for systemd or your own domain):
 
@@ -129,10 +139,37 @@ openbelt-server logs -f
 openbelt-server restart
 openbelt-server stop
 openbelt-server token
-OPENBELT_HOST=openbelt.example.com OPENBELT_DATA=/var/lib/openbelt openbelt-server
+OPENBELT_SIGNIN=email OPENBELT_BIND=127.0.0.1 OPENBELT_FRONT_DOOR_SECRET="$(openssl rand -hex 32)" \
+  OPENBELT_HOST=openbelt.example.com OPENBELT_DATA=/var/lib/openbelt openbelt-server
 ```
 
+- **Behind a reverse proxy, set the sign-in mode.** Without `OPENBELT_SIGNIN` the server runs in local mode, which listens on `127.0.0.1` only and answers `403` to every page a proxy forwards (a request with `X-Forwarded-For`). Use `OPENBELT_SIGNIN=email` or `tailscale` ([Sign-in and access](#sign-in-and-access)).
+- **With the proxy on the same machine, set `OPENBELT_FRONT_DOOR_SECRET`.** Without it, OpenBelt treats every loopback request as coming from a trusted front door and believes its `Tailscale-User-Login` header, which a plain reverse proxy passes on from the visitor. With the secret set, OpenBelt believes that header, and `X-Forwarded-For`, only on a request that carries the secret in `X-OpenBelt-Front-Door`. A proxy that sends the secret must also remove `Tailscale-User-Login` and `Tailscale-User-Name` from incoming requests and set `X-Forwarded-For` itself.
+- **Data.** The installed server keeps its data in `~/.openbelt/data` (`OPENBELT_DATA` moves it). Its log (`server.log`) and the generated `admin-token.key` and `secrets.key` are in `~/.openbelt/data/openbelt/`.
+- **After a reboot.** The background server is a detached process, not a system service: it does not start again after a reboot. Run `openbelt-server start` again, or run `openbelt-server` in the foreground under a service manager such as systemd.
+
 Re-running the installer (or `openbelt-server start` after upgrading the binary) automatically stops the old background server and restarts the new version on the same port.
+
+The installer takes the latest release. To install one release, such as the one before an upgrade you want to test or go back from, give it that release's download address:
+
+```sh
+curl -fsSL https://openbelt.com/server |
+  OPENBELT_SERVER_BASE_URL=https://github.com/janedogco/openbelt/releases/download/v2026.12.07.0023 sh
+```
+
+Every release and its tag is on [the releases page](https://github.com/janedogco/openbelt/releases). `OPENBELT_SERVER_DIR` moves the server's files (default `~/.local/share/openbelt/server`) and `OPENBELT_INSTALL_DIR` the `openbelt-server` and `openbelt` links (default `~/.local/bin`). The note on going back under [Zero-downtime upgrades and restarts](#zero-downtime-upgrades-and-restarts) applies here too.
+
+### From local mode to email sign-in
+
+A workspace made in local mode has one admin, `<user>@localhost`, who also owns its apps. Both stay that way under email sign-in, and no mail reaches that address, so make your real address an admin before you switch. On the running local server:
+
+```sh
+curl -X POST http://acme.localhost:1337/_ops/workspace-admins \
+  -H "Authorization: Bearer $(cat ~/.openbelt/data/openbelt/admin-token.key)" \
+  -H "content-type: application/json" -d '{"email": "ada@example.com"}'
+```
+
+`openbelt people invite ada@example.com --role admin` and the invite form on **Settings > People** do the same. Then restart with `OPENBELT_SIGNIN=email` and sign in as that address. The apps keep `<user>@localhost` as their owner; a workspace admin can deploy, change and delete every app ([People & groups](./people.md#who-can-do-what)). On a new install, start the server with `OPENBELT_LOCAL_EMAIL=ada@example.com` instead: local mode then signs you in as that address, and it is the workspace's admin from the first request.
 
 Each archive contains `openbelt-server` (a self-contained Bun executable), `VERSION`, and the runtime assets (`brand/`, `docs/`, starters, QuickJS WASM, icons, and CLI builds). It accepts the exact same `OPENBELT_*` environment variables as Docker and includes built-in backup commands:
 
@@ -175,6 +212,8 @@ The command holds `<data>/.snapshot.lock` so no SQLite file checkpoints or close
 ```sh
 openbelt-server data restore /var/backups/snap-1 --data /var/lib/openbelt
 ```
+
+Without `--data`, both commands use `OPENBELT_DATA`, or `~/.openbelt/data` when it is unset. That is where the installed server keeps its data, so there `openbelt-server data backup <dest>` and `openbelt-server data restore <backup>` need no flag. `--data` is the data directory (the folder that holds the namespace folders), not the `Data` folder `openbelt-server status` prints: both commands refuse a namespace folder and name the folder to pass. `data backup` creates the missing parent folders of `<dest>`.
 
 #### Continuous S3 / R2 replication
 
@@ -227,6 +266,8 @@ The server keeps recent logs (`OPENBELT_KEEP_LOGS`, default `20000`) and spans (
 | `GET /_ops/turns`            | Active and queued Durable Object turns (useful for diagnosing a stuck object; `POST /_ops/turns/release?id=<id>` breaks glass).                                                                         |
 | `GET /_ops/metrics`          | Prometheus metrics (`openbelt_http_*`, `openbelt_function_*`, `openbelt_mcp_tool_calls_*`, `openbelt_object_commits_total`, `openbelt_sandbox_*`, `openbelt_file_*`, `openbelt_turn_violations_total`). |
 | `POST /_ops/catalog/refresh` | Re-fetches `OPENBELT_CATALOG_URL` immediately using `If-None-Match` and updates the in-memory provider catalog snapshot.                                                                                |
+| `GET /_ops/plugins`          | Lists built-in and local platform plugins, their status (`active`, `fallback`, `failed`), hook counts, routes, MCP tools/prompts, and UI slots ([Platform plugins](./plugins.md)).                      |
+| `POST /_ops/plugins/reload`  | Re-reads configured `OPENBELT_PLUGINS`, reloads changed plugins without dropping live WebSockets or MCP sessions, and broadcasts the reload to all workers under `OPENBELT_PROCESSES > 1`.              |
 
 Set `OPENBELT_DB_TRACE` (`sampled` default: 1 in 16 traces, `all`, or `off`) to include SQLite worker queue and execution timings in traces.
 
@@ -278,7 +319,6 @@ Workspace admins can browse MCP calls and connection calls together in **Setting
 | `OPENBELT_RATE_WRITES_PER_MINUTE`            | `3000`        | Mutating requests per minute per person/workspace or anonymous IP.                                   |
 | `OPENBELT_RATE_IP_EMERGENCY_PER_MINUTE`      | `30000`       | Emergency per-IP ceiling across all traffic on each process.                                         |
 | `OPENBELT_DEPLOYS_PER_HOUR`                  | `1000`        | Deploy attempts per hour per person/workspace.                                                       |
-| `OPENBELT_FEEDBACK_PER_DAY`                  | `100`         | `feedback_submit` reports per workspace in 24 hours.                                                 |
 | `OPENBELT_SANDBOX_RUNS` / `_TENANT_RUNS`     | `16` / `6`    | Concurrent sandbox runs machine-wide / per workspace.                                                |
 | `OPENBELT_SANDBOX_PARKED` / `_TENANT_PARKED` | `16` / `8`    | Runs parked waiting on `ctx.call` machine-wide / per workspace.                                      |
 | `OPENBELT_SANDBOX_MACHINE_PROCESSES`         | `16`          | Maximum idle sandbox processes kept warm (~60 MB each at rest).                                      |
@@ -298,4 +338,4 @@ MCP requests are capped at 64 MB (`413` past that), upstream connection replies 
 | Kernel panic or power cut (disk intact)       | Same as `SIGKILL`, minus at most ~1 s of unsynced WAL writes (0 under `OPENBELT_LOCAL_DB_SYNC=FULL`).                                          |
 | Machine loss (disk lost)                      | Attach the persistent volume to a new VM, or restore from `OPENBELT_BACKUP_URL` with `restore-backup` and the original `OPENBELT_SECRETS_KEY`. |
 
-For a private single-machine install over Tailscale, see [Run on Tailscale](./tailnet.md). For every environment toggle and capability gate, see [Feature flags](./feature-flags.md) and [Architecture](./architecture.md#configuration).
+For a private single-machine install over Tailscale, see [Run on Tailscale](./tailnet.md). To extend a self-hosted server with hooks, routes, MCP tools, or custom mail delivery, see [Platform plugins](./plugins.md). For every environment toggle and capability gate, see [Feature flags](./feature-flags.md) and [Architecture](./architecture.md#configuration).

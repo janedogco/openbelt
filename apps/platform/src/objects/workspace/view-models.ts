@@ -209,6 +209,8 @@ export const adminSaid = (
         return `Added ${people.length === 1 ? people[0] : `${people.length} people`} to ${asked["group"]}.`
       }),
       Match.when("groups/remove", () => `Took ${asked["person"]} out of ${asked["group"]}.`),
+    )
+    .pipe(
       Match.when(
         "people/tokens/revoke",
         () => `Revoked token ${asked["id"]}: an agent using it is refused now.`,
@@ -267,13 +269,6 @@ export const adminSaid = (
           ? `Added ${label}. People connect their own the first time an agent or app needs it.`
           : `Added ${label}. Open it to connect the workspace's account, once, for everyone.`
       }),
-    )
-    .pipe(
-      Match.when(Match.is("billing/checkout", "billing/portal"), (done) =>
-        done === "billing/checkout"
-          ? "Opening Stripe Checkout."
-          : "Opening the Stripe billing portal.",
-      ),
       Match.exhaustive,
     )
 

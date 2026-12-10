@@ -1,5 +1,5 @@
 import { cappedBody } from "../objects/app/index.ts"
-import { deviceRoute } from "./device.ts"
+import { platformPlugins } from "../plugins/kernel/index.ts"
 import {
   basicOf,
   decodeAuthorize,
@@ -14,6 +14,7 @@ import { heldFromForm, type Json, type Workspace } from "@openbelt/model"
 import {
   APP_OPEN_SCOPE,
   type AuthorizeRequest,
+  DEVICE_GRANT,
   hasHeadlessScope,
   metadataOf,
   scopesOf,
@@ -56,7 +57,13 @@ export const openGatewayOAuth = (ctx: GatewayContext) => {
     const request = yield* HttpServerRequest
     const origin = url.origin
     const mcpPath = route.endsWith("/mcp/directory") ? "/mcp/directory" : "/mcp"
-    const metadata = metadataOf(origin, workspace.name, mcpPath)
+
+    const metadata = metadataOf(
+      origin,
+      workspace.name,
+      mcpPath,
+      platformPlugins.oauthDevices().enabled,
+    )
 
     const cors = withOAuthCors
 
@@ -83,10 +90,12 @@ export const openGatewayOAuth = (ctx: GatewayContext) => {
     if (route === "_oauth/device") {
       const kept = workspaces.getByName(workspace.id)
 
-      return yield* deviceRoute(url, {
+      const answer = yield* platformPlugins.oauthDevices().routeDevice(url, {
         find: (typed, issuer) => kept.oauthDeviceFind(typed, issuer),
         done: (state, outcome) => kept.oauthDeviceDone(state, outcome),
       })
+
+      return answer ?? HttpServerResponse.text("Not found.\n", { status: 404 })
     }
 
     if (request.method !== "POST")
@@ -133,6 +142,15 @@ export const openGatewayOAuth = (ctx: GatewayContext) => {
     }
 
     if (route === "_oauth/device_authorization") {
+      if (!platformPlugins.oauthDevices().enabled)
+        return oauthJson(
+          {
+            error: "unsupported_grant_type",
+            error_description: "OAuth device authorization is disabled on this server.",
+          },
+          404,
+        )
+
       const started = yield* workspaces
         .getByName(workspace.id)
         .oauthDeviceStart(fields, basic, origin)
@@ -153,6 +171,15 @@ export const openGatewayOAuth = (ctx: GatewayContext) => {
         {
           error: "invalid_target",
           error_description: `${resource} isn't this workspace's MCP server: tokens here are for ${origin}/mcp only`,
+        },
+        400,
+      )
+
+    if (fields["grant_type"] === DEVICE_GRANT && !platformPlugins.oauthDevices().enabled)
+      return oauthJson(
+        {
+          error: "unsupported_grant_type",
+          error_description: "OAuth device authorization is disabled on this server.",
         },
         400,
       )

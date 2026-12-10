@@ -4,7 +4,12 @@ import { AI_OPERATIONS } from "./ai.ts"
 import { APP_OPERATIONS } from "./apps.ts"
 import { CONNECTION_OPERATIONS } from "./connections.ts"
 import { PEOPLE_OPERATIONS } from "./people.ts"
-import type { AnyOperationSpec, OperationMethod, OperationRequest } from "./spec.ts"
+import {
+  defineOperation,
+  type AnyOperationSpec,
+  type OperationMethod,
+  type OperationRequest,
+} from "./spec.ts"
 import { WORKSPACE_OPERATIONS } from "./workspace.ts"
 
 const OPERATION_MAP = {
@@ -31,5 +36,7 @@ export const operationRequest = <K extends OperationName>(
   name: K,
   params: OperationParams<K>,
 ): Effect.Effect<OperationRequest, Refused> => OPERATION_MAP[name].decodeAndRequest(params)
+
+export { defineOperation }
 
 export type { AnyOperationSpec, OperationMethod, OperationRequest }

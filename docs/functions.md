@@ -140,7 +140,7 @@ Declare JSON Schemas (`type`, `properties`, `required`, `items`, `enum`, `const`
 ```
 
 - **Validation:** bad input fails before execution (`bad_input`, naming only failing fields; unknown keys are rejected unless `additionalProperties` allows them). Omitted input (`null`) coerces to `{}` when the schema expects an object with no required fields (unless `null` is allowed). Webhooks and triggers skip input validation. Bad output fails the run (`output`) and rolls back all writes.
-- **Discovery:** agents see typed signatures in `app_info` and input schemas in `search`. Without schemas, OpenBelt reports observed shapes (`/* observed */`, tracking keys the function reads) and adds a `note` when an agent passes unread keys (such as a typo).
+- **Discovery:** agents see typed signatures in `app_info` and input schemas in `search({ query })`. Without schemas, OpenBelt reports observed shapes (`/* observed */`, tracking keys the function reads) and adds a `note` when an agent passes unread keys (such as a typo).
 
 ## Calling functions
 
@@ -148,7 +148,7 @@ Declare JSON Schemas (`type`, `properties`, `required`, `items`, `enum`, `const`
 | ---------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | App page               | `await db.fn("rsvp", { event }, { key? })`                             | Rejects with `function_failed` or `bad_input`. Preview pages run preview functions only (`live_from_preview`).                                                                |
 | Another app's page     | `await db.app("meetups").fn("rsvp", input)`                            | Sets `via: "app:<yours>"`, same viewer.                                                                                                                                       |
-| Agent                  | `call_function({ app, function, input, key?, preview? })` or `execute` | Discover with `search` or `app_info` (`call` is `null` for webhook/trigger/internal functions; [Code](./code.md)).                                                            |
+| Agent                  | `call_function({ app, function, input, key?, preview? })` or `execute` | Discover with `search({ query })` or `app_info` (`call` is `null` for webhook/trigger/internal functions; [Code](./code.md)).                                                 |
 | Browser agent (WebMCP) | Automatic via `/sdk.js` (`GET /_webmcp`)                               | Exposes callable functions as tools (queries marked read-only) running as the viewer. Skips internal/HTTP/webhook/trigger functions; on public host, only `public.functions`. |
 
 - **Idempotency keys (`key`):** retries with the same `key` from the same signed-in caller within 24 hours replay the successful result (`replayed: true`). Reusing a key with different input or calling with a key while signed out returns 400.

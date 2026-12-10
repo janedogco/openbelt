@@ -36,7 +36,7 @@ connections({ search: "a team lunch poll" }) // none: build without a connection
 
 When an MCP server advertises the MCP skills extension (`io.modelcontextprotocol/skills`), OpenBelt snapshots up to 50 skills (2 MB total per connection) on add and `refresh`. Each skill is namespaced as `<connection>-<name>` at `skill://_connection/<connection>/<connection>-<name>/SKILL.md` with content-hashed digests.
 
-Connection skills obey the connection's access level: members with effective level `none` cannot see or read them. Everyone else sees them in `skills/list`, the `skills` tool, `connections`, and `search`. Servers that do not advertise the extension receive no `skills/*` calls.
+Connection skills obey the connection's access level: members with effective level `none` cannot see or read them. Everyone else sees them in `skills/list`, the `skills` tool, `connections()`, and `search`. Servers that do not advertise the extension receive no `skills/*` calls.
 
 ## Whose token
 
@@ -65,9 +65,9 @@ Never paste a token into agent chat, and agents must never ask for one. OpenBelt
 
 Most catalog services (Linear, Notion, GitHub, Gmail, Jira, Confluence) use OAuth (`signIn: "oauth"` in `connections`):
 
-- **Connecting.** When a connection is not yet linked, call `connection_connect` (or `connection_workspace_connect` for workspace credentials) or send the user the `connect` URL from `connections` or the refusal. On MCP `2026-07-28` clients supporting URL elicitation (and MCP `2025-11-25` via `-32042`), `connection_call` and `connection_connect` prompt the client to open the link and continue automatically after sign-in. Each link is single-user and valid for 10 minutes.
+- **Connecting.** When a connection is not yet linked, call `connection_connect` (or `connection_workspace_connect` for workspace credentials) or send the user the `connect` URL from `connections()` or the refusal. On MCP `2026-07-28` clients supporting URL elicitation (and MCP `2025-11-25` via `-32042`), `connection_call` and `connection_connect` prompt the client to open the link and continue automatically after sign-in. Each link is single-user and valid for 10 minutes.
 - **Tasks extension.** Upstream MCP `2026-07-28` servers that advertise `io.modelcontextprotocol/tasks` are polled automatically via `tasks/get` until completion.
-- **Automatic refresh and reconnect.** OpenBelt refreshes tokens automatically. Transient upstream outages only delay calls. If a provider revokes the grant or the user changes their password, `connections` reports `reconnect` and calls return a fresh link to reconnect.
+- **Automatic refresh and reconnect.** OpenBelt refreshes tokens automatically. Transient upstream outages only delay calls. If a provider revokes the grant or the user changes their password, `connections()` reports `reconnect` and calls return a fresh link to reconnect.
 - **Granular scopes.** If a user unchecks optional permissions (such as individual Google services), `scopes` lists what is missing and tools needing that scope return a link requesting it.
 
 ## Who may use what
@@ -84,7 +84,7 @@ Each connection has a default level for `everyone`, plus optional overrides per 
 
 Workspace policy sets your ceiling. You can further restrict yourself on the connection's page (set your own level to `read` or `none`, or toggle individual tools off). OpenBelt enforces the stricter of workspace policy and your personal setting. Only you can undo a personal restriction.
 
-Every refusal names the blocking setting (including `own` for personal settings) and who can change it: admins receive the exact command; members and app viewers receive admin email addresses. `connections` exposes `level` (workspace), `ownLevel` and `ownOff` (personal), `gets` (effective), and `asked` (pending access request).
+Every refusal names the blocking setting (including `own` for personal settings) and who can change it: admins receive the exact command; members and app viewers receive admin email addresses. `connections()` exposes `level` (workspace), `ownLevel` and `ownOff` (personal), `gets` (effective), and `asked` (pending access request).
 
 ## In apps
 
@@ -132,7 +132,7 @@ Additional settings live under `<workspace host>/settings`: **Agents** (`/agents
 
 ## For admins
 
-Admins manage connections in **Settings**, via MCP / `openbelt` CLI ([Workspace automation](./workspace.md)), or via the self-hosted `bun run workspace` CLI ([People & groups](./people.md#self-hosted-cli)) and HTTP routes.
+Admins manage connections in **Settings**, via MCP / `openbelt` CLI ([Workspace automation](./workspace.md)), or the HTTP routes. The examples below use the `openbelt` CLI, signed in as a workspace admin.
 
 ### From the catalog
 
@@ -141,11 +141,11 @@ OpenBelt ships a catalog (`apps/platform/providers/`) of OAuth MCP servers (Line
 Each catalog entry preconfigures URL, sign-in method, default credential mode, read-only scopes, read-only tool annotations, and (for APIs) spec fixes and a startup test call:
 
 ```sh
-bun run workspace connections add linear
-bun run workspace connections add stripe --credential person --everyone all
-bun run workspace connections add linear-eng --provider linear
-bun run workspace connections add pokeapi
-bun run providers list
+openbelt connection add linear
+openbelt connection add stripe --credential person --everyone all
+openbelt connection add linear --name linear-eng
+openbelt connection add pokeapi
+openbelt connection list notion   # search: catalog providers not added yet are in notAdded
 ```
 
 ### From your agents
@@ -163,37 +163,38 @@ Most OAuth servers register OpenBelt automatically via client metadata documents
 - **Services without self-registration (GitHub, Asana, Google).** When the deployment configures [OpenBelt's own apps](#openbelts-own-apps), users sign in immediately. Otherwise an admin registers one OAuth app at the provider using the callback URL shown on the connection page and enters the client ID and secret (shared across every connection at that authorization server, such as all Google Workspace servers):
 
 ```sh
-bun run workspace connections client gh --client-id Ov23li... < secret.txt
+openbelt connection client gh Ov23li... --secret - < secret.txt
 ```
 
 - **Google Workspace MCP.** Catalog entries target `/mcp/v1self` to omit interactive form-elicitation tools. Single-account setups can use Google's Personal Mode link; multi-user workspaces create a Web OAuth client in Google Cloud Console with "Use this client for an AI-powered agent" enabled ([Google's setup guide](https://developers.google.com/workspace/guides/configure-mcp-servers)).
 - **HTTPS requirement.** Providers such as Linear and Zendesk require a public HTTPS callback URL (Zendesk also fetches OpenBelt's client metadata document over HTTPS).
-- **Shared workspace sign-in.** After adding a `workspace` or `both` connection, connect it on its page or run `bun run workspace connections connect <name> --workspace`.
-- **Custom scopes and token mode.** Override scopes with `--scopes`, extra authorize parameters with `--authorize-params`, force pasted tokens with `--sign-in token`, or test refresh immediately with `bun run workspace connections renew <name> --mine|--workspace`.
+- **Shared workspace sign-in.** After adding a `workspace` or `both` connection, connect it on its page, or run `openbelt connection connect <name> --workspace` and open the link it returns.
+- **Custom scopes and token mode.** Override scopes with `--scopes`, extra authorize parameters with `--authorize-params`, force pasted tokens with `--sign-in token`, or test refresh immediately with `openbelt connection renew <name>` (your sign-in) or `openbelt connection renew <name> --workspace` (the shared one).
 
 ### By address, access, and activity
 
 ```sh
-bun run workspace connections add deepwiki https://mcp.deepwiki.com/mcp --credential none
-bun run workspace connections add linear https://mcp.linear.app/mcp --credential both --everyone read
-bun run workspace connections add sentry https://sentry.example.com/mcp --credential workspace --sign-in token
-bun run workspace connections token sentry --workspace < sentry-token.txt   # or --from-env SENTRY_TOKEN
-bun run workspace connections limits fal --per-person 20/1d --per-workspace 100/1d
-bun run workspace connections refresh linear
-bun run workspace access linear everyone all
-bun run workspace access linear group:contractors none
-bun run workspace access linear person:dave@acme.com all
-bun run workspace access linear disable delete_issue
-bun run workspace access linear read list_issues
-bun run workspace explain bob@acme.com linear.create_issue --app my-issues
-bun run workspace activity --connection linear --person bob@acme.com
+openbelt connection mcp-add deepwiki https://mcp.deepwiki.com/mcp --credential none
+openbelt connection mcp-add linear https://mcp.linear.app/mcp --credential both --everyone read
+openbelt connection mcp-add sentry https://sentry.example.com/mcp --credential workspace --sign-in token
+openbelt connection token sentry --workspace < sentry-token.txt
+# 20 calls a day for each person, 100 a day for the workspace (windowSeconds: 86400 is one day)
+openbelt call connection_limits_set '{"connection":"fal","person":{"max":20,"windowSeconds":86400},"workspace":{"max":100,"windowSeconds":86400}}'
+openbelt connection refresh linear
+openbelt connection access linear --workspace --who everyone --level all
+openbelt connection access linear --workspace --who group:contractors --level none
+openbelt connection access linear --workspace --who person:dave@acme.com --level all
+openbelt connection tool linear delete_issue --workspace --change disable
+openbelt connection tool linear list_issues --workspace --change read
+openbelt connection explain bob@acme.com linear.create_issue --app my-issues
+openbelt workspace activity --connection linear --person bob@acme.com
 ```
 
 Key operational rules:
 
 - **Names and egress.** Connection names are 1 to 30 lowercase letters, digits, and dashes starting with a letter. Upstream URLs must use HTTPS on a public host (loopback, RFC1918, link-local, `*.internal`, `*.ts.net`, and OpenBelt's own hosts are refused unless `OPENBELT_ALLOW_LOCAL_CONNECTIONS=1` is set in local dev). Every request goes to the address the host was checked at (looked up once a minute), so a name that points at a private address later reaches nothing: the next lookup refuses it.
-- **Safe tool refreshes.** The first tool list on add is enabled immediately for review. Any tool newly added on a later `refresh` (or whose HTTP method changed, or that newly claims `readOnlyHint`) starts **disabled** until an admin explicitly enables it (`bun run workspace access <conn> enable <tool>`).
-- **Tokens and offboarding.** Tokens are read from stdin or `--from-env`, never CLI arguments (`--clear` removes them). Removing a workspace member deletes all of their connection credentials ([People & groups](./people.md#removing-someone)).
+- **Safe tool refreshes.** The first tool list on add is enabled immediately for review. Any tool newly added on a later `refresh` (or whose HTTP method changed, or that newly claims `readOnlyHint`) starts **disabled** until an admin explicitly enables it (`openbelt connection tool <connection> <tool> --workspace --change enable`).
+- **Tokens and offboarding.** Pipe a token in on stdin so it stays out of your shell history (`openbelt connection disconnect <connection> --workspace` removes the shared one). Removing a workspace member deletes all of their connection credentials ([People & groups](./people.md#removing-someone)).
 - **Events and access requests.** **Settings > Activity** (`/admin/events`) combines the latest 5,000 MCP tool calls and 500 connection calls with search and filter chips ([Self-hosting](./running.md#agents-tool-calls)). **Settings > Requests** (`/admin/requests`) groups pending access requests by connection and desired level so admins can approve or dismiss individually or in bulk (requests auto-close once satisfied or after 30 days).
 
 ### APIs (OpenAPI and GraphQL)
@@ -201,10 +202,10 @@ Key operational rules:
 Add any HTTP API from an OpenAPI 3, Swagger 2 (JSON/YAML), or Google Discovery spec (up to 32 MB), or any GraphQL endpoint:
 
 ```sh
-bun run workspace connections add petstore --kind openapi --spec https://petstore3.swagger.io/api/v3/openapi.json --credential none
-bun run workspace connections add github --kind openapi --spec https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.json --credential workspace --tags repos,users
-bun run workspace connections add internal --kind openapi --spec https://internal.example.com/openapi.yaml --credential workspace --auth header:x-api-key
-bun run workspace connections add countries https://countries.trevorblades.com --kind graphql --credential none
+openbelt connection api-add petstore openapi --spec https://petstore3.swagger.io/api/v3/openapi.json --credential none
+openbelt connection api-add github openapi --spec https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.json --credential workspace --tags repos,users
+openbelt connection api-add internal openapi --spec https://internal.example.com/openapi.yaml --credential workspace --auth header:x-api-key
+openbelt connection api-add countries graphql --url https://countries.trevorblades.com --credential none
 ```
 
 - **Operations and tags.** OpenAPI tools use `operationId` (or method + path) with path/query/header parameters plus `body`. Specs with more than 300 operations require `--tags` (or `--tags '*'`). GraphQL tools accept field arguments plus an optional `select` selection set (tags are `query` and `mutation`).

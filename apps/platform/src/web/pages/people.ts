@@ -1,4 +1,5 @@
 import { RANK } from "../../connections/access.ts"
+import { connectionsEnabled, scimEnabled } from "../../lib/features.ts"
 import {
   avatarEdit,
   connectionLabel,
@@ -342,13 +343,17 @@ export const personPage = (
         </div>
       </div>
     </section>
-    <section id="levels" class="pp-levels">
-      <header class="sect">
-        <h2>What ${mine ? "you" : "they"} can use</h2>
-        <span class="lvls">${tally}</span>
-      </header>
-      ${levels}
-    </section>
+    ${
+      connectionsEnabled()
+        ? html`<section id="levels" class="pp-levels">
+            <header class="sect">
+              <h2>What ${mine ? "you" : "they"} can use</h2>
+              <span class="lvls">${tally}</span>
+            </header>
+            ${levels}
+          </section>`
+        : ""
+    }
     <section id="tokens">
       <header class="sect">
         <h2>API tokens <span class="count">${detail.tokens.length}</span></h2>
@@ -532,12 +537,13 @@ export const peoplePage = (
   >`
 
   // Until a directory syncs, the People list points at the Sync tab; after, the tab alone says so.
-  const strip = data.scim.tokens.some((t) => t.revoked === null)
-    ? html``
-    : html`<a class="sync-strip" href="/admin/sync"
-        ><span class="dir-stack">${DIRECTORIES.map((d) => html`<span>${d.logo}</span>`)}</span
-        ><b>Sync with Okta, Entra ID and more</b>${icon("chevronRight")}</a
-      >`
+  const strip =
+    !scimEnabled() || data.scim.tokens.some((t) => t.revoked === null)
+      ? html``
+      : html`<a class="sync-strip" href="/admin/sync"
+          ><span class="dir-stack">${DIRECTORIES.map((d) => html`<span>${d.logo}</span>`)}</span
+          ><b>Sync with Okta, Entra ID and more</b>${icon("chevronRight")}</a
+        >`
 
   const inviteAction = html`<button class="btn btn-primary" type="button" data-open="invite">
     ${icon("plus")}<span class="long">Invite someone</span><span class="short">Invite</span>

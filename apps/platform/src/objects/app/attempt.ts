@@ -1,9 +1,17 @@
 import * as Runtime from "@openbelt/runtime"
+import { scrubSecretText } from "@openbelt/runtime/observe"
+import * as Cause from "effect/Cause"
 import * as Deferred from "effect/Deferred"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
-import { detailOf, forget } from "./capabilities.ts"
+import * as Predicate from "effect/Predicate"
+import * as Schema from "effect/Schema"
+import type { PluginAppCapabilityContext } from "@openbelt/plugin"
+import type { InternalAppCapabilityContext } from "../../plugins/contracts/index.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
+import { findInternalAppCapabilityByOp } from "./app-messaging.ts"
+import { carriedIn, carriedMessage, detailOf, forget, redactAnswer } from "./capabilities.ts"
 import type { Filtered } from "./data-codec.ts"
 import {
   checkSeq,
@@ -33,6 +41,7 @@ import {
   docIdProblem,
   type Doc,
   type Json,
+  newDocId,
   type Missing,
   Refused,
   type RunAuthority,
@@ -47,6 +56,8 @@ import {
   forgotten,
   type Later,
   type LiveReads,
+  MAX_CALL_DEPTH,
+  NO_READS,
   type Outcome,
   QUERY_MAY_NOT,
   queryRefusal,
@@ -54,7 +65,6 @@ import {
   readonlyRefusal,
   type RerunGate,
   type RunSpec,
-  workspaceStub,
 } from "./shared.ts"
 import {
   type AttemptRun,
@@ -64,10 +74,34 @@ import {
   unseenBy,
 } from "./attempt-context.ts"
 import { createAttemptOutside } from "./attempt-effects.ts"
-import { createAttemptAi } from "./attempt-ai.ts"
 
 /** Lists with where one run keeps apart in a collection before it depends on the whole collection. */
 const MAX_FILTERED = 16
+
+const PLUGIN_CAPABILITY_MAX_BYTES = 256 * 1024
+
+const PLUGIN_CAPABILITY_TIMEOUT = Duration.seconds(10)
+
+const HOST_PATH_PATTERN =
+  /(?:file:\/\/)?(?:\/(?:home|Users|root|tmp|var|etc|opt|srv|usr|private|mnt|proc|sys)\/[^\s"'`):,]+|[A-Za-z]:\\[^\s"'`):,]+|\b(?:apps|packages)\/[A-Za-z0-9._-]+\/src\/[^\s"'`):,]+)/g
+
+const sanitizeCapabilityError = (raw: string, capability: string): string => {
+  const prefix = `ctx.${capability}: `
+
+  let line =
+    raw
+      .replace(/\r?\n\s*at\s+[\s\S]*$/, "")
+      .split(/\r?\n/)[0]
+      ?.trim() ?? ""
+
+  if (line.startsWith(prefix)) line = line.slice(prefix.length).trim()
+
+  line = scrubSecretText(line.replace(HOST_PATH_PATTERN, "[path]")).trim()
+
+  return line === "" ? "plugin capability failed" : line
+}
+
+const decodeCapabilityJson = Schema.decodeUnknownOption(Schema.Json)
 
 export type AttemptDeps = {
   readonly dataOf: (env: string | undefined) => Effect.Effect<Dataset, never, Runtime.HoldingTurn>
@@ -150,7 +184,6 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
 
   const hostOpsOf = createAttemptHostOps(base, bookSweep)
   const outsideOf = createAttemptOutside(base, { execute, reruns })
-  const aiOf = createAttemptAi(base, execute)
 
   return (env: string | undefined, version: string, writer: Writer, run: AttemptRun) => {
     const readDocs = new Map<string, { collection: string; id: string; seq: number }>()
@@ -257,16 +290,6 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
 
     const { fileOp, fileFromUrlOp, webhookUrlOp } = hostOpsOf({ env, run, effects })
 
-    const aiOp = aiOf({
-      env,
-      version,
-      run,
-      effects,
-      markBlocked: () => {
-        blocked = true
-      },
-    })
-
     const view = Effect.fnUntraced(function* (
       data: Dataset,
       collection: string,
@@ -345,18 +368,12 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
 
       if (run.readonly) {
         const writes = readonlyRefusal(op)
-        const tool = op.op === "tool" ? `${op.connection}.${op.tool}` : undefined
-        const { workspace } = workspaceOf()
 
-        const changesOutside =
-          tool !== undefined &&
-          (workspace === undefined || !(yield* workspaceStub(workspace).toolOnlyReads(tool)))
-
-        if (writes !== undefined || changesOutside) {
+        if (writes !== undefined) {
           blocked = true
 
           return yield* new Refused({
-            message: `"${run.fn}" runs read-only here (check_app or execute with readonly: true), so it may only read: it can't ${writes ?? `call ${tool ?? ""}, a connection tool that isn't read-only`}. Test what it changes in a preview environment, or without readonly`,
+            message: `"${run.fn}" runs read-only here (check_app or execute with readonly: true), so it may only read: it can't ${writes}. Test what it changes in a preview environment, or without readonly`,
           })
         }
       }
@@ -365,14 +382,7 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
 
       if (hidden !== undefined) return yield* new Refused({ message: hidden })
 
-      if (
-        op.op === "fetch" ||
-        op.op === "hmac" ||
-        op.op === "tool" ||
-        op.op === "call" ||
-        op.op === "notify" ||
-        op.op === "email"
-      )
+      if (op.op === "fetch" || op.op === "hmac" || op.op === "call")
         return yield* outside(op).pipe(
           Effect.catchDefect((defect) =>
             Effect.gen(function* () {
@@ -455,7 +465,265 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
 
       if (op.op === "webhookUrl") return yield* webhookUrlOp(op)
 
-      if (op.op === "ai" || op.op === "aiStatus") return yield* aiOp(op)
+      if (op.op === "internalCapability") {
+        const cap = findInternalAppCapabilityByOp(op.opName)
+
+        if (cap === undefined)
+          return yield* new Refused({
+            message: `capability op "${op.opName}" is not registered`,
+          })
+
+        if (run.kind === "query" && cap.allowInQuery !== true)
+          return yield* new Refused({
+            message: queryRefusal(run.fn, cap.queryRefusal ?? `use ctx.${cap.name}`),
+          })
+
+        if (run.aiDbOnly === true && cap.allowInAiDbOnly !== true)
+          return yield* new Refused({
+            message: `"${run.fn}" was invoked by AI inside an owner-authorized schedule and may only read or write this app's collections: it can't ${cap.aiDbOnlyRefusal ?? `use ctx.${cap.name}`}`,
+          })
+
+        const { workspace, origin } = workspaceOf()
+
+        const capCtx: InternalAppCapabilityContext = {
+          workspaceId: workspace,
+          origin,
+          appId: base.state.id.toString(),
+          appName: base.name(),
+          env,
+          version,
+          fn: run.fn,
+          trace: run.trace,
+          via: run.via,
+          kind: run.kind,
+          authority: run.authority,
+          caller:
+            run.caller === null
+              ? null
+              : {
+                  email: run.caller.email,
+                  name: run.caller.name,
+                  groups: run.caller.groups,
+                  testFor: run.caller.testFor,
+                  agent: run.caller.agent,
+                },
+          sendsForReal: run.sendsForReal,
+          readonly: run.readonly,
+          aiDbOnly: run.aiDbOnly === true,
+          values: run.values,
+          uses: run.config.uses,
+          appConfig: run.config,
+          sql: base.sql,
+          callNestedFunction: Effect.fnUntraced(function* (args) {
+            if (run.depth >= MAX_CALL_DEPTH) {
+              return {
+                ok: false as const,
+                error: `${args.label}: runs calling runs go at most ${MAX_CALL_DEPTH} deep`,
+              }
+            }
+
+            if (run.tree.runs >= FUNCTION_LIMITS.tree.runs) {
+              return {
+                ok: false as const,
+                error: `${args.label}: this run tree reached the limit of ${FUNCTION_LIMITS.tree.runs} nested runs`,
+              }
+            }
+
+            run.tree.runs += 1
+
+            const nested = yield* execute({
+              env,
+              fn: args.fn,
+              input: args.input,
+              caller: args.asNobody === true ? null : run.caller,
+              via: args.via,
+              trace: run.trace,
+              origin: args.asNobody === true ? { kind: "nobody" } : run.authority,
+              depth: run.depth + 1,
+              tree: run.tree,
+              chain: run.chain,
+              turn: run.turn,
+              readonly: run.readonly,
+              aiDbOnly: args.aiDbOnly === true || run.aiDbOnly === true,
+            }).pipe(
+              Effect.catchTag("Missing", (e) =>
+                Effect.succeed<Outcome>({
+                  ok: false,
+                  kind: "missing",
+                  error: e.message,
+                  logs: [],
+                  calls: 0,
+                  ms: 0,
+                  version,
+                  run: "",
+                  attempts: 0,
+                  reads: 0,
+                  replayed: false,
+                  checked: NO_READS,
+                  moves: [],
+                }),
+              ),
+            )
+
+            return nested.ok
+              ? { ok: true as const, value: nested.result }
+              : { ok: false as const, error: nested.error }
+          }),
+          effects,
+          markBlocked: () => {
+            blocked = true
+          },
+          log,
+          runs: base.runs,
+        }
+
+        if (run.readonly) {
+          const allowed =
+            cap.isReadonly !== undefined && (yield* cap.isReadonly(op.payload, capCtx))
+
+          if (!allowed) {
+            blocked = true
+
+            return yield* new Refused({
+              message: `"${run.fn}" runs read-only here (check_app or execute with readonly: true), so it may only read: it can't ${cap.readonlyRefusal?.(op.payload) ?? `use ctx.${cap.name}`}. Test what it changes in a preview environment, or without readonly`,
+            })
+          }
+        }
+
+        return yield* cap.handle(op.payload, capCtx).pipe(
+          Effect.catchDefect((defect) =>
+            Effect.gen(function* () {
+              yield* log(
+                "error",
+                run.trace,
+                forget(
+                  `function ${run.fn}: ${op.opName} failed inside OpenBelt: ${detailOf(String(defect), run.values)}`,
+                  nonces,
+                ),
+              )
+
+              return yield* new Refused({
+                message:
+                  defect instanceof Unchecked
+                    ? `${op.opName}: it was sent, but ${defect.message}, so OpenBelt withheld the answer (trace ${run.trace})`
+                    : `${op.opName}: OpenBelt failed on it (trace ${run.trace}); app_logs has the detail`,
+              })
+            }),
+          ),
+        )
+      }
+
+      if (op.op === "pluginCapability") {
+        const inputJson = JSON.stringify(op.input)
+
+        if (new TextEncoder().encode(inputJson).byteLength > PLUGIN_CAPABILITY_MAX_BYTES)
+          return yield* new Refused({
+            message: `ctx.${op.capability}: input exceeds the ${PLUGIN_CAPABILITY_MAX_BYTES}-byte JSON limit`,
+          })
+
+        const carried = carriedIn(run.values, [inputJson], () => true)
+
+        if (carried !== undefined) {
+          yield* log(
+            "warn",
+            run.trace,
+            `function ${run.fn}: ctx.${op.capability} refused (${carried.kind === "unchecked" ? "too slow to check for secrets" : `holds secret ${carried.name}'s value`})`,
+          )
+
+          return yield* new Refused({
+            message: `ctx.${op.capability}: ${carriedMessage(base.name(), carried, `plugin capability ${op.capability}`)}`,
+          })
+        }
+
+        effects.push(`ctx.${op.capability}`)
+
+        const cap = platformPlugins.getAppCapability(op.capability)
+
+        if (cap === undefined) {
+          if (Runtime.text("OPENBELT_REPLAY", "") === "1") {
+            const replayed = yield* Runtime.away(
+              Effect.fail(
+                new Refused({
+                  message: `ctx.${op.capability}: no active plugin provides this capability`,
+                }),
+              ),
+            )
+
+            return redactAnswer(run.values).json(replayed)
+          }
+
+          return yield* new Refused({
+            message: `ctx.${op.capability}: no active plugin provides this capability`,
+          })
+        }
+
+        const { workspace } = workspaceOf()
+        const workspaceId = workspace ?? ""
+
+        const capCtx: PluginAppCapabilityContext = {
+          workspaceId,
+          app: base.name(),
+          env: env ?? null,
+          caller:
+            run.caller === null
+              ? null
+              : {
+                  email: run.caller.email,
+                  name: run.caller.name,
+                  groups: run.caller.groups,
+                  agent: run.caller.agent,
+                },
+          trace: run.trace,
+          storage: platformPlugins.storageFor(cap.pluginId, workspaceId),
+        }
+
+        const rawOutput = yield* Runtime.away(
+          Effect.suspend(() => cap.handle(op.input, capCtx)).pipe(
+            Runtime.holdingTimeout(PLUGIN_CAPABILITY_TIMEOUT),
+            Effect.catchCause((cause) => {
+              const err = Cause.squash(cause)
+
+              const raw =
+                err instanceof Error
+                  ? err.message
+                  : Predicate.isObject(err) && "message" in err && Predicate.isString(err.message)
+                    ? err.message
+                    : String(err)
+
+              return Effect.fail(
+                new Refused({
+                  message: `ctx.${op.capability}: ${detailOf(sanitizeCapabilityError(raw, op.capability), run.values)}`,
+                }),
+              )
+            }),
+            Effect.flatMap((outcome) =>
+              Option.isSome(outcome)
+                ? Effect.succeed(outcome.value)
+                : Effect.fail(
+                    new Refused({
+                      message: `ctx.${op.capability}: plugin capability timed out after 10s`,
+                    }),
+                  ),
+            ),
+          ),
+        )
+
+        const decodedOut = decodeCapabilityJson(rawOutput)
+
+        if (Option.isNone(decodedOut))
+          return yield* new Refused({
+            message: `ctx.${op.capability}: plugin capability returned a non-JSON value`,
+          })
+
+        const outJson = JSON.stringify(decodedOut.value)
+
+        if (new TextEncoder().encode(outJson).byteLength > PLUGIN_CAPABILITY_MAX_BYTES)
+          return yield* new Refused({
+            message: `ctx.${op.capability}: output exceeds the ${PLUGIN_CAPABILITY_MAX_BYTES}-byte JSON limit`,
+          })
+
+        return redactAnswer(run.values).json(decodedOut.value)
+      }
 
       const problem =
         collectionProblem(op.collection) ?? ("id" in op ? docIdProblem(op.id) : undefined)
@@ -587,7 +855,7 @@ export const createAttemptRunner = (base: AppBase, deps: AttemptDeps) => {
         }
 
         case "add": {
-          const id = crypto.randomUUID()
+          const id = newDocId()
 
           yield* sized(op.data)
           yield* fitSchema(env, collection, op.data)

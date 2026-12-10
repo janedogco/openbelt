@@ -9,7 +9,6 @@
   },
   "dependencies": {
     "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0",
-    "aws4fetch": "1.0.20",
     "effect": "4.0.5",
     "playwright-core": "1.65.0",
     "quickjs-emscripten-core": "0.32.0"

@@ -2,46 +2,37 @@ import * as Runtime from "@openbelt/runtime"
 import * as Config from "effect/Config"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
-import * as Match from "effect/Match"
+import * as Layer from "effect/Layer"
 import * as Redacted from "effect/Redacted"
-import { AI_CONFIG } from "../../ai/index.ts"
 import { UPLOADS } from "../../lib/files.ts"
-import { type CardAsk } from "../../check/cards.ts"
 import { PURGER } from "../../lib/cdn.ts"
-import { Checker } from "../../check/index.ts"
+import { Checker, type CardAsk } from "../../plugins/contracts/index.ts"
+import { openAnnouncer } from "./announce.ts"
 import { openDataset } from "./data.ts"
 import { openLive, type LiveRan, type SocketInfo } from "./live.ts"
 import {
-  type ActiveEventSub,
-  buildWebhookHeaders,
-  DELIVERY_TIMEOUT_MS,
-  pinnedWebhookPost,
-  wants,
-} from "../../connections/mcp-events.ts"
-import {
   aiEnabledOf,
   aiWebSearchOf,
-  type Change,
-  type DatasetName,
   envDataset,
   isOwnerSchedule,
   type Json,
   type LogLine,
   newTrace,
+  Refused,
   type RunAuthority,
-  type WorkspaceId,
 } from "@openbelt/model"
 import {
   type AppOwnerScheduleFacts,
   ownerScheduleFactsOf,
   resolveOwnerScheduleRun,
 } from "./owner-schedules.ts"
-import { OWN_MANIFEST, OWN_MANIFEST_BYTES, PUBLIC_HOST } from "../../lib/public.ts"
+import { OWN_MANIFEST, OWN_MANIFEST_BYTES, PUBLIC_HOST, publicLabel } from "../../lib/public.ts"
+import { triggerLabel } from "../../activity/hours.ts"
+import { platformPlugins } from "../../plugins/kernel/index.ts"
 import { openRealtime } from "./realtime.ts"
-import { matchKey, UNREADABLE } from "@openbelt/model/rules"
 import { openSchedules, type Wanted } from "./schedules.ts"
 import { openShots } from "./shots.ts"
-import { REACH } from "../../connections/upstream.ts"
+import { REACH } from "../../lib/upstream-egress.ts"
 import { openVersions, settingsOf } from "./versions.ts"
 import { openCheckOps } from "./check-ops.ts"
 import { createAppBase, type AppDataAccess } from "./context.ts"
@@ -64,9 +55,7 @@ import {
   LISTED_COLLECTIONS,
   MAX_WRITE_BODY,
   publicHides,
-  publicReads,
   SocketTag,
-  toPage,
   workspaceStub,
 } from "./shared.ts"
 
@@ -116,8 +105,6 @@ export default class AppDO extends Runtime.DurableObject(
         Config.withDefault(300),
         Effect.orDie,
       )) * 1000
-
-    const aiConfig = yield* AI_CONFIG.pipe(Effect.orDie)
 
     const uploads = (yield* UPLOADS.pipe(Effect.orDie)) === "on"
 
@@ -181,96 +168,10 @@ export default class AppDO extends Runtime.DurableObject(
         publicHost,
         purger,
         hiddenMs,
-        aiConfig,
         uploads,
       })
 
-      const { name, workspaceId, masked, log, listeners, wakeWaiters, opened, functions } = base
-
-      const eventSealer = yield* Runtime.sealing(secretsKey)
-
-      let activeEventSubs: ReadonlyArray<ActiveEventSub> =
-        kv.get<ReadonlyArray<ActiveEventSub>>("events:subs") ?? []
-
-      const setEventSubs = (subs: ReadonlyArray<ActiveEventSub>) =>
-        Effect.sync(() => {
-          activeEventSubs = subs
-
-          if (subs.length === 0) kv.delete("events:subs")
-          else kv.put("events:subs", subs)
-        })
-
-      type PendingEventDelivery = {
-        readonly sub: ActiveEventSub
-        readonly webhookId: string
-        readonly payload: string
-      }
-
-      const deliverEventBatch = (wsId: WorkspaceId, batch: ReadonlyArray<PendingEventDelivery>) =>
-        Effect.forEach(
-          batch,
-          Effect.fnUntraced(function* (item: PendingEventDelivery) {
-            const secret = yield* eventSealer.open(item.sub.sealedSecret, item.sub.id)
-
-            if (secret === undefined) return
-
-            const headers = buildWebhookHeaders({
-              secret,
-              subscriptionId: item.sub.id,
-              webhookId: item.webhookId,
-              timestampSec: Math.floor(Date.now() / 1000),
-              rawBody: item.payload,
-            })
-
-            if (headers === undefined) return
-
-            const outcome = yield* pinnedWebhookPost({
-              url: item.sub.url,
-              reach,
-              headers,
-              body: item.payload,
-              timeoutMs: DELIVERY_TIMEOUT_MS,
-              readBody: false,
-            })
-
-            const report = Match.value(outcome).pipe(
-              Match.discriminatorsExhaustive("kind")({
-                ok: (o) =>
-                  item.sub.consecutiveFailures > 0
-                    ? { outcome: "ok" as const, detail: `HTTP ${o.status}` }
-                    : undefined,
-                gone: (o) => ({ outcome: "gone" as const, detail: `HTTP ${o.status}` }),
-                retry: (o) => ({ outcome: "retry" as const, detail: o.detail }),
-                redirect: (o) => ({
-                  outcome: "permanent" as const,
-                  detail: `redirect HTTP ${o.status}`,
-                }),
-                ssrf: (o) => ({ outcome: "permanent" as const, detail: o.detail }),
-                permanent: (o) => ({ outcome: "permanent" as const, detail: o.detail }),
-              }),
-            )
-
-            if (report !== undefined) {
-              yield* workspaceStub(wsId)
-                .eventDeliveryResult({
-                  subId: item.sub.id,
-                  webhookId: item.webhookId,
-                  payload: item.payload,
-                  outcome: report.outcome,
-                  detail: report.detail,
-                })
-                .pipe(
-                  Effect.catchCause((cause) =>
-                    Effect.logWarning(
-                      `mcp events: failed to report delivery outcome for ${item.sub.id}`,
-                      cause,
-                    ),
-                  ),
-                )
-            }
-          }),
-          { concurrency: 16, discard: true },
-        )
+      const { name, workspaceId, log, listeners, opened, functions } = base
 
       const dataOps = openDataOps(base, {
         access: () => access,
@@ -301,109 +202,10 @@ export default class AppDO extends Runtime.DurableObject(
           .pipe(Effect.orDie)
       })
 
-      const broadcast = Effect.fnUntraced(function* (
-        dataset: DatasetName,
-        message: Readonly<Record<string, Json>>,
-      ) {
-        const text = JSON.stringify(message)
-
-        // A socket that closed before its close event arrived stops watching: the others still get it.
-        for (const { socket } of yield* listeners(dataset))
-          yield* socket.send(text).pipe(Effect.catchDefect(() => watched.closed(socket)))
-      })
-
-      const announce = Effect.fnUntraced(function* (
-        env: string | undefined,
-        change: Change,
-        origin: RunAuthority,
-      ) {
-        const dataset = env === undefined ? "live" : envDataset(env)
-        const out = toPage(change)
-        const text = JSON.stringify({ type: "change", ...out })
-        const stored = yield* dataOps.configOf(env)
-
-        const reads =
-          stored.kind === "unreadable"
-            ? UNREADABLE
-            : matchKey(stored.config.rules ?? {}, change.doc.collection)?.value.read
-
-        const hidden = JSON.stringify({
-          type: "change",
-          op: "delete",
-          doc: { ...change.doc, data: null },
-        })
-
-        for (const { socket, reader } of yield* listeners(dataset)) {
-          const message =
-            reader.audience === "public"
-              ? (yield* dataOps.mayRead(env, reader, change.doc))
-                ? JSON.stringify({ type: "change", ...out, doc: masked(out.doc) })
-                : change.op !== "add" && publicReads(stored, change.doc.collection)
-                  ? JSON.stringify({
-                      type: "change",
-                      op: "delete",
-                      doc: { ...masked(change.doc), data: null },
-                    })
-                  : undefined
-              : reads === undefined || (yield* dataOps.mayRead(env, reader, change.doc))
-                ? text
-                : change.op !== "add"
-                  ? hidden
-                  : undefined
-
-          // A socket that can't take it (closed before its close event arrived) stops watching:
-          // the others still get theirs.
-          if (message !== undefined)
-            yield* socket.send(message).pipe(Effect.catchDefect(() => watched.closed(socket)))
-        }
-
-        wakeWaiters(dataset, change.doc.collection)
-        yield* watched.changed(env, change, origin.kind === "public")
-
-        if (env === undefined && activeEventSubs.length > 0) {
-          const now = Date.now()
-          const matched: Array<PendingEventDelivery> = []
-
-          for (const sub of activeEventSubs) {
-            if (sub.collection !== change.doc.collection || sub.expiresAt <= now) continue
-
-            if (
-              sub.standing !== "manage" &&
-              reads !== undefined &&
-              !(yield* dataOps.mayRead(
-                undefined,
-                { audience: "workspace", me: sub.personEmail, groups: sub.groups },
-                change.doc,
-              ))
-            )
-              continue
-
-            if (!wants(out, sub.args, sub.personEmail)) continue
-
-            const eventId = `evt_${out.doc.id}_${out.doc.seq}`
-            const webhookId = `msg_${out.doc.id}_${out.doc.seq}_${sub.id.slice(4, 12)}`
-
-            const payload = JSON.stringify({
-              type: "event",
-              subscriptionId: sub.id,
-              event: {
-                eventId,
-                name: sub.eventName,
-                timestamp: out.doc.updated,
-                cursor: String(out.doc.seq),
-                data: { op: out.op, doc: out.doc },
-              },
-            })
-
-            matched.push({ sub, webhookId, payload })
-          }
-
-          const ws = workspaceId()
-
-          if (matched.length > 0 && ws !== undefined) {
-            yield* Runtime.tell(deliverEventBatch(ws, matched))
-          }
-        }
+      const { setEventSubs, broadcast, announce, announceMany } = yield* openAnnouncer(base, {
+        configOf: dataOps.configOf,
+        mayRead: dataOps.mayRead,
+        watched: () => watched,
       })
 
       /**
@@ -468,7 +270,7 @@ export default class AppDO extends Runtime.DurableObject(
       })
 
       const live = yield* openDataset(state.storage, "live", {
-        checkStorage: () => dataOps.storageCommit(),
+        checkStorage: (_trace, addedBytes) => dataOps.storageCommit(addedBytes),
         log,
         announce: (change, origin): Announced =>
           Effect.andThen(
@@ -479,6 +281,15 @@ export default class AppDO extends Runtime.DurableObject(
               ? Effect.void
               : deployOps.listInWorkspace(),
           ),
+        announceMany: (changes, origin): Announced => {
+          const listed = kv.get<ReadonlyArray<string>>(LISTED_COLLECTIONS) ?? []
+          const allListed = changes.every((c) => listed.includes(c.doc.collection))
+
+          return Effect.andThen(
+            Effect.andThen(announceMany(undefined, changes, origin), shots.changed()),
+            allListed ? Effect.void : deployOps.listInWorkspace(),
+          )
+        },
         label: "",
         committed: (changes, trace, chain, origin, tree, aiDbOnly): Announced =>
           hooksSecrets.triggered(undefined, changes, trace, chain, origin, tree, aiDbOnly),
@@ -490,9 +301,10 @@ export default class AppDO extends Runtime.DurableObject(
         if (known !== undefined) return known
 
         const made = yield* openDataset(state.storage, envDataset(env), {
-          checkStorage: () => dataOps.storageCommit(),
+          checkStorage: (_trace, addedBytes) => dataOps.storageCommit(addedBytes),
           log,
           announce: (change, origin): Announced => announce(env, change, origin),
+          announceMany: (changes, origin): Announced => announceMany(env, changes, origin),
           label: `preview ${env} `,
           committed: (changes, trace, chain, origin, tree, aiDbOnly): Announced =>
             hooksSecrets.triggered(env, changes, trace, chain, origin, tree, aiDbOnly),
@@ -574,6 +386,55 @@ export default class AppDO extends Runtime.DurableObject(
           ),
         pinned: () => Effect.map(base.environments(), (rows) => rows.map((r) => r.version)),
         vet: functions.vet,
+        checkPublish: Effect.fnUntraced(function* (by: string) {
+          const origin = kv.get<string>("origin") ?? ""
+
+          const workspace = URL.canParse(origin)
+            ? (new URL(origin).hostname.split(".")[0] ?? "")
+            : ""
+
+          const wsId = base.workspaceId() ?? ""
+
+          const host =
+            publicHost !== "" && workspace !== ""
+              ? `${publicLabel(name(), workspace)}.${publicHost}`
+              : ""
+
+          const before = yield* platformPlugins.hooks.triggerAway("app.publish.before", {
+            workspace,
+            workspaceId: wsId,
+            app: name(),
+            by,
+            publicHost: host,
+          })
+
+          if (before.denyReason !== undefined) {
+            yield* new Refused({ message: before.denyReason })
+          }
+        }),
+        notifyPublished: Effect.fnUntraced(function* (by: string, version: string) {
+          const origin = kv.get<string>("origin") ?? ""
+
+          const workspace = URL.canParse(origin)
+            ? (new URL(origin).hostname.split(".")[0] ?? "")
+            : ""
+
+          const wsId = base.workspaceId() ?? ""
+
+          const host =
+            publicHost !== "" && workspace !== ""
+              ? `${publicLabel(name(), workspace)}.${publicHost}`
+              : ""
+
+          yield* platformPlugins.hooks.fire("app.publish.after", {
+            workspace,
+            workspaceId: wsId,
+            app: name(),
+            version,
+            by,
+            publicHost: host,
+          })
+        }),
       })
 
       realtime.setPublicEnabled(settingsOf(yield* versions.config()).public?.realtime === true)
@@ -690,6 +551,14 @@ export default class AppDO extends Runtime.DurableObject(
           let ownerAuthority: RunAuthority | undefined
 
           if (isOwnerSchedule(scheduleSpec)) {
+            if (!platformPlugins.ownerSchedules().enabled) {
+              const reason = "owner-authorized schedules are disabled on this server"
+
+              yield* log("warn", trace, `owner schedule ${fn} paused (did not run): ${reason}`)
+
+              return { ok: false, ms: 0, error: reason }
+            }
+
             const checked = yield* resolveOwnerScheduleRun({
               appId: state.id.toString(),
               workspace: base.workspaceOf().workspace,
@@ -810,6 +679,7 @@ export default class AppDO extends Runtime.DurableObject(
         schedules: () => schedules.list(),
         changesFor: dataOps.changesFor,
         writeOne: dataOps.writeOne,
+        writeMany: dataOps.writeMany,
         writeProblem: dataOps.writeProblem,
         storageFull: dataOps.storageFull,
         publicOrigin: functionsOps.publicOrigin,
@@ -846,17 +716,37 @@ export default class AppDO extends Runtime.DurableObject(
         functionsWithInput: functionsOps.functionsWithInput,
         call: hooksSecrets.callAs,
         runs: base.runs.list,
+        runDetail: Effect.fn("AppDO.runDetail")(function* (runId: string) {
+          const found = yield* base.runs.byId(runId)
+
+          if (found === undefined) return null
+
+          const [logs, related] = yield* Effect.all([
+            checkOps.logs(found.view.trace, 50),
+            base.runs.related(found.view.id, found.view.trace, found.parentTrace, 30),
+          ])
+
+          return {
+            run: found.view,
+            logs: logs.toReversed(),
+            related: related.map((r) => ({ ...r, triggerLabel: triggerLabel(r.trigger) })),
+          }
+        }),
         hookSecret: hooksSecrets.hookSecret,
         setSecret: hooksSecrets.setSecret,
         secretFacts: hooksSecrets.secretFacts,
         widenedSecrets: hooksSecrets.widenedSecrets,
         unsetSecrets: hooksSecrets.unsetSecrets,
-        sdkMisuse: deployOps.sdkMisuse,
+        sourceWarnings: deployOps.sourceWarnings,
         webhookRaces: deployOps.webhookRaces,
         exposedFunctions: functionsOps.exposedFunctions,
         hookTest: hooksSecrets.hookTest,
         inventory: checkOps.inventory,
         config: (version?: string) => Effect.map(versions.config(version), settingsOf),
+        invalidCategory: (version?: string) =>
+          Effect.map(versions.config(version), (stored) =>
+            stored.kind === "read" ? (stored.invalidCategory ?? null) : null,
+          ),
         desktopMeta: Effect.fn("AppDO.desktopMeta")(function* () {
           const liveVersion = yield* versions.live()
           const settings = settingsOf(yield* versions.config())
@@ -933,5 +823,5 @@ export default class AppDO extends Runtime.DurableObject(
         webSocketClose: http.webSocketClose,
       }
     })
-  }).pipe(Effect.provide(Checker.layer)),
+  }).pipe(Effect.provide(Layer.suspend(() => platformPlugins.checker().layer))),
 ) {}

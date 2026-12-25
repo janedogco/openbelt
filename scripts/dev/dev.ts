@@ -71,6 +71,17 @@ const git = (...args: ReadonlyArray<string>) =>
     .stdout.toString()
     .trim()
 
+if (git("rev-parse", "--verify", "--quiet", "origin/main")) {
+  const warm = Bun.spawn(["bun", "scripts/ops/shots/warm.ts", "--dev"], {
+    stdin: "pipe",
+    cwd: ROOT,
+    stdout: "ignore",
+    stderr: "inherit",
+  })
+
+  warm.unref()
+}
+
 const linked = git("rev-parse", "--git-dir") !== git("rev-parse", "--git-common-dir")
 
 const free = (port: number, address = "127.0.0.1") =>

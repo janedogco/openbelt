@@ -887,6 +887,7 @@ export const openPluginRegistry = () => {
     operations: () => snapshot.operations,
     mcpToolPacks: () => snapshot.mcpToolPacks,
     checker: () => snapshot.checker,
+    dataObservers: () => snapshot.dataObservers,
     workspaceModules: () => snapshot.workspaceModules,
     apexModules: () => snapshot.apexModules,
     apexQuota: () => snapshot.apexQuota,
@@ -904,7 +905,6 @@ export const openPluginRegistry = () => {
     ownerSchedules: () => snapshot.ownerSchedules,
     remix: () => snapshot.remix,
     oauthDevices: () => snapshot.oauthDevices,
-    desktopAuth: () => snapshot.desktopAuth,
     headless: () => snapshot.headless,
   }
 }

@@ -21,6 +21,12 @@ import { resolveBootstrapKeys } from "./bootstrap-keys.ts"
 import { backUpAll, checkBackupStart } from "./replicate.ts"
 import { newInternalKey } from "./internal-key.ts"
 import { endSandboxes, type PoolMessage, servePool } from "./sandbox.ts"
+import {
+  type RealtimeGrant,
+  type RealtimeRequest,
+  requestRealtime,
+  forgetRealtime,
+} from "./realtime-budget.ts"
 import { closeLine } from "./turns.ts"
 
 /** What a platform process and its supervisor say about starting or broadcasting reloads. */
@@ -28,6 +34,7 @@ export type StartMessage =
   | { readonly t: "ready" }
   | { readonly t: "go" }
   | { readonly t: "plugin-reload"; readonly force?: boolean | undefined }
+  | { readonly t: "clock-offset"; readonly offsetMs: number }
 
 const wanted = () => {
   const set = (process.env["OPENBELT_PROCESSES"] ?? "1").trim()
@@ -61,6 +68,7 @@ export const runSupervisor = async (serverEntry: string) => {
   const children: Array<Child> = []
   let stopping = false
   let open = false
+  let vclockOffsetMs = 0
   const restarts: Array<number> = []
 
   /** The key the processes' internal servers want on every request (internal-key.ts). */
@@ -106,7 +114,7 @@ export const runSupervisor = async (serverEntry: string) => {
 
   const start = (index: number): Child => {
     // A run can finish after its process ended (killed): its answer has nowhere to go.
-    const pool = servePool((message) => {
+    const send = (message: PoolMessage | RealtimeGrant) => {
       if (spawned.exitCode !== null || spawned.signalCode !== null) return
 
       try {
@@ -114,7 +122,9 @@ export const runSupervisor = async (serverEntry: string) => {
       } catch {
         // ended between the check and the send
       }
-    })
+    }
+
+    const pool = servePool(send)
 
     const spawned = Bun.spawn([process.execPath, ...process.execArgv, serverEntry], {
       env: {
@@ -123,15 +133,22 @@ export const runSupervisor = async (serverEntry: string) => {
         OPENBELT_PROCESSES: String(N),
         OPENBELT_SANDBOX_POOL: "parent",
         OPENBELT_INTERNAL_KEY: INTERNAL_KEY,
+        OPENBELT_VIRTUAL_CLOCK_OFFSET:
+          vclockOffsetMs > 0
+            ? String(vclockOffsetMs)
+            : process.env["OPENBELT_VIRTUAL_CLOCK_OFFSET"],
       },
       // A lifeline (runtime/lifeline.ts): the process ends when this one does, however it ended.
       stdin: "pipe",
       stdout: "inherit",
       stderr: "inherit",
-      ipc: (message: PoolMessage | StartMessage | PeerMessage) => {
+      ipc: (message: PoolMessage | StartMessage | PeerMessage | RealtimeRequest) => {
         if (message.t === "ready") ready(child)
+        else if (message.t === "realtime") requestRealtime(message, send)
         else if (message.t === "peer") peer(index, message.port)
-        else if (message.t === "plugin-reload") {
+        else if (message.t === "clock-offset") {
+          vclockOffsetMs = Math.max(vclockOffsetMs, message.offsetMs)
+        } else if (message.t === "plugin-reload") {
           for (const c of children) {
             if (c.index === index) continue
 
@@ -150,6 +167,7 @@ export const runSupervisor = async (serverEntry: string) => {
     const ended = async () => {
       const code = await spawned.exited
 
+      forgetRealtime(send)
       pool.gone()
       child.connected = false
       gone(index)

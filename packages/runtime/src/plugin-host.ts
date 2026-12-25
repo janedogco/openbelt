@@ -1,17 +1,66 @@
 // Runtime boundary for OpenBelt platform plugins: owns Bun virtual module registration,
 // Bun.Transpiler import scanning, require.cache invalidation, dynamic ESM import validation,
 // and Effect <-> Promise bridging so apps/platform/src/plugins stays pure Effect v4.
-import { dirname, extname } from "node:path"
+import { realpathSync } from "node:fs"
+import { dirname, extname, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import * as Effect from "effect/Effect"
 import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
 import * as Scope from "effect/Scope"
+import { parserOf } from "./parser.ts"
 
 const FOREIGN_EFFECT =
   /(?:[/\\]node_modules[/\\]effect(?:[/\\]|$)|[/\\]\.bun[/\\]install[/\\]cache[/\\]effect@)/
 
 const EFFECT_SPECIFIER = /^effect(?:\/.*)?$/
+
+const normalizePath = (value: string) => value.replaceAll("\\", "/")
+
+const isBunfsPath = (value: string) =>
+  value.startsWith("/$bunfs/") || /^[A-Za-z]:\/~BUN\//.test(value)
+
+const hostRoots = (): ReadonlyArray<string> => {
+  const dir = normalizePath(import.meta.dir)
+
+  if (isBunfsPath(dir)) return []
+
+  const raw = resolve(import.meta.dir, "../../..")
+  const roots = new Set<string>([normalizePath(raw)])
+
+  try {
+    roots.add(normalizePath(realpathSync(raw)))
+  } catch {
+    // Ignore if import.meta.dir is virtual or inaccessible on disk.
+  }
+
+  return [...roots]
+}
+
+const HOST_ROOTS = hostRoots()
+
+const HOST_IMPORTER_PREFIXES = HOST_ROOTS.flatMap((root) => [
+  `${root}/apps/`,
+  `${root}/packages/`,
+  `${root}/scripts/`,
+  `${root}/node_modules/`,
+])
+
+const HOST_NODE_MODULES_PREFIXES = HOST_ROOTS.map((root) => `${root}/node_modules/`)
+
+const isHostImporter = (importer: string): boolean => {
+  const normalized = normalizePath(importer)
+
+  if (isBunfsPath(normalized)) return true
+
+  return HOST_IMPORTER_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+}
+
+const isHostNodeModulesPath = (filePath: string): boolean => {
+  const normalized = normalizePath(filePath)
+
+  return HOST_NODE_MODULES_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+}
 
 const loaderFor = (file: string): "ts" | "tsx" | "js" | "jsx" => {
   const ext = extname(file)
@@ -48,7 +97,7 @@ export const registerBunPluginHost = (modules: Readonly<Record<string, unknown>>
       }
 
       build.onResolve({ filter: EFFECT_SPECIFIER }, (args) => {
-        if (Object.hasOwn(modules, args.path)) return undefined
+        if (isHostImporter(args.importer) || Object.hasOwn(modules, args.path)) return undefined
 
         return { path: args.path, namespace: "openbelt-blocked-effect" }
       })
@@ -60,6 +109,8 @@ export const registerBunPluginHost = (modules: Readonly<Record<string, unknown>>
       })
 
       build.onLoad({ filter: FOREIGN_EFFECT }, (args) => {
+        if (isHostNodeModulesPath(args.path)) return undefined
+
         throw new Error(
           `Platform plugin attempted to load a foreign copy of "effect" from ${args.path}; external plugins must use OpenBelt's host-provided Effect modules.`,
         )
@@ -87,7 +138,7 @@ export const scanPluginImports = (
 
   const imports = (() => {
     try {
-      return new Bun.Transpiler({ loader: loaderFor(file), target: "bun" }).scan(src).imports
+      return parserOf({ loader: loaderFor(file), target: "bun" }).scan(src).imports
     } catch {
       return []
     }

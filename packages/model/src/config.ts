@@ -532,107 +532,14 @@ export const aiEnabledOf = (config: AppConfig | null | undefined): boolean =>
 export const aiWebSearchOf = (config: AppConfig | null | undefined): boolean =>
   Predicate.isObject(config?.ai) && config.ai.webSearch === true
 
-const DESKTOP_SHORTCUT =
-  /^(?:(?:CommandOrControl|CmdOrCtrl|Command|Cmd|Control|Ctrl|Alt|Option|AltGr|Shift|Super|Meta)\+)+[A-Za-z0-9]$/
-
-const DesktopShortcut = Schema.String.pipe(
-  Schema.check(
-    Schema.isPattern(DESKTOP_SHORTCUT, {
-      description: 'a desktop accelerator like "Alt+Shift+J" or "CommandOrControl+Shift+K"',
-      message:
-        'each shortcut is a modifier plus key accelerator like "Alt+Shift+J" or "CommandOrControl+Shift+K"',
-    }),
-  ),
-)
-
-const DesktopDimension = Schema.Int.check(
-  Schema.isBetween(
-    { minimum: 120, maximum: 3840 },
-    { message: "desktop window width and height must be between 120 and 3840 pixels" },
-  ),
-)
-
-const DesktopPopoverWidth = Schema.Int.check(
-  Schema.isBetween(
-    { minimum: 200, maximum: 800 },
-    { message: "desktop.menuBar.width must be between 200 and 800 pixels" },
-  ),
-)
-
-const DesktopPopoverHeight = Schema.Int.check(
-  Schema.isBetween(
-    { minimum: 140, maximum: 900 },
-    { message: "desktop.menuBar.height must be between 140 and 900 pixels" },
-  ),
-)
-
-const DESKTOP_MENUBAR_PATH = /^\/(?!\/)[^\s\\?#]{0,255}$/
-
-const DesktopMenuBarPath = Schema.String.pipe(
-  Schema.check(
-    Schema.isPattern(DESKTOP_MENUBAR_PATH, {
-      description: 'a path inside the app starting with "/", like "/menubar.html"',
-      message:
-        'desktop.menuBar.path must start with "/" and name a file inside the app, like "/menubar.html"',
-    }),
-  ),
-  Schema.check(
-    Schema.makeFilter(
-      (value: string) =>
-        !value.split("/").includes("..") || 'desktop.menuBar.path cannot contain ".."',
-    ),
-  ),
-)
-
-const DesktopMenuBar = Schema.Struct({
-  path: DesktopMenuBarPath,
-  width: Schema.optionalKey(DesktopPopoverWidth),
-  height: Schema.optionalKey(DesktopPopoverHeight),
-  tooltip: Schema.optionalKey(atMost(120, "desktop.menuBar.tooltip")),
-})
-
-const DesktopTitleBar = Schema.Literals(["default", "hidden"])
-
-/**
- * openbelt.json "desktop": optional desktop capabilities unlocked when a person installs this app
- * through OpenBelt Desktop (transparent floating window, tray/menu bar item or HTML popover,
- * start at login, global shortcuts, native notifications, screen capture, clipboard access,
- * window dimensions and title bar style).
- * Browser apps ignore this block and keep working in a standard window.
- */
-const DesktopBlock = Schema.Struct({
-  floating: Schema.optionalKey(Schema.Boolean),
-  tray: Schema.optionalKey(Schema.Boolean),
-  menuBar: Schema.optionalKey(DesktopMenuBar),
-  startAtLogin: Schema.optionalKey(Schema.Boolean),
-  shortcuts: Schema.optionalKey(
-    Schema.Array(DesktopShortcut).check(
-      Schema.makeFilter(
-        (items: ReadonlyArray<string>) =>
-          (items.length > 0 && items.length <= 4 && new Set(items).size === items.length) ||
-          'shortcuts lists 1 to 4 unique accelerators like ["Alt+Shift+J"]',
-      ),
-    ),
-  ),
-  notify: Schema.optionalKey(Schema.Boolean),
-  capture: Schema.optionalKey(Schema.Boolean),
-  clipboard: Schema.optionalKey(Schema.Boolean),
-  width: Schema.optionalKey(DesktopDimension),
-  height: Schema.optionalKey(DesktopDimension),
-  titleBar: Schema.optionalKey(DesktopTitleBar),
-}).check(
-  Schema.makeFilter(
-    (d) =>
-      !(d.tray === true && d.menuBar !== undefined) ||
-      'desktop cannot set both "tray" and "menuBar": use "menuBar" for an HTML popover (it includes the tray icon and desktop.setTray({ title, tooltip })), or "tray": true for a simple OS dropdown menu',
-  ),
-)
-
-export type DesktopBlock = typeof DesktopBlock.Type
-
 /** What people see for an app: its openbelt.json "title" when set, else its URL slug. */
 export const appTitleOf = (slug: string, title: string | null | undefined): string =>
   title !== null && title !== undefined && title !== "" ? title : slug
+
+/** Whether an app requests cross-origin isolation (COOP: same-origin + COEP: credentialless). */
+export const crossOriginIsolatedOf = (config: {
+  readonly crossOriginIsolated?: boolean
+}): boolean => config.crossOriginIsolated === true
 
 const AppTitle = Schema.String.pipe(
   Schema.check(
@@ -658,7 +565,7 @@ export const AppConfig = Schema.Struct({
   title: Schema.optionalKey(AppTitle),
   ai: Schema.optionalKey(AiBlock),
   public: Schema.optionalKey(PublicBlock),
-  desktop: Schema.optionalKey(DesktopBlock),
+  crossOriginIsolated: Schema.optionalKey(Schema.Boolean),
   description: Schema.optionalKey(
     atMost(CONFIG_LIMITS.description, "description", CONFIG_HARD_LIMITS.description),
   ),

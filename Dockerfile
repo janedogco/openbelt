@@ -30,7 +30,7 @@ RUN touch src/main.rs && mkdir dist \
 FROM scratch AS cli-dist
 COPY --from=cli /cli/dist /
 
-FROM oven/bun:1.4.0-debian
+FROM oven/bun:1.5.0-debian
 
 # check_app's pages reach the network only through the platform's proxy (runtime/egress.ts); WebRTC sends UDP around a proxy
 # unless a managed policy forbids it (the command-line flag alone didn't stop it).

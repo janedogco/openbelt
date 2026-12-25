@@ -1,14 +1,17 @@
+import { staticWidgetWarnings } from "../../lib/widget.ts"
 import * as Runtime from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
+import { matchKey } from "@openbelt/model/rules"
 import * as Option from "effect/Option"
 import { purgeHost } from "../../lib/cdn.ts"
 import type { DirectoryEntry } from "../workspace/directory.ts"
 import { sizeOf } from "../../lib/files.ts"
-import { frameUrl } from "@openbelt/model/hosts"
+import { launchUrl } from "@openbelt/model/hosts"
 import {
   type AppFile,
   type AppTools,
   type CollectionSummary,
+  crossOriginIsolatedOf,
   type DatasetName,
   envDataset,
   type FunctionSummary,
@@ -36,6 +39,7 @@ import { type DeployRequest, type PromoteUndo, settingsOf } from "./versions.ts"
 import { webhookRaces } from "./races.ts"
 import { functionPath } from "./functions-protocol.ts"
 import type { AppBase, AppDataAccess, AppLive, AppSchedules, AppShots } from "./context.ts"
+import type { AppRealtime } from "./realtime.ts"
 import {
   APP_SKILL,
   contentType,
@@ -59,6 +63,7 @@ export type DeployOpsDeps = {
   readonly access: () => AppDataAccess
   readonly shots: () => AppShots
   readonly watched: () => AppLive
+  readonly realtime: AppRealtime
   readonly schedules: () => AppSchedules
   readonly job: () => Runtime.Callback<Json>
   readonly broadcast: (
@@ -147,7 +152,7 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
 
     return appSkill({
       app: name(),
-      url: URL.canParse(origin) ? frameUrl(origin, name()) : name(),
+      url: URL.canParse(origin) ? launchUrl(origin, name()) : name(),
       description: settings.description ?? "",
       collections: yield* deps.summaries(live),
       functions: yield* deps.functionsOf(undefined),
@@ -249,8 +254,11 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     }
 
     const shown: DirectoryEntry = {
+      widgetFile: current?.files.has("widget.json") ?? false,
+      menuFile: current?.files.has("menubar.json") ?? false,
       updated: current === undefined ? null : (current.promotedAt ?? current.deployedAt),
       shot: (yield* shots.taken()) ?? null,
+      backgrounds: shots.backgrounds(),
       title: liveConfig?.title ?? null,
       color: (yield* shots.own()) ?? null,
       icon: liveConfig?.icon ?? null,
@@ -413,13 +421,32 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     if ((yield* envVersion(env)) === undefined) return { deleted: 0 }
 
     const result = yield* (yield* envData(env)).drop(why, trace)
+    const targetDataset = envDataset(env)
 
     yield* unbookEnv(env)
     opened.delete(env)
     hookSecrets.dropEnv(env)
     yield* sql.exec("DELETE FROM environments WHERE env = ?", env)
     yield* deps.watched().aggregatesChanged(env)
-    yield* deps.broadcast(envDataset(env), { type: "reload", version: null })
+    yield* deps.broadcast(targetDataset, { type: "reload", version: null })
+
+    // Immediately detach realtime rooms and close every socket bound to the dropped preview so recreating
+    // a preview with the same name can never inherit stale subscribers.
+    const watched = deps.watched()
+
+    for (const open of yield* state.getWebSockets()) {
+      const tag = yield* open
+        .getAttachment(SocketTag)
+        .pipe(Effect.orElseSucceed(() => ({ dataset: "live", viewer: null })))
+
+      if (tag.dataset === targetDataset) {
+        deps.realtime.detach(open)
+        yield* watched.closed(open)
+        yield* open.close(4403, "preview dropped")
+      }
+    }
+
+    base.revokeWaiters((w) => w.dataset === targetDataset)
 
     return result
   })
@@ -508,6 +535,7 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
 
     const deployed = yield* versions.deploy({
       ...request,
+      seedLive: seed && (yield* (yield* deps.access().envData(env)).size()) === 0,
       base: request.base ?? (request.keepOthers || request.edits.length > 0 ? there : undefined),
     })
 
@@ -536,6 +564,8 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
       })
 
     const there = yield* envVersion(env)
+
+    yield* versions.guardRules(settingsOf(yield* versions.config(version)))
 
     if (there !== undefined) yield* (yield* envData(env)).reset("history_preview", trace)
 
@@ -582,6 +612,7 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
         .pipe(Effect.orElseSucceed(() => ({ dataset: "live", viewer: null })))
 
       if (tag.viewer === email) {
+        deps.realtime.detach(open)
         yield* watched.closed(open)
         // A close reason is at most 123 bytes.
         yield* kind === "regrouped"
@@ -620,6 +651,7 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
         tag.viewer === null ||
         !allowed.has(tag.viewer)
       ) {
+        deps.realtime.detach(open)
         yield* watched.closed(open)
         yield* open.close(4403, "app is now private")
         closed += 1
@@ -634,78 +666,6 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     if (closed > 0) yield* log("info", "-", `closed ${closed} pages: ${why}`)
 
     return closed
-  })
-
-  /**
-   * Delete everything the app holds, for WorkspaceDO.deleteApp: its files' bytes in the file store, its open pages (they reload,
-   * to the 404 its deleted record gives), and every table, job and kv key of its own. The workspace then puts it to sleep; were it
-   * woken later, it finds no live version, nothing booked and nothing to send. Running it again finds nothing and does nothing.
-   */
-  const destroy = Effect.fn("AppDO.destroy")(function* (trace: string) {
-    base.revokeWaiters(() => true)
-    const watched = deps.watched()
-    // A public app's files kept at the CDN's edge go now, not a minute later (before its name and origin go below).
-    const origin = kv.get<string>("origin") ?? ""
-
-    if (publicHost !== "" && URL.canParse(origin) && kv.get<boolean>("edge-public") === true)
-      yield* purgeHost(
-        purger,
-        `${publicLabel(name(), new URL(origin).hostname.split(".")[0] ?? "")}.${publicHost}`,
-      )
-
-    const workspace = workspaceId()
-    const self = state.id.toString()
-
-    // A second run (a retry, or two deletes at once) finds the tables already gone: nothing to remove.
-    const [hasFiles] = yield* (yield* sql.exec<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'files'",
-    )).toArray()
-
-    const stored =
-      (hasFiles?.n ?? 0) === 0
-        ? []
-        : yield* (yield* sql.exec<{ id: string }>("SELECT id FROM files")).toArray()
-
-    if (workspace !== undefined)
-      yield* Runtime.away(
-        Effect.forEach(
-          stored,
-          (one) =>
-            Effect.tryPromise(() =>
-              Runtime.fileStore.remove(`${workspace}/${self}/${one.id}`),
-            ).pipe(
-              Effect.tapError(() => Effect.sync(() => Runtime.recordFileStoreError("remove"))),
-              Effect.ignore,
-            ),
-          { concurrency: 8 },
-        ),
-      )
-
-    for (const open of yield* state.getWebSockets()) {
-      yield* watched.closed(open)
-      yield* open.close(4403, "app deleted")
-    }
-
-    const tables = yield* (yield* sql.exec<{ name: string }>(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('__kv', '__jobs')",
-    )).toArray()
-
-    for (const table of tables)
-      yield* sql.exec(`DROP TABLE IF EXISTS "${table.name.replaceAll('"', '""')}"`)
-
-    yield* sql.exec("DELETE FROM __jobs")
-
-    const ws = workspaceId()
-
-    for (const key of Array.from(kv.list(), ([k]) => k)) kv.delete(key)
-
-    const line = Effect.logInfo(
-      `app deleted: ${stored.length} files and ${tables.length} tables of ${self}`,
-    ).pipe(Effect.annotateLogs({ trace, app: self }))
-
-    yield* ws === undefined ? line : line.pipe(Effect.annotateLogs("workspace", ws))
-
-    return { files: stored.length, tables: tables.length }
   })
 
   /** A starter just added (starters.ts): its picture made ahead, when it has a current one, else one taken soon. */
@@ -748,6 +708,24 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     const files = (yield* versions.get(version))?.files ?? new Map<string, never>()
     const found: Array<string> = []
 
+    const widget = files.get("widget.json")
+
+    if (widget !== undefined) {
+      const bytes = yield* versions.body(widget.hash)
+
+      if (bytes !== undefined)
+        found.push(...staticWidgetWarnings(name(), new TextDecoder().decode(bytes)))
+
+      if (files.has("functions/widget.js"))
+        found.push(
+          "widget.json takes precedence over functions/widget.js on iPhone. Remove widget.json to show dynamic data.",
+        )
+    } else if (files.has("functions/widget.js")) {
+      found.push(
+        'Preview all sizes with check_app using path "_widget-preview" in this environment. Test the iPhone widget with call_function using function "widget" and inputs [{family:"small"},{family:"medium"},{family:"large"}] in the same environment. See docs({page:"apps",section:"iPhone widgets"}).',
+      )
+    }
+
     for (const path of changed) {
       const entry = files.get(path)
 
@@ -766,7 +744,7 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
       for (const problem of minifiedSourceIn(path, text)) found.push(problem)
     }
 
-    return found
+    return { warnings: found, widget: widget !== undefined || files.has("functions/widget.js") }
   })
 
   const racesMethod = Effect.fn("AppDO.webhookRaces")(function* (version: string) {
@@ -818,7 +796,30 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     if (change === "open" && was !== undefined) return null
 
     const block = change === "open" ? {} : change
-    const next = block === null ? rest : { public: block, ...rest }
+    const settings = settingsOf(yield* versions.config())
+    const held = new Set((yield* deps.summaries(deps.access().live)).map((c) => c.name))
+
+    // The panel offers every collection that holds documents. One openbelt.json never listed is listed now, as "public" needs.
+    const unlisted = Object.keys(block?.collections ?? {}).filter(
+      (key) =>
+        held.has(key) &&
+        matchKey(settings.collections ?? {}, key) === undefined &&
+        matchKey(settings.rules ?? {}, key) === undefined,
+    )
+
+    const listed =
+      unlisted.length === 0
+        ? rest
+        : {
+            ...rest,
+            collections: Object.assign(
+              {},
+              rest["collections"],
+              Object.fromEntries(unlisted.map((key) => [key, `the app's ${key}`])),
+            ),
+          }
+
+    const next = block === null ? rest : { public: block, ...listed }
 
     if (JSON.stringify(was ?? null) === JSON.stringify(block)) return null
 
@@ -851,11 +852,13 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     const { versions } = deps.access()
     const version = versions.liveName()
 
-    if (version === undefined) return false
+    if (version === undefined) return { framed: false as const, isolated: false }
 
-    const block = settingsOf(yield* versions.config()).public
+    const cfg = settingsOf(yield* versions.config())
+    const block = cfg.public
 
-    if (block === undefined || block.bar === false) return false
+    if (block === undefined || block.bar === false)
+      return { framed: false as const, isolated: false }
 
     const manifest = yield* versions.get(version)
     const filename = path === "" || path.endsWith("/") ? `${path}index.html` : path
@@ -870,11 +873,11 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
       "moved" in served ||
       !contentType(served.file).startsWith("text/html")
     )
-      return false
+      return { framed: false as const, isolated: false }
 
     yield* pageOpened(publicOpener(address, agent, referer, host))
 
-    return true
+    return { framed: true as const, isolated: crossOriginIsolatedOf(cfg) }
   })
 
   /** Whether the live version is public (openbelt.json "public"): the public host's old names move only for one that is. */
@@ -923,7 +926,6 @@ export const openDeployOps = (base: AppBase, deps: DeployOpsDeps) => {
     restore,
     disconnect,
     disconnectExcept,
-    destroy,
     starterPicture,
     listing,
     skillsMethod,

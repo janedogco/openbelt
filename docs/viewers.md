@@ -151,15 +151,12 @@ Each app runs on its own origin (`<app>--<workspace>.<domain>`) so browsers isol
 
 ### Installing the workspace
 
-- Open the person menu -> **Add to Home Screen** (mobile) or **Install OpenBelt** (desktop). Chromium triggers a native prompt; iPhone shows an interactive 4-step Safari guide.
-- Installs are per workspace (origin-isolated, named **OpenBelt**). Standalone windows hide install prompts, keep the workspace switcher, and show **Refresh app** in the person menu and `/settings` to apply OpenBelt platform updates on demand (checking on launch, foreground, reconnect, and every 5 minutes; restores URL and scroll; requires connectivity, no offline cache).
+- Use your browser's install command when available.
+- Installs are per workspace (origin-isolated, named **OpenBelt**). Standalone windows keep the workspace switcher, and show **Refresh app** in the person menu and `/settings` to apply OpenBelt platform updates on demand (checking on launch, foreground, reconnect, and every 5 minutes; restores URL and scroll; requires connectivity, no offline cache).
 
-### Installing individual apps (browser & OpenBelt Desktop)
+### Installing individual apps
 
-- Open any app's side panel -> **Devices** to install to **This browser** / **This phone** or any connected **OpenBelt Desktop** computer (or manage all devices at `/settings/devices`).
-- Each app has its own origin, manifest (`/_pwa/manifest.webmanifest`), desktop metadata (`/_pwa/desktop.json`), generated PNG icons (`/_pwa/icon-{180,192,512}.png`), standalone entry (`/_app`), and install page (`/_install`). An app that ships its own `manifest.webmanifest` installs with its name, icons and start page ([Apps](./apps.md#installable-apps-and-notifications)). Private apps refuse these routes to unauthorized users.
-- **OpenBelt Desktop:** clicking **Connect this Mac** in **Settings › Devices** (or **Install** when running locally) exchanges a one-time ticket (`POST /_desktop/connect` -> `http://127.0.0.1:47821/connect` -> `POST /_desktop/redeem`). Download the macOS app from `/_desktop/download` (`OPENBELT_DESKTOP_DOWNLOAD_BASE`, default `https://downloads.openbelt.com`).
-- OpenBelt Desktop runs installed apps in one shared host process with lightweight native launchers (`~/Applications/OpenBelt Apps/*.app` on macOS, `.desktop` on Linux), prompts with a native permission sheet pinned to `x-openbelt-version`, and lets you revoke capabilities from the tray menu. First launch plays a brief intro (**Get started** registers login item and opens the workspace; **Esc** dismisses; replay with `--intro`). On macOS it updates itself: it checks `desktop/releases-mac-<arch>.json` under the download base at launch and every 4 hours, downloads a newer signed build in the background, and installs it on the next quit, or right away from the tray's **Restart to update**.
+The **Install** panel saves device selections. For browser installation, use the browser menu on the app's own host. Each app has its own origin and web manifest.
 
 ## Notifications
 

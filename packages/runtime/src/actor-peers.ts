@@ -11,7 +11,8 @@ import {
   SELF,
   shared,
 } from "./actor-state.ts"
-import { wallNow } from "./clock.ts"
+import { clockOffset, logicalNow, virtualClockEnabled, wallNow } from "./clock.ts"
+import { nextWakeAt } from "./actor-wakes.ts"
 import { releaseTurn, turnsNow, unyieldedFetch } from "./events.ts"
 import { fromPlatform, internalHeaders } from "./internal-key.ts"
 import { actorsOfTrace, windowSink } from "./journal-window.ts"
@@ -263,6 +264,12 @@ export type PeerServerHandlers = {
   ) => Promise<unknown>
   readonly fetchOwned: (cls: string, name: string, request: Request) => Promise<Response>
   readonly sleepHere: (id: string) => Promise<boolean>
+  readonly shiftClockHere: (offsetMs: number) => void
+  readonly tickClockHere: () => Promise<{
+    readonly wakesFired: number
+    readonly actorsSlept: number
+    readonly nextWakeAt: number | null
+  }>
   readonly attachHere: (
     cls: string,
     name: string,
@@ -357,6 +364,32 @@ export const startPeerServer = (handlers: PeerServerHandlers) => {
             : Response.json(was)
         }
 
+        if (url.pathname === "/admin/clock") {
+          if (!virtualClockEnabled()) return new Response("disabled\n", { status: 404 })
+
+          return Response.json({
+            now: logicalNow(),
+            offsetMs: clockOffset(),
+            nextWakeAt: nextWakeAt(),
+          })
+        }
+
+        if (url.pathname === "/admin/clock/shift") {
+          if (!virtualClockEnabled()) return new Response("disabled\n", { status: 404 })
+
+          const offset = Number(url.searchParams.get("offset") ?? "0")
+
+          if (Number.isFinite(offset) && offset > 0) handlers.shiftClockHere(offset)
+
+          return Response.json({ offsetMs: clockOffset() })
+        }
+
+        if (url.pathname === "/admin/clock/tick") {
+          if (!virtualClockEnabled()) return new Response("disabled\n", { status: 404 })
+
+          return Response.json(await handlers.tickClockHere())
+        }
+
         if (url.pathname === "/sleep") {
           const slept = await handlers.sleepHere(url.searchParams.get("id") ?? "")
 
@@ -379,7 +412,8 @@ export const startPeerServer = (handlers: PeerServerHandlers) => {
     websocket: {
       open: (ws) => {
         ws.data.peer = handlers.attachHere(ws.data.cls, ws.data.name, ws.data.sid, {
-          send: (data) => ws.send(data),
+          native: { server, peer: ws },
+          send: (data) => ws.send(typeof data === "string" ? data : new Uint8Array(data)),
           close: (code, reason) => ws.close(code, reason),
           bufferedAmount: () => ws.getBufferedAmount(),
         })
@@ -392,6 +426,7 @@ export const startPeerServer = (handlers: PeerServerHandlers) => {
         )
       },
       close: (ws, code, reason) => ws.data.peer?.close(code, reason),
+      drain: (ws) => ws.data.peer?.drain?.(),
     },
   })
 

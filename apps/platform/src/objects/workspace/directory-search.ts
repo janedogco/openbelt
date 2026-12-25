@@ -1,8 +1,10 @@
+import { isDeviceTarget } from "../../lib/device-apps.ts"
 import type { DurableObjectStorage, HoldingTurn } from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import { type Needs, queryWords, RARE_IN, typos } from "../../lib/words.ts"
 import {
   BOOST_PEOPLE,
+  deviceSql,
   decodeFields,
   flat,
   INDEXED_SQL,
@@ -211,7 +213,9 @@ export const openDirectorySearch = (
       yield* sql.exec("DELETE FROM app_indexed WHERE app_id = ?", appId)
       yield* sql.exec("DELETE FROM app_users WHERE app_id = ?", appId)
       yield* sql.exec("DELETE FROM app_opens WHERE app_id = ?", appId)
+      yield* sql.exec("DELETE FROM device_apps WHERE app_id = ?", appId)
       yield* sql.exec("DELETE FROM app_pins WHERE app_id = ?", appId)
+      yield* sql.exec("DELETE FROM app_collection_items WHERE app_id = ?", appId)
 
       return
     }
@@ -407,10 +411,47 @@ export const openDirectorySearch = (
 
     const catBindings = ask.category === undefined ? [] : [ask.category]
 
-    const within = {
-      where: `(? = '' OR a.owner = ?) AND ${ask.seen.where}${catClause}`,
-      bindings: [ask.owner ?? "", ask.owner ?? "", ...ask.seen.bindings, ...catBindings],
+    const personal = person !== null ? ask.filter : undefined
+
+    const constraints = {
+      pinned: " AND EXISTS (SELECT 1 FROM app_pins p WHERE p.person = ? AND p.app_id = a.id)",
+      new: " AND NOT EXISTS (SELECT 1 FROM app_opens o WHERE o.person = ? AND o.app_id = a.id)",
+      recent: " AND EXISTS (SELECT 1 FROM app_opens o WHERE o.person = ? AND o.app_id = a.id)",
     }
+
+    const constraint = isDeviceTarget(personal)
+      ? ` AND EXISTS(SELECT 1 FROM directory d WHERE d.app_id=a.id AND (${deviceSql[personal]}))`
+      : personal
+        ? constraints[personal]
+        : ""
+
+    const scope = ask.outsideCollection ?? ask.collection
+
+    const collection =
+      scope === undefined
+        ? ""
+        : ` AND ${ask.outsideCollection ? "NOT " : ""}EXISTS (
+      SELECT 1 FROM app_collection_items i JOIN app_collections c ON c.id=i.collection_id
+      WHERE c.person=? AND c.id=? AND i.app_id=a.id)`
+
+    const within = {
+      where: `(? = '' OR a.owner = ?) AND ${ask.seen.where}${catClause}${constraint}${collection}`,
+      bindings: [
+        ask.owner ?? "",
+        ask.owner ?? "",
+        ...ask.seen.bindings,
+        ...catBindings,
+        ...(personal && !isDeviceTarget(personal) && person !== null ? [person] : []),
+        ...(scope === undefined ? [] : [person ?? "", scope]),
+      ],
+    }
+
+    const recent =
+      (personal === "recent" || (ask.outsideCollection && !ask.q.trim())) && person !== null
+
+    const order = recent
+      ? "(SELECT o.last FROM app_opens o WHERE o.app_id = a.id AND o.person = ?) DESC, a.name"
+      : ORDER[ask.sort]
 
     if (ask.q.trim() === "") {
       const [counted] = yield* (yield* sql.exec<{ n: number }>(
@@ -419,8 +460,9 @@ export const openDirectorySearch = (
       )).toArray()
 
       const shown = yield* rows(
-        `WHERE ${within.where} ORDER BY ${ORDER[ask.sort]} LIMIT ? OFFSET ?`,
+        `WHERE ${within.where} ORDER BY ${order} LIMIT ? OFFSET ?`,
         ...within.bindings,
+        ...(recent ? [person] : []),
         ask.limit,
         ask.offset,
       )
@@ -431,7 +473,7 @@ export const openDirectorySearch = (
     const found = yield* searched(ask.q, within, person)
 
     // Most used (the default) lists a search best first, the ones many people opened ranking higher; another sort orders what matched.
-    if (ask.sort === "people") {
+    if (ask.sort === "people" && !recent) {
       const ids = found.slice(ask.offset, ask.offset + ask.limit)
 
       const listed = new Map(
@@ -451,8 +493,9 @@ export const openDirectorySearch = (
     }
 
     const shown = yield* rows(
-      `WHERE a.id IN (SELECT value FROM json_each(?)) ORDER BY ${ORDER[ask.sort]} LIMIT ? OFFSET ?`,
+      `WHERE a.id IN (SELECT value FROM json_each(?)) ORDER BY ${order} LIMIT ? OFFSET ?`,
       JSON.stringify(found),
+      ...(recent ? [person] : []),
       ask.limit,
       ask.offset,
     )

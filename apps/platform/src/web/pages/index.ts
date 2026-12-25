@@ -1,7 +1,7 @@
 export {
   aiConnectPage,
+  deviceSettingsPage,
   appearanceSettingsPage,
-  devicesSettingsPage,
   settingsHomePage,
 } from "./account.ts"
 

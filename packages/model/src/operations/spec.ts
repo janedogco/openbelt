@@ -88,7 +88,8 @@ export const defineOperation = <const Name extends string, F extends OperationFi
       route = route.replace(`<${key}>`, encodeURIComponent(String(hit?.[1] ?? "")))
     }
 
-    if (config.method === "GET") return { route, method: "GET", text: "" }
+    if (config.method === "GET")
+      return { route, method: "GET", text: config.body ? JSON.stringify(config.body(params)) : "" }
 
     if (inputMode === "raw-text") {
       const field = config.rawField ?? "value"

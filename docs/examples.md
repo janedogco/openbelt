@@ -380,7 +380,12 @@ function render() {
 
   for (const f of document.querySelectorAll(".reply-form"))
     drafts[f.closest("article").dataset.post] = f.querySelector("input").value
-  const focused = document.activeElement?.closest?.(".reply-form")?.closest("article")?.dataset.post
+  const active = document.activeElement
+  const focused = active?.closest?.(".reply-form")?.closest("article")?.dataset.post
+  const selection =
+    focused && active.tagName === "INPUT" && active.selectionStart !== null
+      ? [active.selectionStart, active.selectionEnd, active.selectionDirection]
+      : null
 
   const replies = new Map()
 
@@ -409,7 +414,14 @@ function render() {
 
   for (const [id, value] of Object.entries(drafts)) if (replyInput(id)) replyInput(id).value = value
 
-  if (focused) replyInput(focused)?.focus()
+  if (focused) {
+    const input = replyInput(focused)
+
+    if (input) {
+      input.focus()
+      if (selection) input.setSelectionRange(...selection)
+    }
+  }
 }
 
 async function post() {

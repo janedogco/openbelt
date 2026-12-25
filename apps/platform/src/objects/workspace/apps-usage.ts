@@ -1,6 +1,7 @@
+import * as Runtime from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import { reaches, standingOf } from "../../auth/door.ts"
-import { type AgentApps, decodeAgentApps } from "@openbelt/model"
+import { type AgentApps, decodeAgentApps, storedApps } from "@openbelt/model"
 import { shutUntilClaimed } from "./trials.ts"
 import type { WorkspaceBase } from "./context.ts"
 
@@ -89,6 +90,14 @@ export const openWorkspaceAppsUsage = (base: WorkspaceBase) => {
     }
   })
 
+  const uploadLimit = () => quota.uploadLimit(Runtime.fileLimits.workspace)
+
+  const filesUsage = Effect.fn("WorkspaceDO.filesUsage")(function* () {
+    const limit = yield* uploadLimit()
+
+    return { workspaceBytes: yield* filesUsed(), workspaceLimit: limit === 0 ? null : limit }
+  })
+
   /**
    * Room for `bytes` more of `appId`'s files, taken at once (so two uploads can't both fit in the last of it), or the workspace's use.
    * The room is a hold, `hold` (the file's id), for `holdMs`: the upload renews it while it runs, then settles it (stored) or drops
@@ -98,7 +107,6 @@ export const openWorkspaceAppsUsage = (base: WorkspaceBase) => {
     appId: string,
     hold: string,
     bytes: number,
-    limit: number,
     holdMs: number,
   ) {
     const now = Date.now()
@@ -115,7 +123,7 @@ export const openWorkspaceAppsUsage = (base: WorkspaceBase) => {
     const used = yield* filesUsed()
 
     if ((held?.n ?? 0) > 0) return { ok: true as const, used, message: undefined }
-    const cap = yield* quota.storageCap(limit)
+    const cap = yield* quota.storageCap(yield* uploadLimit())
 
     if (cap.fromPlan) {
       const total = used + (yield* dataUsed())
@@ -124,10 +132,11 @@ export const openWorkspaceAppsUsage = (base: WorkspaceBase) => {
         return {
           ok: false as const,
           used: total,
+          limit: cap.limit,
           message: cap.refusal(total),
         }
     } else if (cap.limit > 0 && used + bytes > cap.limit) {
-      return { ok: false as const, used, message: undefined }
+      return { ok: false as const, used, limit: cap.limit, message: undefined }
     }
 
     yield* sql.exec(
@@ -230,32 +239,50 @@ export const openWorkspaceAppsUsage = (base: WorkspaceBase) => {
     )
   })
 
-  /** Each app's files' bytes (stored, and held by its uploads under way), most first, with the app's name. */
-  const filesUsage = Effect.fn("WorkspaceDO.filesUsage")(function* () {
-    return yield* (yield* sql.exec<{ app: string; bytes: number }>(
-      `SELECT COALESCE(apps.name, used.app_id) AS app, used.bytes AS bytes FROM (
-         SELECT app_id, SUM(bytes) AS bytes FROM (
-           SELECT app_id, bytes FROM file_usage UNION ALL SELECT app_id, bytes FROM file_holds WHERE until > ?
-         ) GROUP BY app_id
-       ) AS used LEFT JOIN apps ON apps.id = used.app_id WHERE used.bytes > 0 ORDER BY used.bytes DESC`,
-      Date.now(),
+  const previewReach = Effect.fn("WorkspaceDO.previewReach")(function* (
+    id: string,
+    env: string,
+    inheritLive = false,
+  ) {
+    const [row] = yield* (yield* sql.exec<{ reach: string | null; live: string }>(
+      "SELECT e.reach,a.reach AS live FROM apps a LEFT JOIN environment_apps e ON a.id=e.app_id AND e.env=? WHERE a.id=?",
+      env,
+      id,
     )).toArray()
+
+    const reach = row?.reach ?? (inheritLive ? row?.live : null)
+
+    return reach ? { apps: decodeAgentApps(reach), changed: reach !== row?.live } : null
+  })
+
+  const publishReach = Effect.fn("WorkspaceDO.publishReach")(function* (
+    id: string,
+    scope: ReadonlyArray<string>,
+  ) {
+    yield* sql.exec("UPDATE apps SET reach=? WHERE id=?", storedApps(scope), id)
   })
 
   /**
    * Whether app `own`'s pages may read app `target` across (/a/<target>/): the apps of the agent that deployed `own` last, as
    * its owner holds them (door.ts reaches). Undefined when they may; else those apps, for the refusal.
    */
-  const crossRead = Effect.fn("WorkspaceDO.crossRead")(function* (own: string, target: string) {
+  const crossRead = Effect.fn("WorkspaceDO.crossRead")(function* (
+    own: string,
+    target: string,
+    env?: string,
+  ) {
     const [row] = yield* (yield* sql.exec<{
+      id: string
       reach: string
       owner: string
       owner_person: string | null
-    }>("SELECT reach, owner, owner_person FROM apps WHERE name = ?", own)).toArray()
+    }>("SELECT id, reach, owner, owner_person FROM apps WHERE name = ?", own)).toArray()
 
     if (row === undefined) return undefined
 
-    const limits = decodeAgentApps(row.reach)
+    const limits =
+      (env === undefined ? null : (yield* previewReach(row.id, env))?.apps) ??
+      decodeAgentApps(row.reach)
 
     if (limits === "every") return undefined
 
@@ -280,6 +307,8 @@ export const openWorkspaceAppsUsage = (base: WorkspaceBase) => {
     filesSettle,
     filesUnhold,
     filesUsage,
+    previewReach,
+    publishReach,
     crossRead,
   }
 }

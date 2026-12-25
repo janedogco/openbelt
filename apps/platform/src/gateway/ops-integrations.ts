@@ -239,7 +239,7 @@ export const openGatewayOpsIntegrations = (ctx: GatewayContext) => {
 
     const allRecords = yield* workspaces
       .getByName(workspace.id)
-      .appsSeenBy(asking.viewer?.email ?? null, own)
+      .appsSeenBy(asking.viewer?.email ?? null, own, url.searchParams.get("widgets") === "1")
 
     const records =
       asking.scope !== null && asking.scope.kind === "apps"
@@ -264,6 +264,7 @@ export const openGatewayOpsIntegrations = (ctx: GatewayContext) => {
         return {
           app: r.name,
           title: r.title,
+          widget: r.widget,
           url: appUrl(workspaceOrigin, r.name, there ?? undefined),
           description: r.description,
           owner: r.owner,

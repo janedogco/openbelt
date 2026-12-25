@@ -5,7 +5,7 @@ import { openExecute } from "./execute.ts"
 import { UPLOADS } from "../../lib/files.ts"
 import { guideFor } from "./guide.ts"
 import { platformPlugins } from "../../plugins/kernel/index.ts"
-import { appOrigin, appUrl, frameUrl } from "@openbelt/model/hosts"
+import { appOrigin, appUrl, launchUrl } from "@openbelt/model/hosts"
 import {
   type AgentConnections,
   type AgentLevel,
@@ -223,7 +223,7 @@ export const openMcpContext = Effect.fn("McpDO.openContext")(function* (outer: M
     workspaceAdmin = next
   }
 
-  const url = (app: string) => frameUrl(caller().origin, app)
+  const url = (app: string) => launchUrl(caller().origin, app)
 
   const hostOf = (app: string) => appOrigin(caller().origin, app)
 
@@ -524,7 +524,7 @@ export const openMcpContext = Effect.fn("McpDO.openContext")(function* (outer: M
   /** Who can open what was just deployed: per the sign-in, or nobody yet in a trial workspace nobody has claimed (trials.ts). */
   const reach = Effect.fnUntraced(function* () {
     if (yield* workspace().trialUnclaimed())
-      return `Nobody can open it yet: this is a trial workspace nobody has claimed. Once the person you're helping claims it (the claim_url /trial gave you), they, and whoever they invite, can open it at ${new URL(caller().origin).hostname}/a/<app>, signed in as themselves. Until then try it with check_app.`
+      return `Nobody can open it yet: this is a trial workspace nobody has claimed. Once the person you're helping claims it (the claim_url /trial gave you), they, and whoever they invite, can open it at the returned URL, signed in as themselves. Until then try it with check_app.`
 
     return reachOf(caller().origin, signIn)
   })

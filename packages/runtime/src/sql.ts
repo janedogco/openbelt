@@ -1,7 +1,14 @@
 // An object's SQLite (its file, on a database thread: localdb.ts), as the Durable Object code sees it: sql.exec with positional
 // bindings and several statements in one string, rows by column name, blobs as ArrayBuffer.
 import * as Effect from "effect/Effect"
-import { withDbContext } from "./db-observe.ts"
+import {
+  claimScanCheck,
+  detectFullScans,
+  isDdlQuery,
+  noteSchemaChange,
+  scanCheckMode,
+  withDbContext,
+} from "./db-observe.ts"
 import { STUCK_MS } from "./events.ts"
 import { recordCommit } from "./metrics.ts"
 import { say } from "./observe.ts"
@@ -238,6 +245,12 @@ const manyInBatch = async (
 
   for (const s of statements) advanceBatch(db, batch, s.query)
 
+  if (scanCheckMode !== "off")
+    await auditStatements(
+      db,
+      statements.map((s) => ({ query: s.query, bindings: s.bindings.map(toBinding) })),
+    )
+
   return results
 }
 
@@ -342,15 +355,32 @@ export const commit = async (db: RawDb, share = true, strict = false): Promise<u
 
   if (generation === undefined) return undefined
 
-  const end = endOf(batchOf(db), generation)
+  const batch = batchOf(db)
+  const end = endOf(batch, generation)
 
   await flush(db, share)
 
-  const late = Symbol("late")
+  if (batch.phase.t !== "open" || batch.generation !== generation) {
+    await end
 
-  const done = await Promise.race([end, Bun.sleep(STRICT_WAIT_MS).then(() => late)])
+    return undefined
+  }
 
-  if (done === late)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let done: unknown
+
+  try {
+    done = await Promise.race([
+      end,
+      new Promise<typeof LATE>((resolve) => {
+        timer = setTimeout(() => resolve(LATE), STRICT_WAIT_MS)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+
+  if (done === LATE)
     say(
       "warn",
       `sql: an answer waited ${STRICT_WAIT_MS / 1000} s for its writes to commit (another event of the object held its transaction open) and went out first`,
@@ -359,6 +389,8 @@ export const commit = async (db: RawDb, share = true, strict = false): Promise<u
 
   return undefined
 }
+
+const LATE = Symbol("late")
 
 /** How long an answer waits for the transaction its writes are in, when another event holds it open: longer than the watchdog's limit so a stuck transaction restarts before the answer can leave. */
 const STRICT_WAIT_MS = Math.max(30_000, STUCK_MS * 2 + 5000)
@@ -497,19 +529,80 @@ const splitNow = (query: string): ReadonlyArray<string> => {
 
 const WRITES = /^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\b/i
 
+/** No-op temp DDL that makes localdb-worker flush bun:sqlite's cached EXPLAIN QUERY PLAN statement before it can lock later COMMIT/DROP INDEX calls. */
+const CLEAR_EXPLAIN_STMT = "DROP TABLE IF EXISTS temp.__openbelt_scan_clear"
+
+const auditStatements = async (
+  db: RawDb,
+  statements: ReadonlyArray<RawStatement>,
+): Promise<void> => {
+  for (const s of statements) {
+    if (isDdlQuery(s.query)) {
+      noteSchemaChange(db.cls)
+      continue
+    }
+
+    const normalized = claimScanCheck(db.cls, s.query)
+
+    if (normalized === undefined) continue
+
+    let explained: RawResult
+
+    try {
+      if (db.executeBatch !== undefined) {
+        const [plan] = await db.executeBatch([
+          { query: `EXPLAIN QUERY PLAN ${s.query}`, bindings: s.bindings },
+          { query: CLEAR_EXPLAIN_STMT, bindings: [] },
+        ])
+
+        explained = plan ?? {}
+      } else {
+        explained = await db.execute(`EXPLAIN QUERY PLAN ${s.query}`, s.bindings)
+        await db.execute(CLEAR_EXPLAIN_STMT, [])
+      }
+    } catch {
+      continue
+    }
+
+    const details = (explained.rows ?? []).map((row) => String(row[3] ?? ""))
+    const finding = detectFullScans(details)
+
+    if (finding === undefined) continue
+
+    const message = `scan: ${db.cls} full scan on ${finding.tables.join(", ")}`
+
+    say("warn", message, {
+      cls: db.cls,
+      tables: finding.tables,
+      plan: finding.plan,
+      sql: normalized.slice(0, 500),
+    })
+
+    if (scanCheckMode === "fail")
+      throw new Error(`${message}: ${finding.plan.join(" | ")} (sql: ${normalized.slice(0, 300)})`)
+  }
+}
+
 /** One statement; a write's row count comes from SQLite's changes() when the driver doesn't report it. */
 const one = async (
   db: RawDb,
   statement: string,
   bindings: ReadonlyArray<unknown>,
 ): Promise<RawResult> => {
-  const result = await inBatch(db, statement, bindings.map(toBinding))
+  const mapped = bindings.map(toBinding)
+  const result = await inBatch(db, statement, mapped)
 
-  if (result.changes !== undefined || !WRITES.test(statement)) return result
+  const out =
+    result.changes !== undefined || !WRITES.test(statement)
+      ? result
+      : {
+          ...result,
+          changes: Number((await inBatch(db, "SELECT changes()", [])).rows?.[0]?.[0] ?? 0),
+        }
 
-  const changed = await inBatch(db, "SELECT changes()", [])
+  if (scanCheckMode !== "off") await auditStatements(db, [{ query: statement, bindings: mapped }])
 
-  return { ...result, changes: Number(changed.rows?.[0]?.[0] ?? 0) }
+  return out
 }
 
 /** Sees each statement as it is asked for, in the asker's context (a journal's writes digest, journal.ts); none by default. */

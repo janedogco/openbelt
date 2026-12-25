@@ -3,7 +3,15 @@ import { availableParallelism } from "node:os"
 import { join, relative } from "node:path"
 import { stripVTControlCharacters } from "node:util"
 import { cargoEnv, checkoutFlags } from "../lib/cargo.ts"
+import { memoryJobs } from "../lib/memory.ts"
 import { tidy } from "../lib/tidy.ts"
+
+if (!Bun.semver.satisfies(Bun.version, ">=1.5.0") || process.argv.includes("--no-script")) {
+  console.error(
+    `check: Bun ${Bun.version} is too old; Bun 1.5.0+ is required for bun check/fmt/lint (update your PATH or run: bun upgrade)`,
+  )
+  process.exit(1)
+}
 
 const ROOT = join(import.meta.dir, "../..")
 
@@ -27,14 +35,18 @@ const STAGES: ReadonlyArray<Stage> = [
     cmd: ["bun", "scripts/check/secrets.ts"],
     fix: "take the key out of the working tree and every affected commit (rotate it if it was shared); a made-up fixture goes in .gitleaks.toml",
   },
-  { name: "format", cmd: ["bun", "x", "oxfmt", "--check"], fix: "bun run fix" },
+  { name: "format", cmd: ["bun", "fmt", "--no-script", "--check"], fix: "bun run fix" },
   {
     name: "lint",
-    cmd: ["bun", "x", "oxlint", "--type-aware", "--format", "agent"],
+    cmd: ["bun", "lint", "--no-script", "--type-aware", "--format", "agent"],
     fix: "bun run fix (handles some; the rest are by hand)",
     weight: 5,
   },
-  { name: "typecheck", cmd: ["bun", "x", "tsc", "-b", "--force", "--pretty", "false"], weight: 3 },
+  {
+    name: "typecheck",
+    cmd: ["bun", "check", "--no-script", "-b", "--force", "--no-pretty"],
+    weight: 3,
+  },
   { name: "guard", cmd: ["bun", "scripts/check/guard/index.ts"] },
   {
     name: "turns",
@@ -197,7 +209,7 @@ const envJobs = Number(process.env.OPENBELT_CHECK_JOBS)
 const jobs =
   Number.isInteger(envJobs) && envJobs > 0
     ? envJobs
-    : Math.min(8, Math.max(2, availableParallelism()))
+    : memoryJobs(Math.min(8, availableParallelism()), 1024)
 
 const baseEnv = cargoEnv()
 

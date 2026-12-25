@@ -17,8 +17,13 @@ export const REMIX_CALLS = 4
 /** At most this many documents in one call, however small they are. */
 export const REMIX_CHUNK_DOCS = 20_000
 
-/** A file of the live version a remix names by its hash, its bytes copied in chunks before the remix's first deploy. */
-export type RemixRef = { readonly path: string; readonly hash: string; readonly size: number }
+/** A file of the live version a remix names by its hash, its bytes copied before the remix's first deploy. */
+export type RemixRef = {
+  readonly path: string
+  readonly hash: string
+  readonly size: number
+  readonly store?: "inline" | "external"
+}
 
 /**
  * A chunk of a remix's documents, oldest first: a JSON array of [collection, id, data, author, authorName, updatedBy, created,
@@ -51,6 +56,8 @@ export const remixNameOf = (app: string, room: number) =>
 export type RemixSource = {
   readonly files: ReadonlyArray<AppFile>
   readonly refs: ReadonlyArray<RemixRef>
+  readonly sourceWorkspace?: WorkspaceId | undefined
+  readonly sourceAppId?: string | undefined
   /** How many documents of each collection its remixer may read: all of them come across. */
   readonly collections: ReadonlyArray<{ readonly collection: string; readonly docs: number }>
   readonly description: string | undefined

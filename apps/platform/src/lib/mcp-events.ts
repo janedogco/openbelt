@@ -407,7 +407,7 @@ export const validateWebhookUrl = (url: string, reach: Reach): string | undefine
   if (
     isLocal ||
     (literal && privateAddress(bare)) ||
-    !bare.includes(".") ||
+    (!literal && !bare.includes(".")) ||
     PRIVATE_SUFFIXES.some((suffix) => bare.endsWith(suffix))
   )
     return `${host} is a loopback, link-local, or private network address`

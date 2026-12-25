@@ -7,7 +7,6 @@ import {
   NOOP_BILLING_FEATURE,
   NOOP_CHECKER_FEATURE,
   NOOP_CONNECTIONS_FEATURE,
-  NOOP_DESKTOP_AUTH_GATEWAY_FEATURE,
   NOOP_DOWNLOADS_FEATURE,
   NOOP_FEEDBACK_FEATURE,
   NOOP_FUNNEL,
@@ -30,7 +29,6 @@ import {
   type ConnectionProtocolAdapter,
   type ConnectionsFeature,
   type ContentClassifierPlugin,
-  type DesktopAuthGatewayFeature,
   type DownloadsFeature,
   type FeedbackFeature,
   type FrontDoorPlugin,
@@ -50,6 +48,7 @@ import {
   type StarterCatalogPlugin,
   type StudioFeature,
   type TrialsFeature,
+  type DataObserver,
   type WorkspaceObjectModule,
   type WwwFeature,
 } from "../contracts/index.ts"
@@ -151,6 +150,7 @@ export const buildSnapshot = (allSlots: ReadonlyArray<Slot>): PublishedSnapshot 
   const bootChecks: Array<BootCheck> = []
   const operations: Array<AnyOperationSpec> = []
   const mcpToolPacks: Array<McpToolPack> = []
+  const dataObservers: Array<DataObserver> = []
   const workspaceModules: Array<WorkspaceObjectModule> = []
   const apexModules: Array<ApexObjectModule> = []
   const settingsSlots: Array<SettingsSlot> = []
@@ -170,7 +170,6 @@ export const buildSnapshot = (allSlots: ReadonlyArray<Slot>): PublishedSnapshot 
   let ownerSchedules: OwnerSchedulesFeature = NOOP_OWNER_SCHEDULES_FEATURE
   let remix: RemixFeature = NOOP_REMIX_FEATURE
   let oauthDevices: OAuthDevicesGatewayFeature = NOOP_OAUTH_DEVICES_GATEWAY_FEATURE
-  let desktopAuth: DesktopAuthGatewayFeature = NOOP_DESKTOP_AUTH_GATEWAY_FEATURE
   let headless: HeadlessGatewayFeature = NOOP_HEADLESS_GATEWAY_FEATURE
 
   for (const slot of allSlots) {
@@ -237,6 +236,8 @@ export const buildSnapshot = (allSlots: ReadonlyArray<Slot>): PublishedSnapshot 
 
     for (const ch of act.checkers) checker = ch
 
+    for (const mod of act.dataObservers) dataObservers.push(mod)
+
     for (const mod of act.workspaceModules) workspaceModules.push(mod)
 
     for (const mod of act.apexModules) {
@@ -272,8 +273,6 @@ export const buildSnapshot = (allSlots: ReadonlyArray<Slot>): PublishedSnapshot 
     for (const r of act.remixList) remix = r
 
     for (const d of act.oauthDevicesList) oauthDevices = d
-
-    for (const d of act.desktopAuthList) desktopAuth = d
 
     for (const h of act.headlessList) headless = h
 
@@ -347,6 +346,7 @@ export const buildSnapshot = (allSlots: ReadonlyArray<Slot>): PublishedSnapshot 
     operations,
     mcpToolPacks,
     checker,
+    dataObservers,
     workspaceModules,
     apexModules,
     apexQuota,
@@ -364,7 +364,6 @@ export const buildSnapshot = (allSlots: ReadonlyArray<Slot>): PublishedSnapshot 
     ownerSchedules,
     remix,
     oauthDevices,
-    desktopAuth,
     headless,
   }
 }

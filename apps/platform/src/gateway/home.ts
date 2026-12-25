@@ -1,9 +1,12 @@
+import { isDeviceTarget } from "../lib/device-apps.ts"
+import { CollectionChange } from "../objects/workspace/app-collections.ts"
 import { cappedBody } from "../objects/app/index.ts"
+import { appIconSvg } from "@openbelt/model/app-icons"
 import { isAppCategory } from "@openbelt/model/categories"
 import { colorOfName } from "../lib/colors.ts"
 import type { Listed, PageAsk } from "../objects/workspace/directory.ts"
 import { galleryParts, homePage, workspacePages } from "../web/home/index.ts"
-import { frameUrl } from "@openbelt/model/hosts"
+import { launchPath, launchUrl } from "@openbelt/model/hosts"
 import { crossOrigin, htmlOf, json, WORKSPACE_PAGE } from "../lib/http.ts"
 import { AppName, appPath, type Viewer, type Workspace } from "@openbelt/model"
 import { starterInside, startersList } from "../objects/workspace/starters.ts"
@@ -22,6 +25,10 @@ import { HttpServerRequest } from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
+
+const CollectionAsk = Schema.fromJsonString(
+  Schema.Struct({ form: Schema.String, change: CollectionChange }),
+)
 
 const StarterAsk = Schema.fromJsonString(
   Schema.Struct({ form: Schema.String, app: Schema.optionalKey(AppName) }),
@@ -44,6 +51,8 @@ const HOME_PAGE_CARDS = 60
 
 const HOME_SHELF = 6
 
+const COLLECTION_SHELF = 4
+
 /** How many apps ⌘K lists: the ones found, or the ones you use most. */
 const PALETTE_APPS = 8
 
@@ -52,6 +61,7 @@ const paletteEntry = (app: Listed) => {
 
   return {
     name: c.name,
+    href: launchPath(c.name),
     title: c.title,
     description: c.description,
     owner: c.owner,
@@ -135,12 +145,56 @@ export const openGatewayHome = (ctx: GatewayContext) => {
         trace,
       )
       .pipe(
-        Effect.map(() => json({ app: name, url: frameUrl(workspaceOrigin, name), trace })),
+        Effect.map(() => json({ app: name, url: launchUrl(workspaceOrigin, name), trace })),
         Effect.catchTags({
           Refused: (e) =>
             Effect.succeed(json({ error: e.said ?? e.message, code: "denied", trace }, 403)),
         }),
       )
+  })
+
+  const collections = Effect.fn("gateway.collections")(function* (
+    workspace: Workspace,
+    url: URL,
+    trace: string,
+  ) {
+    const request = yield* HttpServerRequest
+    const who = yield* pageWhoOf(workspace, url)
+    const holder = workspaces.getByName(workspace.id)
+
+    if (
+      !who.viewer ||
+      who.checked ||
+      who.band ||
+      (yield* holder.admit(who.viewer)).kind !== "member"
+    )
+      return json({ error: "Sign in to manage your collections.", trace }, 403)
+
+    const person = who.viewer.email
+
+    if (request.method === "GET")
+      return HttpServerResponse.jsonUnsafe((yield* holder.appCollections(person)).list, {
+        headers: { "cache-control": "no-store" },
+      })
+
+    if (request.method !== "POST") return json({ error: "Use GET or POST.", trace }, 405)
+
+    if (!request.headers["origin"] || crossOrigin(request.headers, url.origin) !== undefined)
+      return json({ error: "Use the Apps page to manage collections.", trace }, 403)
+    const body = yield* cappedBody(request, 128 * 1024)
+
+    if (body.kind !== "read") return json({ error: "The request is too large.", trace }, 413)
+    const ask = Schema.decodeUnknownOption(CollectionAsk)(new TextDecoder().decode(body.bytes))
+
+    if (Option.isNone(ask)) return json({ error: "Invalid collection change.", trace }, 400)
+
+    if (ask.value.form !== (yield* session.formToken(person, url.host)))
+      return json({ error: "Reload the page and try again.", trace }, 403)
+
+    return yield* holder.changeCollection(person, ask.value.change).pipe(
+      Effect.map((id) => json({ id }, 200)),
+      Effect.catchTags({ Refused: (e) => Effect.succeed(json({ error: e.message, trace }, 400)) }),
+    )
   })
 
   const home = Effect.fn("gateway.home")(function* (
@@ -172,9 +226,11 @@ export const openGatewayHome = (ctx: GatewayContext) => {
     const tab =
       tabbed === "starters"
         ? "starters"
-        : allowStudio && tabbed === "archived" && who.viewer !== null
-          ? "archived"
-          : "apps"
+        : tabbed === "trash" && who.viewer !== null
+          ? "trash"
+          : allowStudio && tabbed === "archived" && who.viewer !== null
+            ? "archived"
+            : "apps"
 
     const mine = tab === "apps" && asked.get("mine") === "1" && who.viewer !== null
     const rawCategory = tab === "apps" ? asked.get("category") : null
@@ -198,8 +254,23 @@ export const openGatewayHome = (ctx: GatewayContext) => {
             category,
           }
 
-    const ask: Omit<PageAsk, "seen"> =
-      mine && who.viewer !== null ? { ...every, owner: who.viewer.email } : every
+    const filter =
+      who.viewer !== null && !mine && category === undefined ? asked.get("filter") : null
+
+    const personal =
+      tab === "apps" && who.viewer !== null && !who.band && category === undefined && !mine
+
+    const collection = personal ? asked.get("collection") || null : null
+    const fromDirectory = personal && asked.get("collections") === "1"
+    const directory = fromDirectory && !collection
+
+    const ask: Omit<PageAsk, "seen"> = collection
+      ? { ...every, collection }
+      : mine && who.viewer !== null
+        ? { ...every, owner: who.viewer.email }
+        : isDeviceTarget(filter) || filter === "new" || filter === "recent" || filter === "pinned"
+          ? { ...every, filter }
+          : every
 
     // ⌘K's answer (palette.ts): the apps for what's typed, the ones the viewer uses most, and the workspace's pages they may open.
     if (asked.get("palette") === "1") {
@@ -232,11 +303,20 @@ export const openGatewayHome = (ctx: GatewayContext) => {
     const holder = workspaces.getByName(workspace.id)
 
     if (asked.get("grid") === "1") {
-      const found = yield* holder.gallery(ask, HOME_SHELF, viewerEmail)
+      const outsideCollection = personal ? asked.get("outsideCollection") : null
+
+      const found = yield* holder.gallery(
+        outsideCollection ? { ...every, outsideCollection, limit: 30 } : ask,
+        HOME_SHELF,
+        viewerEmail,
+      )
+
       const next = from + found.apps.length < found.total ? from + found.apps.length : null
 
-      const card = (app: Listed) =>
-        cardOf(app, viewerEmail !== null && (found.admin || app.owner === viewerEmail))
+      const card = (app: Listed) => ({
+        ...cardOf(app, viewerEmail !== null && (found.admin || app.owner === viewerEmail)),
+        unopened: found.unopened.includes(app.id),
+      })
 
       const parts = galleryParts(found.apps.map(card), workspaceOrigin)
 
@@ -246,29 +326,38 @@ export const openGatewayHome = (ctx: GatewayContext) => {
       )
     }
 
-    const [found, form, wsList, archivedRows, aiInfo, runnerConnected] = yield* Effect.all(
-      [
-        holder.gallery(ask, HOME_SHELF, viewerEmail),
-        who.viewer === null ? Effect.succeed(null) : session.formToken(who.viewer.email, url.host),
-        workspacesForMenu(workspace, url, who.viewer),
-        tab === "archived" && who.viewer !== null
-          ? platformPlugins.studio().archivedFor(workspace.id, who.viewer.email)
-          : Effect.succeed([]),
-        allowStudio && who.viewer !== null
-          ? platformPlugins.ai().connectInfo(workspace.id, who.viewer)
-          : Effect.succeed({ ok: false as const }),
-        allowStudio && who.viewer !== null
-          ? platformPlugins.studio().runnerConnected(workspace.id, who.viewer.email)
-          : Effect.succeed(false),
-      ],
-      { concurrency: 6 },
-    )
+    const [found, form, wsList, archivedRows, trashedRows, aiInfo, userCollections] =
+      yield* Effect.all(
+        [
+          holder.gallery(ask, HOME_SHELF, viewerEmail),
+          who.viewer === null
+            ? Effect.succeed(null)
+            : session.formToken(who.viewer.email, url.host),
+          workspacesForMenu(workspace, url, who.viewer),
+          tab === "archived" && who.viewer !== null
+            ? platformPlugins.studio().archivedFor(workspace.id, who.viewer.email)
+            : Effect.succeed([]),
+          who.viewer !== null ? holder.deletedApps(who.viewer) : Effect.succeed([]),
+          allowStudio && who.viewer !== null
+            ? platformPlugins.ai().connectInfo(workspace.id, who.viewer)
+            : Effect.succeed({ ok: false as const }),
+          personal && viewerEmail !== null
+            ? holder.appCollections(
+                viewerEmail,
+                directory ? "all" : collection ? { id: collection } : { shelf: COLLECTION_SHELF },
+              )
+            : Effect.succeed(null),
+        ],
+        { concurrency: 7 },
+      )
 
     const next = from + found.apps.length < found.total ? from + found.apps.length : null
 
     // Its owner or a workspace admin may delete an app; the workspace checks again when asked.
-    const card = (app: Listed) =>
-      cardOf(app, viewerEmail !== null && (found.admin || app.owner === viewerEmail))
+    const card = (app: Listed) => ({
+      ...cardOf(app, viewerEmail !== null && (found.admin || app.owner === viewerEmail)),
+      unopened: found.unopened.includes(app.id),
+    })
 
     // A starter's name another app already has: that app, and the free name to add the starter as instead.
     const takenOf = (starter: string) => {
@@ -277,8 +366,7 @@ export const openGatewayHome = (ctx: GatewayContext) => {
       return taken === undefined ? null : { card: card(taken.app), free: taken.free }
     }
 
-    const aiConnected =
-      allowStudio && who.viewer !== null && (hasStudioAi(aiInfo, aiConfig) || runnerConnected)
+    const aiConnected = allowStudio && who.viewer !== null && hasStudioAi(aiInfo, aiConfig)
 
     const pluginBanners: Array<PluginBanner> = []
 
@@ -344,6 +432,15 @@ export const openGatewayHome = (ctx: GatewayContext) => {
           color: item.color ?? colorOfName(item.app),
           archivedAt: new Date(item.archivedAt).toISOString(),
         })),
+        trash: trashedRows.map((item) => ({
+          id: item.id,
+          name: item.name,
+          title: item.title,
+          color: item.color ?? colorOfName(item.name),
+          icon: item.icon === null ? null : appIconSvg(item.icon),
+          deletedAt: item.deletedAt,
+          purgeAt: item.purgeAt,
+        })),
         // Only someone signed in can add one, so only they see them.
         starters:
           who.viewer === null
@@ -365,12 +462,16 @@ export const openGatewayHome = (ctx: GatewayContext) => {
           cards: found.apps.map(card),
           total: found.total,
           next,
-          jump: found.jump.map((j) => ({ card: card(j.app), opened: j.opened })),
+          filter: ask.filter ?? null,
+          availableDevices: found.availableDevices,
           q: ask.q,
           sort: ask.sort,
           category: category ?? null,
           categories: found.categories,
-          newest: found.newest.map(card),
+          collections: userCollections,
+          collection,
+          directory,
+          fromDirectory,
         },
       }),
       { headers: HOME_PAGE },
@@ -425,6 +526,8 @@ export const openGatewayHome = (ctx: GatewayContext) => {
       { concurrency: 2 },
     )
 
+    const newest = sb.newest.map((r) => sidebarItemOf(r.app, r.time))
+
     return HttpServerResponse.jsonUnsafe(
       {
         workspace: workspace.name,
@@ -439,7 +542,8 @@ export const openGatewayHome = (ctx: GatewayContext) => {
         needs: counts.needs,
         requests: counts.requests,
         pinned: sb.pinned.map((app) => sidebarItemOf(app)),
-        newest: sb.newest.map((r) => sidebarItemOf(r.app, r.time)),
+        newest,
+        recent: newest, // iOS 1.0 requires this key to decode the widget catalog.
       },
       { headers: { "cache-control": "no-store" } },
     )
@@ -448,6 +552,7 @@ export const openGatewayHome = (ctx: GatewayContext) => {
   return {
     home,
     starterPost,
+    collections,
     sidebarJson,
   }
 }

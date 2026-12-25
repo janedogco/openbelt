@@ -15,7 +15,7 @@ import { Refused } from "@openbelt/model"
 import { platformPlugins } from "../../plugins/kernel/index.ts"
 
 const BASE_INSTRUCTIONS =
-  'OpenBelt builds and runs small web and desktop apps for a workspace (pages, data, functions, connections). Two tools: search({ query }) finds the operations for a task with input schemas, plus matching apps and connections; call({ tool, args }) runs one operation. Run operations named in docs or refusals (deploy_app, check_app…) with call. Personal and workspace settings are separate; every call checks permissions. For an app: search existing apps and connections, then read the docs pages apps and sdk (call({ tool: "docs", args: { page: "apps" } })) before deploying. Use preview data for browser writes; check_app proves the result. Public apps: docs apps, Public apps. Desktop apps (floating windows, menu-bar, shortcuts, capture): docs desktop. Workspace settings: docs workspace. Never ask for credentials in chat: call connection_connect or set_secret to open OpenBelt\'s secure prompt.'
+  'OpenBelt builds and runs small web apps for a workspace (pages, data, functions, connections). Two tools: search({ query }) finds the operations for a task with input schemas, plus matching apps and connections; call({ tool, args }) runs one operation. Run operations named in docs or refusals (deploy_app, check_app…) with call. Personal and workspace settings are separate; every call checks permissions. For an app, search existing apps and connections. Before deploying, read just the apps and sdk sections "Deploying" and "SDK" via call({ tool: "docs", args: { page: "sdk", section: "SDK" } }). Use preview data for browser writes; check_app proves the result. Public apps: docs apps, Public apps. Workspace settings: docs workspace. Never ask for credentials in chat: call connection_connect or set_secret to open OpenBelt\'s secure prompt.'
 
 export const currentGuideInstructions = () =>
   `${BASE_INSTRUCTIONS}${platformPlugins
@@ -52,6 +52,9 @@ const PAGE_OF = {
   openai: "ai",
   models: "ai",
   functions: "functions",
+  duckdb: "functions",
+  wasm: "functions",
+  wasi: "functions",
   jobs: "functions",
   webhooks: "functions",
   payments: "functions",
@@ -67,10 +70,11 @@ const PAGE_OF = {
   testing: "debugging",
   files: "sdk",
   uploads: "sdk",
-  desktop: "sdk",
   realtime: "sdk",
   presence: "sdk",
   public: "apps",
+  widgets: "apps",
+  widget: "apps",
   people: "workspace",
 } as const satisfies Record<string, PageName>
 
@@ -78,9 +82,16 @@ const PAGE_OF = {
  * A name that means one section of its page: docs({ page }) returns that section, not the page from its top, then where the
  * page the section points at is, since it is not one of these.
  */
+const widgetSection = {
+  section: "iPhone widgets",
+  more: 'For deployment, read docs({ page: "apps", section: "Deploying" }).',
+}
+
 const SECTION_OF: Partial<
   Record<keyof typeof PAGE_OF, { readonly section: string; readonly more: string }>
 > = {
+  widget: widgetSection,
+  widgets: widgetSection,
   people: {
     section: "People and groups",
     more: "The People & groups page it names is on the web: https://openbelt.com/docs/people",
@@ -237,6 +248,7 @@ const PAGES: Record<PageName, ReturnType<typeof page>> = {
   apps: page(appsMd, [
     section(appsMd, "# Apps"),
     section(appsMd, "## Deploying"),
+    section(appsMd, "## iPhone widgets"),
     section(appsMd, "## Files and names"),
     section(appsMd, "## In the frame"),
     section(appsMd, "## Preview environments"),
@@ -259,7 +271,6 @@ const PAGES: Record<PageName, ReturnType<typeof page>> = {
     section(sdkMd, "## Connections: tools.call"),
     section(sdkMd, "## Theme"),
     section(sdkMd, "## Device"),
-    section(sdkMd, "## Desktop"),
     section(sdkMd, "## Errors"),
   ]),
   ai: page(aiMd, allSections(aiMd)),
@@ -267,6 +278,7 @@ const PAGES: Record<PageName, ReturnType<typeof page>> = {
     section(functionsMd, "# Functions"),
     section(functionsMd, "## Writing a function"),
     section(functionsMd, "## Function context (ctx)"),
+    section(functionsMd, "## DuckDB SQL and WASI commands"),
     section(functionsMd, "## Transactions and retries"),
     section(functionsMd, "## Live queries"),
     section(functionsMd, "## Input and output schemas"),

@@ -129,11 +129,15 @@ export const openRuns = Effect.fn("Runs.open")(function* (storage: DurableObject
   yield* sql.exec("CREATE INDEX IF NOT EXISTS runs_fn ON runs (fn, n)")
   yield* sql.exec("CREATE INDEX IF NOT EXISTS runs_trace ON runs (trace, n)")
   yield* sql.exec("CREATE INDEX IF NOT EXISTS runs_parent_trace ON runs (parent_trace, n)")
+  yield* sql.exec("CREATE INDEX IF NOT EXISTS runs_outcome ON runs (outcome, n)")
 
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS run_keys (
     scope TEXT NOT NULL, key TEXT NOT NULL, run TEXT NOT NULL, input_hash TEXT NOT NULL,
     result TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (scope, key))`)
   yield* sql.exec("CREATE INDEX IF NOT EXISTS run_keys_at ON run_keys (at)")
+  yield* sql.exec(
+    "CREATE INDEX IF NOT EXISTS run_keys_dataset ON run_keys (substr(scope, instr(scope, '@') + 1, instr(substr(scope, instr(scope, '@') + 1), '#')))",
+  )
 
   const select = Effect.fnUntraced(function* (
     where: string,
@@ -198,15 +202,24 @@ export const openRuns = Effect.fn("Runs.open")(function* (storage: DurableObject
       readonly failed: boolean
       readonly trace: string | undefined
     }) {
-      return yield* select(
-        "WHERE (? IS NULL OR fn = ?) AND (? = 0 OR outcome = 'error') AND (? IS NULL OR trace = ?) ORDER BY n DESC LIMIT ?",
-        options.fn ?? null,
-        options.fn ?? null,
-        options.failed ? 1 : 0,
-        options.trace ?? null,
-        options.trace ?? null,
-        options.limit,
-      )
+      const clauses: Array<string> = []
+      const args: Array<string | number | null> = []
+
+      if (options.fn !== undefined) {
+        clauses.push("fn = ?")
+        args.push(options.fn)
+      }
+
+      if (options.failed) clauses.push("outcome = 'error'")
+
+      if (options.trace !== undefined) {
+        clauses.push("trace = ?")
+        args.push(options.trace)
+      }
+
+      const where = clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")} `
+
+      return yield* select(`${where}ORDER BY n DESC LIMIT ?`, ...args, options.limit)
     }),
 
     byId: Effect.fnUntraced(function* (id: string) {
@@ -226,19 +239,23 @@ export const openRuns = Effect.fn("Runs.open")(function* (storage: DurableObject
       parentTrace: string | null,
       limit: number,
     ) {
-      return yield* select(
-        `WHERE id != ?
-           AND (trace = ? OR parent_trace = ?
-             OR (? IS NOT NULL AND (trace = ? OR parent_trace = ?)))
-         ORDER BY started ASC LIMIT ?`,
-        runId,
-        trace,
-        trace,
-        parentTrace,
-        parentTrace,
-        parentTrace,
-        limit,
-      )
+      return parentTrace === null
+        ? yield* select(
+            "WHERE id != ? AND (trace = ? OR parent_trace = ?) ORDER BY started ASC LIMIT ?",
+            runId,
+            trace,
+            trace,
+            limit,
+          )
+        : yield* select(
+            "WHERE id != ? AND (trace = ? OR parent_trace = ? OR trace = ? OR parent_trace = ?) ORDER BY started ASC LIMIT ?",
+            runId,
+            trace,
+            trace,
+            parentTrace,
+            parentTrace,
+            limit,
+          )
     }),
 
     lastOf: Effect.fnUntraced(function* (fns: ReadonlyArray<string>) {
@@ -269,17 +286,13 @@ export const openRuns = Effect.fn("Runs.open")(function* (storage: DurableObject
       return row
     }),
 
-    forgetEnv: (env: string) => {
-      const scoped = `env:${env}#`
-
-      return Effect.asVoid(
+    forgetEnv: (env: string) =>
+      Effect.asVoid(
         sql.exec(
-          "DELETE FROM run_keys WHERE substr(scope, instr(scope, '@') + 1, ?) = ?",
-          scoped.length,
-          scoped,
+          "DELETE FROM run_keys WHERE substr(scope, instr(scope, '@') + 1, instr(substr(scope, instr(scope, '@') + 1), '#')) = ?",
+          `env:${env}#`,
         ),
-      )
-    },
+      ),
 
     remember: Effect.fnUntraced(function* (
       scope: string,

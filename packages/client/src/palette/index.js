@@ -8,10 +8,8 @@ import { buildListHtml, buildRows } from "./rows.js"
  */
 
 const init = () => {
-  const APP = __PALETTE_APP__
-
   if (window.openbeltPalette) {
-    window.openbeltPalette.app = APP
+    window.openbeltPalette.app = null
 
     return
   }
@@ -156,7 +154,7 @@ const init = () => {
     )
     const app = APP_FRAME()
 
-    if (app && app.panel && !S.panelAsked) {
+    if (app && !S.panelAsked) {
       S.panelAsked = true
       ;(window.openbeltPanelData
         ? window.openbeltPanelData()
@@ -223,24 +221,14 @@ const init = () => {
       return
     }
 
-    if (r.kind === "full") {
+    if (r.kind === "full" || r.kind === "copy") {
       close()
-      document.getElementById("name-open")?.click()
 
-      return
-    }
+      const action = document.querySelector(
+        r.kind === "full" ? ".launcher .standalone" : ".launcher [data-copy]",
+      )
 
-    if (r.kind === "copy") {
-      navigator.clipboard
-        .writeText(location.href)
-        .then(() => {
-          r.title = "Copied"
-          render()
-          setTimeout(close, 600)
-
-          return undefined
-        })
-        .catch(() => {})
+      if (action instanceof HTMLElement) action.click()
     }
   }
 
@@ -409,7 +397,7 @@ const init = () => {
       open()
     }
   })
-  window.openbeltPalette = { open, close, app: APP }
+  window.openbeltPalette = { open, close, app: null }
   label()
   addEventListener("openbelt:swap", () => {
     homeReq = null

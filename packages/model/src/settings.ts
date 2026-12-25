@@ -66,8 +66,6 @@ export const OWN_ACTIONS = [
   "signins/tool",
   "signins/tools",
   "signins/app",
-  "devices/want",
-  "devices/forget",
 ] as const
 
 const OwnAction = Schema.Literals(OWN_ACTIONS)

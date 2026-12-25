@@ -38,6 +38,8 @@ export type FileStore = {
   /** The whole file in one call to the store: its size and type with its bytes, or null when there's none. */
   readonly open: (key: string) => Promise<Opened | null>
   readonly remove: (key: string) => Promise<void>
+  /** Copies an existing object inside the store (native server-side copy when supported, else open + put). */
+  readonly copy?: ((fromKey: string, toKey: string) => Promise<void>) | undefined
   /** What uploads left half done, older than `ms`, removed (a disk's temporary files, a bucket's unfinished multipart uploads): how many. */
   readonly sweep: (ms: number) => Promise<number>
   /** Bytes free where this store writes, or undefined when capacity isn't tracked on local disk. */
@@ -111,6 +113,24 @@ export const setActiveFileStore = (store: FileStore): void => {
   activeFileStore = store
 }
 
+export const copyFileInStore = async (fromKey: string, toKey: string): Promise<void> => {
+  const store = requireActiveFileStore()
+
+  if (store.copy !== undefined) {
+    await store.copy(fromKey, toKey)
+
+    return
+  }
+
+  const opened = await store.open(fromKey)
+
+  if (opened === null) throw new Error(`source object ${fromKey} not found in file store`)
+
+  const put = await store.put(toKey, opened.body, opened.type, opened.size, opened.size)
+
+  if ("error" in put) throw new Error(put.error)
+}
+
 export const fileStore: FileStore = {
   get kind() {
     return requireActiveFileStore().kind
@@ -121,6 +141,7 @@ export const fileStore: FileStore = {
   read: (key, start, end) => requireActiveFileStore().read(key, start, end),
   open: (key) => requireActiveFileStore().open(key),
   remove: (key) => requireActiveFileStore().remove(key),
+  copy: (fromKey, toKey) => copyFileInStore(fromKey, toKey),
   sweep: (ms) => requireActiveFileStore().sweep(ms),
   diskFree: () => {
     const store = requireActiveFileStore()

@@ -9,15 +9,28 @@ order: 1
 
 An OpenBelt app is a folder of static files (HTML, CSS, JavaScript modules, images) served on its own origin with built-in storage, auth, and server functions. What you deploy is what OpenBelt serves: no build step, no bundler, and no TypeScript compilation.
 
-| Surface         | URL                                               | Used by                                                           |
-| --------------- | ------------------------------------------------- | ----------------------------------------------------------------- |
-| Workspace frame | `https://<workspace>.openbelt.app/a/<app>/<path>` | People opening the app in a browser (the `url` tools return)      |
-| App host        | `https://<app>--<workspace>.<domain>/`            | App iframe, `curl`, agent `fetch`, and link preview bots (`host`) |
-| Public host     | `https://<app>--<workspace>.openbelt.page/`       | Anyone signed out, when `openbelt.json` declares `public`         |
+Use **Apps → Filter → Available as** to find apps by format. Every published app can be saved to your Mac app list. An app with a `widget` function or `widget.json` appears under iPhone widgets. A `menubar` function or `menubar.json` puts it under Menu bar.
+
+Open app details and select **Install** to save a format. On a phone, open **•••** for details. **Settings → Devices** lists your selections for this workspace. Adding or removing an app there leaves stars and access unchanged. These lists save preferences only. Installing a native app or adding an iPhone widget is a separate step. Clients that request `/_apps?widgets=1` can show your selected widgets, or all supported widgets when you have no selections. Older iPhone clients use starred apps.
+
+When a live app has unsaved changes, use **Draft** and **Live** in the Studio header to compare versions. Select **Back** to leave Studio and keep your draft. Back, Save and Discard open the live app expanded in Apps. Back returns to Apps if the app has never been published.
+
+In Studio, ask about an existing app by name or describe what it does. Matches appear in chat with a thumbnail when available. You can refer to a result as "the second one". Ask Studio to use its live design as a reference. Studio only edits the current draft. Open another app in Studio to edit it.
+
+Ask Studio to connect apps you manage. For example, ask for a column that manages another app's tasks. Studio puts a copy of that app in your draft environment. Test changes stay there. Save publishes the current app and its connections. It leaves the other app's code and live data untouched. Once live, actions use the other app's normal permissions.
+
+| Surface      | URL                                                  | Used by                                                                          |
+| ------------ | ---------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Apps         | `https://<workspace>.openbelt.app/_apps/<app>?run=1` | Live app with its details. This is the `url` tools return and the link to share. |
+| Expanded app | `https://<workspace>.openbelt.app/a/<app>/<path>`    | Expanded app at a specific page, query, or fragment.                             |
+| App host     | `https://<app>--<workspace>.<domain>/`               | App iframe, `curl`, agent `fetch`, and link preview bots (`host`)                |
+| Public host  | `https://<app>--<workspace>.openbelt.page/`          | Anyone signed out, when `openbelt.json` declares `public`                        |
 
 A browser opening the app host is redirected into the workspace frame, where the address bar follows links, `history.pushState`, and hash changes so copied links open the same view ([In the frame](#in-the-frame)).
 
 ## Deploying
+
+For iPhone Home Screen widgets, read [iPhone widgets](#iphone-widgets) with `docs({ page: "apps", section: "iPhone widgets" })`.
 
 ```js
 deploy_app({
@@ -31,20 +44,138 @@ deploy_app({
 ```
 
 - **Full deploy vs patch:** without `edits` or `keep_others`, `files` replaces the whole app (omitted files are removed). Send `{ path, content }` for text or `{ path, base64 }` for binary or byte-exact files. Format HTML, CSS, and JS across multiple lines rather than minifying so `app_files` excerpts and future `edits` match cleanly.
-- **Deploy result:** returns the app's `url`, `version`, and `reach` (who can open the URL and who is signed in there). Open pages that load `/sdk.js` reload automatically when a new version goes live.
+- **Deploy result:** returns the app's `url`, `version`, and `reach` (who can open the URL and who is signed in there). Open pages that load `/sdk.js` reload automatically when a new version goes live, and so does a page that broke before loading it.
+- **Broken page scripts:** a deploy is refused when a page's inline script, or a `.js` file a page loads or imports, was changed and doesn't parse, with the file, line and column. It's a typo catcher: files over 64 KB, files past the first 256 KB of a deploy, and files sent by hash aren't read. The live version stays.
 - **Relative links and cross-app links:** reference local assets relatively (`app.js`, not `/app.js`) so previews serve their own copies. Link to other apps with `appUrl("home")` from `/sdk.js` (stays inside the active preview and opens full-window from the frame).
+
+**Removing rules.** Replacing files or promoting a version that drops an access rule for stored documents is refused. This includes preview environments and copies of live data. Keep the rule in `openbelt.json`, or use `keep_others: true` when updating just the HTML. For intentional removal, review who will gain access and pass the affected collection names in `confirm_rule_removal: ["requests"]` to `deploy_app` or `promote_app` for one app. Review edits to rule expressions separately. The guard checks for missing rule keys.
+
+## iPhone widgets
+
+Add a native Home Screen widget to an app with an `index.html`. Use **one** source. A static `widget.json` takes precedence over a dynamic `functions/widget.js`. Both supply the same document. The iPhone draws the tree with SwiftUI. HTML, CSS, canvas and arbitrary links inside nodes are unavailable. Tapping the widget opens the app, so put links such as Join meeting on the app page.
+
+### Static example
+
+For an app named `briefing`, put this in `widget.json`. Replace the slug with your deployed app name.
+
+```json
+{
+  "slug": "briefing",
+  "name": "Briefing",
+  "mode": "native",
+  "version": 1,
+  "updatedAt": "2026-12-21T09:00:00Z",
+  "background": "#142235",
+  "textColor": "#ffffff",
+  "root": { "kind": "text", "text": "Design review at 10", "size": 18 }
+}
+```
+
+### Interactive example
+
+For app `score`, declare both functions in `openbelt.json`. Keep reads in the query. Use a separate action for writes.
+
+```json
+{
+  "functions": {
+    "widget": { "kind": "query", "description": "Show the score for a widget family" },
+    "widget-action": "Add one point to the shared score"
+  }
+}
+```
+
+`functions/widget.js` receives `{ family }` with `small`, `medium` or `large`. Return the document directly.
+
+```js
+export default async ({ family }, { db }) => {
+  const points = (await db.collection("scores").get("home"))?.data.points ?? 0
+  return {
+    slug: "score",
+    name: "Score",
+    mode: "native",
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    background: "#142235",
+    textColor: "#ffffff",
+    root: {
+      kind: "vstack",
+      spacing: 8,
+      children: [
+        { kind: "text", text: String(points), size: family === "small" ? 22 : 36 },
+        {
+          kind: "button",
+          appSlug: "score",
+          action: "point",
+          payload: "",
+          children: [{ kind: "text", text: "+1" }],
+        },
+      ],
+    },
+  }
+}
+```
+
+`functions/widget-action.js` receives `{ action, payload }`. Check the caller and input. Throw on failure so the phone can report it. The widget requests fresh data after the tap.
+
+```js
+export default async ({ action }, { db, caller }) => {
+  if (!caller || action !== "point") throw Error("Sign in and choose +1")
+  const scores = db.collection("scores")
+  const points = (await scores.get("home"))?.data.points ?? 0
+  await scores.set("home", { points: points + 1 })
+  return { ok: true }
+}
+```
+
+### Document and node fields
+
+All fields in the static example are required on the document. Use an integer version, ISO timestamp, hex colors and a single root node. Optional `subtitle` is a string. Each node needs a string `kind`.
+
+| Kind                                 | Fields                                                                                                                                       |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vstack`, `hstack`, `zstack`, `card` | `children` array of nodes. Stacks can use numeric `spacing` and string `align`. A card overlays its children.                                |
+| `spacer`, `divider`                  | Optional numeric `spacing` for a spacer or `color` for a divider                                                                             |
+| `text`, `pill`                       | String `text`, numeric `size`, `color`, `weight` (e.g. bold), `design` (e.g. rounded). Text supports integer `lines` and numeric `minScale`. |
+| `icon`, `image`                      | SF Symbol name in `symbol` or image path in `imageUrl`                                                                                       |
+| `timer`                              | `targetEpoch` in seconds, boolean `countsDown`, string `pausedText`                                                                          |
+| `bar`, `progress`, `segments`        | Numeric `value` from 0 to 1 or integer `filled` and `total` for segments. Optional `barHeight`, `tint`, `trackColor`.                        |
+| `chart`                              | `bars` or `line` array of points with integer `x`, numeric `y`, optional boolean `hi`                                                        |
+| `button`                             | `appSlug` matching the app, string `action`, optional string `payload`, visible `children`                                                   |
+
+For a long title, put `maxWidth: true` on the vertical stack and the text, with `lines: 3` and `minScale: 0.8` on the text. Vertical stacks align to `leading`, `center` or `trailing`. Horizontal stacks align to `top`, `center` or `bottom`.
+
+Use numeric `padding`, `paddingH`, `paddingV`, `height`, `width` (with height) or boolean `maxWidth`. Cards and buttons support `background` and `cornerRadius`.
+
+### Test before installing
+
+Every widget deploy returns a private `widgetPreview` link. Open it to see all three sizes together. To get the same image and clipping warnings over MCP, run `check_app({ app: "score", path: "_widget-preview", preview: "demo" })`. For live apps replace `preview` with `readonly: true`. A screenshot is included automatically. Use the reported node path to fix overflow and check again.
+
+This browser estimate uses representative iPhone dimensions. Symbols, fonts, timers and charts are approximate. External images are omitted and buttons are inert. Dynamic previews require a read-only `widget` query. Only the phone shows actual SwiftUI sizing.
+
+Read deploy warnings for static JSON. For a dynamic widget, run this in the same preview you deployed to. Omit `preview` for live reads.
+
+```js
+call_function({
+  app: "score",
+  function: "widget",
+  preview: "demo",
+  inputs: [{ family: "small" }, { family: "medium" }, { family: "large" }],
+})
+```
+
+Check every run and fix `warnings` by input index and field path. In a preview, call `widget-action` with `input: { action: "point", payload: "" }`, then read again. These checks test data and structure. Only the phone shows actual fit and clipping. Select **Install → iPhone widget** on the live app (star it on older clients), open OpenBelt on iPhone, add the OpenBelt Home Screen widget, then edit it to choose the app.
 
 ## Files and names
 
-- **Paths and size limits:** `index.html` is required. Use relative paths (`css/style.css`) with no `..`, no segment starting with `_` (`_db`, `_ws`, `_log`, `_shot`, `_preview` are reserved), and no top-level `a/` folder (`/a/<app>/` serves another app's data). Max 5 MB per file and 64 MB per MCP request (for larger apps, split across calls with `keep_others`). Send large deploys sequentially; concurrent saturation returns 503 `busy` with `Retry-After`.
+- **Paths and size limits:** `index.html` is required. Use relative paths (`css/style.css`) with no `..`, no segment starting with `_` (`_db`, `_ws`, `_log`, `_shot`, `_preview` are reserved), and no top-level `a/` folder (`/a/<app>/` serves another app's data). Defaults cap each deployed file at 10 MB (`OPENBELT_MAX_FILE_MB`), retained deploy files per app at 512 MB when `OPENBELT_FILES` is remote (256 MB on local disk), and each MCP request at 64 MB (for larger apps, use `openbelt app deploy` which pre-uploads large assets as raw binary blobs, or split across calls with `keep_others`). `app_info` reports the app's current `storage` (`inlineBytes`, `externalBytes`, `retainedBytes`) and effective `limits` (`default` or operator `override`). Send large deploys sequentially; concurrent saturation returns 503 `busy` with `Retry-After`.
 - Pictures, PDFs, audio and video the app shows as content (photos, receipts, episodes; anything
-  over 5 MB) aren't deployed: they go in its files, and documents keep their urls. Copy one at a
+  over the per-file deploy cap) aren't deployed: they go in its files, and documents keep their urls. Copy one at a
   public URL with `file_from_url`, send one from your computer with `file_upload_url` (docs page
   sdk, "Files"); never base64 a file into a tool call. A public app's public host doesn't serve
   uploads (below): what its public page shows is deployed with it, and `deploy_app` takes an
   upload's id for a file's bytes (`{ path: "poster.jpg", file: "<id>" }`), so upload it first;
   or `"files": true` in `public` serves its uploads there.
-- **Favicons and mobile:** pages without `<link rel="icon">` use OpenBelt's icon. Use at least 16px font size on `input`, `textarea`, and `select` on phones so iOS Safari does not auto-zoom (avoid `maximum-scale`, which blocks manual zoom). OpenBelt sets `touch-action: manipulation` on `html` to prevent double-tap zoom while keeping pinch zoom; override with `touch-action: none` on custom canvases/maps or `html { touch-action: auto }`.
+- **Favicons and mobile:** pages without `<link rel="icon">` use OpenBelt's icon. Use at least 16px font size on `input`, `textarea`, and `select` on phones so iOS Safari does not auto-zoom (avoid `maximum-scale`, which blocks manual zoom). On phones the launcher uses dark controls and gives the app the full width inside the safe area. The launcher leaves 8px above the bottom safe area so curved screens leave both corners visible. The app keeps its own theme. OpenBelt sets `touch-action: manipulation` on `html` to discourage double-tap zoom while keeping pinch zoom; override with `touch-action: none` on custom canvases/maps or `html { touch-action: auto }`.
 - **App names:** 1-40 lowercase letters, digits, and single dashes. Because `<app>--<workspace>.<domain>` must fit one 63-character DNS label, long workspace names shorten the allowed app name length. A name becomes yours on the first successful deploy (collisions return a free suggestion like `standup-2`; a refused first deploy leaves the name free). Each app keeps a permanent id so its data stays with it.
 
 ## In the frame
@@ -107,6 +238,7 @@ deploy_app({
 - **Sequential edits:** edits apply in order on text files only. If any `find` matches zero or multiple times, nothing deploys and the error lists closest lines or every match's line numbers.
 - **Patch mode:** `edits` and `keep_others: true` preserve untouched files; `delete` removes paths.
 - **Diff review:** the result's `diff` summarizes changes (truncated past 4 KB with an `app_diff` call for the rest; lines past 400 chars show a window marked `⟪… N chars⟫`, do not copy that marker into `find`). `changed` lists paths differing from `base_version`.
+- **Checkout identity:** `app_files` and `deploy_app` return `app_id`. Pass it as `expected_app_id` along with `base_version` on updates to reject a replacement app with identical source. Use `create_only: true` for a new name, even when you own other apps. For a single preview, `promote_app` accepts `expected_app_id` and `expected_version` to pin the reviewed draft.
 - **Conflict protection (`base_version`):** defaults to the preview's current version when deploying to a preview. If someone else updated live concurrently, their changes to other files are kept; deploy refuses only on overlapping files (or any file for a full deploy), returning who deployed when and a diff. Re-read `app_files`, re-apply, and deploy with the new version.
 
 ## More on reading and patching
@@ -122,7 +254,7 @@ A version is the immutable set of files produced by a deploy. Files are content-
 
 ## openbelt.json
 
-Add an optional `openbelt.json` at the app root to declare collections, access rules, server functions, connections, AI, desktop capabilities, or public access.
+Add an optional `openbelt.json` at the app root to declare collections, access rules, server functions, connections, AI, or public access.
 
 A lunch voting app where other apps can add votes, limited to one vote per person per day:
 
@@ -147,29 +279,30 @@ A lunch voting app where other apps can add votes, limited to one vote per perso
 
 ### Reference
 
-| Field                               | Purpose                                                                                                                                                                                                                                                                                                            |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `title`                             | Human-readable display name (up to 60 chars, one line) shown in Apps, header, installed apps, and link previews. Defaults to the URL slug.                                                                                                                                                                         |
-| `description`                       | One-line summary shown in `search`, Apps, and `db.apps()` (wins over `deploy_app`'s `description`).                                                                                                                                                                                                                |
-| `collections`                       | Documents what each collection stores (`about`), or `{ description, schema }` to validate every write against a JSON Schema. Supports prefix wildcards (`"v_*"`).                                                                                                                                                  |
-| `writable`                          | Collections other apps' pages may write via `db.app()`. Without it, only this app's pages can write.                                                                                                                                                                                                               |
-| `rules`                             | Per-collection `read`, `create`, `update`, and `delete` rules enforced on every `/_db` call ([Access rules](./rules.md)). Supports prefix wildcards (`"v_*"`).                                                                                                                                                     |
-| `aggregates`                        | Up to 16 maintained `count` or `sumInteger` totals read via [`db.aggregate(name)`](./sdk.md#aggregates-dbaggregate).                                                                                                                                                                                               |
-| `tools`                             | Workspace connection tools pages may call with `tools.call`, bound to `"viewer"` or `"workspace"` (up to 100; [SDK](./sdk.md#connections-toolscall)). Unservable bindings warn on deploy.                                                                                                                          |
-| `functions`                         | Server functions (`functions/<name>.js`): one-line description or `{ description, kind?, internal?, http?, input?, output? }` ([Functions](./functions.md)). Functions with `"http": true` serve custom HTTP endpoints at `/_http/<name>`.                                                                         |
-| `schedules`, `webhooks`, `triggers` | Automated function invocations ([Functions](./functions.md#schedules-webhooks-triggers-and-later-runs-nobody-calls)).                                                                                                                                                                                              |
-| `network`, `secrets`, `uses`        | Outbound hosts, secret placeholders, and workspace connections granted to functions ([Functions](./functions.md#secrets-network-and-connections)).                                                                                                                                                                 |
-| `public`                            | Publishes the app signed-out on `<app>--<workspace>.<public host>` with an explicit allowlist of collections and functions ([Public apps](#public-apps-anyone-opens-them-on-the-public-host)).                                                                                                                     |
-| `ai`                                | Enables built-in AI inference (`true` or `{ "webSearch": true }`) for browser `ai` and server `ctx.ai` ([AI](./ai.md)).                                                                                                                                                                                            |
-| `card`                              | Unfurl card privacy: `"private"` (default: workspace card only) or `"public"` (shows `title`, `description`, and screenshot; [Link previews](#link-previews)).                                                                                                                                                     |
-| `color`                             | Hex color (`"#2563eb"`) for the app tile, link preview card, and Today tint. Falls back to `<meta name="theme-color">`, screenshot dominant color, or deterministic palette.                                                                                                                                       |
-| `icon`                              | Any [Lucide icon](https://lucide.dev/icons) name (`"scissors"`, `"calendar-days"`). Without it, tiles show the first letter and `deploy_app` warns.                                                                                                                                                                |
-| `category`                          | Category on the Apps page: one of `"productivity"`, `"business"`, `"finance"`, `"communication"`, `"data"`, `"creative"`, `"websites"`, `"developer"`, `"personal"`, `"games"`. Manual pins on the App page override it; an omitted or unrecognized string category warns and falls back to the server classifier. |
-| `tags`                              | Up to 8 short lowercase search tags (such as `["video", "3d"]`) that power search invisibly without cluttering app cards.                                                                                                                                                                                          |
-| `desktop`                           | Optional OpenBelt Desktop capabilities (`floating`, `tray`, `menuBar`, `startAtLogin`, `shortcuts`, `notify`, `capture`, `clipboard`, `width`, `height`, `titleBar`). Ignored in regular browsers ([SDK](./sdk.md#desktop)).                                                                                       |
+| Field                               | Purpose                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `title`                             | Human-readable display name (up to 60 chars, one line) shown in Apps, header, installed apps, and link previews. Defaults to the URL slug.                                                                                                                                                                                                                         |
+| `description`                       | One-line summary shown in `search`, Apps, and `db.apps()` (wins over `deploy_app`'s `description`).                                                                                                                                                                                                                                                                |
+| `collections`                       | Documents what each collection stores (`about`), or `{ description, schema }` to validate every write against a JSON Schema. Supports prefix wildcards (`"v_*"`).                                                                                                                                                                                                  |
+| `writable`                          | Collections other apps' pages may write via `db.app()`. Without it, only this app's pages can write.                                                                                                                                                                                                                                                               |
+| `rules`                             | Per-collection `read`, `create`, `update`, and `delete` rules enforced on every `/_db` call ([Access rules](./rules.md)). Supports prefix wildcards (`"v_*"`).                                                                                                                                                                                                     |
+| `aggregates`                        | Up to 16 maintained `count` or `sumInteger` totals read via [`db.aggregate(name)`](./sdk.md#aggregates-dbaggregate).                                                                                                                                                                                                                                               |
+| `tools`                             | Workspace connection tools pages may call with `tools.call`, bound to `"viewer"` or `"workspace"` (up to 100; [SDK](./sdk.md#connections-toolscall)). Unservable bindings warn on deploy.                                                                                                                                                                          |
+| `functions`                         | Server functions (`functions/<name>.js`): one-line description or `{ description, kind?, internal?, http?, input?, output? }` ([Functions](./functions.md)). Functions with `"http": true` serve custom HTTP endpoints at `/_http/<name>`.                                                                                                                         |
+| `schedules`, `webhooks`, `triggers` | Automated function invocations ([Functions](./functions.md#schedules-webhooks-triggers-and-later-runs-nobody-calls)).                                                                                                                                                                                                                                              |
+| `network`, `secrets`, `uses`        | Outbound hosts, secret placeholders, and workspace connections granted to functions ([Functions](./functions.md#secrets-network-and-connections)).                                                                                                                                                                                                                 |
+| `public`                            | Publishes the app signed-out on `<app>--<workspace>.<public host>` with an explicit allowlist of collections and functions ([Public apps](#public-apps-anyone-opens-them-on-the-public-host)).                                                                                                                                                                     |
+| `ai`                                | Enables built-in AI inference (`true` or `{ "webSearch": true }`) for browser `ai` and server `ctx.ai` ([AI](./ai.md)).                                                                                                                                                                                                                                            |
+| `card`                              | Unfurl card privacy: `"private"` (default: workspace card only) or `"public"` (shows `title`, `description`, and screenshot; [Link previews](#link-previews)).                                                                                                                                                                                                     |
+| `color`                             | Hex color (`"#2563eb"`) for the app tile, link preview card, and Today tint. Falls back to `<meta name="theme-color">`, screenshot dominant color, or deterministic palette.                                                                                                                                                                                       |
+| `icon`                              | Any [Lucide icon](https://lucide.dev/icons) name (`"scissors"`, `"calendar-days"`). Without it, tiles show the first letter and `deploy_app` warns.                                                                                                                                                                                                                |
+| `category`                          | Category on the Apps page: one of `"productivity"`, `"business"`, `"finance"`, `"communication"`, `"data"`, `"creative"`, `"websites"`, `"developer"`, `"personal"`, `"games"`. Manual pins on the App page override it; an omitted or unrecognized string category warns and falls back to the server classifier.                                                 |
+| `tags`                              | Up to 8 short lowercase search tags (such as `["video", "3d"]`) that power search invisibly without cluttering app cards.                                                                                                                                                                                                                                          |
+| `crossOriginIsolated`               | Set `true` at top level to send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless` across the app, workspace app frame (`/a/<app>`), Studio draft (`/d/<app>`), and public host bar for `SharedArrayBuffer`, `Atomics`, OPFS sync access handles, and multi-threaded WebAssembly (DuckDB-Wasm, Whisper, `unkernel/web`). |
+
+- **Cross-origin isolation (`"crossOriginIsolated": true`):** declare at the top level of `openbelt.json`. Standard `<img>`, `<script>`, `fetch()`, and CDN ESM imports load normally under `COEP: credentialless`, while third-party `<iframe>` embeds without COEP are blocked and `window.open()` severs `window.opener` inside `/a/<app>` (use `/sdk.js` realtime or `BroadcastChannel` instead of popup `postMessage`). When running `unkernel/web` with multiple CPUs, pass `worker: true` so `memory.atomic.wait32` runs off the main thread. `check_app` verifies `window.crossOriginIsolated === true` on the app host (the `/a/<app>` frame and public bar automatically mirror the same headers; do not pass `/a/<app>` as `path` to `check_app`).
 
 - **Collection schemas, indexes, and search:** pass `{ "description": "...", "schema": { ... }, "indexes": [...], "search": [...] }` to validate writes from pages, agents, and functions (refuses invalid writes with 400 `invalid` naming failing fields; existing documents are not re-checked). Supports the same JSON Schema subset as functions ([Input and output schemas](./functions.md#input-and-output-schemas)): `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `anyOf`, `minimum`, `maximum`, `minLength`, `maxLength`, `minItems`, `maxItems`, `description` (not `pattern` or `format`). `app_info` renders it as a TypeScript type (`holds`). `indexes` declares up to 8 field-path tuples (such as `[["status", "-createdAt"]]`, prefix `-` for descending, up to 4 fields each) for filtered and sorted `list({ where, orderBy })` queries; `search` declares up to 8 text field paths (such as `["title", "body"]`) for BM25-ranked `list({ search })` full-text search. OpenBelt builds indexes and search tables lazily on first query and prunes removed ones on deploy; wildcard keys (`"v_*"`) cannot declare `indexes` or `search`.
-- **Desktop options:** use `"menuBar": { "path": "/menubar.html", "width": 340, "height": 380 }` (width 200-800, height 140-900) for a background-alive HTML popover, or `"tray": true` for an OS dropdown menu (setting both is refused). `shortcuts` takes 1-4 modifier+key accelerators (`"Alt+Shift+J"`, `"CommandOrControl+Shift+K"`). `width` and `height` are 120-3840 (height up to 2160). On macOS, `"titleBar"` defaults to a seamless 34px draggable bar (`"default"`); set `"titleBar": "hidden"` for full-bleed floating traffic lights. OpenBelt Desktop prompts with a native permission sheet pinned to `x-openbelt-version`.
 - **Validation and rollback safety:** invalid `openbelt.json` refuses the deploy with the expected shape. If OpenBelt itself rolls back to an older server version that encounters unknown keys, it skips them and stops serving `functions/`. If a known key has an unreadable shape, page data reads/writes return 403 (`rule: "openbelt.json"`, details in `app_logs` and `app_info.unreadable`), functions stop running (calls 404, webhooks 503, schedules skip, triggers/later pause), and deploys that keep the unreadable file (`keep_others`) are refused until you deploy a fixed `openbelt.json`.
 
 <!-- generated:openbelt-json-limits:start -->
@@ -183,7 +316,7 @@ Limits from `packages/model/src/config.ts` (`CONFIG_LIMITS`): `title`: 60, `desc
 Links pasted into Slack, iMessage, X, LinkedIn, Discord, or WhatsApp unfurl into a 1200x630 card generated a few seconds after deploy (served signed-out at `/_og.png` on the app host):
 
 - By default (`"card": "private"`), previews show only the workspace card ("An app in `<workspace>`") with no app details.
-- With `"card": "public"` (or on a public app's public host), previews show the app's title, description, and screenshot in the app's color. Over-saturated colors are toned down on the card (OKLCH chroma capped at 0.12), and a version keeps its initial card color unless you set `color`.
+- With `"card": "public"` (or on a public app's public host), previews show the app's title, description, and screenshot in the app's color. The image pairs the title and workspace with the screenshot. The text switches between black and white for contrast. The description stays in the preview metadata. A version keeps its initial card color unless you set `color`.
 
 ### An app without rules
 
@@ -206,7 +339,7 @@ Collection descriptions are the contract other apps build on; keep them accurate
 
 ## Public apps: anyone opens them on the public host
 
-Add `"public"` to `openbelt.json` to make an app reachable by anyone without signing in at `<app>--<workspace>.<public host>` (for example `https://game--acme.openbelt.page/`, configured via `OPENBELT_PUBLIC_HOST`). Owners can also toggle public access and per-collection/per-function permissions from the app header menu (Share -> Public), which deploys a new version updating only `public`.
+Add `"public"` to `openbelt.json` to make an app reachable by anyone without signing in at `<app>--<workspace>.<public host>` (for example `https://game--acme.openbelt.page/`, configured via `OPENBELT_PUBLIC_HOST`). Owners can also toggle public access and per-collection/per-function permissions under **Manage app → Access → Public**, which lists what visitors can use (all off until turned on) before **Make public** deploys a new version updating only `public`. A switch the app's own rules still refuse every visitor says so.
 
 ```json
 {
@@ -232,7 +365,7 @@ Add `"public"` to `openbelt.json` to make an app reachable by anyone without sig
 ```
 
 - **Static files are public:** every page, script, and image is served except `openbelt.json`, `skills/`, and `functions/`. `"public": {}` publishes static files with no data or functions.
-- **Collection allowlist + rules:** `public.collections` lists allowed ops (`"read"`, `"create"`, `"update"`, `"delete"`). Unlisted collections or ops return 403 (`rule: openbelt.json "public"`). Listed ops must also pass collection `rules` for a signed-out visitor (`me` is `null`, `signedIn` is `false`). Write-only collections (without `"read"`) return only `id` and `seq`, never document data. Aggregates require `"read"` on the source collection.
+- **Collection allowlist + rules:** `public.collections` lists allowed ops (`"read"`, `"create"`, `"update"`, `"delete"`). Unlisted collections or ops return 403 (`rule: openbelt.json "public"`). Listed ops must also pass collection `rules` for a signed-out visitor (`me` is `null`, `signedIn` is `false`). Write-only collections (without `"read"`) return only `id` and `seq`, never document data. Aggregates require `"read"` on the source collection. A refused visitor's SDK error reads "Visitors can't add here." (or see, edit, delete this); `e.rule` and `e.detail` say why, and the answer's `error` and `hint` fields have it in full.
 - **Function allowlist:** `public.functions` lists callable functions (including `"http": true` endpoints at `/_http/<name>`) with the exact `secrets` and `uses` allowed on the public host (`[]` for none). Calls run with `ctx.caller === null`, propagate the same secret/connection cap to `ctx.call`, `ctx.later`, and triggers (evaluated against the live `public` block when deferred runs start; public-write triggers get no secrets or connections), and reject connections requiring user tokens. Rules do not guard functions, so validate inputs; documents read in public functions mask member emails as opaque ids.
 - **Public realtime:** `"realtime": true` in `public` lets anonymous visitors on the public host use `realtime.presence` and `realtime.broadcast` / `realtime.send` ([SDK](./sdk.md#presence-and-broadcast-realtime)). Off by default; public rooms are isolated from workspace rooms, stamp `email` and `name` as `null` (opaque connection ids only), and cap messages at 1 KB.
 - **OpenBelt bar:** browsers load the page inside a frame with OpenBelt's top bar (app name, Remix, Copy link). The bar appends `_framed=1`, which the page strips before scripts run so `location` matches the opened URL. Set `"bar": false` in `public` to remove the bar. `fetch`, `curl`, and link previews always get the bare page.
@@ -245,7 +378,7 @@ Add `"public"` to `openbelt.json` to make an app reachable by anyone without sig
 ## Installable apps and notifications
 
 - **Manifest:** put `manifest.webmanifest` at the app's root and link it from your pages (`<link rel="manifest" href="manifest.webmanifest">`). It's served as `application/manifest+json`.
-- **Members install from the workspace:** the app's side panel -> **Devices** -> **This browser** (**This phone**) installs it from its own origin (`<app>--<workspace>`), private apps included. OpenBelt's manifest there takes your names, description, icons (paths read from the app's root), display, orientation, colours, language and direction. Its id and scope stay `/`, and your start page opens through `/_app` (`today.html` becomes `/_app?to=%2Ftoday.html`), so the installed app opens on its own host, outside the frame. Icons must be paths in the app or `https:` URLs; when none is, OpenBelt's icons are used. A manifest over 64 KB, or with a field of another type (a number for `name`), is ignored: the app gets the one OpenBelt makes from `openbelt.json` (`title`, `icon`, `color`).
+- **Browser installs:** On the app origin (`<app>--<workspace>`), the manifest takes your names, description, icons (paths read from the app's root), display, orientation, colours, language and direction. Its id and scope stay `/`, and your start page opens through `/_app` (`today.html` becomes `/_app?to=%2Ftoday.html`), so the installed app opens on its own host, outside the frame. Icons must be paths in the app or `https:` URLs; when none is, OpenBelt's icons are used. A manifest over 64 KB, or with a field of another type (a number for `name`), is ignored: the app gets the one OpenBelt makes from `openbelt.json` (`title`, `icon`, `color`).
 - **Anyone installs from the public host:** the OpenBelt bar takes your page's manifest link, so Chrome offers the install, and your page in the bar's frame gets the `beforeinstallprompt` event for its own Install button. The installed app opens under the bar; `"bar": false` in `public` removes it.
 - **Service worker:** register `sw.js` from the root (scope `/`) and answer from the network first, from the cache only offline. A cache-first worker keeps serving the old version after a deploy: two reloads still showed it. Leave OpenBelt's paths (`/_…`) and other origins to the network, except `/_app`: the installed app opens there, so offline the worker answers it with the page its `to` names, or the app launches to the browser's offline page.
 
@@ -289,9 +422,11 @@ self.addEventListener("fetch", (event) => {
 
 Anyone who can open an app (workspace members for workspace apps, or any signed-in user for public apps) can remix it into a new live app in their own workspace. **Public means remixable, code included**; there is no opt-out.
 
-- **How:** open the app name menu -> Remix (or the public OpenBelt bar), or call `remix_app({ app })` (pass `workspace` for a public app in another workspace, e.g. `remix_app({ app: "game", workspace: "acme" })`).
-- **Name and privacy:** defaults to `<app>-remix` (or `as`, with free suggestions like `potluck-remix-2` on collision). New remixes start **Private** (owner and admins only) so copied data is never exposed accidentally; share from the app panel when ready.
-- **What copies:** live files (pages, `functions/`, `skills/`, and `openbelt.json` minus `public`) and every readable document in order (member remixes keep document authors; public remixes include only publicly readable docs with author `"anonymous"`). Subject to standard app size caps (`OPENBELT_VERSIONS_APP_MB`, 256 MB; `OPENBELT_DATA_APP_MB`, 1 GB).
+- **How:** open More actions -> Remix (or the public OpenBelt bar), or call `remix_app({ app })` (pass `workspace` for a public app in another workspace, e.g. `remix_app({ app: "game", workspace: "acme" })`).
+- **After Remix:** the browser opens your copy in Studio so you can edit it immediately. If Studio is unavailable, it opens the live copy.
+- **Before you confirm:** OpenBelt can hold a copy of small files in memory for up to 30 seconds while you choose a name. Cancel discards the preparation. Only confirming creates an app, using the files and permissions current at that point.
+- **Name and privacy:** defaults to `<app>-remix` (or `as`, with free suggestions like `potluck-remix-2` on collision). New remixes start **Private** (owner and admins only) so copied data is never exposed accidentally; choose Manage app -> Access when ready.
+- **What copies:** live files (pages, `functions/`, `skills/`, and `openbelt.json` minus `public`) and every readable document in order (member remixes keep document authors; public remixes include only publicly readable docs with author `"anonymous"`). Each app can change, rename or delete its files independently. With S3 storage, apps in one workspace can share identical file bytes. A remix into another workspace gets a separate copy. Subject to standard app size caps (`OPENBELT_VERSIONS_APP_MB`, 512 MB remote / 256 MB disk; `OPENBELT_DATA_APP_MB`, 1 GB).
 - **What never copies:** secret values, connections, stored files, version history, logs, and stats. `remix_app`'s `needs` lists secrets the owner must configure with `set_secret` ([Functions](./functions.md)).
 - **Attribution and key scan:** both apps link to each other in their panels (visible remixes only). Make public scans files for hardcoded API keys or tokens before publishing (not run on deploys that already include `public`; keep keys in secrets).
 
@@ -325,18 +460,19 @@ Read [the policy](references/policy.md) first, then add one document to expenses
 
 ### Tabs, search, and sorting
 
-- **Tabs:** All, Yours (`/?mine=1`, shown when you own some but not all visible apps), and Starters (`/?tab=starters`). Clicking a starter opens its detail page (`/?tab=starters&starter=<name>`) with preview, data, skills/functions, and Add (`starter_add` for agents; [MCP](./mcp.md)).
-- **All view:** highlights New (horizontal strip when the workspace has more than five apps) and Jump back in (five-card mosaic of your recently opened apps, tracked per user for 90 days without waking apps) above the All apps grid and Starter apps rail.
-- **Search and sort:** searches name, description, functions, collections, and owner with prefix/typo tolerance (e.g. `expen`, `paino`, `timeoff`), answered directly by the workspace without waking apps (60 per page, Show more for next 60). Sorting by Name or Newest adds a Recently updated strip (last 7 days).
-- **App cards and info page:** click a card's preview to open the app directly (`/a/<app>`); click its title row underneath to open its info page (`/_apps/<app>`) for details, copyable link, category/tag editing, Change, and Delete (owner/admins only; permanently deletes versions, data, files, runs, logs, previews, and connection grants; `app_delete` / `openbelt app delete <app> --confirm <app>`).
+- **Browse apps.** Filter by category or choose your apps, new apps, recently opened apps, or starred apps. Search by name, description, functions, collections, or owner. Open Starters to browse apps you can add to your workspace (`starter_add` for agents).
+- **Organize apps.** Open Collections (or View all beside Collections) and choose New collection. Pick a color and search for an icon. On phones, tap the search icon in the Collections top bar to filter by name. Cancel returns to your place in the list. Tap Apps to go back. On Apps, tap the search icon to find apps or open More for filters and Select. Use Select on Apps to add several apps at once, or use the folder button next to the star in an open app. Inside a collection, choose Add apps at the end of the grid. Search the workspace and review your selections across searches before adding them. Open the collection name to star or edit it, or choose Select apps to remove apps. A gold star marks a starred folder. An app can belong to several collections. Star a collection to prioritize it on Apps. Choose Reorder under Starred to change the order. Your collections and their order are personal to this workspace. They never change app access. Agents put an app in a collection by its name with `app_collection`, which makes the collection if you have none by that name. Deleting a collection keeps the apps.
+- **Open and share.** Select a card's picture or title to open the live app and its details in a dialog over the grid. Choose **Apps** or click outside the dialog to return to the same results. **Copy link** shares the app at `/_apps/<app>?run=1`. **More actions → About** shows app information. Owners and admins can edit the category and tags there.
+- **Delete an app.** Deleting an app moves it to **Trash** (`/?tab=trash`) for 30 days (`app_delete` or `openbelt app delete <app> --confirm <app>`): its link 404s, open pages close, schedules pause, and its name is freed. Restore it within 30 days from the Undo toast, the Trash tab, or `app_restore` (`openbelt app restore <app>`), or permanently delete it immediately from Trash or with `permanent: true`.
 - **Empty workspace:** displays a copyable agent prompt and a one-line Claude Code connect command (on plain HTTP under email sign-in, uses the base host `http://localhost:<port>/mcp`).
 - **Navigation and chrome:** sidebar footer opens `/settings` (agents, tokens, and admin People/Groups/Events; [Connections](./connections.md#your-settings)) and theme (System/Light/Dark). Cmd+B / Ctrl+B collapses the sidebar; on phones it becomes a drawer.
 
 ### App frame and side panel
 
-- Opening an app loads `/a/<app>` in a rounded frame following your Light/Dark/System theme (within iPhone safe areas). Click Back to return to Apps; click the app name for Fullscreen (app host without frame) or Copy link.
-- The right side panel (`/a/<app>/_panel`) shows **Devices** (browser and OpenBelt Desktop installs), **Notifications**, **Auto-update** (per-account toggle: off shows an **Update available** toast with **Later** and **Reload** instead of auto-reloading on deploy), and **About**.
-- Owners and admins also see **Access** (Private, Workspace, or Public; Private hides the app and refuses all access for non-owners), **Stats**, **History** (click any of the last 20 versions to preview in an isolated `history-…` preview with Make live and Undo), **Data**, and **Logs**.
+- On phones the app expands from its card. If it takes a moment to open, its icon appears, followed by a loading indicator. You can swipe from the left edge to return to Apps while it loads. Tap **•••** to see the app information sheet. On desktop **Expand app** hides the information panel and **Show app info** brings it back. The app keeps running while you navigate the panel.
+- **Preferences** offers installation and notifications on supported devices. **More actions** includes About and, on desktop, Fullscreen.
+- Owners and admins can choose **Manage app** for access, stats, version history, data, logs and deletion. Access controls who can open the app and what public visitors can use. History can preview a version in isolation, make it live or undo a change.
+- **Copy link** shares the Apps view. After navigating inside the app, the link preserves its page, query and fragment. Existing links to `/_apps/<app>` open the same launcher. Links under `/a/<app>` open it expanded.
 
 ### Usage stats
 
@@ -344,7 +480,7 @@ Stats track 7, 30, and 90 UTC days of live browser opens (unique people, page op
 
 ### App screenshots
 
-OpenBelt captures the top 1280x800 of each live page at 1.5x (1920x1200) in both light and dark modes (served at `/a/<app>/_shot` and `/a/<app>/_shot?theme=dark`, or via MCP `app_picture({ app, theme })`). Captures run read-only and signed-out 10-15 seconds after deploy and at most every 5 minutes on live data changes (so pages requiring sign-in to render anything appear empty). Style dark mode with `:root[data-theme="dark"]`, `@media (prefers-color-scheme)`, `theme.watch`, or a `matchMedia` listener so dark screenshots render distinctly.
+OpenBelt captures the top 1280x800 of each live page at 1.5x (1920x1200) in both light and dark modes (served at `/a/<app>/_shot` and `/a/<app>/_shot?theme=dark`, or via MCP `app_picture({ app, theme })`). The gallery stores a background color for each theme so the phone launcher can match the app before its screenshot downloads. Captures run read-only and signed-out 10-15 seconds after deploy and at most every 5 minutes on live data changes (so pages requiring sign-in to render anything appear empty). Style dark mode with `:root[data-theme="dark"]`, `@media (prefers-color-scheme)`, `theme.watch`, or a `matchMedia` listener so dark screenshots render distinctly.
 
 ## Workspaces
 

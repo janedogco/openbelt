@@ -1,5 +1,5 @@
 import { cappedBody } from "../objects/app/index.ts"
-import { frameUrl } from "@openbelt/model/hosts"
+import { launchUrl } from "@openbelt/model/hosts"
 import { crossOrigin, htmlOf, json, WORKSPACE_PAGE } from "../lib/http.ts"
 import { NetworkHost, secretNameProblem, type Viewer, type Workspace } from "@openbelt/model"
 import { outcomePage, refusedPage, secretPage } from "../web/pages/index.ts"
@@ -64,7 +64,7 @@ export const openGatewayPanelSecrets = (ctx: GatewayContext) => {
 
     const target = apps.getByName(panel.record.id)
     const facts = yield* target.secretFacts(at.name, asked ?? undefined)
-    const back = frameUrl(workspaceOrigin, at.app)
+    const back = launchUrl(workspaceOrigin, at.app)
 
     if (url.searchParams.has("saved")) {
       const next = facts.unset[0]

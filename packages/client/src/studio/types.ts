@@ -1,9 +1,61 @@
+export type StudioImageMime = "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+
+export type StudioItemImage = {
+  readonly id: string
+  readonly mimeType: string
+}
+
+export type StagedImage = {
+  readonly id: string
+  readonly name: string
+  readonly mimeType: StudioImageMime
+  readonly url: string
+  readonly width: number
+  readonly height: number
+  readonly status: "encoding" | "uploading" | "ready" | "error"
+  readonly progress: number
+  readonly uploadedId?: string | undefined
+}
+
+export type OptimisticMessage = {
+  readonly text: string
+  readonly images: ReadonlyArray<{
+    readonly id: string
+    readonly url: string
+    readonly name: string
+  }>
+}
+
+export type LightboxImage = {
+  readonly id: string
+  readonly src: string
+  readonly name: string
+  readonly dim?: string | undefined
+}
+
+export type LightboxState = {
+  readonly source: "staged" | "sent"
+  readonly images: ReadonlyArray<LightboxImage>
+  readonly index: number
+}
+
 export type StudioItem =
-  | { readonly kind: "you"; readonly id: string; readonly text: string }
+  | {
+      readonly kind: "you"
+      readonly id: string
+      readonly text: string
+      readonly images?: ReadonlyArray<StudioItemImage>
+    }
   | { readonly kind: "thought"; readonly id: string; readonly text: string }
   | { readonly kind: "agent"; readonly id: string; readonly text: string }
   | {
       readonly kind: "step"
+      readonly matches?: ReadonlyArray<{
+        readonly name: string
+        readonly title: string | null
+        readonly description: string
+        readonly shot: string | null
+      }>
       readonly id: string
       readonly tool: string
       readonly label: string
@@ -53,7 +105,6 @@ export type StudioBootConfig = {
   readonly appOrigin: string
   readonly preview: string
   readonly draftOnly: boolean
-  readonly initialOpen: boolean
 }
 
 export type WsFrame =

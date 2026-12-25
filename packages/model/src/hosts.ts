@@ -82,7 +82,13 @@ export const isPagePath = (path: string) => {
   return last === "" || last.endsWith(".html") || !last.includes(".")
 }
 
-/** Where people open an app: its page in the workspace's frame, `<workspace>.<domain>/a/<app>`. */
+/** The live app alongside its details on Apps. Without run=1 this is the details page. */
+export const launchPath = (app: string) => `/_apps/${encodeURIComponent(app)}?run=1`
+
+export const launchUrl = (workspaceOrigin: string, app: string) =>
+  new URL(launchPath(app), workspaceOrigin).href
+
+/** The expanded frame also hosts deep links, previews and apps requiring cross-origin isolation. */
 export const frameUrl = (workspaceOrigin: string, app: string) =>
   `${new URL(workspaceOrigin).origin}/a/${app}`
 

@@ -82,7 +82,10 @@ const Tools = Toolkit.make(
   ),
   AppDelete.annotate(
     Tool.Meta,
-    cli(["app delete <app>", "Delete an app for good (--confirm takes its name again)"]),
+    cli([
+      "app delete <app>",
+      "Move an app to Trash for 30 days (--confirm takes its name; --permanent destroys now)",
+    ]),
   ),
   PreviewReset.annotate(
     Tool.Meta,

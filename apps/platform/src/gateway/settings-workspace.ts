@@ -6,7 +6,7 @@ import { rawHtml } from "../web/ui/html.ts"
 import {
   ADMIN_EVENT_SPLITS,
   appearanceSettingsPage,
-  devicesSettingsPage,
+  deviceSettingsPage,
   eventsPage,
   frame,
   groupPage,
@@ -21,59 +21,13 @@ import {
   type WorkspacePage,
   workspaceSettingsPage,
 } from "../web/pages/index.ts"
-import { adminsOnly, cardOf, type GatewayContext } from "./context.ts"
+import { adminsOnly, type GatewayContext } from "./context.ts"
 import * as Effect from "effect/Effect"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Option from "effect/Option"
 
 export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
   const { workspaces, session, pageWhoOf, admit, topOf } = ctx
-
-  /** Settings › Devices (/settings/devices): the viewer's computers that run OpenBelt Desktop and their apps. */
-  const settingsDevices = Effect.fn("gateway.settingsDevices")(function* (
-    workspace: Workspace,
-    url: URL,
-    trace: string,
-    notice: Notice | null = null,
-  ) {
-    const who = yield* pageWhoOf(workspace, url)
-    const refusal = yield* admit(workspace, who, false, trace)
-
-    if (refusal !== undefined) return refusal
-
-    if (who.viewer === null) return HttpServerResponse.redirect("/settings", { status: 302 })
-
-    const holder = workspaces.getByName(workspace.id)
-
-    const [admission, got, top] = yield* Effect.all(
-      [holder.admit(who.viewer), holder.devicesPage(who.viewer.email), topOf(workspace, url, who)],
-      { concurrency: 3 },
-    )
-
-    if (admission.kind !== "member")
-      return HttpServerResponse.redirect("/settings", { status: 302 })
-
-    const formToken = top.sidebar?.form ?? (yield* session.formToken(who.viewer.email, url.host))
-
-    return htmlOf(
-      devicesSettingsPage(
-        workspace.name,
-        top,
-        admission.person.role === "admin",
-        {
-          formToken,
-          devices: got.devices,
-          apps: got.apps.map((a) => {
-            const c = cardOf(a, false)
-
-            return { name: c.name, color: c.color, icon: c.icon }
-          }),
-        },
-        notice,
-      ),
-      { headers: { ...WORKSPACE_PAGE, "cache-control": "no-store" } },
-    )
-  })
 
   const workspaceSettings = Effect.fn("gateway.workspaceSettings")(function* (
     workspace: Workspace,
@@ -219,6 +173,7 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
                 nav: spec.nav,
                 here: spec.here,
                 body: rawHtml(spec.bodyHtml),
+                action: spec.actionHtml === undefined ? undefined : rawHtml(spec.actionHtml),
                 address: spec.address,
                 script: spec.script,
               }),
@@ -391,6 +346,23 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
     if (who.viewer === null || admission.kind !== "member")
       return HttpServerResponse.redirect("/settings", { status: 302 })
 
+    if (url.pathname === "/settings/devices") {
+      const { apps, available } = yield* holder.deviceApps(who.viewer.email)
+      const form = top.sidebar?.form ?? (yield* session.formToken(who.viewer.email, url.host))
+
+      return htmlOf(
+        deviceSettingsPage(
+          workspace.name,
+          top,
+          admission.person.role === "admin",
+          apps,
+          form,
+          available,
+        ),
+        { headers: WORKSPACE_PAGE },
+      )
+    }
+
     return htmlOf(
       appearanceSettingsPage(workspace.name, top, admission.person.role === "admin", notice),
       { headers: WORKSPACE_PAGE },
@@ -399,7 +371,6 @@ export const openGatewaySettingsWorkspace = (ctx: GatewayContext) => {
 
   return {
     settingsAppearance,
-    settingsDevices,
     workspaceSettings,
     renderSettingsSlot,
     events,

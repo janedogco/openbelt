@@ -1,5 +1,5 @@
 // Public Effect v4 PluginHost types and `define` helper for OpenBelt platform plugins.
-import type { AgentApps, AgentLevel, Json } from "@openbelt/model"
+import type { AgentApps, AgentLevel, Json, Refused } from "@openbelt/model"
 import type * as Effect from "effect/Effect"
 import type * as Scope from "effect/Scope"
 import type {
@@ -15,6 +15,7 @@ import type {
   OidcProviderPlugin,
   PluginAppCapability,
   PluginFileStoreFactory,
+  PluginWorkspaceAccess,
   PluginWorkspaceStorage,
   StarterCatalogPlugin,
   TelemetryRecordSink,
@@ -71,6 +72,7 @@ export type PluginMcpToolContext = {
   readonly apps: AgentApps
   readonly trace: string
   readonly storage: PluginWorkspaceStorage
+  readonly workspace: PluginWorkspaceAccess
 }
 
 export type PluginMcpTool = {
@@ -88,7 +90,7 @@ export type PluginMcpTool = {
   readonly handle: (
     args: Readonly<Record<string, Json>>,
     ctx: PluginMcpToolContext,
-  ) => Effect.Effect<Json>
+  ) => Effect.Effect<Json, Refused>
 }
 
 export type PluginMcpPromptArgument = {
@@ -111,7 +113,7 @@ export type PluginMcpPrompt = {
   readonly render: (
     args: Readonly<Record<string, string>>,
     ctx: PluginMcpToolContext,
-  ) => Effect.Effect<ReadonlyArray<PluginMcpPromptMessage>>
+  ) => Effect.Effect<ReadonlyArray<PluginMcpPromptMessage>, Refused>
 }
 
 export type BootCheck = () => Effect.Effect<void, string>
@@ -161,6 +163,7 @@ export const RESERVED_SETTINGS_SLUGS: ReadonlySet<string> = new Set([
   "agents",
   "ai",
   "appearance",
+  "automations",
   "billing",
   "connections",
   "devices",

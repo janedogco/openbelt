@@ -267,7 +267,6 @@ export const createAttemptHostOps = (
         state.id.toString(),
         fileId,
         fetched.length,
-        Runtime.fileLimits.workspace,
         HOLD_MS,
       )
 
@@ -278,7 +277,7 @@ export const createAttemptHostOps = (
           code: "storage_full",
           message:
             room.message ??
-            `ctx.files.fromUrl: the workspace has used ${sizeOf(room.used)} of its ${sizeOf(Runtime.fileLimits.workspace)} for files, and this one is ${sizeOf(fetched.length)}`,
+            `ctx.files.fromUrl: the workspace has used ${sizeOf(room.used)} of its ${sizeOf(room.limit)} for files, and this one is ${sizeOf(fetched.length)}`,
         })
       }
 

@@ -165,99 +165,102 @@ export const secretPage = (p: {
           </button>
         </div>`
 
-  return renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="same-origin" />
-        <title>${p.set === null ? "Add" : "Replace"} a secret · ${p.app} · OpenBelt</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        <style>
-          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(SECRET)}
-        </style>
-      </head>
-      <body>
-        <main class="alone secret">
-          <h1>
-            ${p.hosts === null ? "Remove a secret" : p.set === null ? "Add a secret" : "Replace a secret"}
-          </h1>
-          <div class="inside">
-            <div class="of">
-              <span
-                class="app-tile"
-                style="--tile:${p.color !== null && /^#[0-9a-f]{6}$/.test(p.color) ? p.color : "var(--openbelt-color-muted)"}"
-                >${p.app.slice(0, 1)}</span
-              ><span class="l"
-                ><span class="t">${p.app}</span
-                >${p.by === null ? "" : html`<span class="s">By ${p.by}</span>`}</span
-              >${icon("key")}
+  return renderHtml(
+    html`<!doctype html>
+      <html lang="en" data-theme="system">
+        <head>
+          <script>
+            ${rawHtml(THEME_SCRIPT)}
+          </script>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <meta name="referrer" content="same-origin" />
+          <title>${p.set === null ? "Add" : "Replace"} a secret · ${p.app} · OpenBelt</title>
+          <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+          <style>
+            ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(SECRET)}
+          </style>
+        </head>
+        <body>
+          <main class="alone secret">
+            <h1>
+              ${p.hosts === null ? "Remove a secret" : p.set === null ? "Add a secret" : "Replace a secret"}
+            </h1>
+            <div class="inside">
+              <div class="of">
+                <span
+                  class="app-tile"
+                  style="--tile:${p.color !== null && /^#[0-9a-f]{6}$/.test(p.color) ? p.color : "var(--openbelt-color-muted)"}"
+                  >${p.app.slice(0, 1)}</span
+                ><span class="l"
+                  ><span class="t">${p.app}</span
+                  >${p.by === null ? "" : html`<span class="s">By ${p.by}</span>`}</span
+                >${icon("key")}
+              </div>
+              ${rows}
             </div>
-            ${rows}
-          </div>
-          <form
-            id="secret"
-            data-form="${p.form}"
-            data-hosts="${p.asked === null ? "" : JSON.stringify(p.asked)}"
-            data-set="${p.set === null ? "" : "1"}"
-          >
-            ${field}
-          </form>
-          <p class="problem" id="problem" role="alert"></p>
-          ${buttons} ${FOOT_LOGO}
-        </main>
-        <script>
-          ;(() => {
-            const form = document.getElementById("secret")
-            const value = document.getElementById("value")
-            const go = document.getElementById("go")
-            const remove = document.getElementById("remove")
-            const problem = document.getElementById("problem")
-            const hosts = form.dataset.hosts ? JSON.parse(form.dataset.hosts) : undefined
-            const send = async (button, body, busy) => {
-              if (button.getAttribute("aria-busy") === "true") return
-              const said = button.textContent
-              button.setAttribute("aria-busy", "true")
-              button.textContent = busy
-              problem.textContent = ""
-              try {
-                const answer = await fetch(location.pathname, {
-                  method: "POST",
-                  headers: { "content-type": "application/json" },
-                  body: JSON.stringify(Object.assign({ form: form.dataset.form }, body)),
-                })
-                const got = await answer.json().catch(() => ({}))
-                if (answer.ok && got.url) {
-                  location.assign(got.url)
-                  return
+            <form
+              id="secret"
+              data-form="${p.form}"
+              data-hosts="${p.asked === null ? "" : JSON.stringify(p.asked)}"
+              data-set="${p.set === null ? "" : "1"}"
+            >
+              ${field}
+            </form>
+            <p class="problem" id="problem" role="alert"></p>
+            ${buttons} ${FOOT_LOGO}
+          </main>
+          <script>
+            ;(() => {
+              const form = document.getElementById("secret")
+              const value = document.getElementById("value")
+              const go = document.getElementById("go")
+              const remove = document.getElementById("remove")
+              const problem = document.getElementById("problem")
+              const hosts = form.dataset.hosts ? JSON.parse(form.dataset.hosts) : undefined
+              const send = async (button, body, busy) => {
+                if (button.getAttribute("aria-busy") === "true") return
+                const said = button.textContent
+                button.setAttribute("aria-busy", "true")
+                button.textContent = busy
+                problem.textContent = ""
+                try {
+                  const answer = await fetch(location.pathname, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify(Object.assign({ form: form.dataset.form }, body)),
+                  })
+                  const got = await answer.json().catch(() => ({}))
+                  if (answer.ok && got.url) {
+                    location.assign(got.url)
+                    return
+                  }
+                  problem.textContent = got.error || "It wasn't saved. Try again."
+                } catch {
+                  problem.textContent =
+                    "It wasn't saved: the request didn't get through. Try again."
                 }
-                problem.textContent = got.error || "It wasn't saved. Try again."
-              } catch {
-                problem.textContent = "It wasn't saved: the request didn't get through. Try again."
+                button.removeAttribute("aria-busy")
+                button.textContent = said
               }
-              button.removeAttribute("aria-busy")
-              button.textContent = said
-            }
-            form.addEventListener("submit", (event) => {
-              event.preventDefault()
-              if (!go || !value) return
-              send(
-                go,
-                hosts === undefined
-                  ? { value: value.value.trim() }
-                  : { value: value.value.trim(), hosts },
-                "Saving…",
-              )
-            })
-            if (remove)
-              remove.addEventListener("click", () => send(remove, { value: null }, "Removing…"))
-          })()
-        </script>
-      </body>
-    </html>`)
+              form.addEventListener("submit", (event) => {
+                event.preventDefault()
+                if (!go || !value) return
+                send(
+                  go,
+                  hosts === undefined
+                    ? { value: value.value.trim() }
+                    : { value: value.value.trim(), hosts },
+                  "Saving…",
+                )
+              })
+              if (remove)
+                remove.addEventListener("click", () => send(remove, { value: null }, "Removing…"))
+            })()
+          </script>
+        </body>
+      </html>`,
+  )
 }
 
 /**
@@ -353,122 +356,125 @@ export const connectionTokenPage = (p: {
       ? ""
       : html`<div class="paste-head"><span class="num">2</span><b>Paste it here</b></div>`
 
-  return renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="same-origin" />
-        <title>${heading} · ${p.workspaceName} · OpenBelt</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        <style>
-          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(logoCss)}${rawHtml(MARK_CSS)}${rawHtml(ALONE)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(TOKEN_PAGE_CSS)}
-        </style>
-      </head>
-      <body>
-        <main class="alone tok">
-          ${pair} ${headingHtml("h1", heading, sub(subtitle), { cls: "sub" })}
-          <div class="card">
-            ${stepOne}
-            <form class="row paste" id="token-form" data-form="${p.form}" data-whose="${p.whose}">
-              ${pasteHead}
-              <div class="bar">
-                <div class="tok-wrap">
-                  <input
-                    class="input"
-                    id="token"
-                    type="password"
-                    placeholder="${p.set ? "Paste replacement key" : "Paste key"}"
-                    aria-label="${p.set ? "Replacement API key" : "API key"}"
-                    autocomplete="off"
-                    autocapitalize="none"
-                    autocorrect="off"
-                    spellcheck="false"
-                    data-1p-ignore="true"
-                    data-lpignore="true"
-                    data-bwignore="true"
-                    required
-                    autofocus
-                  />
-                  <button class="tok-toggle" id="toggle" type="button" aria-label="Show key">
-                    ${icon("eye")}
+  return renderHtml(
+    html`<!doctype html>
+      <html lang="en" data-theme="system">
+        <head>
+          <script>
+            ${rawHtml(THEME_SCRIPT)}
+          </script>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <meta name="referrer" content="same-origin" />
+          <title>${heading} · ${p.workspaceName} · OpenBelt</title>
+          <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+          <style>
+            ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(logoCss)}${rawHtml(MARK_CSS)}${rawHtml(ALONE)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(TOKEN_PAGE_CSS)}
+          </style>
+        </head>
+        <body>
+          <main class="alone tok">
+            ${pair} ${headingHtml("h1", heading, sub(subtitle), { cls: "sub" })}
+            <div class="card">
+              ${stepOne}
+              <form class="row paste" id="token-form" data-form="${p.form}" data-whose="${p.whose}">
+                ${pasteHead}
+                <div class="bar">
+                  <div class="tok-wrap">
+                    <input
+                      class="input"
+                      id="token"
+                      type="password"
+                      placeholder="${p.set ? "Paste replacement key" : "Paste key"}"
+                      aria-label="${p.set ? "Replacement API key" : "API key"}"
+                      autocomplete="off"
+                      autocapitalize="none"
+                      autocorrect="off"
+                      spellcheck="false"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      required
+                      autofocus
+                    />
+                    <button class="tok-toggle" id="toggle" type="button" aria-label="Show key">
+                      ${icon("eye")}
+                    </button>
+                  </div>
+                  <button class="btn btn-primary" id="go" type="submit">
+                    ${p.set ? "Replace" : "Save key"}
                   </button>
                 </div>
-                <button class="btn btn-primary" id="go" type="submit">
-                  ${p.set ? "Replace" : "Save key"}
-                </button>
-              </div>
-              <p class="problem" id="problem" role="alert"></p>
-            </form>
-          </div>
-          ${FOOT_LOGO}
-        </main>
-        <script>
-          ;(() => {
-            const form = document.getElementById("token-form")
-            const input = document.getElementById("token")
-            const toggle = document.getElementById("toggle")
-            const go = document.getElementById("go")
-            const problem = document.getElementById("problem")
-            const stepOpen = document.getElementById("step-open")
-            const stepNum = document.getElementById("step-num")
-            const checkSvg = ${rawHtml(JSON.stringify(checkIcon))}
-            if (stepOpen && stepNum) {
-              stepOpen.addEventListener("click", () => {
-                stepOpen.classList.add("is-done")
-                stepNum.innerHTML = checkSvg
-                if (input) setTimeout(() => input.focus(), 50)
-              })
-            }
-            if (toggle && input) {
-              toggle.addEventListener("click", () => {
-                const start = input.selectionStart
-                const end = input.selectionEnd
-                const show = input.type === "password"
-                input.type = show ? "text" : "password"
-                toggle.setAttribute("aria-label", show ? "Hide key" : "Show key")
-                if (start !== null && end !== null) {
-                  try {
-                    input.setSelectionRange(start, end)
-                  } catch {}
-                }
-              })
-            }
-            form.addEventListener("submit", async (event) => {
-              event.preventDefault()
-              if (!go || !input || go.getAttribute("aria-busy") === "true") return
-              const said = go.textContent
-              go.setAttribute("aria-busy", "true")
-              go.textContent = "Saving…"
-              problem.textContent = ""
-              try {
-                const answer = await fetch(location.pathname + location.search, {
-                  method: "POST",
-                  headers: { "content-type": "application/json" },
-                  body: JSON.stringify({
-                    form: form.dataset.form,
-                    whose: form.dataset.whose,
-                    token: input.value.trim(),
-                  }),
+                <p class="problem" id="problem" role="alert"></p>
+              </form>
+            </div>
+            ${FOOT_LOGO}
+          </main>
+          <script>
+            ;(() => {
+              const form = document.getElementById("token-form")
+              const input = document.getElementById("token")
+              const toggle = document.getElementById("toggle")
+              const go = document.getElementById("go")
+              const problem = document.getElementById("problem")
+              const stepOpen = document.getElementById("step-open")
+              const stepNum = document.getElementById("step-num")
+              const checkSvg = ${rawHtml(JSON.stringify(checkIcon))}
+              if (stepOpen && stepNum) {
+                stepOpen.addEventListener("click", () => {
+                  stepOpen.classList.add("is-done")
+                  stepNum.innerHTML = checkSvg
+                  if (input) setTimeout(() => input.focus(), 50)
                 })
-                const got = await answer.json().catch(() => ({}))
-                if (answer.ok && got.url) {
-                  input.value = ""
-                  location.assign(got.url)
-                  return
-                }
-                problem.textContent = got.error || "It wasn't saved. Try again."
-              } catch {
-                problem.textContent = "It wasn't saved: the request didn't get through. Try again."
               }
-              go.removeAttribute("aria-busy")
-              go.textContent = said
-            })
-          })()
-        </script>
-      </body>
-    </html>`)
+              if (toggle && input) {
+                toggle.addEventListener("click", () => {
+                  const start = input.selectionStart
+                  const end = input.selectionEnd
+                  const show = input.type === "password"
+                  input.type = show ? "text" : "password"
+                  toggle.setAttribute("aria-label", show ? "Hide key" : "Show key")
+                  if (start !== null && end !== null) {
+                    try {
+                      input.setSelectionRange(start, end)
+                    } catch {}
+                  }
+                })
+              }
+              form.addEventListener("submit", async (event) => {
+                event.preventDefault()
+                if (!go || !input || go.getAttribute("aria-busy") === "true") return
+                const said = go.textContent
+                go.setAttribute("aria-busy", "true")
+                go.textContent = "Saving…"
+                problem.textContent = ""
+                try {
+                  const answer = await fetch(location.pathname + location.search, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({
+                      form: form.dataset.form,
+                      whose: form.dataset.whose,
+                      token: input.value.trim(),
+                    }),
+                  })
+                  const got = await answer.json().catch(() => ({}))
+                  if (answer.ok && got.url) {
+                    input.value = ""
+                    location.assign(got.url)
+                    return
+                  }
+                  problem.textContent = got.error || "It wasn't saved. Try again."
+                } catch {
+                  problem.textContent =
+                    "It wasn't saved: the request didn't get through. Try again."
+                }
+                go.removeAttribute("aria-busy")
+                go.textContent = said
+              })
+            })()
+          </script>
+        </body>
+      </html>`,
+  )
 }

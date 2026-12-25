@@ -159,7 +159,7 @@ export const urlProblem = (url: string, reach: Reach, sender: Sender) => {
   if (
     LOCAL_NAMES.has(bare) ||
     (literal && privateAddress(bare)) ||
-    !bare.includes(".") ||
+    (!literal && !bare.includes(".")) ||
     PRIVATE_SUFFIXES.some((suffix) => bare.endsWith(suffix))
   ) {
     return `${host} is this machine's or a private network's address, and ${FROM[sender]}, so it must be a public host`

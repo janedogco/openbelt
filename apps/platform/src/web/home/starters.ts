@@ -1,3 +1,4 @@
+import { launchUrl } from "@openbelt/model/hosts"
 import { html, joinHtml, rawHtml, type SafeHtml } from "../ui/html.ts"
 import { appTitleOf } from "@openbelt/model"
 import type { Inside } from "../../objects/workspace/starters.ts"
@@ -163,7 +164,7 @@ const takenRow = (app: Card, origin: string, viewer: string | null): SafeHtml =>
         >${app.owner === viewer ? "Yours" : `${app.owner.split("@")[0] ?? app.owner}'s`} ·
         ${when(app, true)}</span
       ></span
-    ><a class="btn btn-secondary" href="${`${origin}/a/${app.name}`}">Open</a>
+    ><a class="btn btn-secondary" href="${launchUrl(origin, app.name)}">Open</a>
   </div>`
 }
 
@@ -194,7 +195,7 @@ export const starterDetail = (
         <div class="sp-acts">
           ${
             s.app !== null
-              ? html`<a class="btn btn-primary btn-lg" href="${`${origin}/a/${s.app}`}"
+              ? html`<a class="btn btn-primary btn-lg" href="${launchUrl(origin, s.app)}"
                     >Open ${s.app}</a
                   >${s.manage ? html`<button type="button" class="btn btn-secondary btn-lg remove" data-remove="${s.app}" ${s.taken === null ? "" : html` data-stays="${stays(s.taken.card, viewer)}"`}>Remove</button>` : ""}`
               : s.taken === null

@@ -1,6 +1,6 @@
 // Clock, randomness, and journal context reads routed through the kernel so a journal can record or replay them.
 import { AsyncLocalStorage } from "node:async_hooks"
-import { real } from "./clock.ts"
+import { logicalNow, real } from "./clock.ts"
 import { als, gens, getJournal, holderOf, type ReadInfo, turnCtx } from "./events-state.ts"
 import type { Where } from "./turn.ts"
 
@@ -113,7 +113,7 @@ const readNumber = (kind: ReadInfo["kind"], value: number) => {
   return typeof got === "number" ? got : value
 }
 
-export const now = () => readNumber("now", real.now())
+export const now = () => readNumber("now", logicalNow())
 
 export const random = () => readNumber("random", real.random())
 

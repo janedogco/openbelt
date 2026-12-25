@@ -35,25 +35,35 @@ const exposed = (d) => {
 }
 
 /**
+ * What visitors may do: the live block, or the one being chosen before Make public.
+ * @param {PanelState} S
+ */
+const blockOf = (S) => (S.pending === "public" && S.offered) || S.data.details.public || {}
+
+/** @param {Array<string>} labels */
+const listed = (labels) =>
+  labels.length < 2 ? labels.join("") : labels.slice(0, -1).join(", ") + " and " + labels.at(-1)
+
+/**
+ * Each collection's Read, Add, Edit and Delete, and each function, as visitors may use them.
  * @param {PanelContext} ctx
  * @param {any} d
  */
-export const visitors = (ctx, d) => {
+const usable = (ctx, d) => {
   const S = ctx.state
   const I = ctx.icons
-  const block = d.details.public || {}
-
-  const files =
-    '<div class="row">' +
-    I.logs +
-    '<span class="l">Pages and files<span class="sub">Always, when public</span></span></div>'
+  const block = blockOf(S)
 
   const collections = d.details.collections
-    .map((/** @type {{ name: string }} */ c) => {
+    .map((/** @type {{ name: string; refusesVisitors?: Array<string> }} */ c) => {
       const has = (block.collections && block.collections[c.name]) || []
 
+      const refused = OPS.filter(
+        ([op = ""]) => has.includes(op) && (c.refusesVisitors || []).includes(op),
+      ).map(([, label = ""]) => label)
+
       return (
-        '<div class="row">' +
+        '<div class="row visit">' +
         I.data +
         '<span class="l mono">' +
         esc(c.name) +
@@ -74,7 +84,13 @@ export const visitors = (ctx, d) => {
             label +
             "</button>",
         ).join("") +
-        "</div></div>"
+        "</div>" +
+        (refused.length > 0
+          ? '<p class="note warn">This app\'s rules still refuse visitors: ' +
+            listed(refused) +
+            "</p>"
+          : "") +
+        "</div>"
       )
     })
     .join("")
@@ -103,14 +119,37 @@ export const visitors = (ctx, d) => {
     })
     .join("")
 
+  return collections + functions
+}
+
+/**
+ * @param {PanelContext} ctx
+ * @param {any} d
+ */
+export const visitors = (ctx, d) => {
+  const S = ctx.state
+
   return (
-    '<div class="list">' +
-    files +
-    collections +
-    functions +
+    '<div class="list"><div class="row">' +
+    ctx.icons.logs +
+    '<span class="l">Pages and files<span class="sub">Always, when public</span></span></div>' +
+    usable(ctx, d) +
     "</div>" +
     (S.saveError ? '<p class="note error">' + esc(S.saveError) + "</p>" : "")
   )
+}
+
+/**
+ * Before Make public: what visitors can use, everything off, so the first one to open it can do what the app is for.
+ * @param {PanelContext} ctx
+ * @param {any} d
+ */
+const choosing = (ctx, d) => {
+  const rows = d.details ? usable(ctx, d) : ""
+
+  return rows === ""
+    ? ""
+    : '<div class="glabel">What visitors can use</div><div class="list">' + rows + "</div>"
 }
 
 /**
@@ -155,7 +194,7 @@ const whoChoices = (ctx, d) => {
 
   const note =
     changing && S.pending === "public" && !S.secrets
-      ? '<p class="who-note">' + esc(effectOf()) + "</p>"
+      ? '<p class="who-note">' + esc(effectOf()) + "</p>" + choosing(ctx, d)
       : ""
 
   const found =
@@ -272,33 +311,11 @@ export const sharePop = (ctx) => {
   return head + whoChoices(ctx, d) + linkRow + vis
 }
 
-/** @param {PanelContext} ctx */
-export const shareValue = (ctx) => {
-  const v = document.querySelector("#name-share .mv")
-
-  if (v) v.textContent = ctx.state.data ? (ctx.viewMeta[ctx.state.data.view]?.title ?? "") : ""
-}
-
-/** @param {PanelContext} ctx */
-export const openShare = (ctx) => {
-  const S = ctx.state
-
-  S.share = true
-  S.vis = false
-  S.pending = null
-  S.secrets = null
-  S.saveError = null
-
-  if (!S.data) ctx.load().catch(() => {})
-
-  ctx.render()
-}
-
 /** @param {PanelState} S */
 export const closeShare = (S) => {
-  S.share = false
   S.vis = false
   S.pending = null
+  S.offered = null
   S.secrets = null
   S.saveError = null
 }
@@ -310,7 +327,7 @@ export const closeShare = (S) => {
  * @param {string} [op]
  */
 export const toggled = (S, kind, name, op) => {
-  const block = JSON.parse(JSON.stringify(S.data.details.public || {}))
+  const block = JSON.parse(JSON.stringify(blockOf(S)))
   const part = kind === "op" ? "collections" : "functions"
   const all = block[part] || {}
 

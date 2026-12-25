@@ -111,7 +111,7 @@ export const openHttpPublicHandler = (base: AppBase, deps: HttpPublicDeps) => {
 
   /** Past OPENBELT_PUBLIC_DATA_SHARE of its data cap, an app takes no new or changed documents from the public host. */
   const overPublicShare = Effect.fnUntraced(function* (trace: string) {
-    const cap = Runtime.dataLimits.app
+    const cap = base.appLimits.data().bytes
 
     if (cap === 0) return undefined
 

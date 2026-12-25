@@ -98,9 +98,16 @@
       return hsl(hue, Math.min(s, 0.78), Math.max(0.2, Math.min(l, 0.58)))
     }
 
-    const img = /** @type {HTMLImageElement | null} */ (document.querySelector(".shot img"))
+    let img = /** @type {HTMLImageElement | null} */ (document.querySelector(".shot img"))
 
-    if (img) await img.decode()
+    if (img) {
+      try {
+        await img.decode()
+      } catch {
+        img.parentElement?.remove()
+        img = null
+      }
+    }
 
     /** @type {[string, string]} */
     const chosen = ask.color
@@ -113,39 +120,74 @@
 
     document.body.style.setProperty("--app", chosen[0])
 
-    const t = /** @type {HTMLElement | null} */ (document.querySelector(".title"))
-    const text = /** @type {HTMLElement | null} */ (document.querySelector(".text"))
-    const mid = /** @type {HTMLElement | null} */ (document.querySelector(".mid"))
+    /** @param {number} start */
+    const linear = (start) => {
+      const c = Number.parseInt(chosen[0].slice(start, start + 2), 16) / 255
 
-    if (t && text && mid) {
-      /**
-       * @param {number} size
-       * @param {number} most
-       */
-      const fits = (size, most) => {
-        t.style.fontSize = size + "px"
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+    }
 
-        const lines = Math.round(t.offsetHeight / (size * 1.04))
+    const luminance = 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5)
+    document.body.style.color = luminance < 0.18 ? "#fff" : "#000"
+
+    await document.fonts.ready
+    const title = /** @type {HTMLElement | null} */ (document.querySelector(".title"))
+    const text = title?.parentElement
+
+    if (title && text) {
+      /** @param {number} size */
+      const fits = (size) => {
+        title.style.fontSize = size + "px"
 
         return (
-          lines <= most &&
-          t.scrollWidth <= t.clientWidth + 1 &&
-          text.offsetHeight <= mid.clientHeight
+          title.scrollWidth <= title.clientWidth &&
+          title.scrollHeight <= 320 &&
+          title.offsetHeight + 30 + (title.nextElementSibling?.clientHeight ?? 0) <=
+            text.clientHeight
         )
       }
 
-      const SIZES = [84, 77, 71, 65, 60, 56, 53]
-      const size = [2, 3].flatMap((most) => SIZES.filter((s) => fits(s, most)))[0]
+      let low = 58
+      let high = 142
 
-      if (size === undefined) {
-        t.style.fontSize = (SIZES.at(-1) ?? 53) + "px"
-        t.classList.add("cut")
-      } else {
-        t.style.fontSize = size + "px"
+      if (!fits(low)) {
+        title.classList.add("wrap")
+        low = 36
+        high = 78
       }
+
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2)
+
+        if (fits(mid)) low = mid
+        else high = mid - 1
+      }
+
+      if (!fits(low)) title.classList.add("cut")
     }
 
-    window.card = { color: chosen[0], source: chosen[1] }
+    /** @param {HTMLImageElement | null} image */
+    const background = (image) => {
+      if (!image?.naturalWidth) return null
+
+      const canvas = document.createElement("canvas")
+      canvas.width = canvas.height = 1
+      const context = canvas.getContext("2d")
+
+      if (!context) return null
+
+      context.drawImage(image, 6, 6, 8, 8, 0, 0, 1, 1)
+
+      return hex(Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3))
+    }
+
+    const light = background(img)
+    const dark = background(document.querySelector("img#dark")) ?? light
+    window.card = {
+      color: chosen[0],
+      source: chosen[1],
+      backgrounds: light && dark ? light + " " + dark : null,
+    }
   }
 
   run().catch(() => {})

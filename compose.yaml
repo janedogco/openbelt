@@ -53,6 +53,9 @@ services:
       OPENBELT_CONNECT_LINKEDIN_CLIENT_SECRET: ${OPENBELT_CONNECT_LINKEDIN_CLIENT_SECRET:-}
       # Platform processes under the container's supervisor, on one port: "auto" is one per 2 CPUs, at most 4 (docs/running.md).
       OPENBELT_PROCESSES: ${OPENBELT_PROCESSES:-auto}
+      OPENBELT_REALTIME_MBPS: ${OPENBELT_REALTIME_MBPS:-800}
+      OPENBELT_REALTIME_WORKSPACE_MBPS: ${OPENBELT_REALTIME_WORKSPACE_MBPS:-600}
+      OPENBELT_REALTIME_APP_MBPS: ${OPENBELT_REALTIME_APP_MBPS:-400}
       OPENBELT_SANDBOX_IDLE_MB: ${OPENBELT_SANDBOX_IDLE_MB:-128}
       # Each object's SQLite, on the volume: a backup is bun run data backup, in the container (docs/running.md, "Backups").
       OPENBELT_DB_THREADS: ${OPENBELT_DB_THREADS:-4}

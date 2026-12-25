@@ -23,11 +23,10 @@ const take = (
   } = buckets,
 ) => {
   const was = store.get(key)
+  const elapsed = was === undefined ? 0 : Math.max(0, now - was.at)
 
   const tokens =
-    was === undefined
-      ? perMinute
-      : Math.min(perMinute, was.tokens + ((now - was.at) * perMinute) / 60_000)
+    was === undefined ? perMinute : Math.min(perMinute, was.tokens + (elapsed * perMinute) / 60_000)
 
   if (tokens >= 1) {
     store.set(key, { tokens: tokens - 1, at: now })
@@ -237,7 +236,7 @@ const takeWindow = (
   const tokens =
     was === undefined
       ? cap.max
-      : Math.min(cap.max, was.tokens + ((now - was.at) * cap.max) / windowMs)
+      : Math.min(cap.max, was.tokens + (Math.max(0, now - was.at) * cap.max) / windowMs)
 
   if (tokens >= 1) {
     storage.kv.put(`conn-rate:${key}`, { tokens: tokens - 1, at: now })
@@ -273,7 +272,7 @@ export const checkConnectionRate = (
     const tokens =
       was === undefined
         ? cap.max
-        : Math.min(cap.max, was.tokens + ((now - was.at) * cap.max) / windowMs)
+        : Math.min(cap.max, was.tokens + (Math.max(0, now - was.at) * cap.max) / windowMs)
 
     return tokens >= 1 ? 0 : Math.max(1, Math.ceil(((1 - tokens) * windowMs) / cap.max / 1000))
   }
@@ -343,7 +342,9 @@ export const checkEmailRate = (
     const was = raw === undefined ? undefined : decodeBucket(raw)
 
     const tokens =
-      was === undefined ? max : Math.min(max, was.tokens + ((now - was.at) * max) / windowMs)
+      was === undefined
+        ? max
+        : Math.min(max, was.tokens + (Math.max(0, now - was.at) * max) / windowMs)
 
     return { tokens, deficit: cost - tokens }
   }

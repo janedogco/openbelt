@@ -50,6 +50,7 @@ export const openStore = Effect.fnUntraced(function* (deps: PeopleDeps) {
     CHECK ((source = 'openbelt') = (external_id IS NULL)))`)
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS group_members (
     grp TEXT NOT NULL, person TEXT NOT NULL, PRIMARY KEY (grp, person))`)
+  yield* sql.exec("CREATE INDEX IF NOT EXISTS group_members_person ON group_members (person, grp)")
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS scim_tokens (
     hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, label TEXT NOT NULL, created TEXT NOT NULL,
     made_by TEXT NOT NULL, last_used TEXT, revoked TEXT)`)

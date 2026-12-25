@@ -374,7 +374,6 @@ export type NavCounts = {
   readonly needs: number
   readonly requests: number
   readonly agents: number
-  readonly devices: number
 }
 
 /** One call a person's agent made, for their page or the agent's. */

@@ -15,8 +15,6 @@
  *   error: string | null
  *   saving: boolean
  *   busy: string | null
- *   installingDevice: string | null
- *   failedDevice: string | null
  *   saveError: string | null
  *   copied: string | null
  *   range: string
@@ -24,11 +22,9 @@
  *   notify: { state: string; on: boolean; blocked: boolean } | null
  *   notifying: boolean
  *   updating: boolean
- *   installing: boolean
- *   installed: boolean
- *   share: boolean
  *   vis: boolean
  *   pending: string | null
+ *   offered: Record<string, any> | null
  *   secrets: { found: Array<{ kind: string; file: string; line: number; excerpt: string }>; prompt: string } | null
  *   prompted: boolean
  *   fresh: boolean
@@ -41,24 +37,15 @@
  * }} PanelState
  *
  * @typedef {{
- *   readonly device: string
- *   readonly name: string
- *   readonly platform: string
- *   readonly workspaces: Array<string>
- * }} LocalHost
- *
- * @typedef {{
  *   readonly config: PanelConfig
  *   readonly icons: Record<string, string>
  *   readonly state: PanelState
  *   readonly manage: boolean
- *   readonly mobile: boolean
  *   readonly narrow: MediaQueryList
  *   readonly viewMeta: Record<string, { icon: string; title: string; value: string; sub: string }>
  *   readonly titles: Record<string, { id: string; icon: string; title: string }>
  *   readonly chev: string
  *   readonly back: string
- *   readonly close: string
  *   readonly frame: HTMLElement
  *   readonly inner: HTMLIFrameElement
  *   readonly bar: HTMLDivElement
@@ -75,8 +62,6 @@ export const createState = () => ({
   error: null,
   saving: false,
   busy: null,
-  installingDevice: null,
-  failedDevice: null,
   saveError: null,
   copied: null,
   range: "30",
@@ -84,11 +69,9 @@ export const createState = () => ({
   notify: null,
   notifying: false,
   updating: false,
-  installing: false,
-  installed: false,
-  share: false,
   vis: false,
   pending: null,
+  offered: null,
   secrets: null,
   prompted: false,
   fresh: false,
@@ -99,14 +82,6 @@ export const createState = () => ({
   made: null,
   versionError: null,
 })
-
-export const detectMobile = () => {
-  const ios =
-    /iPhone|iPad|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
-
-  return ios || /Android/.test(navigator.userAgent)
-}
 
 /** @param {string} workspace */
 export const buildViewMeta = (workspace) => {
@@ -149,7 +124,6 @@ export const buildTitles = (manage) => {
   const titles = {
     visitors: { id: "visitors", icon: "data", title: "What visitors can use" },
     remixes: { id: "remixes", icon: "remix", title: "Remixes" },
-    devices: { id: "devices", icon: "laptop", title: "Devices" },
   }
 
   for (const p of pages) titles[p.id] = p
@@ -249,19 +223,6 @@ export const valueOf = (state, id) => {
 
   if (id === "remixes") return String(d.remixes.count)
 
-  if (id === "devices") {
-    const on = d.devices.filter(
-      (/** @type {{ install?: { want: boolean; state: string } | null }} */ c) =>
-        c.install && c.install.want && c.install.state === "installed",
-    )
-
-    return on.length === 0
-      ? ""
-      : on.length === 1
-        ? "On " + esc(on[0].name)
-        : "On " + on.length + " computers"
-  }
-
   if (id === "history") {
     return d.details.versions.length + (d.details.versions.length === 1 ? " version" : " versions")
   }
@@ -293,19 +254,6 @@ export const valueOf = (state, id) => {
 /** @param {PanelContext} ctx */
 export const appLabelOf = (ctx) =>
   (ctx.state.data && ctx.state.data.title) || ctx.config.title || ctx.config.app
-
-/** @param {PanelContext} ctx */
-export const appTileOf = (ctx) => {
-  const d = ctx.state.data
-
-  return (
-    '<div class="app-tile" style="--tile:' +
-    esc(d ? d.color : "var(--openbelt-color-muted)") +
-    '">' +
-    (d && d.icon ? d.icon : esc(appLabelOf(ctx).slice(0, 1))) +
-    "</div>"
-  )
-}
 
 /**
  * @param {PanelContext} ctx

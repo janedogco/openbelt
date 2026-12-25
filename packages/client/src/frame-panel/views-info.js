@@ -1,7 +1,6 @@
-import { ago, appLabelOf, appTileOf, day, errorsOf, esc, valueOf } from "./state.js"
+import { ago, appLabelOf, day, errorsOf, esc, valueOf } from "./state.js"
 
 /**
- * @typedef {import("./state.js").LocalHost} LocalHost
  * @typedef {import("./state.js").PanelContext} PanelContext
  */
 
@@ -80,81 +79,48 @@ const prefsRows = (ctx, d) => {
   return rows.join("")
 }
 
-/** @param {PanelContext} ctx */
-export const renderRoot = (ctx) => {
-  const S = ctx.state
+/**
+ * @param {PanelContext} ctx
+ * @param {any} d
+ */
+const remixRows = (ctx, d) => {
   const I = ctx.icons
   const TITLES = ctx.titles
-  const d = S.data
 
-  const status = d
-    ? d.live
-      ? '<span class="okdot"></span>Live ' + esc(ago(d.live.at))
-      : "Not live yet"
-    : S.error
-      ? ""
-      : "Loading"
+  const from = d.remixedFrom
+    ? '<a class="row" href="' +
+      esc(d.remixedFrom.url) +
+      '">' +
+      I.remix +
+      '<span class="l">Remixed from</span><span class="v">' +
+      esc(d.remixedFrom.app + (d.remixedFrom.by ? " by " + d.remixedFrom.by : "")) +
+      "</span>" +
+      ctx.chev +
+      "</a>"
+    : ""
 
-  const label = appLabelOf(ctx)
+  const remixes = d.remixes && d.remixes.count > 0 && TITLES.remixes ? row(ctx, TITLES.remixes) : ""
 
-  const head =
-    '<button class="headcard" data-act="go" data-page="about" aria-label="About ' +
-    esc(label) +
-    '">' +
-    appTileOf(ctx) +
-    '<span class="l"><span class="t">' +
-    esc(label) +
-    '</span><span class="s">' +
-    status +
-    "</span></span></button>"
+  return from + remixes
+}
 
-  let body = '<p class="note">Loading</p>'
+/**
+ * @param {PanelContext} ctx
+ * @param {any} d
+ */
+export const launchAbout = (ctx, d) =>
+  renderAbout(ctx, d) + '<div class="list">' + remixRows(ctx, d) + "</div>"
 
-  if (S.error) {
-    body = '<p class="note error">' + esc(S.error) + "</p>"
-  } else if (d) {
-    const from = d.remixedFrom
-      ? '<a class="row" href="' +
-        esc(d.remixedFrom.url) +
-        '">' +
-        I.remix +
-        '<span class="l">Remixed from</span><span class="v">' +
-        esc(d.remixedFrom.app + (d.remixedFrom.by ? " by " + d.remixedFrom.by : "")) +
-        "</span>" +
-        ctx.chev +
-        "</a>"
-      : ""
-
-    const remixes =
-      d.remixes && d.remixes.count > 0 && TITLES.remixes ? row(ctx, TITLES.remixes) : ""
-
-    const rows =
-      (ctx.manage ? ["stats", "logs", "data", "history"] : [])
-        .map((id) => (TITLES[id] ? row(ctx, TITLES[id]) : ""))
-        .join("") +
-      from +
-      remixes
-
-    const device =
-      '<div class="list">' +
-      (TITLES.devices ? row(ctx, TITLES.devices) : "") +
-      prefsRows(ctx, d) +
-      "</div>"
-
-    body =
-      (rows ? '<div class="list">' + rows + "</div>" : "") +
-      '<div class="gapped">' +
-      device +
-      "</div>"
-  }
+/**
+ * @param {PanelContext} ctx
+ */
+export const launchSettings = (ctx) => {
+  const rows = prefsRows(ctx, {})
 
   return (
-    '<div class="page"><div class="ph">' +
-    head +
-    ctx.close +
-    '</div><div class="pb">' +
-    body +
-    "</div></div>"
+    '<div class="list">' +
+    (rows || '<div class="row">Notifications are unavailable in this browser.</div>') +
+    "</div>"
   )
 }
 
@@ -162,7 +128,31 @@ export const renderRoot = (ctx) => {
  * @param {PanelContext} ctx
  * @param {any} d
  */
-export const renderAbout = (ctx, d) => {
+export const launchManage = (ctx, d) => {
+  const access =
+    '<button class="row" data-act="go" data-page="access">' +
+    ctx.icons.users +
+    '<span class="l">Access</span><span class="v">' +
+    esc(ctx.viewMeta[d.view]?.title) +
+    "</span>" +
+    ctx.chev +
+    "</button>"
+
+  return (
+    '<div class="list">' +
+    access +
+    ["stats", "history", "data", "logs"]
+      .map((id) => (ctx.titles[id] ? row(ctx, ctx.titles[id]) : ""))
+      .join("") +
+    "</div>"
+  )
+}
+
+/**
+ * @param {PanelContext} ctx
+ * @param {any} d
+ */
+const renderAbout = (ctx, d) => {
   const live = d.live
 
   return (
@@ -170,9 +160,7 @@ export const renderAbout = (ctx, d) => {
       ? "<p>" + esc(d.description) + "</p>"
       : '<p class="note">No description yet.</p>') +
     '<dl class="kv">' +
-    (d.title
-      ? '<dt>Address</dt><dd><span class="mono">/a/' + esc(ctx.config.app) + "</span></dd>"
-      : "") +
+    (d.title ? '<dt>Address</dt><dd><span class="mono">' + esc(d.url) + "</span></dd>" : "") +
     "<dt>Owner</dt><dd>" +
     esc(d.owner.name || d.owner.email) +
     (d.owner.name
@@ -188,176 +176,6 @@ export const renderAbout = (ctx, d) => {
     "<dt>Created</dt><dd>" +
     esc(day(d.created)) +
     "</dd></dl>"
-  )
-}
-
-/**
- * Where this app is: this browser (its installer, as before) and each of the viewer's computers that run OpenBelt Desktop, which
- * install or remove it when asked (Settings › Devices, for this one app). The computer approves an install itself.
- * @param {PanelContext} ctx
- * @param {any} d
- * @param {LocalHost | null | false} localHost
- */
-export const renderDevices = (ctx, d, localHost) => {
-  const S = ctx.state
-  const I = ctx.icons
-  const mobile = ctx.mobile
-
-  const browser =
-    '<div class="row">' +
-    I.globe +
-    '<span class="l">' +
-    (mobile ? "This phone" : "This browser") +
-    '</span><button class="btn ' +
-    (S.installed ? "btn-secondary" : "btn-primary") +
-    " dbtn" +
-    (S.installing ? " busy" : "") +
-    '" data-act="install"' +
-    (S.installing || S.installed ? " disabled" : "") +
-    ">" +
-    (S.installed ? "Installed" : S.installing ? "Opening\u2026" : mobile ? "Add" : "Install") +
-    "</button></div>"
-
-  const computers = d.devices
-    .map(
-      (
-        /** @type {{ id: string; name: string; platform: string; online: boolean; install: { want: boolean; state: string } | null }} */ c,
-      ) => {
-        const i = c.install
-        const busy = S.busy === "device:" + c.id
-        const installingHere = S.installingDevice === c.id
-
-        const failedHere = S.failedDevice === c.id && (!i || (i.want && i.state === "waiting"))
-
-        const sub = installingHere
-          ? "Installing\u2026"
-          : failedHere
-            ? "Desktop didn't answer"
-            : !i
-              ? c.online
-                ? "Online"
-                : "Offline"
-              : !i.want
-                ? "Removing\u2026"
-                : i.state === "installed"
-                  ? "Installed"
-                  : "Approve on " + esc(c.name)
-
-        /** @type {[string, boolean, string] | null} */
-        const ask = installingHere
-          ? [
-              '<span class="dspin" aria-hidden="true"></span>Installing',
-              true,
-              "btn-secondary loading",
-            ]
-          : failedHere
-            ? ["Retry", true, "btn-secondary"]
-            : !i
-              ? ["Install", true, "btn-secondary"]
-              : !i.want
-                ? null
-                : i.state === "installed"
-                  ? ["Remove", false, "btn-secondary"]
-                  : ["Cancel", false, "btn-ghost"]
-
-        const label = installingHere && ask ? ask[0] : busy ? "Saving\u2026" : ask ? ask[0] : ""
-
-        const button =
-          ask === null
-            ? ""
-            : '<button class="btn ' +
-              ask[2] +
-              " dbtn" +
-              (busy && !installingHere ? " busy" : "") +
-              '" data-act="device" data-id="' +
-              esc(c.id) +
-              '" data-want="' +
-              ask[1] +
-              '"' +
-              (S.busy || installingHere ? " disabled" : "") +
-              ">" +
-              label +
-              "</button>"
-
-        return (
-          '<div class="row">' +
-          (c.platform === "darwin" ? I.laptop : I.monitor) +
-          '<span class="l one"><span class="tt">' +
-          esc(c.name) +
-          '</span><span class="sub' +
-          (failedHere ? " err" : "") +
-          '">' +
-          sub +
-          "</span></span>" +
-          button +
-          "</div>"
-        )
-      },
-    )
-    .join("")
-
-  const lh = localHost || null
-
-  const localRegistered = Boolean(
-    lh && d.devices.some((/** @type {{ id: string }} */ c) => c.id === lh.device),
-  )
-
-  const localInstalling = Boolean(lh && S.installingDevice === lh.device)
-  const localFailed = Boolean(lh && S.failedDevice === lh.device)
-
-  const localRow =
-    lh && !localRegistered && !mobile
-      ? '<div class="row" data-local-device="' +
-        esc(lh.device) +
-        '">' +
-        (lh.platform === "darwin" ? I.laptop : I.monitor) +
-        '<span class="l one"><span class="tt">' +
-        esc(lh.name) +
-        '</span><span class="sub' +
-        (localFailed ? " err" : "") +
-        '">' +
-        (localInstalling
-          ? "Connecting\u2026"
-          : localFailed
-            ? "Desktop didn't answer"
-            : "This computer") +
-        '</span></span><button class="btn ' +
-        (localInstalling ? "btn-secondary loading" : "btn-secondary") +
-        ' dbtn" data-act="connect-install"' +
-        (S.busy || localInstalling ? " disabled" : "") +
-        ">" +
-        (localInstalling
-          ? '<span class="dspin" aria-hidden="true"></span>Installing'
-          : localFailed
-            ? "Retry"
-            : "Install") +
-        "</button></div>"
-      : ""
-
-  const desktopRow =
-    d.devices.length === 0 && !lh && !mobile
-      ? '<div class="row">' +
-        I.laptop +
-        '<span class="l one"><span class="tt">OpenBelt Desktop</span><span class="sub">macOS \u00b7 Apple Silicon</span></span>' +
-        '<a class="btn btn-secondary dbtn" href="/_desktop/download">Download</a>' +
-        "</div>"
-      : ""
-
-  const none =
-    d.devices.length === 0 && mobile ? '<p class="note">No computers connected yet.</p>' : ""
-
-  return (
-    '<div class="list">' +
-    browser +
-    computers +
-    localRow +
-    desktopRow +
-    "</div>" +
-    none +
-    (S.saveError ? '<p class="note error">' + esc(S.saveError) + "</p>" : "") +
-    '<a class="textbtn" href="/settings/devices">' +
-    I.settings +
-    "All devices in Settings</a>"
   )
 }
 

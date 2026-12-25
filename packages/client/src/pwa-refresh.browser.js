@@ -21,7 +21,7 @@
     .side > .pwa-refresh { display: flex; align-items: center; gap: 8px; margin: auto 8px 16px; padding: 10px; border: 0; border-radius: var(--openbelt-radius-sm); background: transparent; color: var(--openbelt-color-muted); font-size: 13px; }
     .side > .pwa-refresh:hover { background: var(--openbelt-color-subtle); color: var(--openbelt-color-primary); }
     .pwa-refresh svg { width: 16px; height: 16px; flex: none; }
-    .pwa-refresh:focus-visible { outline: 2px solid var(--openbelt-color-primary); outline-offset: 3px; }
+    .pwa-refresh:focus-visible { outline: var(--openbelt-focus-ring, 2px solid var(--openbelt-color-primary)); outline-offset: 3px; }
   `
     document.head.append(style)
     const refresh = document.createElement("button")

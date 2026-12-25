@@ -1,4 +1,5 @@
 import { connection, notifyPresence } from "./connection.js"
+import { binary } from "./binary.js"
 import { previewPath } from "./env.js"
 
 /**
@@ -8,6 +9,7 @@ import { previewPath } from "./env.js"
  */
 
 export const realtime = {
+  binary,
   /**
    * Join an ephemeral presence room on this app's /_ws socket.
    * Calls onChange with server-stamped peers [{ id, email, name, state, self }] on sync, updates and disconnects.
@@ -28,6 +30,7 @@ export const realtime = {
         state: initialState ?? null,
         selfId: null,
         peers: new Map(),
+        ids: new Map(),
         listeners: new Set(),
         errors: new Set(),
       }
@@ -46,7 +49,9 @@ export const realtime = {
       conn.state.kind === "live" && conn.state.socket.readyState === 1 ? conn.state.socket : null
 
     if (isNew) {
-      liveSocket()?.send(JSON.stringify({ type: "presence_join", room: name, state: entry.state }))
+      liveSocket()?.send(
+        JSON.stringify({ type: "presence_join", compact: true, room: name, state: entry.state }),
+      )
     } else {
       liveSocket()?.send(JSON.stringify({ type: "presence_set", room: name, state: entry.state }))
 

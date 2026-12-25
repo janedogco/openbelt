@@ -35,8 +35,22 @@ export const openRemixStarters = (base: WorkspaceBase) => {
     deploying = false,
     /** The app's id, for one built before it is claimed (a remix); a new one otherwise. */
     id: string = crypto.randomUUID(),
+    previewOnly = false,
+    expected?: { readonly id: string | undefined; readonly create: boolean },
   ) {
     const existing = yield* app(name)
+
+    if (expected?.create && existing !== null) {
+      return yield* new Refused({
+        message: `The name "${name}" is taken. Choose another name or pull the existing app.`,
+      })
+    }
+
+    if (expected?.id !== undefined && existing?.id !== expected.id) {
+      return yield* new Refused({
+        message: `"${name}" no longer matches this checkout. Back up local changes and pull again.`,
+      })
+    }
 
     if (existing !== null && existing.owner !== user) {
       const taken = yield* Effect.forEach([2, 3, 4, 5, 6, 7, 8, 9], (n) =>
@@ -54,7 +68,8 @@ export const openRemixStarters = (base: WorkspaceBase) => {
     }
 
     if (existing !== null) {
-      yield* sql.exec("UPDATE apps SET reach = ? WHERE name = ?", storedApps(by), name)
+      if (!previewOnly)
+        yield* sql.exec("UPDATE apps SET reach = ? WHERE name = ?", storedApps(by), name)
 
       const first = deploying ? firsts.get(name) : undefined
       const joined = first !== undefined && first.id === existing.id
@@ -88,7 +103,7 @@ export const openRemixStarters = (base: WorkspaceBase) => {
       person,
       record.created,
       record.description,
-      storedApps(by),
+      storedApps(previewOnly ? [name] : by),
     )
     yield* appDirectory.put(record.id, {
       updated: null,

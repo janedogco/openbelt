@@ -182,7 +182,14 @@ export const respond = <A, R>(
       Denied: (e) =>
         Effect.succeed(
           HttpServerResponse.jsonUnsafe(
-            { error: e.message, code: "denied", rule: e.rule, hint: e.hint, trace },
+            {
+              error: e.message,
+              code: "denied",
+              rule: e.rule,
+              hint: e.hint,
+              visitor: e.visitor,
+              trace,
+            },
             { status: 403 },
           ),
         ),

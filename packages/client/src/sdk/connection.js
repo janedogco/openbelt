@@ -13,10 +13,10 @@ import { autoUpdateEnabled, deployed, reloadForNewSdk, showUpdateToast } from ".
  *   on: (message: { error?: string; code?: string; result?: unknown }) => void
  * }} SdkWatchedQuery
  *
- * @typedef {{ kind: "replaying"; socket: WebSocket; replayed: Set<number> }
+ * @typedef {{ kind: "replaying"; socket: WebSocket }
  *   | { kind: "live"; socket: WebSocket }
- *   | { kind: "backoff"; timer: ReturnType<typeof setTimeout>; replayed?: Set<number> }
- *   | { kind: "parked"; replayed?: Set<number> }
+ *   | { kind: "backoff"; timer: ReturnType<typeof setTimeout> }
+ *   | { kind: "parked" }
  *   | { kind: "reloading" }
  * } SdkConnectionState
  *
@@ -32,7 +32,8 @@ import { autoUpdateEnabled, deployed, reloadForNewSdk, showUpdateToast } from ".
  *   handles: number
  *   state: unknown
  *   selfId: string | null
- *   peers: Map<string, { id: string; email: string | null; name: string | null; state: unknown }>
+ *   ids: Map<number, string>
+ *   peers: Map<string, { sid?: number; id: string; email: string | null; name: string | null; state: unknown }>
  *   listeners: Set<(peers: SdkPresencePeer[]) => void>
  *   errors: Set<(error: SdkError) => void>
  * }} SdkPresenceRoom
@@ -53,6 +54,8 @@ import { autoUpdateEnabled, deployed, reloadForNewSdk, showUpdateToast } from ".
  *   listeners: Map<string, SdkChangeListener[]>
  *   queries: Map<string, SdkWatchedQuery>
  *   presenceRooms: Map<string, SdkPresenceRoom>
+ *   binaryRooms: Map<number, import("./binary.js").Channel>
+ *   binary: boolean
  *   broadcastRooms: Map<string, SdkBroadcastRoom>
  *   pendingSends: string[]
  *   state: SdkConnectionState
@@ -98,6 +101,8 @@ export const connection = (base) => {
     listeners: new Map(),
     queries: new Map(),
     presenceRooms: new Map(),
+    binaryRooms: new Map(),
+    binary: false,
     broadcastRooms: new Map(),
     pendingSends: [],
     state: { kind: "parked" },
@@ -112,8 +117,7 @@ export const connection = (base) => {
 
   connections.set(base, conn)
 
-  /** @param {Set<number>} [carriedReplay] */
-  const connect = (carriedReplay) => {
+  const connect = () => {
     if (
       conn.state.kind === "replaying" ||
       conn.state.kind === "live" ||
@@ -128,7 +132,8 @@ export const connection = (base) => {
     const since = conn.seq === null ? "?batch=1" : "?batch=1&since=" + conn.seq
     const socket = new WebSocket(scheme + "//" + location.host + base + "/_ws" + since)
 
-    conn.state = { kind: "replaying", socket, replayed: carriedReplay ?? new Set() }
+    socket.binaryType = "arraybuffer"
+    conn.state = { kind: "replaying", socket }
 
     // A socket that stops hearing anything is ended and opened again with ?since=: the server answers "ping" with "pong" without
     // waking the app, so silence means the connection is gone without a close (an engine dropping a stream it cancelled, a proxy
@@ -158,6 +163,15 @@ export const connection = (base) => {
       heard = Date.now()
 
       if (event.data === "pong") return
+
+      if (event.data instanceof ArrayBuffer) {
+        if (event.data.byteLength >= 6) {
+          const frame = new DataView(event.data)
+          conn.binaryRooms.get(frame.getUint16(2, true))?.receive(frame)
+        }
+
+        return
+      }
 
       const data = JSON.parse(String(event.data))
 
@@ -200,10 +214,16 @@ export const connection = (base) => {
             }),
           )
 
+        conn.binary = message.binary === true
+
+        for (const entry of conn.binaryRooms.values()) entry.join()
+
         for (const [room, entry] of conn.presenceRooms) {
           entry.selfId = null
           entry.peers.clear()
-          socket.send(JSON.stringify({ type: "presence_join", room, state: entry.state }))
+          socket.send(
+            JSON.stringify({ type: "presence_join", compact: true, room, state: entry.state }),
+          )
         }
 
         for (const room of conn.broadcastRooms.keys()) {
@@ -215,57 +235,56 @@ export const connection = (base) => {
 
       if (message.type === "query") conn.queries.get(String(message.sub))?.on(message)
 
-      if (message.type === "presence_sync") {
-        const room = String(message.room ?? "")
-        const entry = conn.presenceRooms.get(room)
+      if (message.type === "presence_sync" || message.type === "presence_diff") {
+        const entry = conn.presenceRooms.get(String(message.room ?? ""))
 
-        if (entry) {
+        if (!entry) return
+        const sync = message.type === "presence_sync"
+
+        if (sync) {
           entry.selfId = typeof message.self === "string" ? message.self : null
           entry.peers.clear()
-
-          if (Array.isArray(message.peers)) {
-            for (const peer of message.peers) {
-              if (peer && typeof peer.id === "string") {
-                entry.peers.set(peer.id, {
-                  id: peer.id,
-                  email: typeof peer.email === "string" ? peer.email : null,
-                  name: typeof peer.name === "string" ? peer.name : null,
-                  state: peer.state ?? null,
-                })
-              }
-            }
-          }
-
-          notifyPresence(entry)
+          entry.ids.clear()
         }
-      }
 
-      if (message.type === "presence_diff") {
-        const room = String(message.room ?? "")
-        const entry = conn.presenceRooms.get(room)
+        const peers = sync ? message.peers : message.upserts
 
-        if (entry) {
-          if (Array.isArray(message.upserts)) {
-            for (const peer of message.upserts) {
-              if (peer && typeof peer.id === "string") {
-                entry.peers.set(peer.id, {
-                  id: peer.id,
-                  email: typeof peer.email === "string" ? peer.email : null,
-                  name: typeof peer.name === "string" ? peer.name : null,
-                  state: peer.state ?? null,
-                })
-              }
-            }
+        if (Array.isArray(peers)) {
+          for (const peer of peers) {
+            if (!peer || typeof peer.id !== "string") continue
+
+            if (typeof peer.sid === "number") entry.ids.set(peer.sid, peer.id)
+            entry.peers.set(peer.id, {
+              sid: peer.sid,
+              id: peer.id,
+              email: typeof peer.email === "string" ? peer.email : null,
+              name: typeof peer.name === "string" ? peer.name : null,
+              state: peer.id === entry.selfId ? entry.state : (peer.state ?? null),
+            })
           }
-
-          if (Array.isArray(message.leaves)) {
-            for (const id of message.leaves) {
-              if (typeof id === "string") entry.peers.delete(id)
-            }
-          }
-
-          notifyPresence(entry)
         }
+
+        if (Array.isArray(message.u)) {
+          for (const [sid, state] of message.u) {
+            const id = entry.ids.get(sid)
+
+            if (id === undefined || id === entry.selfId) continue
+            const peer = entry.peers.get(id)
+
+            if (peer) entry.peers.set(id, { ...peer, state })
+          }
+        }
+
+        if (Array.isArray(message.leaves)) {
+          for (const id of message.leaves) {
+            const sid = entry.peers.get(id)?.sid
+
+            if (sid !== undefined) entry.ids.delete(sid)
+            entry.peers.delete(id)
+          }
+        }
+
+        notifyPresence(entry)
       }
 
       if (message.type === "broadcast") {
@@ -314,6 +333,12 @@ export const connection = (base) => {
         let handled = false
 
         if (room !== null) {
+          if (message.binary === true) {
+            conn.binaryRooms.get(Number(room))?.error(err)
+
+            return
+          }
+
           const pRoom = conn.presenceRooms.get(room)
 
           if (pRoom && pRoom.errors.size > 0) {
@@ -340,13 +365,8 @@ export const connection = (base) => {
         const doc = /** @type {SdkDoc} */ (message.doc)
         const op = String(message.op)
 
-        if (conn.state.kind === "replaying") {
-          if (conn.state.replayed.has(doc.seq)) return
-
-          conn.state.replayed.add(doc.seq)
-        } else {
-          conn.seq = Math.max(conn.seq ?? 0, doc.seq)
-        }
+        // Replay is ordered by sequence. Resume a cut-short replay after its last delivered document.
+        conn.seq = Math.max(conn.seq ?? 0, doc.seq)
 
         for (const listener of conn.listeners.get(doc.collection) ?? []) {
           listener({ op, doc })
@@ -360,8 +380,6 @@ export const connection = (base) => {
 
       if (!isCurrent()) return
 
-      const carried = conn.state.kind === "replaying" ? conn.state.replayed : undefined
-
       if (event.code === 4403) {
         conn.state = { kind: "reloading" }
         location.reload()
@@ -369,12 +387,7 @@ export const connection = (base) => {
         return
       }
 
-      const timer = setTimeout(() => connect(carried), 1000)
-
-      conn.state =
-        carried === undefined
-          ? { kind: "backoff", timer }
-          : { kind: "backoff", timer, replayed: carried }
+      conn.state = { kind: "backoff", timer: setTimeout(connect, 1000) }
     }
   }
 
@@ -383,14 +396,7 @@ export const connection = (base) => {
 
     if (prev.kind === "parked" || prev.kind === "reloading") return
 
-    const replayed =
-      prev.kind === "replaying"
-        ? prev.replayed
-        : prev.kind === "backoff"
-          ? prev.replayed
-          : undefined
-
-    conn.state = replayed === undefined ? { kind: "parked" } : { kind: "parked", replayed }
+    conn.state = { kind: "parked" }
 
     if (prev.kind === "backoff") clearTimeout(prev.timer)
     else prev.socket.close(1000, "the tab is hidden")
@@ -409,7 +415,7 @@ export const connection = (base) => {
       return
     }
 
-    if (conn.state.kind === "parked") connect(conn.state.replayed)
+    if (conn.state.kind === "parked") connect()
   })
 
   connect()

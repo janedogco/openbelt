@@ -1,6 +1,4 @@
 import * as Effect from "effect/Effect"
-import type { HttpServerRequest } from "effect/http/HttpServerRequest"
-import type * as HttpServerResponse from "effect/http/HttpServerResponse"
 import type * as Runtime from "@openbelt/runtime"
 import type {
   AgentApps,
@@ -20,7 +18,7 @@ import type {
   WorkspaceId,
   WorkspaceName,
 } from "@openbelt/model"
-import type { WorkspaceAiAdmission } from "./ai.ts"
+import type { AiResolveAgentResult, WorkspaceAiAdmission } from "./ai.ts"
 import type { OwnerScheduleWorkspacePort } from "./owner-schedules.ts"
 
 export type StorageCap = {
@@ -31,6 +29,7 @@ export type StorageCap = {
 
 export type WorkspaceQuota = {
   readonly planId: () => Effect.Effect<Plan, never, Runtime.HoldingTurn>
+  readonly uploadLimit: (fallback: number) => Effect.Effect<number, never, Runtime.HoldingTurn>
   readonly storageCap: (
     operatorLimit: number,
   ) => Effect.Effect<StorageCap, never, Runtime.HoldingTurn>
@@ -45,6 +44,7 @@ export type WorkspaceQuota = {
 
 export const UNLIMITED_WORKSPACE_QUOTA: WorkspaceQuota = {
   planId: () => Effect.succeed("enterprise" as const),
+  uploadLimit: (fallback) => Effect.succeed(fallback),
   storageCap: (operatorLimit) =>
     Effect.succeed({ limit: operatorLimit, fromPlan: false, refusal: () => "" }),
   checkPeopleLimit: () => Effect.void,
@@ -160,7 +160,32 @@ export type WorkspacePeoplePort = {
     | undefined
 }
 
+type ResolveAgent = (
+  email: string,
+  origin: string,
+  path: string,
+) => Effect.Effect<AiResolveAgentResult, never, Runtime.HoldingTurn>
+
+export type AutomationModels = (owner: PersonId) => {
+  rows: readonly {
+    id: string
+    name: string
+    account?: string | undefined
+    provider: string
+    model: string
+  }[]
+  assign: (
+    changes: readonly { id: string; account: string; provider: string; model: string }[],
+  ) => boolean
+}
+
 export type WorkspacePorts = {
+  readonly resolveAgent?: ResolveAgent
+  readonly automationModels?: AutomationModels
+  readonly ensureCollection?: (
+    email: string,
+    name: string,
+  ) => Effect.Effect<string, Refused, Runtime.HoldingTurn>
   readonly workspaceId: WorkspaceId
   readonly usage: () => Effect.Effect<WorkspaceUsage, never, Runtime.HoldingTurn>
   readonly pageWhoAdmin: (
@@ -184,7 +209,6 @@ export type WorkspacePorts = {
     name: string,
   ) => Effect.Effect<StandableAppRow | null, never, Runtime.HoldingTurn>
   readonly checkScim?: () => Effect.Effect<void, Refused, Runtime.HoldingTurn>
-  readonly getWebSockets?: () => Effect.Effect<ReadonlyArray<Runtime.Socket>>
   readonly people: WorkspacePeoplePort
   readonly startSessionFor?: (
     email: string,
@@ -275,30 +299,12 @@ export type WorkspaceApiAnswerHandler = (
   request: WorkspaceApiAnswerRequest,
 ) => Effect.Effect<ManagementAnswer | undefined, Refused, Runtime.HoldingTurn>
 
-export type WorkspaceModuleEvents = {
-  readonly fetch?:
-    | (() => Effect.Effect<
-        HttpServerResponse.HttpServerResponse | undefined,
-        never,
-        Runtime.HoldingTurn | HttpServerRequest | Runtime.DurableObjectState
-      >)
-    | undefined
-  readonly webSocketMessage?:
-    | ((
-        socket: Runtime.Socket,
-        raw: string | ArrayBuffer,
-      ) => Effect.Effect<void, never, Runtime.HoldingTurn>)
-    | undefined
-  readonly webSocketClose?:
-    | ((socket: Runtime.Socket) => Effect.Effect<void, never, Runtime.HoldingTurn>)
-    | undefined
-}
-
 export type WorkspaceModulePhase2Result = {
+  readonly automationModels?: AutomationModels
+  readonly resolveAgent?: ResolveAgent
   readonly members: Runtime.ObjectMembers
   readonly management?: WorkspaceManagementHandler | undefined
   readonly apiAnswer?: WorkspaceApiAnswerHandler | undefined
-  readonly events?: WorkspaceModuleEvents | undefined
   readonly onAppDelete?:
     | ((appName: string, appId: string) => Effect.Effect<void, never, Runtime.HoldingTurn>)
     | undefined
@@ -311,11 +317,6 @@ export type WorkspaceModulePhase2Result = {
   readonly hiddenAppNames?:
     | (() => Effect.Effect<ReadonlyArray<string>, never, Runtime.HoldingTurn>)
     | undefined
-  readonly checkCustomToken?:
-    | ((
-        token: string,
-      ) => Effect.Effect<WorkspaceTokenCheck | undefined, never, Runtime.HoldingTurn>)
-    | undefined
   readonly onPersonRemoved?:
     | ((person: PersonId, by: string) => Effect.Effect<void, never, Runtime.HoldingTurn>)
     | undefined
@@ -326,10 +327,7 @@ export type WorkspaceModulePhase2Result = {
 
 export type WorkspaceModulePhase2 = (ports: WorkspacePorts) => WorkspaceModulePhase2Result
 
-export type WorkspaceModulePhase1 = (
-  storage: Runtime.DurableObjectStorage,
-  getWebSockets: () => Effect.Effect<ReadonlyArray<Runtime.Socket>>,
-) => Effect.Effect<
+export type WorkspaceModulePhase1 = (storage: Runtime.DurableObjectStorage) => Effect.Effect<
   {
     readonly quota?: WorkspaceQuota
     readonly initMembers: WorkspaceModulePhase2

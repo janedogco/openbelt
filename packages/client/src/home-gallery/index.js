@@ -30,6 +30,15 @@ const grid = document.getElementById("grid")
 
 const gallery = createGallery(data, state, grid, life)
 
+const search = document.getElementById("q")
+
+if (search instanceof HTMLInputElement) {
+  search.addEventListener("input", () => {
+    state.q = search.value
+    gallery.changed()
+  })
+}
+
 const scopeBtn = document.getElementById("scope-btn")
 
 const scopeMenu = document.getElementById("scope-menu")
@@ -88,6 +97,120 @@ scopeBtn?.addEventListener("click", (e) => {
   e.stopPropagation()
   setScopeOpen(Boolean(scopeMenu?.hidden))
 })
+
+const title = document.querySelector(".library-title")
+
+const header = document.getElementById("ob-bar")
+
+const bar = header?.querySelector(".ob-bar-in")
+
+const select = document.getElementById("co-select")
+
+if (title && header && bar && select) {
+  const phone = matchMedia("(max-width: 740px)")
+  const shelf = title.nextElementSibling
+
+  const nativeScroll =
+    CSS.supports("animation-timeline: scroll(root)") &&
+    CSS.supports("animation-range: 0px 60px") &&
+    !matchMedia("(prefers-reduced-motion: reduce)").matches
+
+  const reversalBuffer = 3
+  let lastY = scrollY
+  let direction = 0
+  let hidden = 0
+
+  const pinHeader = () => {
+    header.classList.remove("tracking-scroll")
+    header.style.removeProperty("animation-range")
+    header.style.translate = hidden ? `0 -${hidden}px` : ""
+  }
+
+  const showHeader = () => {
+    lastY = scrollY
+    direction = 0
+    hidden = 0
+    pinHeader()
+  }
+
+  on(window, "scroll", () => {
+    if (!phone.matches) return
+
+    const y = Math.max(0, Math.min(scrollY, document.documentElement.scrollHeight - innerHeight))
+    let delta = y - lastY
+
+    if (!delta) return
+
+    if (bar.querySelector("[aria-expanded=true], :focus-visible")) {
+      showHeader()
+
+      return
+    }
+
+    const reversing = delta * direction < 0
+
+    if (reversing && y > 0) {
+      if (Math.abs(delta) <= reversalBuffer) {
+        if (header.classList.contains("tracking-scroll")) pinHeader()
+
+        return
+      }
+
+      delta += direction * reversalBuffer
+    }
+
+    lastY = y
+    direction = Math.sign(delta)
+
+    const height = header.offsetHeight
+    const next = Math.max(0, Math.min(height, y, hidden + delta))
+
+    if (next === hidden) return
+
+    hidden = next
+
+    if (!nativeScroll || hidden === 0 || hidden === height) {
+      pinHeader()
+
+      return
+    }
+
+    if (!reversing && header.classList.contains("tracking-scroll")) return
+
+    const start = y - hidden
+
+    header.style.animationRange = `${start}px ${start + height}px`
+    header.classList.add("tracking-scroll")
+  })
+  on(header, "focusin", showHeader)
+  life?.addEventListener("abort", showHeader)
+
+  const acts = title.querySelector(".head-acts")
+  const you = bar.querySelector(".ob-bar-right .acct-wrap")
+
+  const layout = () => {
+    setScopeOpen(false)
+    showHeader()
+
+    if (phone.matches) {
+      bar.prepend(title)
+
+      if (acts && you) you.before(acts)
+    } else {
+      shelf?.before(title)
+
+      if (acts) title.append(acts)
+    }
+  }
+
+  layout()
+  on(phone, "change", layout)
+  document.getElementById("library-select")?.addEventListener("click", () => {
+    setScopeOpen(false)
+    select.click()
+    select.focus()
+  })
+}
 
 sortBtn?.addEventListener("click", (e) => {
   e.stopPropagation()
@@ -156,6 +279,8 @@ on(document, "click", (e) => {
 
     state.sort = nextSort
     gallery.render()
+
+    gallery.pack()
     gallery.changed()
 
     return
@@ -178,6 +303,8 @@ on(document, "click", (e) => {
 
     state.category = nextCat
     gallery.render()
+
+    gallery.pack()
     gallery.changed()
 
     return
@@ -232,7 +359,12 @@ on(document, "focusin", warmFilter)
 // iOS shows :active only on a page that listens for touches.
 on(document, "touchstart", () => {}, { passive: true })
 
-on(window, "resize", () => gallery.render())
+on(window, "resize", () => {
+  gallery.render()
+
+  gallery.pack()
+  gallery.pack()
+})
 
 {
   // Back from an app: the back/forward cache restores the page as it was; when the browser loads it again instead (or on
@@ -297,15 +429,25 @@ on(window, "resize", () => gallery.render())
 }
 
 on(document, "keydown", (e) => {
+  if (document.querySelector("dialog[open]")) return
   const event = /** @type {KeyboardEvent} */ (e)
   const target = event.target instanceof HTMLElement ? event.target : null
   const typed = Boolean(target?.matches("input, select, textarea"))
 
-  // Apps and the starters search their own box; elsewhere / opens ⌘K (palette.ts).
-  const box = /** @type {HTMLElement | null} */ (document.querySelector("#q, #sq"))
+  const cancel = document.querySelector("#co-bulk:not([hidden]) #co-cancel")
+
+  if (cancel instanceof HTMLButtonElement) {
+    if (event.key === "Escape") cancel.click()
+
+    return
+  }
+
+  // Starters and Collections search their own box; on Apps / opens ⌘K (palette.ts).
+  const box = /** @type {HTMLElement | null} */ (document.querySelector("#q, #sq, #co-search"))
 
   if (event.key === "/" && !typed && box) {
     event.preventDefault()
+
     box.focus()
   }
 
@@ -369,3 +511,5 @@ if (document.querySelector(".start")) {
 bindAppMenu(data, grid, gallery.load, on, gallery.clearCache)
 
 gallery.render()
+
+gallery.pack()

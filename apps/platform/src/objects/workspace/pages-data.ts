@@ -4,17 +4,16 @@ import * as Match from "effect/Match"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import { hourOf } from "../../activity/hours.ts"
-import { DEVICE_ID, type DeviceCall } from "../../auth/devices.ts"
 import { buildEventsData, type EventsQuery, type WorkspaceEvent } from "../../activity/events.ts"
 import { connectionLabel } from "../../connections/labels.ts"
 import { providerById } from "../../connections/providers.ts"
+import type { Refused } from "@openbelt/model"
 import {
   type AdminAction,
   type Held,
   HOLDS_ALL,
   type Json,
   type Person,
-  Refused,
   type Viewer,
   type Want,
   type WorkspaceName,
@@ -57,10 +56,8 @@ export type PagesDataDeps = {
 
 export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps) => {
   const {
-    appDirectory,
     app,
     appDOs,
-    devices,
     hours,
     toolCalls,
     functionRuns,
@@ -69,7 +66,6 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
     oauth,
     people,
     joinAsks,
-    seenFor,
     directory,
     pageWho,
     results,
@@ -628,7 +624,7 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
     const who = yield* pageWho(viewer, null, null)
 
     if (who.kind !== "person") {
-      const none: NavCounts = { needs: 0, requests: 0, agents: 0, devices: 0 }
+      const none: NavCounts = { needs: 0, requests: 0, agents: 0 }
 
       return none
     }
@@ -640,10 +636,9 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
       asks: yield* appAsks(who.person, views, yield* appNames()),
     })
 
-    const [signedIn, tokens, myDevices] = yield* Effect.all([
+    const [signedIn, tokens] = yield* Effect.all([
       oauth.signedIn(who.person.id),
       people.tokensOf(who.person.id),
-      devices.of(who.person.email),
     ])
 
     const counts: NavCounts = {
@@ -653,7 +648,6 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
           ? yield* connections.askCount(yield* people.active(EVERYONE))
           : 0,
       agents: signedIn.length + tokens.length,
-      devices: myDevices.length,
     }
 
     return counts
@@ -708,39 +702,6 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
     return { kind: "page" as const, page }
   })
 
-  /** Settings › Devices: `email`'s computers and their installs, and the apps they can see (to add). */
-  const devicesPage = Effect.fn("WorkspaceDO.devicesPage")(function* (email: string) {
-    const seen = yield* seenFor(email)
-
-    const page = yield* appDirectory.page(
-      { q: "", sort: "name", offset: 0, limit: 500, seen },
-      email,
-    )
-
-    return { devices: yield* devices.of(email), apps: page.apps }
-  })
-
-  /** A desktop host (signed in as `viewer`) says it is device `id`, then polls what it should have and reports what it did. */
-  const desktopDevice = Effect.fn("WorkspaceDO.desktopDevice")(function* (
-    viewer: Viewer | null,
-    id: string,
-    said: DeviceCall | { readonly kind: "poll" },
-  ) {
-    const admission = yield* people.admit(viewer)
-
-    if (admission.kind !== "member" || viewer === null)
-      return yield* new Refused({ message: "sign in to this workspace first" })
-
-    if (!DEVICE_ID.test(id)) return yield* new Refused({ message: "that isn't a device id" })
-
-    if (said.kind === "register")
-      yield* devices.register(viewer.email, id, said.name, said.platform)
-
-    if (said.kind === "report") yield* devices.report(viewer.email, id, said.app, said.did)
-
-    return yield* devices.poll(viewer.email, id)
-  })
-
   const asksPage = Effect.fn("WorkspaceDO.asksPage")(function* (viewer: Viewer | null) {
     const who = yield* pageWho(viewer, null, null)
     const admins = yield* people.admins()
@@ -765,8 +726,6 @@ export const openWorkspacePagesData = (base: WorkspaceBase, deps: PagesDataDeps)
     personDetail,
     navCounts,
     requestPage,
-    devicesPage,
-    desktopDevice,
     asksPage,
   }
 }

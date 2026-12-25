@@ -929,7 +929,8 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
 
 .toast .btn:focus-visible,
 .toast-close:focus-visible {
-  outline: 2px solid var(--toast-fg);
+  outline: var(--openbelt-focus-ring);
+  outline-color: var(--toast-fg);
   outline-offset: 2px;
 }
 
@@ -1835,7 +1836,7 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
 }
 
 .seg > label:has(input:focus-visible) {
-  outline: 2px solid var(--openbelt-color-primary);
+  outline: var(--openbelt-focus-ring);
   outline-offset: -2px;
 }
 
@@ -2255,13 +2256,15 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
    - A rounded box that is filled and has no line or shadow takes clip-path: var(--openbelt-squircle-sm|md|lg) beside its
      radius; bun run brand check asks for it. Elsewhere the variable is unset, so the clip is none.
    - A capsule is --openbelt-squircle-capsule, a mask: two long caps, each squircle at one end and sized to the height,
-     kept where both cover. It needs border-radius: 0 under it (or the round corner shows through), under
-     :not(:focus-visible). Outlined capsules (.btn-secondary) drop the CSS border, mask the button itself, and draw a
-     uniform-width hairline on ::after with --openbelt-squircle-capsule-stroke (the two stroked outer caps, clipped by
-     the parent mask).
+     kept where both cover. It needs border-radius: 0 under it (or the round corner shows through). Outlined capsules
+     (.btn-secondary) drop the CSS border, mask the button itself, and draw a uniform-width hairline on ::after with
+     --openbelt-squircle-capsule-stroke (the two stroked outer caps, clipped by the parent mask).
    - Boxes with a line or a shadow (.overlay, cards, .seg) stay round: a clip cuts the line and the
      shadow.
-   - A clip also cuts a focus ring, so a focused box, and one whose child is focused, keeps its round corner.
+   - A clip or mask also cuts a visible focus ring, so in keyboard focus mode (:root:not([data-focus="pointer"])) a
+     focused box drops its clip and a focused capsule drops its mask to var(--openbelt-radius-lg) (so it keeps a
+     squircle-like silhouette instead of jumping to a round pill). In pointer mode (data-focus="pointer") focus rings
+     are off, so dialogs and autofocused buttons keep their squircle shape.
    Delete these blocks once Safari ships corner-shape. */
 @supports not (corner-shape: squircle) {
   :root {
@@ -2273,8 +2276,8 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
       curve to 100% min(10px, 50%) with calc(100% - calc(min(10px, 50%) * 0.0909)) 0 / 100%
         calc(min(10px, 50%) * 0.0909),
       vline to calc(100% - min(10px, 50%)),
-      curve to calc(100% - min(10px, 50%)) 100% with 100% calc(100% - calc(min(10px, 50%) * 0.0909))
-        / calc(100% - calc(min(10px, 50%) * 0.0909)) 100%,
+      curve to calc(100% - min(10px, 50%)) 100% with 100%
+        calc(100% - calc(min(10px, 50%) * 0.0909)) / calc(100% - calc(min(10px, 50%) * 0.0909)) 100%,
       hline to min(10px, 50%),
       curve to 0 calc(100% - min(10px, 50%)) with calc(min(10px, 50%) * 0.0909) 100% / 0
         calc(100% - calc(min(10px, 50%) * 0.0909)),
@@ -2288,8 +2291,8 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
       curve to 100% min(16px, 50%) with calc(100% - calc(min(16px, 50%) * 0.0909)) 0 / 100%
         calc(min(16px, 50%) * 0.0909),
       vline to calc(100% - min(16px, 50%)),
-      curve to calc(100% - min(16px, 50%)) 100% with 100% calc(100% - calc(min(16px, 50%) * 0.0909))
-        / calc(100% - calc(min(16px, 50%) * 0.0909)) 100%,
+      curve to calc(100% - min(16px, 50%)) 100% with 100%
+        calc(100% - calc(min(16px, 50%) * 0.0909)) / calc(100% - calc(min(16px, 50%) * 0.0909)) 100%,
       hline to min(16px, 50%),
       curve to 0 calc(100% - min(16px, 50%)) with calc(min(16px, 50%) * 0.0909) 100% / 0
         calc(100% - calc(min(16px, 50%) * 0.0909)),
@@ -2303,8 +2306,8 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
       curve to 100% min(20px, 50%) with calc(100% - calc(min(20px, 50%) * 0.0909)) 0 / 100%
         calc(min(20px, 50%) * 0.0909),
       vline to calc(100% - min(20px, 50%)),
-      curve to calc(100% - min(20px, 50%)) 100% with 100% calc(100% - calc(min(20px, 50%) * 0.0909))
-        / calc(100% - calc(min(20px, 50%) * 0.0909)) 100%,
+      curve to calc(100% - min(20px, 50%)) 100% with 100%
+        calc(100% - calc(min(20px, 50%) * 0.0909)) / calc(100% - calc(min(20px, 50%) * 0.0909)) 100%,
       hline to min(20px, 50%),
       curve to 0 calc(100% - min(20px, 50%)) with calc(min(20px, 50%) * 0.0909) 100% / 0
         calc(100% - calc(min(20px, 50%) * 0.0909)),
@@ -2323,8 +2326,8 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
   }
 
   .overlay,
-  :focus-visible,
-  :has(> :focus-visible),
+  :where(:root:not([data-focus="pointer"])) :focus-visible,
+  :where(:root:not([data-focus="pointer"])) :has(> :focus-visible),
   .otp-slot[data-active="true"],
   .otp-slot[data-filled="true"],
   .otp-slot[data-selected="true"] {
@@ -2333,20 +2336,20 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
     --openbelt-squircle-lg: none;
   }
 
-  :is(.btn, .pills > button, .chips > a):not(.round, :focus-visible) {
+  :is(.btn, .pills > button, .chips > a):not(.round) {
     border-radius: 0;
     mask: var(--openbelt-squircle-capsule);
   }
 
-  :where(.btn-secondary:not(.round, :focus-visible)) {
+  :where(.btn-secondary:not(.round)) {
     position: relative;
   }
 
-  .btn-secondary:not(.round, :focus-visible) {
+  .btn-secondary:not(.round) {
     border: 0;
   }
 
-  .btn-secondary:not(.round, :focus-visible)::after {
+  .btn-secondary:not(.round)::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -2354,5 +2357,19 @@ body:has(> .toast[role="dialog"]:not([hidden])) > .toast:not([role="dialog"]) {
     mask: var(--openbelt-squircle-capsule-stroke);
     pointer-events: none;
     transition: background-color var(--openbelt-duration) var(--openbelt-ease);
+  }
+
+  :where(:root:not([data-focus="pointer"]))
+    :is(.btn, .pills > button, .chips > a):not(.round):focus-visible {
+    border-radius: var(--openbelt-radius-lg);
+    mask: none;
+  }
+
+  :where(:root:not([data-focus="pointer"])) .btn-secondary:not(.round):focus-visible {
+    box-shadow: inset 0 0 0 1px var(--btn-border);
+  }
+
+  :where(:root:not([data-focus="pointer"])) .btn-secondary:not(.round):focus-visible::after {
+    content: none;
   }
 }

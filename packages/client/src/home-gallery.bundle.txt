@@ -232,6 +232,7 @@
       if (keepBtn instanceof HTMLElement)
         keepBtn.focus();
     };
+    const deleting = new Set;
     on(document, "click", (e) => {
       const target = e.target;
       if (!(target instanceof Element))
@@ -255,10 +256,76 @@
         if (!go || go.getAttribute("aria-busy") === "true")
           return;
         const name = confirmBox.dataset.app ?? "";
-        const error = confirmBox.querySelector(".error");
-        go.setAttribute("aria-busy", "true");
-        if (error)
-          error.hidden = true;
+        if (!name || deleting.has(name))
+          return;
+        const escaped = CSS.escape(name);
+        const inSpotlight = Boolean(document.getElementById("spotlight")?.querySelector('.app[data-app="' + escaped + '"]'));
+        const removed = [...document.querySelectorAll('.app[data-app="' + escaped + '"]')].map((el) => ({ el, parent: el.parentNode, next: el.nextSibling }));
+        const restore = () => {
+          let reinserted = false;
+          for (let i = removed.length - 1;i >= 0; i--) {
+            const item = removed[i];
+            if (item?.parent && item.parent.isConnected) {
+              item.parent.insertBefore(item.el, item.next && item.next.parentNode === item.parent ? item.next : null);
+              reinserted = true;
+            }
+          }
+          clearCache?.();
+          if (!reinserted) {
+            if (grid && grid.isConnected)
+              load(0).catch(() => {});
+            else if (!grid && document.body.isConnected)
+              location.reload();
+          }
+        };
+        confirmBox.close();
+        for (const item of removed)
+          item.el.remove();
+        const launcher = document.querySelector("dialog.launcher");
+        if (launcher instanceof HTMLDialogElement) {
+          delete launcher.dataset.card;
+          history.back();
+        }
+        clearCache?.();
+        if (window.openbeltDeleteApp) {
+          window.openbeltDeleteApp({
+            name,
+            form: data.form ?? "",
+            onUndo: (said) => {
+              if (said?.renamed) {
+                if (grid && grid.isConnected) {
+                  clearCache?.();
+                  load(0).catch(() => {});
+                } else {
+                  location.reload();
+                }
+                return;
+              }
+              restore();
+              if (grid && grid.isConnected)
+                load(0).catch(() => {});
+            },
+            onCommitted: (deleted) => {
+              clearCache?.();
+              if (!grid || inSpotlight) {
+                if (!grid || document.getElementById("spotlight")) {
+                  try {
+                    sessionStorage.setItem("openbelt:undo-delete", JSON.stringify({ id: deleted?.id ?? name, name, form: data.form ?? "" }));
+                  } catch {}
+                  location.reload();
+                }
+                return;
+              }
+              if (grid.isConnected)
+                load(0).catch(() => {});
+            },
+            onFailed: () => {
+              restore();
+            }
+          });
+          return;
+        }
+        deleting.add(name);
         try {
           const response = await fetch("/a/" + encodeURIComponent(name) + "/_delete", {
             method: "POST",
@@ -268,25 +335,23 @@
           const said = await response.json().catch(() => ({}));
           if (!response.ok || said.ok === false)
             throw new Error(said.error || "Couldn't delete " + name + ". Try again.");
-          confirmBox.close();
-          const inSpotlight = Boolean(document.getElementById("spotlight")?.querySelector('.app[data-app="' + CSS.escape(name) + '"]'));
+          window.openbeltRefreshSidebar?.().catch(() => {});
           if (!grid || inSpotlight) {
             location.reload();
             return;
           }
-          for (const el of document.querySelectorAll('.app[data-app="' + CSS.escape(name) + '"]')) {
-            el.remove();
-          }
-          clearCache?.();
-          window.openbeltRefreshSidebar?.().catch(() => {});
           load(0).catch(() => {});
         } catch (failed) {
+          restore();
+          const msg = failed instanceof Error ? failed.message : String(failed);
+          ask(name);
+          const error = confirmBox.querySelector(".error");
           if (error) {
-            error.textContent = failed instanceof Error ? failed.message : String(failed);
+            error.textContent = msg;
             error.hidden = false;
           }
         } finally {
-          go.removeAttribute("aria-busy");
+          deleting.delete(name);
         }
       };
       run().catch(() => {});
@@ -350,6 +415,9 @@
             if (life?.aborted)
               return;
             if (r.ok) {
+              const backgrounds = r.headers.get("x-openbelt-backgrounds");
+              if (backgrounds)
+                el.closest(".app")?.setAttribute("data-backgrounds", backgrounds);
               el.innerHTML = __SHOT_HTML__.replaceAll("APP", waitApp).replaceAll("NOW", String(Date.now()));
               return;
             }
@@ -363,8 +431,49 @@
         timer = setTimeout(look, 4000);
       }
     };
+    const pack = () => {
+      if (!grid || !grid.matches(".library-head + #grid"))
+        return;
+      const cards = [...grid.querySelectorAll(":scope > .app.pictured")].filter((el) => el instanceof HTMLElement);
+      if (cards.length === 0) {
+        grid.classList.remove("mosaic-packed");
+        return;
+      }
+      const gapY = matchMedia("(max-width: 740px)").matches ? 18 : 20;
+      const unit = 4;
+      grid.classList.add("mosaic-packed");
+      const spans = cards.map((card) => Math.max(1, Math.ceil((card.offsetHeight + gapY) / unit)));
+      for (let i = 0;i < cards.length; i++) {
+        const card = cards[i];
+        if (card)
+          card.style.gridRowEnd = `span ${spans[i] ?? 1}`;
+      }
+    };
+    if (grid && typeof ResizeObserver !== "undefined") {
+      let lastWidth = grid.clientWidth;
+      const ro = new ResizeObserver(() => {
+        if (!grid)
+          return;
+        const width = grid.clientWidth;
+        if (width > 0 && width !== lastWidth) {
+          lastWidth = width;
+          pack();
+        }
+      });
+      ro.observe(grid);
+      life?.addEventListener("abort", () => ro.disconnect(), { once: true });
+    }
+    if (grid && typeof MutationObserver !== "undefined") {
+      const mo = new MutationObserver(() => pack());
+      mo.observe(grid, { childList: true });
+      life?.addEventListener("abort", () => mo.disconnect(), { once: true });
+    }
     const paramsFor = (category = state.category, sort = state.sort, q = state.q) => {
       const p = new URLSearchParams;
+      if (data.collection)
+        p.set("collection", data.collection);
+      if (data.filter)
+        p.set("filter", data.filter);
       if (data.mine)
         p.set("mine", "1");
       if (category)
@@ -423,16 +532,16 @@
       const clearEl = document.getElementById("clear");
       if (clearEl)
         clearEl.hidden = !searched;
-      const spotlight = document.getElementById("spotlight");
-      const showSpotlight = Boolean(spotlight) && !data.mine && !searched && !categorized;
-      if (spotlight)
-        spotlight.hidden = !showSpotlight;
-      const newest = document.getElementById("newest");
-      if (newest)
-        newest.hidden = !showSpotlight;
-      const jump = document.getElementById("jump");
-      if (jump)
-        jump.hidden = !showSpotlight;
+      for (const link of document.querySelectorAll("[data-library-filter]")) {
+        if (!(link instanceof HTMLAnchorElement))
+          continue;
+        const url = new URL(link.href);
+        if (searched)
+          url.searchParams.set("q", state.q);
+        else
+          url.searchParams.delete("q");
+        link.href = url.href;
+      }
       const sectionHead = document.getElementById("section-head");
       const sectionTitle = document.getElementById("section-title");
       const scopeLabel = document.getElementById("scope-label");
@@ -468,28 +577,15 @@
             sortLabel.textContent = label;
         }
       }
-      const spotlightApps = new Set([...spotlight?.querySelectorAll(".app[data-app]") ?? []].map((el) => el.dataset.app ?? ""));
-      const dedup = showSpotlight && spotlightApps.size > 0 && state.total > spotlightApps.size;
-      let visibleInGrid = 0;
-      for (const el of grid.children) {
-        if (el instanceof HTMLElement) {
-          const hide = dedup && spotlightApps.has(el.dataset.app ?? "");
-          el.hidden = hide;
-          if (!hide)
-            visibleInGrid++;
-        }
-      }
-      const allShownInSpotlight = showSpotlight && spotlightApps.size > 0 && visibleInGrid === 0 && state.next === null;
-      grid.hidden = allShownInSpotlight;
-      const canSort = visibleInGrid > 1 || state.next !== null;
+      const canSort = state.total > 1;
       const sortWrap = document.getElementById("sort-wrap");
       if (sortWrap)
         sortWrap.hidden = !canSort;
-      const showSectionTitle = showSpotlight || categorized;
+      const showSectionTitle = categorized;
       if (sectionTitle)
         sectionTitle.hidden = !showSectionTitle;
       if (sectionHead) {
-        sectionHead.hidden = allShownInSpotlight || !showSectionTitle && !canSort;
+        sectionHead.hidden = !showSectionTitle && !canSort;
         sectionHead.classList.toggle("sh-desk", categorized);
       }
       const rail = document.querySelector(".starters-rail");
@@ -522,7 +618,8 @@
       return fetchGrid(p, from === 0 && state.q.trim() === "").then((page) => {
         if (mine !== asking || !grid)
           return;
-        if (page.total === 0 && !state.q && !state.category) {
+        if (page.total === 0 && !state.q && !state.category && !data.filter && !data.mine && !data.collection) {
+          window.openbeltPersistUndo?.();
           location.reload();
           return;
         }
@@ -535,10 +632,12 @@
           grid.append(got.content);
         else
           grid.replaceChildren(got.content);
+        pack();
         state.total = page.total;
         state.next = page.next;
         const shown = asked().toString();
-        history.replaceState(history.state, "", shown ? "?" + shown : location.pathname);
+        if (!document.querySelector("dialog.launcher"))
+          history.replaceState(history.state, "", shown ? "?" + shown : location.pathname);
         busy(false);
         render();
         return;
@@ -567,7 +666,7 @@
       if (q)
         q.value = "";
     };
-    return { dated, marked, waits, render, load, changed, copied, reset, warm, clearCache };
+    return { dated, marked, waits, render, pack, load, changed, copied, reset, warm, clearCache };
   };
 
   // packages/client/src/home-gallery/index.js
@@ -583,6 +682,13 @@
   };
   var grid = document.getElementById("grid");
   var gallery = createGallery(data, state, grid, life);
+  var search = document.getElementById("q");
+  if (search instanceof HTMLInputElement) {
+    search.addEventListener("input", () => {
+      state.q = search.value;
+      gallery.changed();
+    });
+  }
   var scopeBtn = document.getElementById("scope-btn");
   var scopeMenu = document.getElementById("scope-menu");
   var sortBtn = document.getElementById("sort-btn");
@@ -615,6 +721,91 @@
     e.stopPropagation();
     setScopeOpen(Boolean(scopeMenu?.hidden));
   });
+  var title = document.querySelector(".library-title");
+  var header = document.getElementById("ob-bar");
+  var bar = header?.querySelector(".ob-bar-in");
+  var select = document.getElementById("co-select");
+  if (title && header && bar && select) {
+    const phone = matchMedia("(max-width: 740px)");
+    const shelf = title.nextElementSibling;
+    const nativeScroll = CSS.supports("animation-timeline: scroll(root)") && CSS.supports("animation-range: 0px 60px") && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reversalBuffer = 3;
+    let lastY = scrollY;
+    let direction = 0;
+    let hidden = 0;
+    const pinHeader = () => {
+      header.classList.remove("tracking-scroll");
+      header.style.removeProperty("animation-range");
+      header.style.translate = hidden ? `0 -${hidden}px` : "";
+    };
+    const showHeader = () => {
+      lastY = scrollY;
+      direction = 0;
+      hidden = 0;
+      pinHeader();
+    };
+    on(window, "scroll", () => {
+      if (!phone.matches)
+        return;
+      const y = Math.max(0, Math.min(scrollY, document.documentElement.scrollHeight - innerHeight));
+      let delta = y - lastY;
+      if (!delta)
+        return;
+      if (bar.querySelector("[aria-expanded=true], :focus-visible")) {
+        showHeader();
+        return;
+      }
+      const reversing = delta * direction < 0;
+      if (reversing && y > 0) {
+        if (Math.abs(delta) <= reversalBuffer) {
+          if (header.classList.contains("tracking-scroll"))
+            pinHeader();
+          return;
+        }
+        delta += direction * reversalBuffer;
+      }
+      lastY = y;
+      direction = Math.sign(delta);
+      const height = header.offsetHeight;
+      const next = Math.max(0, Math.min(height, y, hidden + delta));
+      if (next === hidden)
+        return;
+      hidden = next;
+      if (!nativeScroll || hidden === 0 || hidden === height) {
+        pinHeader();
+        return;
+      }
+      if (!reversing && header.classList.contains("tracking-scroll"))
+        return;
+      const start = y - hidden;
+      header.style.animationRange = `${start}px ${start + height}px`;
+      header.classList.add("tracking-scroll");
+    });
+    on(header, "focusin", showHeader);
+    life?.addEventListener("abort", showHeader);
+    const acts = title.querySelector(".head-acts");
+    const you = bar.querySelector(".ob-bar-right .acct-wrap");
+    const layout = () => {
+      setScopeOpen(false);
+      showHeader();
+      if (phone.matches) {
+        bar.prepend(title);
+        if (acts && you)
+          you.before(acts);
+      } else {
+        shelf?.before(title);
+        if (acts)
+          title.append(acts);
+      }
+    };
+    layout();
+    on(phone, "change", layout);
+    document.getElementById("library-select")?.addEventListener("click", () => {
+      setScopeOpen(false);
+      select.click();
+      select.focus();
+    });
+  }
   sortBtn?.addEventListener("click", (e) => {
     e.stopPropagation();
     setSortOpen(Boolean(sortMenu?.hidden), e.detail === 0 ? "checked" : undefined);
@@ -664,6 +855,7 @@
         return;
       state.sort = nextSort;
       gallery.render();
+      gallery.pack();
       gallery.changed();
       return;
     }
@@ -680,6 +872,7 @@
         return;
       state.category = nextCat;
       gallery.render();
+      gallery.pack();
       gallery.changed();
       return;
     }
@@ -718,7 +911,11 @@
   on(document, "mouseover", warmFilter, { passive: true });
   on(document, "focusin", warmFilter);
   on(document, "touchstart", () => {}, { passive: true });
-  on(window, "resize", () => gallery.render());
+  on(window, "resize", () => {
+    gallery.render();
+    gallery.pack();
+    gallery.pack();
+  });
   {
     history.scrollRestoration = "manual";
     on(window, "pagehide", () => {
@@ -754,10 +951,18 @@
       recheck().catch(() => {});
   }
   on(document, "keydown", (e) => {
+    if (document.querySelector("dialog[open]"))
+      return;
     const event = e;
     const target = event.target instanceof HTMLElement ? event.target : null;
     const typed = Boolean(target?.matches("input, select, textarea"));
-    const box = document.querySelector("#q, #sq");
+    const cancel = document.querySelector("#co-bulk:not([hidden]) #co-cancel");
+    if (cancel instanceof HTMLButtonElement) {
+      if (event.key === "Escape")
+        cancel.click();
+      return;
+    }
+    const box = document.querySelector("#q, #sq, #co-search");
     if (event.key === "/" && !typed && box) {
       event.preventDefault();
       box.focus();
@@ -804,4 +1009,5 @@
   }
   bindAppMenu(data, grid, gallery.load, on, gallery.clearCache);
   gallery.render();
+  gallery.pack();
 })();

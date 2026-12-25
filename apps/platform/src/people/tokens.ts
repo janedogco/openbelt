@@ -15,7 +15,15 @@ import {
   storedConnections,
 } from "@openbelt/model"
 import type { PeopleStore } from "./store.ts"
-import { decodePersonId, defaultName, hashToken, hex, type TokenCheck, toMember } from "./types.ts"
+import {
+  decodePersonId,
+  defaultName,
+  hashToken,
+  hashTokenSync,
+  hex,
+  type TokenCheck,
+  toMember,
+} from "./types.ts"
 
 type TokenRow = {
   id: string
@@ -68,6 +76,7 @@ const decodeApiScopes = (raw: string | null): ReadonlyArray<string> => {
 export const openTokens = (
   store: PeopleStore,
   onTokenRevoked?: (tokenId: string) => Effect.Effect<void, never, HoldingTurn>,
+  tokenCacheEpoch?: () => number,
 ) => {
   const { sql, rows, byEmail, byId, add, find } = store
 
@@ -210,7 +219,43 @@ export const openTokens = (
     if (onTokenRevoked !== undefined) yield* onTokenRevoked(id)
   })
 
+  type CachedToken = {
+    readonly epoch: number
+    readonly id: string
+    readonly expires: string | null
+    usedMs: number
+    readonly check: Extract<TokenCheck, { readonly kind: "valid" }>
+  }
+
+  const tokenCache = new Map<string, CachedToken>()
+
   const checkToken = Effect.fnUntraced(function* (token: string) {
+    const hash = hashTokenSync(token)
+    const epoch = tokenCacheEpoch?.()
+
+    if (epoch !== undefined) {
+      const cached = tokenCache.get(hash)
+
+      if (cached !== undefined && cached.epoch === epoch) {
+        const nowMs = Date.now()
+
+        if (cached.expires === null || cached.expires > new Date(nowMs).toISOString()) {
+          if (cached.usedMs + USED_EVERY_MS < nowMs) {
+            const nowIso = new Date(nowMs).toISOString()
+
+            yield* sql.exec("UPDATE api_tokens SET used = ? WHERE id = ?", nowIso, cached.id)
+            cached.usedMs = nowMs
+          }
+
+          return cached.check
+        }
+
+        tokenCache.delete(hash)
+      } else if (cached !== undefined) {
+        tokenCache.clear()
+      }
+    }
+
     const [row] = yield* rows<{
       id: string
       person: string
@@ -224,7 +269,7 @@ export const openTokens = (
       scopes: string | null
     }>(
       "SELECT id, person, expires, used, revoked, revoked_why, apps, level, connections, scopes FROM api_tokens WHERE hash = ?",
-      yield* hashToken(token),
+      hash,
     )
 
     if (row === undefined) return { kind: "unknown" } satisfies TokenCheck
@@ -250,11 +295,14 @@ export const openTokens = (
       yield* sql.exec("UPDATE people SET joined = ? WHERE id = ?", nowIso, person.id)
     }
 
-    if (row.used === null || Date.parse(row.used) + USED_EVERY_MS < nowMs) {
+    let usedMs = row.used === null ? 0 : Date.parse(row.used)
+
+    if (row.used === null || usedMs + USED_EVERY_MS < nowMs) {
       yield* sql.exec("UPDATE api_tokens SET used = ? WHERE id = ?", nowIso, row.id)
+      usedMs = nowMs
     }
 
-    return {
+    const valid = {
       kind: "valid",
       person: toMember(person),
       client: null,
@@ -264,6 +312,22 @@ export const openTokens = (
       connections: connectionsOf(row.connections),
       scopes: decodeApiScopes(row.scopes),
     } satisfies TokenCheck
+
+    const postEpoch = tokenCacheEpoch?.()
+
+    if (postEpoch !== undefined) {
+      if (tokenCache.size >= 256) tokenCache.clear()
+
+      tokenCache.set(hash, {
+        epoch: postEpoch,
+        id: row.id,
+        expires: row.expires,
+        usedMs,
+        check: valid,
+      })
+    }
+
+    return valid
   })
 
   const signedIn = Effect.fnUntraced(function* (

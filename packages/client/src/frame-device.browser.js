@@ -1,6 +1,8 @@
 {
   const init = () => {
-    const frame = document.querySelector("iframe")
+    const host = document.querySelector("dialog.launcher") ?? document.body
+
+    const frame = host.querySelector("iframe")
 
     if (!frame) return
 
@@ -52,7 +54,7 @@
               return
             }
 
-            const box = document.createElement("aside")
+            const box = document.createElement("div")
 
             box.className = "toast device-ask"
             box.setAttribute("role", "dialog")
@@ -64,9 +66,14 @@
               '</svg><span></span></p><div class="toast-actions"><button type="button" class="btn btn-primary allow">Allow</button><button type="button" class="btn btn-ghost later">Not now</button></div>'
 
             // The app's name on a line of its own, under its tile from the header, and what it asks under it.
-            const tile = document.querySelector("#name-btn .app-tile")
+            const tile = document.querySelector(".launch-overview header .app-tile")
 
-            if (tile) box.prepend(tile.cloneNode(true))
+            if (tile instanceof HTMLElement) {
+              const badge = /** @type {HTMLElement} */ (tile.cloneNode(true))
+
+              badge.style.removeProperty("--size")
+              box.prepend(badge)
+            }
 
             const title = box.querySelector(".toast-title")
             const what = box.querySelector(".device-ask-what span")
@@ -87,7 +94,7 @@
 
             box.querySelector(".allow")?.addEventListener("click", () => pick(true))
             box.querySelector(".later")?.addEventListener("click", () => pick(false))
-            document.body.append(box)
+            host.append(box)
           }),
       )
 

@@ -1,7 +1,7 @@
 // Dynamic platform-plugin MCP overlay (tools/list, tools/call, prompts/list, prompts/get,
 // initialize prompts capability) wired into McpDO's session handler so plugin reloads update
 // live without dropping active MCP sessions or allowing built-in tool hijacking.
-import { goesTo, type Json, levelRefusal } from "@openbelt/model"
+import { goesTo, type Json, levelRefusal, Refused } from "@openbelt/model"
 import * as Runtime from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
@@ -13,7 +13,8 @@ import { platformPlugins } from "../../plugins/kernel/index.ts"
 import type { McpContext } from "./context.ts"
 import { validateJsonSchema } from "./json-schema.ts"
 import { disabledManagementOperationReason } from "./management.ts"
-import { remote, SESSION } from "./remote.ts"
+import { openPluginWorkspaceAccess } from "./plugin-workspace.ts"
+import { DEPLOYS_KEY, DEPLOYS_PER_HOUR, remote, SESSION } from "./remote.ts"
 
 const decodePromptRpc = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -92,8 +93,17 @@ const withPromptsCapability = (reply: Json): Json => {
   }
 }
 
+const pluginStorageFor = (pluginId: string, ws: ReturnType<McpContext["workspace"]>) => ({
+  get: (key: string) => remote(ws.pluginKvGet(pluginId, key)).pipe(Effect.orDie),
+  set: (key: string, value: Json) =>
+    remote(ws.pluginKvSet(pluginId, key, value)).pipe(Effect.orDie),
+  remove: (key: string) => remote(ws.pluginKvDelete(pluginId, key)).pipe(Effect.orDie),
+  list: (prefix?: string, limit?: number) =>
+    remote(ws.pluginKvList(pluginId, prefix, limit)).pipe(Effect.orDie),
+})
+
 export const openMcpPluginOverlay = (ctx: McpContext, toolNames: ReadonlySet<string>) => {
-  const { caller, workspace, isWorkspaceAdmin } = ctx
+  const { caller, getHeader, kv, workspace, isWorkspaceAdmin } = ctx
 
   const isReservedMcpTool = (name: string) =>
     name === "search" || name === "call" || toolNames.has(name)
@@ -143,14 +153,40 @@ export const openMcpPluginOverlay = (ctx: McpContext, toolNames: ReadonlySet<str
     }
   }
 
-  const pluginStorageFor = (pluginId: string) => ({
-    get: (key: string) => remote(workspace().pluginKvGet(pluginId, key)).pipe(Effect.orDie),
-    set: (key: string, value: Json) =>
-      remote(workspace().pluginKvSet(pluginId, key, value)).pipe(Effect.orDie),
-    remove: (key: string) => remote(workspace().pluginKvDelete(pluginId, key)).pipe(Effect.orDie),
-    list: (prefix?: string, limit?: number) =>
-      remote(workspace().pluginKvList(pluginId, prefix, limit)).pipe(Effect.orDie),
-  })
+  const makeDeployTracker = (user: string) => {
+    const now = Date.now()
+
+    const recent = (kv.get<ReadonlyArray<number>>(DEPLOYS_KEY) ?? []).filter(
+      (at) => now - at < 3_600_000,
+    )
+
+    const added: Array<number> = []
+
+    const checkDeploySlot = Effect.fnUntraced(function* () {
+      const total = recent.length + added.length
+
+      if (total >= DEPLOYS_PER_HOUR) {
+        const wait = Math.ceil(((recent[0] ?? now) + 3_600_000 - now) / 60_000)
+
+        Runtime.recordRefused("rate", "deploys")
+        yield* Effect.logWarning(
+          `rate limit: ${user} made ${total} deploys in the last hour (OPENBELT_DEPLOYS_PER_HOUR); refused another`,
+        )
+
+        yield* new Refused({
+          message: `you deployed ${total} times in the last hour, the most one person may (OPENBELT_DEPLOYS_PER_HOUR): try again in ${wait} min. Batch changes into fewer deploys (deploy_app takes every changed file at once).`,
+        })
+      }
+
+      added.push(Date.now())
+    })
+
+    const flush = () => {
+      if (added.length > 0) kv.put(DEPLOYS_KEY, [...recent, ...added])
+    }
+
+    return { checkDeploySlot, flush }
+  }
 
   const answerPluginPromptRpc = Effect.fnUntraced(function* (
     body: string,
@@ -217,17 +253,31 @@ export const openMcpPluginOverlay = (ctx: McpContext, toolNames: ReadonlySet<str
       )
     }
 
+    const ws = workspace()
+    const admin = isWorkspaceAdmin()
+    const deployTracker = makeDeployTracker(me.user)
+
+    const pluginWorkspace = openPluginWorkspaceAccess(ctx, {
+      caller: me,
+      workspace: ws,
+      agentProblem: getHeader("agentProblem"),
+      mcpSurface: getHeader("mcpSurface"),
+      trace,
+      checkDeploySlot: deployTracker.checkDeploySlot,
+    })
+
     const outcome = yield* Runtime.away(
       Effect.suspend(() =>
         prompt.render(rpc.params?.arguments ?? {}, {
           workspaceId: me.workspace,
           workspaceName: me.workspaceName,
           user: me.user,
-          isAdmin: isWorkspaceAdmin(),
+          isAdmin: admin,
           level: me.level,
           apps: me.apps,
           trace,
-          storage: pluginStorageFor(prompt.pluginId),
+          storage: pluginStorageFor(prompt.pluginId, ws),
+          workspace: pluginWorkspace,
         }),
       ).pipe(
         Effect.flatMap((raw) => {
@@ -243,6 +293,9 @@ export const openMcpPluginOverlay = (ctx: McpContext, toolNames: ReadonlySet<str
 
           return Effect.succeed({ ok: true as const, messages: decoded.value })
         }),
+        Effect.catchTag("Refused", (refused) =>
+          Effect.succeed({ ok: false as const, message: refused.message }),
+        ),
         Effect.catchCause((cause) =>
           Effect.logWarning(`plugin prompt ${name} failed`, cause).pipe(
             Effect.as({
@@ -253,6 +306,8 @@ export const openMcpPluginOverlay = (ctx: McpContext, toolNames: ReadonlySet<str
         ),
       ),
     )
+
+    deployTracker.flush()
 
     if (!outcome.ok) {
       return HttpServerResponse.jsonUnsafe(
@@ -354,20 +409,37 @@ export const openMcpPluginOverlay = (ctx: McpContext, toolNames: ReadonlySet<str
       )
     }
 
+    const ws = workspace()
+    const admin = isWorkspaceAdmin()
+    const deployTracker = makeDeployTracker(me.user)
+
+    const pluginWorkspace = openPluginWorkspaceAccess(ctx, {
+      caller: me,
+      workspace: ws,
+      agentProblem: getHeader("agentProblem"),
+      mcpSurface: getHeader("mcpSurface"),
+      trace,
+      checkDeploySlot: deployTracker.checkDeploySlot,
+    })
+
     const outcome = yield* Runtime.away(
       Effect.suspend(() =>
         pluginTool.handle(rawArgs, {
           workspaceId: me.workspace,
           workspaceName: me.workspaceName,
           user: me.user,
-          isAdmin: isWorkspaceAdmin(),
+          isAdmin: admin,
           level: me.level,
           apps: me.apps,
           trace,
-          storage: pluginStorageFor(pluginTool.pluginId),
+          storage: pluginStorageFor(pluginTool.pluginId, ws),
+          workspace: pluginWorkspace,
         }),
       ).pipe(
         Effect.map((result) => ({ ok: true as const, result })),
+        Effect.catchTag("Refused", (refused) =>
+          Effect.succeed({ ok: false as const, detail: refused.message }),
+        ),
         Effect.catchCause((cause) =>
           Effect.logWarning(`plugin tool ${call.tool} failed`, cause).pipe(
             Effect.as({
@@ -378,6 +450,8 @@ export const openMcpPluginOverlay = (ctx: McpContext, toolNames: ReadonlySet<str
         ),
       ),
     )
+
+    deployTracker.flush()
 
     if (!outcome.ok) {
       return HttpServerResponse.jsonUnsafe(

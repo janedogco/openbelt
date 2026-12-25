@@ -13,6 +13,8 @@
   const scope = __AI_SCOPE__
   const providers = __AI_PROVIDERS__
   const initialProvider = __AI_INITIAL_PROVIDER__
+  const account = new URL(returnTo, location.origin).searchParams.get("account") || ""
+  const updating = scope === "personal" && account !== "" && account !== "new"
   const workspace = __AI_WORKSPACE__
   const okIcon = __AI_OK_ICON__
   const errIcon = __AI_ERR_ICON__
@@ -119,6 +121,14 @@
 
     if (keyTitle)
       keyTitle.textContent = meta.id === "custom" ? "Custom endpoint" : "Connect " + meta.name
+
+    if (updating) {
+      if (keyTitle) keyTitle.textContent = "Update " + meta.name + " API key"
+
+      if (keySubmit) keySubmit.textContent = "Update API key"
+
+      if (keyBackBtn) keyBackBtn.textContent = "Back to account"
+    }
 
     if (keyLead) {
       keyLead.textContent =
@@ -227,7 +237,8 @@
   })
 
   keyBackBtn?.addEventListener("click", () => {
-    showPickStep()
+    if (updating) location.href = returnTo
+    else showPickStep()
   })
 
   pasteBackBtn?.addEventListener("click", () => {
@@ -290,7 +301,7 @@
 
       if (model !== "") Object.assign(payload, { model })
 
-      const res = await fetch("/_ai/connect/key", {
+      const res = await fetch("/_ai/connect/key?account=" + encodeURIComponent(account), {
         method: "POST",
         headers: { "content-type": "application/json", "x-openbelt-form": formToken },
         body: JSON.stringify(payload),
@@ -456,7 +467,13 @@
     void disconnect()
   })
 
-  if (initialProvider && stepKey) {
+  if (initialProvider === "openrouter" || initialProvider === "chatgpt") {
+    for (const option of grid?.querySelectorAll("button[data-provider]") ?? []) {
+      if (option instanceof HTMLElement) option.hidden = option.dataset.provider !== initialProvider
+    }
+
+    if (startBtn) startBtn.hidden = initialProvider !== "chatgpt"
+  } else if (initialProvider && stepKey) {
     showKeyStep(initialProvider)
   }
 }

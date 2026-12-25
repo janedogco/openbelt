@@ -11,8 +11,10 @@ import {
   instanceAwake,
   putToSleep,
   restartStuck,
+  shiftClockLocal,
   sleepHere,
   sleepIdle,
+  tickClockLocal,
 } from "./actor-lifecycle.ts"
 import {
   peerSocketUrl,
@@ -45,7 +47,7 @@ import {
   shared,
 } from "./actor-state.ts"
 import { initWakes } from "./actor-wakes.ts"
-import { wallNow } from "./clock.ts"
+import { logicalNow } from "./clock.ts"
 import {
   away,
   current,
@@ -97,7 +99,7 @@ export {
   releaseActorTurn,
 } from "./actor-inspect.ts"
 
-export { sleepActor } from "./actor-lifecycle.ts"
+export { machineAdvanceClock, machineClock, sleepActor } from "./actor-lifecycle.ts"
 
 export { replayMessage, replayObject, replayStop, type ReplayMessage } from "./actor-replay.ts"
 
@@ -146,7 +148,7 @@ const reach = async <A>(
     const object = await ensureLocal(cls, name)
     const instance = await instanceAwake(object, cls)
 
-    object.used = wallNow()
+    object.used = logicalNow()
 
     return await run(instance)
   } catch (error) {
@@ -304,6 +306,8 @@ export const startHost = async (options: HostOptions): Promise<Host> => {
       callOwned,
       fetchOwned,
       sleepHere,
+      shiftClockHere: shiftClockLocal,
+      tickClockHere: tickClockLocal,
       attachHere,
       inflightLimit: INFLIGHT,
     })

@@ -55,12 +55,10 @@ type PagesAccountDeps = {
 
 export const openWorkspacePagesAccount = (base: WorkspaceBase, deps: PagesAccountDeps) => {
   const {
-    sql,
     appDOs,
     appDirectory,
     app,
     hiddenFrom,
-    devices,
     recordedChange,
     connections,
     oauth,
@@ -742,41 +740,7 @@ export const openWorkspacePagesAccount = (base: WorkspaceBase, deps: PagesAccoun
           }),
         ),
       )
-      .pipe(
-        Match.when("devices/want", () =>
-          Effect.gen(function* () {
-            const asked = field("app")
-            const want = field("want") === "1"
-            const seen = yield* seenFor(person.email)
-
-            const [visible] = yield* (yield* sql.exec<{ n: number }>(
-              `SELECT COUNT(*) AS n FROM apps a WHERE a.name = ? AND ${seen.where}`,
-              asked,
-              ...seen.bindings,
-            )).toArray()
-
-            if (want && (visible?.n ?? 0) === 0)
-              return yield* new Refused({ message: `there's no app "${asked}"` })
-
-            yield* devices.want(person.email, field("device"), asked, want)
-            yield* log(`${want ? "asked for" : "removed"} ${asked} on device ${field("device")}`)
-
-            return {
-              ...doneNotice(want ? "Approve it on the computer." : "Removed."),
-              go: "/settings/devices",
-            }
-          }),
-        ),
-        Match.when("devices/forget", () =>
-          Effect.gen(function* () {
-            yield* devices.forget(person.email, field("device"))
-            yield* log(`forgot device ${field("device")}`)
-
-            return { ...doneNotice("Device removed."), go: "/settings/devices" }
-          }),
-        ),
-        Match.exhaustive,
-      )
+      .pipe(Match.exhaustive)
 
     const answered = yield* recordedChange(
       {

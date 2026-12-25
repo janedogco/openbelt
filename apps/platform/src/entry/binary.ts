@@ -76,6 +76,10 @@ process.argv = [
 ]
 
 if (script === undefined || script.endsWith("/entry/server.ts")) await import("./server.ts")
+else if (script.endsWith("/builtin/server/duckdb/worker.ts"))
+  await import("../plugins/builtin/server/duckdb/worker.ts")
+else if (script.endsWith("/builtin/server/wasm/worker.ts"))
+  await import("../plugins/builtin/server/wasm/worker.ts")
 else if (script.endsWith("/runtime/src/sandbox-process.ts"))
   await import("@openbelt/runtime/sandbox-process")
 else if (script.endsWith("/runtime/src/browser-lifeline.ts"))

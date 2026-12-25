@@ -2,6 +2,7 @@ import { can, readerFor } from "../../auth/door.ts"
 import { APP_CATEGORY_IDS } from "@openbelt/model/categories"
 import { appUrl, hostProblem } from "@openbelt/model/hosts"
 import { appNameProblem, type AppView, envNameProblem, Refused } from "@openbelt/model"
+import { externalBlobKey, SHA256_HEX, stagedBlobKey } from "../../lib/files.ts"
 import { publicUrl } from "../../lib/public.ts"
 import * as Runtime from "@openbelt/runtime"
 import { starterOf, startersList } from "../workspace/starters.ts"
@@ -51,6 +52,7 @@ export const openAppToolHandlers = (ctx: McpContext) => {
     atLevel,
     workspace,
     outsideApps,
+    unlisted,
     mayUse,
     url,
     hostOf,
@@ -121,11 +123,71 @@ export const openAppToolHandlers = (ctx: McpContext) => {
               ),
             )).filter((o): o is { app: string; owner: string } => o !== undefined)
 
+      const studio = env !== undefined && ctx.getHeader("oauthClient") === "openbelt-studio"
+
       const record = yield* remote(
-        workspace().claim(app, caller().user, caller().person, description, caller().apps, true),
+        workspace().claim(
+          app,
+          caller().user,
+          caller().person,
+          description,
+          caller().apps,
+          true,
+          undefined,
+          studio,
+          {
+            id: params.expected_app_id,
+            create: params.create_only === true,
+          },
+        ),
       )
 
       const files = yield* filedFiles(params.files, record.id, app, env)
+
+      // Promote any pre-uploaded blobs staged before a brand-new app was claimed into this app's own blob prefix.
+      const blobHashes = [
+        ...new Set(
+          (files ?? [])
+            .map((f) => f.blob)
+            .filter((h): h is string => h !== undefined && SHA256_HEX.test(h)),
+        ),
+      ]
+
+      const promotedStagedKeys: Array<string> = []
+
+      if (blobHashes.length > 0) {
+        const targetApp = apps.getByName(record.id)
+        const missing = yield* targetApp.haveHashes(blobHashes)
+
+        if (missing.length > 0) {
+          const ws = caller().workspace
+
+          const promoted = yield* Runtime.away(
+            Effect.forEach(
+              missing,
+              (hash) =>
+                Effect.tryPromise(async () => {
+                  const stagedKey = stagedBlobKey(ws, hash)
+                  const head = await Runtime.fileStore.head(stagedKey)
+
+                  if (head === null) return undefined
+
+                  await Runtime.copyFileInStore(stagedKey, externalBlobKey(ws, record.id, hash))
+
+                  return { hash, size: head.size, stagedKey }
+                }).pipe(Effect.catch(() => Effect.succeed(undefined))),
+              { concurrency: 16 },
+            ),
+          )
+
+          for (const one of promoted) {
+            if (one !== undefined) {
+              promotedStagedKeys.push(one.stagedKey)
+              yield* targetApp.stageExternalBlob(one.hash, one.size)
+            }
+          }
+        }
+      }
 
       // A first deploy settles its claim: refused (a typed failure: nothing was written), the name goes back unless another
       // deploy of it at once lands. One that died or was cut off may have landed, so it keeps the name.
@@ -134,6 +196,7 @@ export const openAppToolHandlers = (ctx: McpContext) => {
           app,
           {
             files,
+            confirmRuleRemoval: params.confirm_rule_removal ?? [],
             keepOthers: keep_others === true,
             remove: params.delete ?? [],
             edits: params.edits ?? [],
@@ -163,6 +226,16 @@ export const openAppToolHandlers = (ctx: McpContext) => {
         ),
       )
 
+      if (promotedStagedKeys.length > 0) {
+        yield* Runtime.away(
+          Effect.forEach(
+            promotedStagedKeys,
+            (key) => Effect.promise(() => Runtime.fileStore.remove(key).catch(() => {})),
+            { concurrency: 16, discard: true },
+          ),
+        )
+      }
+
       const diff =
         review === undefined
           ? {}
@@ -184,6 +257,14 @@ export const openAppToolHandlers = (ctx: McpContext) => {
         (deployedConfig.network ?? []).length > 0 ||
         Object.keys(deployedConfig.uses ?? {}).length > 0
 
+      const source = yield* apps
+        .getByName(record.id)
+        .sourceWarnings(deployed.version, deployed.changed)
+
+      const widget = source.widget
+        ? { widgetPreview: appUrl(caller().origin, app, env) + "_widget-preview" }
+        : {}
+
       const warnings = [
         ...(env !== undefined && before !== null && theirs.length > 0
           ? [
@@ -199,7 +280,7 @@ export const openAppToolHandlers = (ctx: McpContext) => {
         ),
         ...widenedSecrets,
         ...(yield* apps.getByName(record.id).exposedFunctions(deployed.version)),
-        ...(yield* apps.getByName(record.id).sourceWarnings(deployed.version, deployed.changed)),
+        ...source.warnings,
         ...(yield* apps.getByName(record.id).webhookRaces(deployed.version)),
         ...(env !== undefined && outside && !(yield* workspace().previewLive(env))
           ? [
@@ -261,15 +342,23 @@ export const openAppToolHandlers = (ctx: McpContext) => {
           url: url(app),
           host: hostOf(app),
           ...deployed,
+          app_id: record.id,
           ...diff,
           ...warned,
+          ...widget,
           reach: yield* reach(),
           public: unclaimed ? null : publicOf(app, deployedConfig),
           trace,
         }
       }
 
-      yield* workspace().join(env, record.id, caller().user, note)
+      yield* workspace().join(
+        env,
+        record.id,
+        caller().user,
+        note,
+        studio ? caller().apps : undefined,
+      )
 
       yield* platformPlugins.hooks.fire("deploy.after", {
         workspace: caller().workspaceName,
@@ -285,8 +374,10 @@ export const openAppToolHandlers = (ctx: McpContext) => {
         url: url(app),
         host: hostOf(app),
         ...deployed,
+        app_id: record.id,
         ...diff,
         ...warned,
+        ...widget,
         env,
         previewUrl: previewUrl(app, env),
         reach: yield* reach(),
@@ -318,17 +409,49 @@ export const openAppToolHandlers = (ctx: McpContext) => {
 
       const names = params.apps ?? (params.app === undefined ? [] : [params.app])
 
+      if (
+        (params.expected_app_id !== undefined || params.expected_version !== undefined) &&
+        (names.length !== 1 || env === undefined)
+      ) {
+        return yield* new Refused({
+          message: "For guarded promotion, pass one app in apps and a preview env.",
+        })
+      }
+
+      if (params.confirm_rule_removal?.length && names.length !== 1) {
+        return yield* new Refused({
+          message: "Confirm removal of access rules for one app at a time.",
+        })
+      }
+
       const targets = yield* Effect.forEach(names, (app) =>
         Effect.gen(function* () {
           yield* appOf(app)
 
           const record = yield* remote(
-            workspace().claim(app, caller().user, caller().person, undefined, caller().apps),
+            workspace().claim(
+              app,
+              caller().user,
+              caller().person,
+              undefined,
+              caller().apps,
+              false,
+              undefined,
+              false,
+              { id: params.expected_app_id, create: false },
+            ),
           )
 
           if (env === undefined) return { app, id: record.id, chosen: version ?? "" }
 
           const chosen = yield* inEnv(app, record.id, env)
+
+          if (params.expected_version !== undefined && chosen !== params.expected_version) {
+            return yield* new Refused({
+              message: "The preview changed. Review the current version before promoting.",
+            })
+          }
+
           const moved = yield* apps.getByName(record.id).movedSince(chosen)
 
           if (moved !== undefined) {
@@ -369,7 +492,15 @@ export const openAppToolHandlers = (ctx: McpContext) => {
       const promoted = yield* Effect.forEach(targets, ({ app, id, chosen }) =>
         Effect.gen(function* () {
           const result = yield* remote(
-            apps.getByName(id).promote(chosen, caller().user, trace, caller().level === "all"),
+            apps
+              .getByName(id)
+              .promote(
+                chosen,
+                caller().user,
+                trace,
+                caller().level === "all",
+                params.confirm_rule_removal,
+              ),
           )
 
           done.push({ id, previous: result.previous, undo: result.undo })
@@ -408,6 +539,7 @@ export const openAppToolHandlers = (ctx: McpContext) => {
     app_delete: Effect.fn("tool.app_delete")(function* ({
       app,
       confirm,
+      permanent,
     }: typeof AppDelete.parametersSchema.Type) {
       const trace = newTrace()
 
@@ -418,13 +550,28 @@ export const openAppToolHandlers = (ctx: McpContext) => {
           message: `confirm must be the app's name: app_delete({ app: "${app}", confirm: "${app}" }). Nothing was deleted.`,
         })
 
-      yield* appOf(app, { allowAdminSealed: true })
+      if (permanent === true) {
+        const active = yield* workspace().appStanding(app, caller().person, caller().apps)
 
-      const { name } = yield* remote(
-        workspace().deleteApp(app, { email: caller().user, name: caller().user }, trace),
+        if (active !== null) yield* appOf(app, { allowAdminSealed: true })
+        else if (unlisted(app)) return yield* outsideApps(app)
+      } else {
+        yield* appOf(app, { allowAdminSealed: true })
+      }
+
+      const result = yield* remote(
+        workspace().deleteApp(app, { email: caller().user, name: caller().user }, trace, {
+          permanent: permanent === true,
+        }),
       )
 
-      return { deleted: name, trace }
+      return {
+        deleted: result.name,
+        id: result.id,
+        permanent: result.permanent,
+        purgeAt: result.purgeAt,
+        trace,
+      }
     }),
 
     starter_list: Effect.fn("tool.starter_list")(function* () {
@@ -609,8 +756,6 @@ export const openAppToolHandlers = (ctx: McpContext) => {
 
       const uploaded = yield* target.filesList(undefined)
 
-      const workspaceBytes = (yield* workspace().filesUsage()).reduce((n, row) => n + row.bytes, 0)
-
       const pub = info.version === null ? null : publicOf(app, yield* target.config(info.version))
       const effectiveView: AppView = pub !== null ? "public" : view
 
@@ -651,8 +796,7 @@ export const openAppToolHandlers = (ctx: McpContext) => {
         uploads: {
           count: uploaded.length,
           bytes: uploaded.reduce((n, f) => n + f.size, 0),
-          workspaceBytes,
-          workspaceLimit: Runtime.fileLimits.workspace === 0 ? null : Runtime.fileLimits.workspace,
+          ...(yield* workspace().filesUsage()),
           fileLimit: Runtime.fileLimits.file,
           recent: uploaded
             .filter((f) => owns || f.author === me.user)
@@ -675,7 +819,7 @@ export const openAppToolHandlers = (ctx: McpContext) => {
       params: typeof AppFiles.parametersSchema.Type,
     ) {
       const { app, version, paths, around, lines } = params
-      const { target } = yield* appOf(app)
+      const { target, record } = yield* appOf(app)
 
       const part =
         around === undefined && lines === undefined
@@ -684,7 +828,7 @@ export const openAppToolHandlers = (ctx: McpContext) => {
 
       const read = yield* remote(target.contents(version, paths, part))
 
-      return { app, ...read, trace: newTrace() }
+      return { app, app_id: record.id, ...read, trace: newTrace() }
     }),
 
     app_diff: Effect.fn("tool.app_diff")(function* ({

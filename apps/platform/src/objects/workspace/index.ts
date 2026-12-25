@@ -2,7 +2,6 @@ import * as Runtime from "@openbelt/runtime"
 import { localViewer } from "@openbelt/runtime/admission"
 import * as Config from "effect/Config"
 import * as Effect from "effect/Effect"
-import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import { AI_CONFIG } from "../../lib/ai-shared.ts"
@@ -20,15 +19,15 @@ import {
 import type {
   WorkspaceApiAnswerHandler,
   WorkspaceManagementHandler,
-  WorkspaceModuleEvents,
   WorkspacePorts,
-  WorkspaceTokenCheck,
 } from "../../plugins/contracts/index.ts"
 import { platformPlugins } from "../../plugins/kernel/index.ts"
 import { personRate } from "../../lib/rate.ts"
 import { openHosts, SIGNIN } from "../../auth/session.ts"
 import { REACH } from "../../lib/upstream-egress.ts"
+import { openAppCollections } from "./app-collections.ts"
 import { openWorkspaceApps } from "./apps.ts"
+import { initWorkspaceTrashSchema, openWorkspaceTrash } from "./trash.ts"
 import { openWorkspaceAuthApi } from "./auth-api.ts"
 import { openWorkspaceConnections } from "./connections-ops.ts"
 import { createWorkspaceBase } from "./context.ts"
@@ -47,6 +46,12 @@ class WorkspaceObject extends Runtime.DurableObject(
     const idleMs =
       (yield* Config.Number("OPENBELT_PREVIEW_TTL_SECONDS").pipe(
         Config.withDefault(7 * 86_400),
+        Effect.orDie,
+      )) * 1000
+
+    const trashMs =
+      (yield* Config.Number("OPENBELT_TRASH_TTL_SECONDS").pipe(
+        Config.withDefault(30 * 86_400),
         Effect.orDie,
       )) * 1000
 
@@ -77,7 +82,35 @@ class WorkspaceObject extends Runtime.DurableObject(
     const appMailer = yield* APP_MAILER.pipe(Effect.orDie)
 
     return Effect.gen(function* () {
-      const { sql } = state.storage
+      let peopleEpoch = 0
+
+      const bumpIfPeopleWrite = (query: string) => {
+        const q = query.trimStart()
+
+        if (/^(?:SELECT|PRAGMA)\b/i.test(q)) return
+
+        if (/^UPDATE\s+(?:api_tokens\s+SET\s+used\b|people\s+SET\s+seen\b)/i.test(q)) return
+
+        if (/\b(?:people|groups|group_members|api_tokens)\b/i.test(q)) peopleEpoch++
+      }
+
+      const rawStorage = state.storage
+
+      const trackedSql: typeof rawStorage.sql = {
+        exec: (query, ...bindings) => {
+          bumpIfPeopleWrite(query)
+
+          return rawStorage.sql.exec(query, ...bindings)
+        },
+        execBatch: (statements) => {
+          for (const statement of statements) bumpIfPeopleWrite(statement.query)
+
+          return rawStorage.sql.execBatch(statements)
+        },
+      }
+
+      const trackedState = { ...state, storage: { ...rawStorage, sql: trackedSql } }
+      const { sql } = trackedState.storage
 
       yield* sql.exec(`CREATE TABLE IF NOT EXISTS apps (
         name TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, owner TEXT NOT NULL, created TEXT NOT NULL,
@@ -136,8 +169,15 @@ class WorkspaceObject extends Runtime.DurableObject(
       yield* sql.exec(`CREATE TABLE IF NOT EXISTS environment_apps (
         env TEXT NOT NULL, app_id TEXT NOT NULL, PRIMARY KEY (env, app_id))`)
 
+      const [previewReach] = yield* (yield* sql.exec<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM pragma_table_info('environment_apps') WHERE name = 'reach'",
+      )).toArray()
+
+      if (previewReach?.n === 0)
+        yield* sql.exec("ALTER TABLE environment_apps ADD COLUMN reach TEXT")
       yield* initWorkspaceEventsSchema(sql)
       yield* initOwnerScheduleGrantsSchema(sql)
+      yield* initWorkspaceTrashSchema(sql)
 
       let readSummary:
         | (() => Effect.Effect<
@@ -194,7 +234,7 @@ class WorkspaceObject extends Runtime.DurableObject(
           .pipe(Effect.orDie)
 
       const base = yield* createWorkspaceBase(
-        state,
+        trackedState,
         appDOs,
         apex,
         {
@@ -211,6 +251,7 @@ class WorkspaceObject extends Runtime.DurableObject(
         listed,
         (person) => (onPersonRemoved === undefined ? Effect.void : onPersonRemoved(person)),
         (email) => (onRegrouped === undefined ? Effect.void : onRegrouped(email)),
+        () => peopleEpoch,
       )
 
       const eventsOps = yield* openWorkspaceEvents(base)
@@ -264,7 +305,23 @@ class WorkspaceObject extends Runtime.DurableObject(
 
       const remixStarters = openRemixStarters(base)
 
+      const collections = yield* openAppCollections(base)
+      let automationModels: WorkspacePorts["automationModels"]
+      let agent: WorkspacePorts["resolveAgent"]
+
       const ports: WorkspacePorts = {
+        automationModels: (owner) =>
+          automationModels?.(owner) ?? { rows: [], assign: (changes) => changes.length === 0 },
+        resolveAgent: (email, origin, path) =>
+          agent
+            ? agent(email, origin, path)
+            : Effect.succeed({
+                ok: false as const,
+                code: "needs_token" as const,
+                message: "AI is disabled.",
+                connectUrl: "",
+              }),
+        ensureCollection: collections.ensureCollection,
         workspaceId,
         usage: base.workspaceUsage,
         pageWhoAdmin: Effect.fnUntraced(function* (viewer: Viewer | null) {
@@ -281,7 +338,6 @@ class WorkspaceObject extends Runtime.DurableObject(
         outsideOf: base.outsideOf,
         standable: base.standable,
         checkScim: base.quota.checkScim,
-        getWebSockets: state.getWebSockets,
         people: base.people.port,
         startSessionFor: base.login.startSessionFor,
         ownerSchedule: {
@@ -304,7 +360,6 @@ class WorkspaceObject extends Runtime.DurableObject(
       const extraMembers: Array<Runtime.ObjectMembers> = []
       const managementHandlers: Array<WorkspaceManagementHandler> = []
       const apiAnswerHandlers: Array<WorkspaceApiAnswerHandler> = []
-      const moduleEvents: Array<WorkspaceModuleEvents> = []
 
       const onAppDeleteHooks: Array<
         (appName: string, appId: string) => Effect.Effect<void, never, Runtime.HoldingTurn>
@@ -320,12 +375,6 @@ class WorkspaceObject extends Runtime.DurableObject(
 
       const hiddenAppHooks: Array<
         () => Effect.Effect<ReadonlyArray<string>, never, Runtime.HoldingTurn>
-      > = []
-
-      const customTokenChecks: Array<
-        (
-          token: string,
-        ) => Effect.Effect<WorkspaceTokenCheck | undefined, never, Runtime.HoldingTurn>
       > = []
 
       const onPersonRemovedHooks: Array<
@@ -347,13 +396,14 @@ class WorkspaceObject extends Runtime.DurableObject(
             )
         }
 
+        if (built.automationModels) automationModels = built.automationModels
+
+        if (built.resolveAgent) agent = built.resolveAgent
         extraMembers.push(built.members)
 
         if (built.management !== undefined) managementHandlers.push(built.management)
 
         if (built.apiAnswer !== undefined) apiAnswerHandlers.push(built.apiAnswer)
-
-        if (built.events !== undefined) moduleEvents.push(built.events)
 
         if (built.onAppDelete !== undefined) onAppDeleteHooks.push(built.onAppDelete)
 
@@ -362,8 +412,6 @@ class WorkspaceObject extends Runtime.DurableObject(
         if (built.pinnedEnvironments !== undefined) pinnedEnvHooks.push(built.pinnedEnvironments)
 
         if (built.hiddenAppNames !== undefined) hiddenAppHooks.push(built.hiddenAppNames)
-
-        if (built.checkCustomToken !== undefined) customTokenChecks.push(built.checkCustomToken)
 
         if (built.onPersonRemoved !== undefined) onPersonRemovedHooks.push(built.onPersonRemoved)
 
@@ -401,15 +449,8 @@ class WorkspaceObject extends Runtime.DurableObject(
         scheduleExpiry: (at) =>
           expiryJob.schedule("previews", { at, payload: {} }).pipe(Effect.orDie),
         onAppPrivate: eventsOps.revokePrivateApp,
-        remixedOf: () => platformPlugins.remix().remixedOf(state.storage),
         startersHere: remixStarters.startersHere,
         startersTaken: remixStarters.startersTaken,
-        onAppDelete:
-          onAppDeleteHooks.length === 0
-            ? undefined
-            : Effect.fnUntraced(function* (appName, appId) {
-                for (const hook of onAppDeleteHooks) yield* hook(appName, appId)
-              }),
         onAppUpdated:
           onAppUpdatedHooks.length === 0
             ? undefined
@@ -428,6 +469,28 @@ class WorkspaceObject extends Runtime.DurableObject(
               }),
       })
 
+      const trashOps = openWorkspaceTrash(base, {
+        trashMs,
+        scheduleSuspend: (payload) =>
+          suspendJob.schedule(payload.id, { after: 0, payload }).pipe(Effect.orDie),
+        cancelSuspend: (id) => suspendJob.cancel(id).pipe(Effect.orDie),
+        scheduleDestroy: (payload, at) =>
+          destroyJob
+            .schedule(payload.id, at === undefined ? { after: 0, payload } : { at, payload })
+            .pipe(Effect.orDie),
+        cancelDestroy: (id) => destroyJob.cancel(id).pipe(Effect.orDie),
+        scheduleResume: (payload) =>
+          resumeJob.schedule(payload.id, { after: 0, payload }).pipe(Effect.orDie),
+        list: appsOps.list,
+        remixedOf: () => platformPlugins.remix().remixedOf(state.storage),
+        onAppDelete:
+          onAppDeleteHooks.length === 0
+            ? undefined
+            : Effect.fnUntraced(function* (appName, appId) {
+                for (const hook of onAppDeleteHooks) yield* hook(appName, appId)
+              }),
+      })
+
       const fillNow = (): Effect.Effect<void, never, Runtime.HoldingTurn> => appsOps.fill()
       const fillJob = yield* Runtime.makeCallback("directory_fill", fillNow)
 
@@ -441,6 +504,10 @@ class WorkspaceObject extends Runtime.DurableObject(
       const expireNow = (): Effect.Effect<void, never, Runtime.HoldingTurn> => appsOps.expire()
       const expiryJob = yield* Runtime.makeCallback("preview_expiry", expireNow)
 
+      const suspendJob = yield* Runtime.makeCallback("app_suspend", trashOps.suspendApp)
+      const resumeJob = yield* Runtime.makeCallback("app_resume", trashOps.resumeApp)
+      const destroyJob = yield* Runtime.makeCallback("app_destroy", trashOps.destroyApp)
+
       yield* appsOps.schedule()
 
       const connectionsOps = openWorkspaceConnections(base, {
@@ -449,6 +516,10 @@ class WorkspaceObject extends Runtime.DurableObject(
 
       const authApi = openWorkspaceAuthApi(base, {
         setView: appsOps.setView,
+        restoreApp: trashOps.restoreApp,
+        purgeDeletedApp: trashOps.purgeDeletedApp,
+        deletedApps: trashOps.deletedApps,
+        collections,
         managementHandlers,
         apiAnswerHandlers,
       })
@@ -472,10 +543,11 @@ class WorkspaceObject extends Runtime.DurableObject(
           panelOf,
           autoUpdate: appsOps.autoUpdate,
           setAutoUpdate: appsOps.setAutoUpdate,
-          appDevices: appsOps.appDevices,
-          setAppDevice: appsOps.setAppDevice,
           panelAbout: appsOps.panelAbout,
-          deleteApp: appsOps.deleteApp,
+          deleteApp: trashOps.deleteApp,
+          restoreApp: trashOps.restoreApp,
+          purgeDeletedApp: trashOps.purgeDeletedApp,
+          deletedApps: trashOps.deletedApps,
           route: appsOps.route,
           alarm: () => appsOps.expire(),
           admit: Effect.fn("WorkspaceDO.admit")(people.admit),
@@ -487,14 +559,14 @@ class WorkspaceObject extends Runtime.DurableObject(
 
             const over =
               admission.kind === "member"
-                ? personRate(state.storage, admission.person.id, write)
+                ? personRate(trackedState.storage, admission.person.id, write)
                 : null
 
             return { admission, over }
           }),
           requestLimit: Effect.fn("WorkspaceDO.requestLimit")(
             (personId: PersonId, write: boolean) =>
-              Effect.sync(() => personRate(state.storage, personId, write)),
+              Effect.sync(() => personRate(trackedState.storage, personId, write)),
           ),
           viewingAs: authApi.viewingAs,
           viewAsPeople: authApi.viewAsPeople,
@@ -514,19 +586,19 @@ class WorkspaceObject extends Runtime.DurableObject(
           loginRedeemHandoff: Effect.fn("WorkspaceDO.loginRedeemHandoff")(login.redeemHandoff),
           loginCarry: Effect.fn("WorkspaceDO.loginCarry")(login.carry),
           loginRedeemCarry: Effect.fn("WorkspaceDO.loginRedeemCarry")(login.redeemCarry),
-          loginDesktopConnect: Effect.fn("WorkspaceDO.loginDesktopConnect")(login.desktopConnect),
-          loginRedeemDesktopConnect: Effect.fn("WorkspaceDO.loginRedeemDesktopConnect")(
-            login.redeemDesktopConnect,
+          checkToken: Effect.fn("WorkspaceDO.checkToken")(checkToken),
+          checkMcpToken: Effect.fn("WorkspaceDO.checkMcpToken")((token: string, write: boolean) =>
+            Effect.gen(function* () {
+              const check = yield* checkToken(token)
+
+              if (check.kind !== "valid" || !check.scopes.includes("mcp"))
+                return { check, over: null }
+
+              const over = personRate(trackedState.storage, check.person.id, write)
+
+              return { check, over }
+            }),
           ),
-          checkToken: Effect.fn("WorkspaceDO.checkToken")(function* (token: string) {
-            for (const customCheck of customTokenChecks) {
-              const matched = yield* customCheck(token)
-
-              if (matched !== undefined) return matched
-            }
-
-            return yield* checkToken(token)
-          }),
           oauthRegister: Effect.fn("WorkspaceDO.oauthRegister")(oauth.register),
           oauthAuthorize: authApi.oauthAuthorize,
           oauthDecide: authApi.oauthDecide,
@@ -585,15 +657,16 @@ class WorkspaceObject extends Runtime.DurableObject(
           personDetail: pagesData.personDetail,
           navCounts: pagesData.navCounts,
           requestPage: pagesData.requestPage,
-          devicesPage: pagesData.devicesPage,
-          desktopDevice: pagesData.desktopDevice,
           asksPage: pagesData.asksPage,
           toolWarnings: connectionsOps.toolWarnings,
           apps: appsOps.apps,
           appsSeenBy: appsOps.appsSeenBy,
           list: appsOps.list,
           gallery: appsOps.gallery,
+          appCollections: collections.appCollections,
+          changeCollection: collections.changeCollection,
           sidebar: appsOps.sidebar,
+          deviceApps: appsOps.deviceApps,
           pinApp: appsOps.pinApp,
           classifyApp: appsOps.classifyApp,
           classifierEnabled: appsOps.classifierEnabled,
@@ -633,37 +706,13 @@ class WorkspaceObject extends Runtime.DurableObject(
           filesUnhold: appsOps.filesUnhold,
           filesUsage: appsOps.filesUsage,
           crossRead: appsOps.crossRead,
+          previewReach: appsOps.previewReach,
+          publishReach: appsOps.publishReach,
           claim: remixStarters.claimApp,
           settle: remixStarters.settleApp,
           addStarter: remixStarters.addStarter,
           startersAdded: remixStarters.startersHere,
           leaveEnv: appsOps.leaveEnv,
-          fetch: Effect.gen(function* () {
-            for (const ev of moduleEvents) {
-              if (ev.fetch === undefined) continue
-
-              const response = yield* ev.fetch()
-
-              if (response !== undefined) return response
-            }
-
-            return HttpServerResponse.text("Not found.\n", { status: 404 })
-          }),
-          webSocketMessage: Effect.fn("WorkspaceDO.webSocketMessage")(function* (
-            socket: Runtime.Socket,
-            raw: string | ArrayBuffer,
-          ) {
-            for (const ev of moduleEvents) {
-              if (ev.webSocketMessage !== undefined) yield* ev.webSocketMessage(socket, raw)
-            }
-          }),
-          webSocketClose: Effect.fn("WorkspaceDO.webSocketClose")(function* (
-            socket: Runtime.Socket,
-          ) {
-            for (const ev of moduleEvents) {
-              if (ev.webSocketClose !== undefined) yield* ev.webSocketClose(socket)
-            }
-          }),
           eventSubscribe: eventsOps.subscribe,
           eventUnsubscribe: eventsOps.unsubscribe,
           eventDeliveryResult: eventsOps.deliveryResult,

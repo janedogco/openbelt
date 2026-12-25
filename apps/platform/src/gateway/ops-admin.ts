@@ -1,6 +1,13 @@
 import { cappedBody, CUT_OFF, MAX_WRITE_BODY } from "../objects/app/index.ts"
 import { bearer, json } from "../lib/http.ts"
-import { AgentLevel, Email, type Inventory, type Workspace } from "@openbelt/model"
+import {
+  AgentLevel,
+  AppLimitsOverride,
+  Email,
+  type Inventory,
+  type Workspace,
+} from "@openbelt/model"
+import { appUrl } from "@openbelt/model/hosts"
 import { tokenRefusal } from "../people/index.ts"
 import { isAdminBearer } from "../auth/session.ts"
 import { type GatewayContext, noToken } from "./context.ts"
@@ -26,6 +33,8 @@ const TokenRequest = Schema.fromJsonString(
 )
 
 const WorkspaceAdminRequest = Schema.fromJsonString(Schema.Struct({ email: Email }))
+
+const AppLimitsRequest = Schema.fromJsonString(AppLimitsOverride)
 
 const BROWSER_HEADERS = ["cookie"]
 
@@ -276,8 +285,157 @@ export const openGatewayOpsAdmin = (ctx: GatewayContext) => {
     return json(answer.body, answer.status)
   })
 
+  const appLimits = Effect.fn("gateway.appLimits")(function* (
+    workspace: Workspace,
+    appName: string,
+    trace: string,
+  ) {
+    const request = yield* HttpServerRequest
+
+    if (!isAdminBearer(request.headers["authorization"], adminToken)) {
+      return json(
+        {
+          error: `/_ops/apps/${appName}/limits needs Authorization: Bearer <OPENBELT_ADMIN_TOKEN>`,
+          code: "unauthorized",
+          trace,
+        },
+        401,
+      )
+    }
+
+    const record = yield* workspaces.getByName(workspace.id).app(appName)
+
+    if (record === null) {
+      return json(
+        {
+          error: `there's no app "${appName}" in workspace "${workspace.name}"`,
+          code: "missing",
+          trace,
+        },
+        404,
+      )
+    }
+
+    const target = apps.getByName(record.id)
+
+    if (request.method === "GET") {
+      const current = yield* target.getLimits()
+
+      return json({
+        workspace: workspace.name,
+        app: record.name,
+        appId: record.id,
+        ...current,
+        trace,
+      })
+    }
+
+    if (request.method === "DELETE") {
+      const current = yield* target.clearLimits(trace)
+
+      return json({
+        workspace: workspace.name,
+        app: record.name,
+        appId: record.id,
+        ...current,
+        trace,
+      })
+    }
+
+    if (request.method === "PUT") {
+      const text = yield* request.text.pipe(Effect.orElseSucceed(() => ""))
+      const parsed = Schema.decodeUnknownOption(AppLimitsRequest)(text)
+
+      if (Option.isNone(parsed)) {
+        return json(
+          {
+            error:
+              'send JSON like {"versionsMb": 4096, "maxFileMb": 50, "dataMb": 2048, "inlineMb": 16} (null clears an override; 0 disables versionsMb/dataMb/inlineMb)',
+            code: "invalid",
+            trace,
+          },
+          400,
+        )
+      }
+
+      const current = yield* target.setLimits(parsed.value, trace)
+
+      return json({
+        workspace: workspace.name,
+        app: record.name,
+        appId: record.id,
+        ...current,
+        trace,
+      })
+    }
+
+    return json(
+      { error: "use GET, PUT, or DELETE on /_ops/apps/<app>/limits", code: "method", trace },
+      405,
+    )
+  })
+
+  const backfillShots = Effect.fn("gateway.backfillShots")(function* (
+    workspace: Workspace,
+    origin: string,
+    url: URL,
+    trace: string,
+  ) {
+    const request = yield* HttpServerRequest
+
+    if (!isAdminBearer(request.headers["authorization"], adminToken)) {
+      return json(
+        {
+          error: "/_ops/shots/backfill needs Authorization: Bearer <OPENBELT_ADMIN_TOKEN>",
+          code: "unauthorized",
+          trace,
+        },
+        401,
+      )
+    }
+
+    const force = url.searchParams.get("force") === "1"
+    const records = yield* workspaces.getByName(workspace.id).apps()
+    let bookedIndex = 0
+
+    const results = yield* Effect.forEach(
+      records,
+      (record) =>
+        Effect.gen(function* () {
+          const status = yield* apps
+            .getByName(record.id)
+            .refreshShot(appUrl(origin, record.name), force, bookedIndex * 1500)
+
+          if (status === "booked") bookedIndex += 1
+
+          return { app: record.name, status }
+        }),
+      { concurrency: 4 },
+    )
+
+    const booked = results.filter((r) => r.status === "booked").length
+    const current = results.filter((r) => r.status === "current").length
+    const skipped = results.length - booked - current
+
+    yield* Effect.logInfo(
+      `shots backfill: ${booked} booked, ${current} current, ${skipped} skipped (of ${results.length})`,
+    ).pipe(Effect.annotateLogs({ trace, workspace: workspace.id }))
+
+    return json({
+      workspace: workspace.name,
+      total: results.length,
+      booked,
+      current,
+      skipped,
+      apps: results,
+      trace,
+    })
+  })
+
   return {
     admin,
+    appLimits,
+    backfillShots,
     inventory,
     manage,
   }

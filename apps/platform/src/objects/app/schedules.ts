@@ -197,23 +197,25 @@ export const openSchedules = Effect.fn("Schedules.open")(function* (
    * next time: the job would otherwise be retried, and run the function again, every few minutes.
    */
   const fireOnce = (payload: Json) =>
-    fire(payload).pipe(
-      Effect.catchDefect((defect) =>
-        Effect.gen(function* () {
-          const due = decodeDue(payload)
-          const current = Option.isNone(due) ? undefined : yield* row(due.value.fn)
+    kv.get<boolean>("suspended") === true
+      ? Effect.void
+      : fire(payload).pipe(
+          Effect.catchDefect((defect) =>
+            Effect.gen(function* () {
+              const due = decodeDue(payload)
+              const current = Option.isNone(due) ? undefined : yield* row(due.value.fn)
 
-          yield* Effect.logError("a schedule's run failed inside the platform", defect)
+              yield* Effect.logError("a schedule's run failed inside the platform", defect)
 
-          if (current === undefined) return
+              if (current === undefined) return
 
-          const next = nextAt(current.fn, current.cron, current.timezone)
+              const next = nextAt(current.fn, current.cron, current.timezone)
 
-          yield* sql.exec("UPDATE schedules SET next_at = ? WHERE fn = ?", next, current.fn)
-          yield* book(current.fn, next)
-        }),
-      ),
-    )
+              yield* sql.exec("UPDATE schedules SET next_at = ? WHERE fn = ?", next, current.fn)
+              yield* book(current.fn, next)
+            }),
+          ),
+        )
 
   const job = yield* Runtime.makeCallback("schedule", fireOnce, { retry: { delay: "2 minutes" } })
 
@@ -221,6 +223,8 @@ export const openSchedules = Effect.fn("Schedules.open")(function* (
     job.schedule(fn, { at, payload: { fn } }).pipe(Effect.orDie)
 
   const sync = Effect.fn("Schedules.sync")(function* (trace: string) {
+    if (kv.get<boolean>("suspended") === true) return
+
     const live = yield* hooks.wanted()
 
     if (live.kind === "unreadable") {

@@ -42,15 +42,14 @@ export const newTrace = () => Runtime.tracedHere(mintTrace())
 
 export const reachOf = (origin: string, signIn: SignIn) => {
   const workspace = URL.canParse(origin) ? new URL(origin).hostname : origin
-  const host = `${workspace}/a/<app>`
 
   if (signIn === "tailscale")
-    return `Anyone on the tailnet can open it at ${host}, each signed in as their Tailscale login (db.me() is them; a tagged device is signed out and writes as anonymous). Nobody off the tailnet can reach it.`
+    return `Anyone on the tailnet can open it at the returned URL, each signed in as their Tailscale login (db.me() is them; a tagged device is signed out and writes as anonymous). Nobody off the tailnet can reach it.`
 
   if (signIn === "email")
-    return `Whoever signs in to ${workspace} with an email code (a member, or anyone not removed when its joining is open) can open it at ${host}, signed in as themselves (db.me() is them). Anyone else is sent to sign in.`
+    return `Whoever signs in to ${workspace} with an email code (a member, or anyone not removed when its joining is open) can open it at the returned URL, signed in as themselves (db.me() is them). Anyone else is sent to sign in.`
 
-  return `Only this computer can open it at ${host}, signed in automatically as your local user (db.me() is you). Nothing off this machine can reach it.`
+  return `Only this computer can open it at the returned URL, signed in automatically as your local user (db.me() is you). Nothing off this machine can reach it.`
 }
 
 export const Reach = Schema.String.annotate({

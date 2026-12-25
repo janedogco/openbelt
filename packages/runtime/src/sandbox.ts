@@ -29,7 +29,7 @@ import { turnFor } from "./turns.ts"
 
 export { type PoolMessage, type SandboxCode } from "./sandbox-pool.ts"
 
-export { stripTypeScript, syntaxProblem, type Transpiled } from "./sandbox-transpile.ts"
+export { importsOf, stripTypeScript, syntaxProblem, type Transpiled } from "./sandbox-transpile.ts"
 
 export type WorkerStub = {
   /**

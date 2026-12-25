@@ -1,5 +1,43 @@
 export const CARD = { width: 1200, height: 630 } as const
 
+export const GALLERY_SHOT_FORMAT = 7
+
+export type GalleryTileKind = "landscape" | "square" | "portrait"
+
+export type GalleryTileSpec = {
+  readonly kind: GalleryTileKind
+  readonly aspectRatio: string
+  readonly width: number
+  readonly height: number
+  readonly scale: number
+}
+
+const GALLERY_TILES: Readonly<Record<GalleryTileKind, GalleryTileSpec>> = {
+  landscape: { kind: "landscape", aspectRatio: "16 / 10", width: 1280, height: 800, scale: 1.5 },
+  square: { kind: "square", aspectRatio: "1 / 1", width: 720, height: 720, scale: 1.5 },
+  portrait: { kind: "portrait", aspectRatio: "3 / 4", width: 480, height: 640, scale: 2 },
+}
+
+const GALLERY_TILE_RING: ReadonlyArray<GalleryTileKind> = ["landscape", "square", "portrait"]
+
+const tileHash = (name: string) => {
+  let hash = 2166136261
+
+  for (const ch of name) hash = Math.imul(hash ^ ch.charCodeAt(0), 16777619)
+
+  hash ^= hash >>> 16
+  hash = Math.imul(hash, 0x85ebca6b)
+  hash ^= hash >>> 13
+  hash = Math.imul(hash, 0xc2b2ae35)
+  hash ^= hash >>> 16
+
+  return hash >>> 0
+}
+
+/** Deterministic editorial gallery tile shape and capture viewport for `appName`. */
+export const galleryTileOf = (appName: string): GalleryTileSpec =>
+  GALLERY_TILES[GALLERY_TILE_RING[tileHash(appName) % GALLERY_TILE_RING.length] ?? "landscape"]
+
 const escape = (text: string) =>
   text.replace(
     /[&<>"']/g,

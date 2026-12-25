@@ -62,7 +62,7 @@ cargo build --release --manifest-path apps/cli/Cargo.toml
 apps/cli/target/release/openbelt install http://acme.localhost:1337 --token <token>
 ```
 
-Requires Bun 1.4.0, and Rust 1.91.1 for the CLI (Gitleaks 8.30.1 too for `bun run check`). Published mirror: issues welcome, pull requests closed.
+Requires Bun 1.5.0, and Rust 1.91.1 for the CLI (Gitleaks 8.30.1 too for `bun run check`). Published mirror: issues welcome, pull requests closed.
 
 ## License
 

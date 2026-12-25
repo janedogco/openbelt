@@ -12,6 +12,8 @@ import type {
 import { platformPlugins } from "../../plugins/kernel/index.ts"
 import { APP_SEPARATOR, appUrl, hostProblem, MAX_LABEL } from "@openbelt/model/hosts"
 import {
+  DeviceTarget,
+  AppName,
   AgentApps,
   AgentLevel,
   type AppRecord,
@@ -37,6 +39,8 @@ import { LETS_IN } from "../../people/routes.ts"
 import { shutUntilClaimed } from "./trials.ts"
 import { openWorkspaceAuthOAuth } from "./auth-oauth.ts"
 import { signInConnectionRoute } from "./signins-grants.ts"
+import type { AppTrashItem } from "./trash.ts"
+import type { WorkspaceCollections } from "./app-collections.ts"
 import {
   APPS,
   CONNECTION_ROUTES,
@@ -53,6 +57,28 @@ export type WorkspaceAuthApiDeps = {
     viewer: Viewer,
     view: StoredView,
   ) => Effect.Effect<{ readonly record: AppRecord }, Refused, Runtime.HoldingTurn>
+  readonly restoreApp: (
+    idOrName: string,
+    viewer: Viewer,
+    trace: string,
+    asName?: string,
+  ) => Effect.Effect<
+    { readonly id: string; readonly name: string; readonly renamed: boolean },
+    Refused,
+    Runtime.HoldingTurn
+  >
+  readonly purgeDeletedApp: (
+    idOrName: string,
+    viewer: Viewer,
+    trace: string,
+  ) => Effect.Effect<{ readonly id: string; readonly name: string }, Refused, Runtime.HoldingTurn>
+  readonly deletedApps: (
+    viewer: Viewer | null,
+  ) => Effect.Effect<ReadonlyArray<AppTrashItem>, never, Runtime.HoldingTurn>
+  readonly collections: Pick<
+    WorkspaceCollections,
+    "changeCollection" | "collectionNamed" | "ensureCollection"
+  >
   readonly managementHandlers: ReadonlyArray<WorkspaceManagementHandler>
   readonly apiAnswerHandlers?: ReadonlyArray<WorkspaceApiAnswerHandler> | undefined
 }
@@ -74,6 +100,8 @@ export const openWorkspaceAuthApi = (base: WorkspaceBase, deps: WorkspaceAuthApi
     callingApp,
     directory,
     hiddenFrom,
+    appDirectory,
+    panelOf,
   } = base
 
   const authOAuth = openWorkspaceAuthOAuth(base)
@@ -473,13 +501,74 @@ export const openWorkspaceAuthApi = (base: WorkspaceBase, deps: WorkspaceAuthApi
       return done({ app: calling.name, connection: asked.connection, tools, changed: true })
     }
 
+    if (route === "me/device-apps" && method === "POST") {
+      const asked = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(
+          Schema.Struct({ app: AppName, target: DeviceTarget, added: Schema.Boolean }),
+        ),
+      )(text).pipe(
+        Effect.mapError(() => new Refused({ message: "Send an app, target and added flag." })),
+      )
+
+      if (within !== "every" && (yield* outsideOf(within, caller, [asked.app])) !== undefined)
+        return yield* new Refused({ message: notInApps(within, asked.app) })
+      const found = yield* panelOf(asked.app, { email: caller.email, name: caller.name })
+
+      if (!found || found.access === "none")
+        return yield* new Refused({ message: "This app is unavailable." })
+
+      if (asked.added && !found.devices.some((choice) => choice.target === asked.target))
+        return yield* new Refused({ message: "This app does not support that format." })
+      yield* appDirectory.setDevice(caller.email, found.record.id, asked.target, asked.added)
+
+      return done(asked)
+    }
+
+    if (route === "me/app-collections" && method === "POST") {
+      const asked = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(
+          Schema.Struct({ app: AppName, collection: Schema.String, added: Schema.Boolean }),
+        ),
+      )(text).pipe(
+        Effect.mapError(
+          () => new Refused({ message: "Send an app, a collection name and added." }),
+        ),
+      )
+
+      if (within !== "every" && (yield* outsideOf(within, caller, [asked.app])) !== undefined)
+        return yield* new Refused({ message: notInApps(within, asked.app) })
+
+      if ((yield* app(asked.app)) === null || (yield* hiddenFrom(asked.app, caller)))
+        return yield* new Refused({ message: `there's no app "${asked.app}" in ${workspace}` })
+
+      const { changeCollection, collectionNamed, ensureCollection } = deps.collections
+
+      const id = asked.added
+        ? yield* ensureCollection(caller.email, asked.collection, [asked.app])
+        : yield* collectionNamed(caller.email, asked.collection)
+
+      if (id === null)
+        return yield* new Refused({ message: `You have no collection "${asked.collection}".` })
+
+      yield* changeCollection(caller.email, {
+        type: "assign",
+        apps: [asked.app],
+        add: asked.added ? [id] : [],
+        remove: asked.added ? [] : [id],
+      })
+
+      return done({ ...asked, id })
+    }
+
     const visibilityRoute = /^me\/apps\/([^/]+)\/visibility$/.exec(route)
 
     if (visibilityRoute !== null && method === "POST") {
       const appName = decodeURIComponent(visibilityRoute[1] ?? "")
 
       const asked = yield* Schema.decodeUnknownEffect(
-        Schema.fromJsonString(Schema.Struct({ view: StoredView })),
+        Schema.fromJsonString(
+          Schema.Struct({ view: StoredView, keep_public: Schema.optionalKey(Schema.Boolean) }),
+        ),
       )(text).pipe(
         Effect.mapError(
           () =>
@@ -500,9 +589,12 @@ export const openWorkspaceAuthApi = (base: WorkspaceBase, deps: WorkspaceAuthApi
 
       const appStub = appDOs.getByName(found.record.id)
 
-      const unpublished = (yield* appStub.published())
-        ? yield* appStub.publish(null, caller.email, trace)
-        : null
+      const keeps = asked.view === "workspace" && asked.keep_public === true
+
+      const unpublished =
+        !keeps && (yield* appStub.published())
+          ? yield* appStub.publish(null, caller.email, trace)
+          : null
 
       if (unpublished !== null) yield* appStub.shootSoon(appUrl(origin, found.record.name))
 
@@ -517,6 +609,80 @@ export const openWorkspaceAuthApi = (base: WorkspaceBase, deps: WorkspaceAuthApi
         version: unpublished?.version ?? null,
         unpublished: unpublished !== null,
       })
+    }
+
+    if (route === "me/trash" && method === "GET") {
+      const items = yield* deps.deletedApps({ email: caller.email, name: caller.name })
+
+      return done({
+        apps: items.map((item) => ({
+          id: item.id,
+          name: item.name,
+          title: item.title,
+          owner: item.owner,
+          deletedAt: item.deletedAt,
+          purgeAt: item.purgeAt,
+          deletedBy: item.deletedBy,
+        })),
+      })
+    }
+
+    if (route === "me/trash/restore" && method === "POST") {
+      const asked = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(
+          Schema.Struct({
+            app: Schema.String,
+            as: Schema.optionalKey(Schema.String),
+          }),
+        ),
+      )(text).pipe(
+        Effect.mapError(
+          () => new Refused({ message: 'send {"app":"<name or id>","as":"<optional new name>"}' }),
+        ),
+      )
+
+      if (
+        within !== "every" &&
+        asked.as !== undefined &&
+        (yield* outsideOf(within, caller, [asked.as])) !== undefined
+      )
+        return yield* new Refused({ message: notInApps(within, asked.as) })
+
+      const restored = yield* deps.restoreApp(
+        asked.app,
+        { email: caller.email, name: caller.name },
+        trace,
+        asked.as,
+      )
+
+      return done({
+        restored: restored.name,
+        id: restored.id,
+        renamed: restored.renamed,
+      })
+    }
+
+    if (route === "me/trash/purge" && method === "POST") {
+      const asked = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(Schema.Struct({ app: Schema.String, confirm: Schema.String })),
+      )(text).pipe(
+        Effect.mapError(
+          () => new Refused({ message: 'send {"app":"<name or id>","confirm":"<same>"}' }),
+        ),
+      )
+
+      if (asked.confirm !== asked.app)
+        return yield* new Refused({
+          message: `confirm must match app ("${asked.app}"). Nothing was deleted.`,
+        })
+
+      const purged = yield* deps.purgeDeletedApp(
+        asked.app,
+        { email: caller.email, name: caller.name },
+        trace,
+      )
+
+      return done({ deleted: purged.name, id: purged.id })
     }
 
     const why = shutUntilClaimed(state.storage)

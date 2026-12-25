@@ -92,6 +92,12 @@
       } catch {}
     }
 
+    // The SDK brings an open page the next version. A page whose own script broke may never have loaded it, and would stay broken
+    // through every fix: after its first error it loads it (again: nothing happens).
+    const listen = () => {
+      import(location.origin + "/sdk.js").catch(() => {})
+    }
+
     window.__openbelt = {
       report: (message, trace) => send("sdk", message, "", trace),
       version: cfg.v,
@@ -111,8 +117,14 @@
                 ? t.href
                 : ""
 
-          if (url) return send("load", "failed to load " + short(url), "")
+          if (url) {
+            if ("src" in t) listen()
+
+            return send("load", "failed to load " + short(url), "")
+          }
         }
+
+        listen()
 
         const at = e.filename ? place(e.filename, e.lineno, e.colno) : firstAt(e.error?.stack)
 
@@ -128,6 +140,7 @@
 
       if (r && r.openbeltReported) return
 
+      listen()
       send("unhandledrejection", "Uncaught (in promise) " + text(r), firstAt(r?.stack))
     })
 

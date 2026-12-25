@@ -8,7 +8,6 @@
     { "path": "packages/client/tsconfig.client.json" },
     { "path": "packages/client/tsconfig.solid.json" },
     { "path": "apps/platform" },
-    { "path": "scripts" },
-    { "path": "apps/desktop" }
+    { "path": "scripts" }
   ]
 }

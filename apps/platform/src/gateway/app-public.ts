@@ -1,10 +1,8 @@
 import { faviconResponse } from "../web/ui/favicon.ts"
 import { fontsResponse } from "../web/ui/fonts.ts"
 import {
-  appDisplayName,
   appIconPng,
   appIconVersion,
-  appInstallPage,
   appManifestJson,
   type AppPwaInfo,
 } from "../web/frame/app-pwa.ts"
@@ -12,8 +10,8 @@ import { EDGE_SECONDS, edgeKept } from "../lib/cdn.ts"
 import { colorOfName } from "../lib/colors.ts"
 import { fileUrlValid, uploadLinkOf } from "../lib/files.ts"
 import { publicFrame } from "../web/frame/index.ts"
-import { APP_SEPARATOR, appOrigin, frameUrl, isPagePath } from "@openbelt/model/hosts"
-import { htmlOf, json, WORKSPACE_PAGE } from "../lib/http.ts"
+import { APP_SEPARATOR, appOrigin, isPagePath } from "@openbelt/model/hosts"
+import { COI_HEADERS, htmlOf, json } from "../lib/http.ts"
 import { isSlug, privateApp, type Workspace, type WorkspaceId } from "@openbelt/model"
 import {
   ADDRESS_HEADER,
@@ -25,7 +23,6 @@ import {
 } from "../lib/public.ts"
 import * as Runtime from "@openbelt/runtime"
 import { SDK_JS, SDK_VERSION } from "../web/frame/sdk.ts"
-import { refusedPage } from "../web/pages/index.ts"
 import {
   decodeWorkspaceName,
   type GatewayContext,
@@ -74,12 +71,10 @@ export const openGatewayAppPublic = (ctx: GatewayContext, ops: AppHostOps) => {
   const {
     apps,
     workspaces,
-    apex,
     host,
     baseHost,
     secretsKey,
     publicHost,
-    session,
     names,
     embeddingOf,
     publicAppOf,
@@ -282,8 +277,9 @@ export const openGatewayAppPublic = (ctx: GatewayContext, ops: AppHostOps) => {
       request.headers["sec-fetch-site"] !== "same-origin" &&
       !below.startsWith("_") &&
       !below.startsWith("/") &&
-      isPagePath(path) &&
-      (yield* apps
+      isPagePath(path)
+    ) {
+      const publicFrameInfo = yield* apps
         .getByName(record.id)
         .publicPage(
           below,
@@ -291,18 +287,26 @@ export const openGatewayAppPublic = (ctx: GatewayContext, ops: AppHostOps) => {
           request.headers["user-agent"] ?? "",
           request.headers["referer"],
           url.host,
-        ))
-    )
-      return yield* answered(
-        htmlOf(
-          publicFrame(
-            record.title ?? named.app,
-            `${url.protocol}//${baseHost}${port}/`,
-            `${url.protocol}//${baseHost}${port}/remix?from=${encodeURIComponent(publicLabel(named.app, workspace.name))}`,
+        )
+
+      if (publicFrameInfo.framed) {
+        const headers: Record<string, string> = publicFrameInfo.isolated
+          ? { "cache-control": "no-store", vary: "sec-fetch-dest", ...COI_HEADERS }
+          : { "cache-control": "no-store", vary: "sec-fetch-dest" }
+
+        return yield* answered(
+          htmlOf(
+            publicFrame(
+              record.title ?? named.app,
+              `${url.protocol}//${baseHost}${port}/`,
+              `${url.protocol}//${baseHost}${port}/remix?from=${encodeURIComponent(publicLabel(named.app, workspace.name))}`,
+              publicFrameInfo.isolated,
+            ),
+            { headers },
           ),
-          { headers: { "cache-control": "no-store", vary: "sec-fetch-dest" } },
-        ),
-      )
+        )
+      }
+    }
 
     const told = address === undefined ? said : Headers.set(said, ADDRESS_HEADER, address)
 
@@ -414,51 +418,8 @@ export const openGatewayAppPublic = (ctx: GatewayContext, ops: AppHostOps) => {
     })
   })
 
-  const appSignedIconRoute = Effect.fnUntraced(function* (
-    workspace: Workspace,
-    own: string,
-    sizeText: string,
-    url: URL,
-  ) {
-    const holder = workspaces.getByName(workspace.id)
-    const record = yield* holder.app(own)
-
-    if (record === null) return undefined
-
-    const about = yield* holder.panelAbout(record.id, record.owner)
-
-    const info: AppPwaInfo = {
-      slug: record.name,
-      title: about.entry?.title ?? null,
-      description: record.description,
-      color:
-        about.color !== null && /^#[0-9a-f]{6}$/.test(about.color)
-          ? about.color
-          : colorOfName(record.name),
-      iconName: about.entry?.icon ?? null,
-      workspace: workspace.name,
-    }
-
-    if (
-      !(yield* session.verifyIconToken(url.searchParams.get("t"), url.host, appIconVersion(info)))
-    )
-      return undefined
-
-    const size = Match.value(sizeText).pipe(
-      Match.when("180", () => 180 as const),
-      Match.when("192", () => 192 as const),
-      Match.orElse(() => 512 as const),
-    )
-
-    return HttpServerResponse.uint8Array(appIconPng(info, size), {
-      contentType: "image/png",
-      headers: { "cache-control": "private, max-age=3600" },
-    })
-  })
-
   const appPwaRoute = Effect.fnUntraced(function* (
     workspace: Workspace,
-    workspaceOrigin: string,
     own: string,
     url: URL,
     path: string,
@@ -470,14 +431,11 @@ export const openGatewayAppPublic = (ctx: GatewayContext, ops: AppHostOps) => {
         headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" },
       })
 
-    if (
-      path === "/_install" ||
-      path === "/_pwa/manifest.webmanifest" ||
-      path === "/_pwa/desktop.json" ||
-      appIconMatch !== null
-    ) {
+    if (path === "/_install") return HttpServerResponse.empty({ status: 404 })
+
+    if (path === "/_pwa/manifest.webmanifest" || appIconMatch !== null) {
       const who = yield* viewerOf(false, url.host)
-      const refusal = yield* admit(workspace, who, path !== "/_install", trace)
+      const refusal = yield* admit(workspace, who, true, trace)
 
       if (refusal !== undefined) return refusal
 
@@ -486,17 +444,10 @@ export const openGatewayAppPublic = (ctx: GatewayContext, ops: AppHostOps) => {
       const panel = yield* holder.panelOf(own, viewer)
 
       if (panel === null)
-        return path === "/_install"
-          ? HttpServerResponse.text("Not found.\n", { status: 404 })
-          : json({ error: `there's no app "${own}"`, code: "missing", trace }, 404)
+        return json({ error: `there's no app "${own}"`, code: "missing", trace }, 404)
 
       if (panel.hidden)
-        return path === "/_install"
-          ? htmlOf(refusedPage(`${own} is private`, privateApp(own, workspace.name), trace), {
-              status: 403,
-              headers: WORKSPACE_PAGE,
-            })
-          : json({ error: privateApp(own, workspace.name), code: "private", trace }, 403)
+        return json({ error: privateApp(own, workspace.name), code: "private", trace }, 403)
 
       const about = yield* holder.panelAbout(panel.record.id, panel.record.owner)
 
@@ -521,28 +472,6 @@ export const openGatewayAppPublic = (ctx: GatewayContext, ops: AppHostOps) => {
           },
         )
 
-      if (path === "/_pwa/desktop.json") {
-        const meta = yield* apps.getByName(panel.record.id).desktopMeta()
-        const iconV = appIconVersion(info)
-
-        return HttpServerResponse.jsonUnsafe(
-          {
-            slug: info.slug,
-            name: appDisplayName(info.slug, info.title),
-            description: info.description,
-            workspace: info.workspace,
-            origin: url.origin,
-            version: meta.version,
-            updatedBy: meta.updatedBy,
-            iconVersion: iconV,
-            iconUrl: `${url.origin}/_pwa/icon-512.png?v=${iconV}`,
-            color: info.color,
-            desktop: meta.desktop,
-          },
-          { headers: { "cache-control": "private, no-cache" } },
-        )
-      }
-
       if (appIconMatch !== null) {
         const size = Match.value(appIconMatch[1]).pipe(
           Match.when("180", () => 180 as const),
@@ -561,28 +490,6 @@ export const openGatewayAppPublic = (ctx: GatewayContext, ops: AppHostOps) => {
           },
         })
       }
-
-      const meta = yield* apps.getByName(panel.record.id).desktopMeta()
-
-      const savedTheme =
-        viewer === null ? "system" : ((yield* apex.theme(viewer.email)) ?? "system")
-
-      const iconToken = yield* session.iconToken(
-        url.host,
-        appIconVersion(info),
-        Date.now() + 3_600_000,
-      )
-
-      return htmlOf(
-        appInstallPage(
-          info,
-          frameUrl(workspaceOrigin, panel.record.name),
-          savedTheme,
-          iconToken,
-          meta,
-        ),
-        { headers: WORKSPACE_PAGE },
-      )
     }
 
     return undefined
@@ -592,7 +499,6 @@ export const openGatewayAppPublic = (ctx: GatewayContext, ops: AppHostOps) => {
     publicRoute,
     signedFileRoute,
     signedUploadRoute,
-    appSignedIconRoute,
     appPwaRoute,
   }
 }

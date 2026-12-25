@@ -9,6 +9,8 @@ import {
   aiWebSearchOf,
   type CollectionDetail,
   type CollectionSummary,
+  contractOf,
+  crossOriginIsolatedOf,
   type Doc,
   type FunctionDetail,
   type LogLine,
@@ -26,6 +28,7 @@ import {
   type RemixSource,
 } from "./remix.ts"
 import type { SkillEntry } from "../../lib/skills.ts"
+import { refusedSignedOut } from "@openbelt/model/rules"
 import { settingsOf } from "./versions.ts"
 import type { AppBase, AppDataAccess, AppSchedules, AppShots } from "./context.ts"
 import {
@@ -73,6 +76,8 @@ export type CheckOpsDeps = {
   ) => Effect.Effect<string | undefined, never, Runtime.HoldingTurn>
 }
 
+const BROWSER_ERRORS_SHOWN = 5
+
 export const openCheckOps = (base: AppBase, deps: CheckOpsDeps) => {
   const { sql, kv, name, appUsage, envVersion, environments, sealed, hookSecrets } = base
 
@@ -91,12 +96,18 @@ export const openCheckOps = (base: AppBase, deps: CheckOpsDeps) => {
   })
 
   const logs = Effect.fn("AppDO.logs")(function* (trace: string | undefined, limit: number) {
-    const rows = yield* (yield* sql.exec<LogRow>(
-      "SELECT at, level, trace, message FROM logs WHERE ? IS NULL OR trace = ? ORDER BY id DESC LIMIT ?",
-      trace ?? null,
-      trace ?? null,
-      limit,
-    )).toArray()
+    const rows = yield* (
+      trace === undefined
+        ? yield* sql.exec<LogRow>(
+            "SELECT at, level, trace, message FROM logs ORDER BY id DESC LIMIT ?",
+            limit,
+          )
+        : yield* sql.exec<LogRow>(
+            "SELECT at, level, trace, message FROM logs WHERE trace = ? ORDER BY id DESC LIMIT ?",
+            trace,
+            limit,
+          )
+    ).toArray()
 
     const app = name()
 
@@ -107,6 +118,26 @@ export const openCheckOps = (base: AppBase, deps: CheckOpsDeps) => {
       app,
       message: r.message,
     }))
+  })
+
+  /** What browsers people opened `env` in (or live, before it has a version) reported about the version it's on, newest first. */
+  const browserErrors = Effect.fn("AppDO.browserErrors")(function* (env: string) {
+    const { versions } = deps.access()
+    const preview = yield* envVersion(env)
+    const version = preview ?? (yield* versions.live())?.version
+
+    if (version === undefined) return []
+
+    const seenIn = `, version ${version}, ${preview === undefined ? "live" : `preview ${env}`})`
+
+    const rows = yield* (yield* sql.exec<{ message: string }>(
+      `SELECT message FROM logs WHERE level = 'error' AND message LIKE 'browser error on %'
+        AND substr(message, -length(?1)) = ?1 AND instr(message, '(check' || ?1) = 0
+        GROUP BY message ORDER BY MAX(id) DESC LIMIT ${BROWSER_ERRORS_SHOWN}`,
+      seenIn,
+    )).toArray()
+
+    return rows.map((row) => row.message)
   })
 
   const info = Effect.fn("AppDO.info")(function* (reader: Reader | null) {
@@ -124,6 +155,8 @@ export const openCheckOps = (base: AppBase, deps: CheckOpsDeps) => {
       deployedAt: current?.deployedAt ?? null,
       promotedAt: current?.promotedAt ?? null,
       files: [...(current?.files.keys() ?? [])].toSorted(),
+      storage: yield* versions.storageUsage(),
+      limits: base.appLimits.effective(),
       unreadable: read.kind === "unreadable" ? read.problem : null,
       collections: yield* deps.details(reader),
       functions: yield* deps.functionDetails(),
@@ -207,12 +240,15 @@ export const openCheckOps = (base: AppBase, deps: CheckOpsDeps) => {
 
   /** The home page's picture of it, as app_picture sends it (base64 WebP), or null before the first is taken (booked here, as
    *  the home page's ask books one). */
-  const picture = Effect.fn("AppDO.picture")(function* (theme: "light" | "dark") {
+  const picture = Effect.fn("AppDO.picture")(function* (
+    theme: "light" | "dark",
+    callerOrigin?: string,
+  ) {
     const shots = deps.shots()
     const taken = yield* shots.get()
 
     if (taken === undefined) {
-      yield* shots.missing()
+      yield* shots.missing(base.repairOrigin(callerOrigin))
 
       return null
     }
@@ -245,10 +281,19 @@ export const openCheckOps = (base: AppBase, deps: CheckOpsDeps) => {
    * What the app's panel in its frame shows (frame.ts): its live version and whether it's public, and with `full` (its owner
    * or an admin is looking) its last versions, preview environments, collections and newest log lines.
    */
-  const panel = Effect.fn("AppDO.panel")(function* (full: boolean) {
+  const panel = Effect.fn("AppDO.panel")(function* (full: boolean, previewEnv?: string) {
     const { live, versions } = deps.access()
     const current = yield* versions.live()
     const settings = settingsOf(yield* versions.config())
+    const previewVersion = previewEnv === undefined ? undefined : yield* envVersion(previewEnv)
+
+    const previewSettings =
+      previewVersion === undefined ? undefined : settingsOf(yield* versions.config(previewVersion))
+
+    const isolated =
+      previewSettings !== undefined
+        ? crossOriginIsolatedOf(previewSettings)
+        : current !== undefined && crossOriginIsolatedOf(settings)
 
     const shown = {
       live:
@@ -260,6 +305,7 @@ export const openCheckOps = (base: AppBase, deps: CheckOpsDeps) => {
               by: current.promotedBy ?? current.deployedBy,
             },
       published: current !== undefined && settings.public !== undefined,
+      crossOriginIsolated: isolated,
     }
 
     if (!full) return { ...shown, details: null }
@@ -268,7 +314,9 @@ export const openCheckOps = (base: AppBase, deps: CheckOpsDeps) => {
       ...shown,
       details: {
         public: settings.public ?? null,
-        functions: Object.keys(settings.functions ?? {}),
+        functions: Object.keys(settings.functions ?? {}).filter(
+          (fn) => contractOf(settings, fn)?.internal !== true,
+        ),
         versions: yield* versions.history(),
         environments: yield* environments(),
         collections: (yield* deps.summaries(live)).map((c) => ({
@@ -277,6 +325,7 @@ export const openCheckOps = (base: AppBase, deps: CheckOpsDeps) => {
           lastWrite: c.lastWrite,
           writable: c.writable,
           ruled: c.rules !== null,
+          refusesVisitors: c.rules === null ? [] : refusedSignedOut(c.rules),
         })),
         logs: yield* logs(undefined, PANEL_LOGS),
         usage: yield* appUsage.stats(),
@@ -339,7 +388,13 @@ export const openCheckOps = (base: AppBase, deps: CheckOpsDeps) => {
 
     for (const [path, entry] of [...current.files].toSorted(([a], [b]) => a.localeCompare(b))) {
       if (path !== "openbelt.json") {
-        refs.push({ path, hash: entry.hash, size: entry.size })
+        const external = yield* versions.isExternal(entry.hash)
+
+        const ref: RemixRef = external
+          ? { path, hash: entry.hash, size: entry.size, store: "external" }
+          : { path, hash: entry.hash, size: entry.size }
+
+        refs.push(ref)
         continue
       }
 
@@ -392,6 +447,8 @@ export const openCheckOps = (base: AppBase, deps: CheckOpsDeps) => {
     return {
       files,
       refs,
+      sourceWorkspace: base.workspaceId(),
+      sourceAppId: base.state.id.toString(),
       collections: collections.toSorted((a, b) => a.collection.localeCompare(b.collection)),
       description: settings.description,
       functions: Object.keys(settings.functions ?? {}),
@@ -505,6 +562,7 @@ export const openCheckOps = (base: AppBase, deps: CheckOpsDeps) => {
     logs,
     info,
     studioSnapshot,
+    browserErrors,
     picture,
     inventory,
     panel,

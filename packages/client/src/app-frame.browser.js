@@ -5,6 +5,17 @@
     const workspace = location.host.replace(/^[^.]*?--/, "")
     let sent = ""
 
+    if (innerWidth <= 740 && window.PerformanceObserver?.supportedEntryTypes?.includes("paint")) {
+      const observer = new PerformanceObserver((entries) => {
+        if (!entries.getEntriesByName("first-contentful-paint").length) return
+        observer.disconnect()
+        parent.postMessage({ openbelt: "paint" }, location.protocol + "//" + workspace)
+      })
+
+      observer.observe({ type: "paint", buffered: true })
+      addEventListener("load", () => observer.disconnect(), { once: true })
+    }
+
     const page = () => {
       const at = location.pathname + location.search + location.hash
       const title = document.title

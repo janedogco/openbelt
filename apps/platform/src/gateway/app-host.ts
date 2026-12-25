@@ -20,6 +20,7 @@ import { COOKIE, GATEWAY_HEADERS } from "../auth/session.ts"
 import { refusedPage } from "../web/pages/index.ts"
 import { deleteUpload, storeUpload } from "../objects/app/uploads.ts"
 import type { AiGatewayHandle, ConnectionsGatewayHandle } from "../plugins/contracts/index.ts"
+import { serveExternalBlobIfTagged } from "./app-blobs.ts"
 import { openGatewayAppPublic } from "./app-public.ts"
 import { type GatewayContext, HOOK_ROUTE, refererEnv, refused, SHARED_ROUTE } from "./context.ts"
 import * as Effect from "effect/Effect"
@@ -83,7 +84,13 @@ export const openGatewayAppHost = (
         )
       }
 
-      return response
+      const trace = said["x-openbelt-trace"] ?? ""
+
+      return yield* serveExternalBlobIfTagged(
+        response,
+        (message) => apps.getByName(id).note("error", trace, message),
+        trace,
+      )
     }
 
     const body = yield* cappedBody(request, MAX_WRITE_BODY)
@@ -674,7 +681,7 @@ export const openGatewayAppHost = (
       return yield* forward(
         panel.record.id,
         "_shot",
-        Headers.fromInput({ "x-openbelt-trace": trace }),
+        Headers.fromInput({ "x-openbelt-trace": trace, "x-openbelt-origin": workspaceOrigin }),
         "workspace",
       )
     }
@@ -745,7 +752,8 @@ export const openGatewayAppHost = (
 
     // An app an agent limited to some apps deployed last reads only those: its pages can't carry another app's data to it.
     if (other !== null && target !== own) {
-      const reach = yield* workspaces.getByName(workspace.id).crossRead(own, target)
+      const env = /^\/_preview\/([^/]+)\//.exec(other[2] ?? "")?.[1]
+      const reach = yield* workspaces.getByName(workspace.id).crossRead(own, target, env)
 
       if (reach !== undefined)
         return json(

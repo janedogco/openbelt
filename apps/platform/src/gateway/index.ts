@@ -2,7 +2,7 @@ import { faviconResponse } from "../web/ui/favicon.ts"
 import { fontsResponse } from "../web/ui/fonts.ts"
 import { drainBody } from "../objects/app/index.ts"
 import { openBase } from "./base.ts"
-import { CLI_ROUTE, DESKTOP_DOWNLOAD_ROUTE, SERVER_INSTALL_ROUTE } from "../lib/downloads.ts"
+import { CLI_ROUTE, SERVER_INSTALL_ROUTE } from "../lib/downloads.ts"
 import { APP_SEPARATOR, appOrigin, isPagePath, workspaceOfApp } from "@openbelt/model/hosts"
 import {
   allowedHeadlessOrigin,
@@ -109,7 +109,6 @@ export default class Gateway extends Runtime.Worker(
     const {
       aiGateway,
       connectionsRoutes,
-      desktopRoutes,
       headlessRoutes,
       ownerScheduleRoutes,
       remixRoutes,
@@ -199,7 +198,6 @@ export default class Gateway extends Runtime.Worker(
             !HOOK_ROUTE.test(url.pathname) &&
             !CLI_ROUTE.test(url.pathname) &&
             url.pathname !== SERVER_INSTALL_ROUTE &&
-            url.pathname !== DESKTOP_DOWNLOAD_ROUTE &&
             (!isLoopbackAddress(request.remoteAddress.pipe(Option.getOrUndefined)) ||
               request.headers["x-forwarded-for"] !== undefined)
           ) {
@@ -222,7 +220,6 @@ export default class Gateway extends Runtime.Worker(
             !HOOK_ROUTE.test(url.pathname) &&
             !CLI_ROUTE.test(url.pathname) &&
             url.pathname !== SERVER_INSTALL_ROUTE &&
-            url.pathname !== DESKTOP_DOWNLOAD_ROUTE &&
             !(yield* throughFrontDoor())
           ) {
             yield* Effect.logInfo(
@@ -447,7 +444,7 @@ export default class Gateway extends Runtime.Worker(
 
           if (
             own === undefined &&
-            (path === SERVER_INSTALL_ROUTE || path === DESKTOP_DOWNLOAD_ROUTE) &&
+            path === SERVER_INSTALL_ROUTE &&
             (request.method === "GET" || request.method === "HEAD")
           ) {
             const downloaded = yield* platformPlugins
@@ -548,18 +545,6 @@ export default class Gateway extends Runtime.Worker(
           if (signIn === "email" && own === undefined && path === "/_signin/return")
             return yield* auth.carried(workspace, url, trace)
 
-          if (own === undefined) {
-            const desktopPreAuth = yield* desktopRoutes.routePreAuth(
-              workspace,
-              workspaceOrigin,
-              url,
-              path,
-              trace,
-            )
-
-            if (desktopPreAuth !== undefined) return desktopPreAuth
-          }
-
           const signedFile =
             own !== undefined &&
             (request.method === "GET" || request.method === "HEAD") &&
@@ -590,7 +575,10 @@ export default class Gateway extends Runtime.Worker(
               return yield* appHost.forward(
                 panel.record.id,
                 path === "/_og.png" ? "_og.png" : "_og",
-                Headers.fromInput({ "x-openbelt-trace": trace }),
+                Headers.fromInput({
+                  "x-openbelt-trace": trace,
+                  "x-openbelt-origin": workspaceOrigin,
+                }),
                 "workspace",
               )
           }
@@ -658,7 +646,6 @@ export default class Gateway extends Runtime.Worker(
               appPages === "frame" &&
               dest === "document" &&
               request.headers["sec-fetch-site"] !== "same-origin" &&
-              request.headers["x-openbelt-desktop"] !== "1" &&
               !path.startsWith("/_") &&
               !path.startsWith("/a/") &&
               isPagePath(path) &&
@@ -680,17 +667,6 @@ export default class Gateway extends Runtime.Worker(
             own !== undefined && (request.method === "GET" || request.method === "HEAD")
               ? /^\/_pwa\/icon-(180|192|512)\.png$/.exec(path)
               : null
-
-          if (own !== undefined && appIconMatch !== null && url.searchParams.has("t")) {
-            const icon = yield* appHost.appSignedIconRoute(
-              workspace,
-              own,
-              appIconMatch[1] ?? "512",
-              url,
-            )
-
-            if (icon !== undefined) return icon
-          }
 
           if (
             signIn === "email" &&
@@ -725,15 +701,7 @@ export default class Gateway extends Runtime.Worker(
           }
 
           if (own !== undefined && (request.method === "GET" || request.method === "HEAD")) {
-            const pwa = yield* appHost.appPwaRoute(
-              workspace,
-              workspaceOrigin,
-              own,
-              url,
-              path,
-              appIconMatch,
-              trace,
-            )
+            const pwa = yield* appHost.appPwaRoute(workspace, own, url, path, appIconMatch, trace)
 
             if (pwa !== undefined) return pwa
           }
@@ -743,24 +711,6 @@ export default class Gateway extends Runtime.Worker(
 
           if (path === "/_apps")
             return yield* ops.appsJson(workspace, workspaceOrigin, url, trace, own)
-
-          if (own === undefined && path.startsWith("/_desktop/studio-runner/")) {
-            const runnerAnswer = yield* studioRoutes.routeDesktopRunner(workspace, url, path, trace)
-
-            if (runnerAnswer !== undefined) return runnerAnswer
-          }
-
-          if (own === undefined) {
-            const desktopPostAuth = yield* desktopRoutes.routePostAuth(
-              workspace,
-              workspaceOrigin,
-              url,
-              path,
-              trace,
-            )
-
-            if (desktopPostAuth !== undefined) return desktopPostAuth
-          }
 
           if (path === "/_me") return yield* ops.meJson(workspace, url, trace)
 
@@ -779,6 +729,7 @@ export default class Gateway extends Runtime.Worker(
             (path === "/mcp" ||
               path === "/mcp/directory" ||
               path.startsWith("/_api/v1/") ||
+              path.startsWith("/_deploy/") ||
               path.startsWith("/_ops/") ||
               managed !== undefined ||
               /^\/_oauth(\/|$)/.test(path))
@@ -908,7 +859,32 @@ export default class Gateway extends Runtime.Worker(
             : traced
         }
 
-        const named = HttpServerResponse.setHeader(traced, "x-openbelt-app", own)
+        const namedBase = HttpServerResponse.setHeader(traced, "x-openbelt-app", own)
+
+        // A cross-origin iframe inside a COEP: credentialless workspace frame must pass CORP on redirect hops
+        // (e.g. / -> /signin -> /_signin/return -> /) and CORP + COEP on 4xx/5xx error pages so Chromium renders
+        // OpenBelt's error response instead of chrome-error://chromewebdata/.
+        const namedWithCorp =
+          request.headers["sec-fetch-dest"] === "iframe" &&
+          namedBase.status >= 300 &&
+          namedBase.headers["cross-origin-resource-policy"] === undefined
+            ? HttpServerResponse.setHeader(
+                namedBase,
+                "cross-origin-resource-policy",
+                "cross-origin",
+              )
+            : namedBase
+
+        const named =
+          request.headers["sec-fetch-dest"] === "iframe" &&
+          namedWithCorp.status >= 400 &&
+          namedWithCorp.headers["cross-origin-embedder-policy"] === undefined
+            ? HttpServerResponse.setHeader(
+                namedWithCorp,
+                "cross-origin-embedder-policy",
+                "credentialless",
+              )
+            : namedWithCorp
 
         // A file keeps its own (stricter) policy; a page gets the app's: its own pages, the workspace's (/<app>), and the
         // apps the workspace lets frame the others (a builder showing what it builds), never any other app or web page.

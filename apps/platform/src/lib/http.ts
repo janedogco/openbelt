@@ -154,7 +154,7 @@ export const allowedHeadlessOrigin = (
   return isLoopbackOrigin(parsed.origin) || extra.has(parsed.origin) ? parsed.origin : undefined
 }
 
-/** Whether an OAuth redirect_uri is allowlisted for headless scopes (loopback, openbelt:// desktop, or OPENBELT_HEADLESS_ORIGINS). */
+/** Whether an OAuth redirect_uri is allowlisted for headless scopes (loopback, or OPENBELT_HEADLESS_ORIGINS). */
 export const isAllowedHeadlessRedirect = (
   redirectUri: string,
   extra: ReadonlySet<string>,
@@ -162,8 +162,6 @@ export const isAllowedHeadlessRedirect = (
   if (!URL.canParse(redirectUri)) return false
 
   const parsed = new URL(redirectUri)
-
-  if (parsed.protocol === "openbelt:") return true
 
   if (parsed.protocol === "http:" || parsed.protocol === "https:")
     return isLoopbackOrigin(parsed.origin) || extra.has(parsed.origin)
@@ -243,6 +241,11 @@ export const WORKSPACE_PAGE = {
   "referrer-policy": "same-origin",
   "x-robots-tag": "noindex, nofollow",
 }
+
+export const COI_HEADERS = {
+  "cross-origin-opener-policy": "same-origin",
+  "cross-origin-embedder-policy": "credentialless",
+} as const
 
 /**
  * Why a request to an app's data isn't from a page of `origin` itself, or undefined when it is (or

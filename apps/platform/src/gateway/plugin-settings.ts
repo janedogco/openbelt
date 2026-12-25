@@ -69,56 +69,58 @@ const renderViewHtml = (
     <div class="ps-stack">
       ${renderNoticeHtml(notice)}
       ${view.sections.map(
-        (section) => html`<section class="ps-card">
-          <h2>${section.title}</h2>
-          ${section.description === undefined ? "" : html`<p class="ps-desc">${section.description}</p>`}
-          ${
-            section.items === undefined || section.items.length === 0
-              ? ""
-              : html`<dl class="ps-list">
-                  ${section.items.map(
-                    (item) => html`<dt>${item.label}</dt>
-                      <dd>${item.value}</dd>`,
-                  )}
-                </dl>`
-          }
-          ${
-            section.form === undefined
-              ? ""
-              : html`<form
-                  class="ps-form"
-                  method="post"
-                  action="${baseHref}/${encodeURIComponent(section.form.action)}"
-                >
-                  <input type="hidden" name="form" value="${formToken}" />
-                  ${(section.form.fields ?? []).map((field) =>
-                    field.kind === "checkbox"
-                      ? html`<label class="ps-check"
-                          ><input
-                            type="checkbox"
-                            name="${field.name}"
-                            value="1"
-                            ${field.checked === true ? html`checked` : ""}
-                          /><span>${field.label}</span></label
-                        >`
-                      : html`<label class="field"
-                          ><span>${field.label}</span
-                          ><input
-                            class="input"
-                            type="text"
-                            name="${field.name}"
-                            value="${field.value ?? ""}"
-                            placeholder="${field.placeholder ?? ""}"
-                        /></label>`,
-                  )}
-                  <div class="ps-actions">
-                    <button class="btn btn-primary" type="submit">
-                      ${section.form.submitLabel}
-                    </button>
-                  </div>
-                </form>`
-          }
-        </section>`,
+        (section) =>
+          html`<section class="ps-card">
+            <h2>${section.title}</h2>
+            ${section.description === undefined ? "" : html`<p class="ps-desc">${section.description}</p>`}
+            ${
+              section.items === undefined || section.items.length === 0
+                ? ""
+                : html`<dl class="ps-list">
+                    ${section.items.map(
+                      (item) =>
+                        html`<dt>${item.label}</dt>
+                          <dd>${item.value}</dd>`,
+                    )}
+                  </dl>`
+            }
+            ${
+              section.form === undefined
+                ? ""
+                : html`<form
+                    class="ps-form"
+                    method="post"
+                    action="${baseHref}/${encodeURIComponent(section.form.action)}"
+                  >
+                    <input type="hidden" name="form" value="${formToken}" />
+                    ${(section.form.fields ?? []).map((field) =>
+                      field.kind === "checkbox"
+                        ? html`<label class="ps-check"
+                            ><input
+                              type="checkbox"
+                              name="${field.name}"
+                              value="1"
+                              ${field.checked === true ? html`checked` : ""}
+                            /><span>${field.label}</span></label
+                          >`
+                        : html`<label class="field"
+                            ><span>${field.label}</span
+                            ><input
+                              class="input"
+                              type="text"
+                              name="${field.name}"
+                              value="${field.value ?? ""}"
+                              placeholder="${field.placeholder ?? ""}"
+                          /></label>`,
+                    )}
+                    <div class="ps-actions">
+                      <button class="btn btn-primary" type="submit">
+                        ${section.form.submitLabel}
+                      </button>
+                    </div>
+                  </form>`
+            }
+          </section>`,
       )}
     </div>`
 }

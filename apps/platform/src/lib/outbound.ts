@@ -206,7 +206,11 @@ export const exchange = <A, E>(request: Request, read: (answer: Answer) => Effec
       return yield* read({
         status: response.status,
         headers: new Headers(Object.entries(response.headers)),
-        stream: response.stream,
+        stream: Stream.catchIf(
+          response.stream,
+          (error) => error.reason instanceof HttpClientError.EmptyBodyError,
+          () => Stream.empty,
+        ),
       })
     }).pipe(
       Effect.timeoutOrElse({

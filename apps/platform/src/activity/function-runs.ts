@@ -86,6 +86,9 @@ export const openFunctionRuns = Effect.fn("FunctionRuns.open")(function* (
     writes INTEGER NOT NULL,
     error TEXT NOT NULL)`)
   yield* sql.exec("CREATE INDEX IF NOT EXISTS function_runs_app ON function_runs (app, seq DESC)")
+  yield* sql.exec(
+    "CREATE INDEX IF NOT EXISTS function_runs_person ON function_runs (person, seq DESC)",
+  )
 
   const recordBatch = Effect.fn("FunctionRuns.recordBatch")(function* (
     runs: ReadonlyArray<FunctionRunSummary>,
@@ -120,26 +123,24 @@ export const openFunctionRuns = Effect.fn("FunctionRuns.open")(function* (
         }
 
         for (const app of touchedApps) {
-          yield* sql.exec(
-            `DELETE FROM function_runs
-             WHERE app = ?
-               AND seq NOT IN (
-                 SELECT seq FROM function_runs WHERE app = ? ORDER BY seq DESC LIMIT ?
-               )`,
+          const [cutoff] = yield* rows<{ seq: number }>(
+            "SELECT seq FROM function_runs WHERE app = ? ORDER BY seq DESC LIMIT 1 OFFSET ?",
             app,
-            app,
-            KEEP_RUNS_PER_APP,
+            KEEP_RUNS_PER_APP - 1,
           )
+
+          if (cutoff !== undefined)
+            yield* sql.exec("DELETE FROM function_runs WHERE app = ? AND seq < ?", app, cutoff.seq)
         }
 
         if (touchedApps.size > 0) {
-          yield* sql.exec(
-            `DELETE FROM function_runs
-             WHERE seq NOT IN (
-               SELECT seq FROM function_runs ORDER BY seq DESC LIMIT ?
-             )`,
-            KEEP_FUNCTION_RUNS,
+          const [cutoff] = yield* rows<{ seq: number }>(
+            "SELECT seq FROM function_runs ORDER BY seq DESC LIMIT 1 OFFSET ?",
+            KEEP_FUNCTION_RUNS - 1,
           )
+
+          if (cutoff !== undefined)
+            yield* sql.exec("DELETE FROM function_runs WHERE seq < ?", cutoff.seq)
         }
 
         if (deltas.length > 0) {
@@ -163,18 +164,30 @@ export const openFunctionRuns = Effect.fn("FunctionRuns.open")(function* (
     )
   })
 
-  const list = (filter: Filter) =>
-    rows<Row>(
+  const list = (filter: Filter) => {
+    const clauses: Array<string> = []
+    const bindings: Array<string | number | null> = []
+
+    if (filter.app !== undefined) {
+      clauses.push("app = ?")
+      bindings.push(filter.app)
+    }
+
+    if (filter.person !== undefined) {
+      clauses.push("person = ?")
+      bindings.push(filter.person)
+    }
+
+    const where = clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")} `
+
+    return rows<Row>(
       `SELECT id, at, trace, app, fn, trigger, person, env, outcome, ms, reads, writes, error
        FROM function_runs
-       WHERE (? IS NULL OR app = ?) AND (? IS NULL OR person = ?)
-       ORDER BY seq DESC LIMIT ?`,
-      filter.app ?? null,
-      filter.app ?? null,
-      filter.person ?? null,
-      filter.person ?? null,
+       ${where}ORDER BY seq DESC LIMIT ?`,
+      ...bindings,
       filter.limit,
     )
+  }
 
   return { recordBatch, list }
 })

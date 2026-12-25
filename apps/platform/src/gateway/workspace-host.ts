@@ -15,6 +15,7 @@ import {
   signedOut,
   starterPicture,
 } from "./context.ts"
+import { openGatewayDeployBlobs } from "./deploy-blobs.ts"
 import type { openGatewayHome } from "./home.ts"
 import { OAUTH_ROUTE, openGatewayOAuth } from "./oauth.ts"
 import { OBSERVE_ROUTE, type openGatewayOps } from "./ops.ts"
@@ -54,6 +55,7 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
 
   const oauth = openGatewayOAuth(ctx)
   const panelRoutes = openGatewayPanel(ctx)
+  const deployBlobs = openGatewayDeployBlobs(ctx)
 
   const routeWorkspaceHost = Effect.fnUntraced(function* (
     workspace: Workspace,
@@ -114,6 +116,14 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
 
     if (path === "/_ops/inventory") return yield* ops.inventory(workspace, trace)
 
+    if (path === "/_ops/shots/backfill" && request.method === "POST")
+      return yield* ops.backfillShots(workspace, origin, url, trace)
+
+    const appLimitsMatch = /^\/_ops\/apps\/([^/]+)\/limits$/.exec(path)
+
+    if (appLimitsMatch !== null && isSlug(appLimitsMatch[1] ?? ""))
+      return yield* ops.appLimits(workspace, appLimitsMatch[1] ?? "", trace)
+
     const feedbackOps = yield* platformPlugins
       .feedback()
       .workspaceOps(path, url, trace, (header) => isAdminBearer(header, ctx.adminToken))
@@ -124,6 +134,14 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
 
     if (managed !== undefined)
       return yield* ops.manage(workspace, origin, managed, trace, url.search)
+
+    if (path.startsWith("/_deploy/")) {
+      const deployAnswer = yield* deployBlobs.routeDeployBlobs(workspace, origin, path, trace)
+
+      if (deployAnswer !== undefined) return deployAnswer
+    }
+
+    if (path === "/_collections") return yield* homeRoutes.collections(workspace, url, trace)
 
     if (path === "/") return yield* homeRoutes.home(workspace, origin, workspaceOrigin, url, trace)
 
@@ -248,6 +266,12 @@ export const openGatewayWorkspaceHost = (ctx: GatewayContext, deps: WorkspaceHos
 
       if (feedbackRes !== undefined) return feedbackRes
     }
+
+    if (path === "/_trash/restore" && request.method === "POST")
+      return yield* panelRoutes.trashAction(workspace, url, "restore", trace)
+
+    if (path === "/_trash/purge" && request.method === "POST")
+      return yield* panelRoutes.trashAction(workspace, url, "purge", trace)
 
     const drafted = DRAFTED.exec(path)
 

@@ -105,6 +105,18 @@ const relocate: Bun.BunPlugin = {
       contents: `module.exports = globalThis.openbeltRequire(${JSON.stringify(a.path)})`,
       loader: "js",
     }))
+    // Emscripten locates its WASM beside the loader. Bun otherwise embeds the build machine's paths.
+    build.onLoad({ filter: /\/duckdb-wasm\/dist\/duckdb-node-blocking\.cjs$/ }, ({ path }) => {
+      const dir =
+        '(globalThis.openbeltRoot + "/apps/platform/node_modules/@duckdb/duckdb-wasm/dist")'
+
+      return {
+        contents: readFileSync(path, "utf8")
+          .replaceAll("__dirname", dir)
+          .replaceAll("__filename", `(${dir} + "/duckdb-node-blocking.cjs")`),
+        loader: "js",
+      }
+    })
     build.onLoad(
       { filter: /(?:packages\/(?:model|plugin|runtime|client)|apps\/platform)\/src\/.*\.ts$/ },
       (a) => {
@@ -137,17 +149,19 @@ const relocate: Bun.BunPlugin = {
 }
 
 // Plugin web folders hashed by pwa.ts at boot (hosted plugins are absent in the public mirror).
-const PLUGIN_WEB_FILES = (["hosted", "builtin"] as const).flatMap((layer) => {
-  const dir = join(ROOT, "apps/platform/src/plugins", layer)
+const PLUGIN_WEB_FILES = (["hosted", "builtin/server", "builtin/browser"] as const).flatMap(
+  (layer) => {
+    const dir = join(ROOT, "apps/platform/src/plugins", layer)
 
-  if (!existsSync(dir)) return []
+    if (!existsSync(dir)) return []
 
-  return readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => `apps/platform/src/plugins/${layer}/${entry.name}/web`)
-    .filter((rel) => existsSync(join(ROOT, rel)))
-    .toSorted()
-})
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => `apps/platform/src/plugins/${layer}/${entry.name}/web`)
+      .filter((rel) => existsSync(join(ROOT, rel)))
+      .toSorted()
+  },
+)
 
 // What the code reads at run time, at the repo's paths. apps/www is private and absent in the public mirror.
 const FILES = [
@@ -157,6 +171,7 @@ const FILES = [
   "brand/logo",
   "docs",
   "apps/platform/package.json",
+  "apps/platform/node_modules/@duckdb/duckdb-wasm/dist/duckdb-eh.wasm",
   "apps/platform/providers",
   "apps/platform/starters",
   "packages/runtime/package.json",
@@ -274,7 +289,10 @@ for (const platform of platforms) {
       target: TARGETS[platform],
       autoloadDotenv: false,
       autoloadBunfig: false,
+      trim: true,
     },
+    format: "esm",
+    bytecode: true,
     plugins: [relocate],
     define: { OPENBELT_BUILD: JSON.stringify({ version, commit }) },
     minify: false,

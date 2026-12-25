@@ -21,17 +21,16 @@ packages/plugin/src/      Public plugin SDK (@openbelt/plugin): define, definePr
 packages/runtime/src/     Layer 0: Durable Objects on SQLite, turns, jobs, sockets, QuickJS sandbox, Chromium
 packages/client/src/      Layer 0: browser scripts (*.browser.js, sdk.browser.js) and Solid Studio client
 apps/platform/src/        Strict server layers (no loose files at src/):
-  plugins/                Layer 0.5: plugin kernel (`kernel/`), contracts (`contracts/`), and 25 built-in plugins (`builtin/`: mail, push, files-local/s3, AI, connections, OIDC, front door, oauth-devices, desktop, headless, downloads, owner-schedules, remix, catalogs, CDN, check, SCIM, skills, Studio)
+  plugins/                Layer 0.5: kernel, contracts, built-in server plugins (`builtin/server/`), browser plugins with server coordination (`builtin/browser/`)
   lib/                    Layer 1: stateless utilities (http, files, mail, outbound, upstream-egress, ai-shared, rate, redaction, skills, app-cards, reporter, timing, words)
   activity/               Layer 2: domains (acyclic: auth -> connections -> activity; people standalone)
-  auth/                            email sign-in, OIDC, OAuth server, device/desktop/headless stores, session, front door
+  auth/                            email sign-in, OIDC, OAuth server, device/headless stores, session, front door
   connections/                     upstream MCP servers, APIs, OAuth signins/, access policy, provider catalog
   people/                          workspace people, groups, admission, tokens, avatars
   objects/                Layer 3: Durable Objects (apex/, app/, workspace/, mcp/) extended via WorkspaceObjectModule, ApexObjectModule, and McpToolPack; never import web/, gateway/, entry/
   web/                    Layer 4: SafeHtml views (ui/, public/, home/, frame/, pages/) extended via registerInternalUiSlot; never import gateway/, entry/
   gateway/                Layer 5: stateless HTTP & WebSocket router
   entry/                  Layer 6: server and compiled-binary entrypoints, plus `profile.ts` (seals the self-hosted profile at startup; hosted plugins live outside this public repository)
-apps/desktop/             Electron desktop host, app shims and macOS packaging
 apps/cli/                 Rust `openbelt` CLI
 ```
 

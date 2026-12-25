@@ -48,6 +48,9 @@ export const bindAppMenu = (data, grid, load, on, clearCache) => {
     if (keepBtn instanceof HTMLElement) keepBtn.focus()
   }
 
+  /** @type {Set<string>} */
+  const deleting = new Set()
+
   // Capture, so Remove inside an added starter's link asks instead of opening the app.
   on(
     document,
@@ -89,11 +92,105 @@ export const bindAppMenu = (data, grid, load, on, clearCache) => {
       if (!go || go.getAttribute("aria-busy") === "true") return
 
       const name = confirmBox.dataset.app ?? ""
-      const error = /** @type {HTMLElement | null} */ (confirmBox.querySelector(".error"))
 
-      go.setAttribute("aria-busy", "true")
+      if (!name || deleting.has(name)) return
 
-      if (error) error.hidden = true
+      const escaped = CSS.escape(name)
+
+      const inSpotlight = Boolean(
+        document.getElementById("spotlight")?.querySelector('.app[data-app="' + escaped + '"]'),
+      )
+
+      const removed = [...document.querySelectorAll('.app[data-app="' + escaped + '"]')].map(
+        (el) => ({ el, parent: el.parentNode, next: el.nextSibling }),
+      )
+
+      const restore = () => {
+        let reinserted = false
+
+        for (let i = removed.length - 1; i >= 0; i--) {
+          const item = removed[i]
+
+          if (item?.parent && item.parent.isConnected) {
+            item.parent.insertBefore(
+              item.el,
+              item.next && item.next.parentNode === item.parent ? item.next : null,
+            )
+            reinserted = true
+          }
+        }
+
+        clearCache?.()
+
+        if (!reinserted) {
+          if (grid && grid.isConnected) load(0).catch(() => {})
+          else if (!grid && document.body.isConnected) location.reload()
+        }
+      }
+
+      confirmBox.close()
+
+      for (const item of removed) item.el.remove()
+
+      const launcher = document.querySelector("dialog.launcher")
+
+      if (launcher instanceof HTMLDialogElement) {
+        delete launcher.dataset.card
+        history.back()
+      }
+
+      clearCache?.()
+
+      if (window.openbeltDeleteApp) {
+        window.openbeltDeleteApp({
+          name,
+          form: data.form ?? "",
+          onUndo: (said) => {
+            if (said?.renamed) {
+              if (grid && grid.isConnected) {
+                clearCache?.()
+                load(0).catch(() => {})
+              } else {
+                location.reload()
+              }
+
+              return
+            }
+
+            restore()
+
+            if (grid && grid.isConnected) load(0).catch(() => {})
+          },
+          onCommitted: (deleted) => {
+            clearCache?.()
+
+            // On the Starters tab or when a Spotlight app goes, the server redraws the shelves cleanly.
+            if (!grid || inSpotlight) {
+              if (!grid || document.getElementById("spotlight")) {
+                try {
+                  sessionStorage.setItem(
+                    "openbelt:undo-delete",
+                    JSON.stringify({ id: deleted?.id ?? name, name, form: data.form ?? "" }),
+                  )
+                } catch {}
+
+                location.reload()
+              }
+
+              return
+            }
+
+            if (grid.isConnected) load(0).catch(() => {})
+          },
+          onFailed: () => {
+            restore()
+          },
+        })
+
+        return
+      }
+
+      deleting.add(name)
 
       try {
         const response = await fetch("/a/" + encodeURIComponent(name) + "/_delete", {
@@ -107,14 +204,7 @@ export const bindAppMenu = (data, grid, load, on, clearCache) => {
         if (!response.ok || said.ok === false)
           throw new Error(said.error || "Couldn't delete " + name + ". Try again.")
 
-        confirmBox.close()
-
-        // On the Starters tab or when a Spotlight app goes, the server redraws the shelves cleanly.
-        const inSpotlight = Boolean(
-          document
-            .getElementById("spotlight")
-            ?.querySelector('.app[data-app="' + CSS.escape(name) + '"]'),
-        )
+        window.openbeltRefreshSidebar?.().catch(() => {})
 
         if (!grid || inSpotlight) {
           location.reload()
@@ -122,20 +212,21 @@ export const bindAppMenu = (data, grid, load, on, clearCache) => {
           return
         }
 
-        for (const el of document.querySelectorAll('.app[data-app="' + CSS.escape(name) + '"]')) {
-          el.remove()
-        }
-
-        clearCache?.()
-        window.openbeltRefreshSidebar?.().catch(() => {})
         load(0).catch(() => {})
       } catch (failed) {
+        restore()
+
+        const msg = failed instanceof Error ? failed.message : String(failed)
+
+        ask(name)
+        const error = /** @type {HTMLElement | null} */ (confirmBox.querySelector(".error"))
+
         if (error) {
-          error.textContent = failed instanceof Error ? failed.message : String(failed)
+          error.textContent = msg
           error.hidden = false
         }
       } finally {
-        go.removeAttribute("aria-busy")
+        deleting.delete(name)
       }
     }
 

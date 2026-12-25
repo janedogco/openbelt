@@ -5,15 +5,17 @@ import * as Effect from "effect/Effect"
 import * as Exit from "effect/Exit"
 import * as Scope from "effect/Scope"
 import { machineCapture } from "./actor-inspect.ts"
-import { sleepInPeers } from "./actor-peers.ts"
+import { fromPeers, sleepInPeers } from "./actor-peers.ts"
 import {
   type ActorContext,
   arm,
+  closeFence,
   closePages,
   durable,
   execute,
   type Fence,
   fenced,
+  makeFence,
   fire,
   hostNamespace,
   HostStopping,
@@ -30,9 +32,9 @@ import {
   settle,
   starting,
 } from "./actor-state.ts"
-import { updateWake } from "./actor-wakes.ts"
+import { advanceWakes, nextWakeAt, updateWake } from "./actor-wakes.ts"
 import { Browser, browser } from "./browser.ts"
-import { wallNow } from "./clock.ts"
+import { clockOffset, logicalNow, setClockOffset, virtualClockEnabled, wallNow } from "./clock.ts"
 import {
   building,
   event,
@@ -269,7 +271,7 @@ export const fireLocal = async (cls: string, name: string, refused = 0): Promise
   try {
     const object = await ensureLocal(cls, name)
 
-    object.used = wallNow()
+    object.used = logicalNow()
 
     if (await alarmHere(object, cls, name)) return
 
@@ -353,7 +355,7 @@ const localContext = (
       } finally {
         if (object !== undefined) {
           object.active--
-          object.used = wallNow()
+          object.used = logicalNow()
         }
       }
     },
@@ -377,7 +379,7 @@ export const ensureLocal = async (cls: string, name: string): Promise<LocalObjec
   const found = localObjects.get(key)
 
   if (found !== undefined && found.sleeping === undefined) {
-    found.used = wallNow()
+    found.used = logicalNow()
 
     return found
   }
@@ -394,7 +396,7 @@ export const ensureLocal = async (cls: string, name: string): Promise<LocalObjec
   const made = (async () => {
     const id = objectFileId(cls, name)
     const ns = hostNamespace()
-    const fence: Fence = { open: true, gone: Promise.withResolvers<void>() }
+    const fence: Fence = makeFence()
 
     const recorded = journalObject(joinPath(dataDir(), ns, `${id}.sqlite`), id, cls, name)
 
@@ -411,7 +413,7 @@ export const ensureLocal = async (cls: string, name: string): Promise<LocalObjec
       abort,
       fence,
       active: 0,
-      used: wallNow(),
+      used: logicalNow(),
       sleeping: undefined,
       journal: recorded,
     }
@@ -507,8 +509,7 @@ const retireLocal = (key: string, object: LocalObject) => {
   const c = object.ctx
 
   // All at once, before anything awaits: a caller told to send again must find the old object gone (ensureLocal waits for `sleeping`).
-  object.fence.open = false
-  object.fence.gone.resolve()
+  closeFence(object.fence)
 
   const instance = live.get(key)
 
@@ -595,7 +596,7 @@ const sleepLocal = async (object: LocalObject) => {
   object.abort.abort()
   await commit(c.db, false).catch(() => undefined)
   await drained(c.db).catch(() => undefined)
-  object.fence.open = false
+  closeFence(object.fence)
   await closeLocal(c.actorId, object.cls)
   object.journal?.ended()
 }
@@ -656,7 +657,7 @@ const lastTurn = async (c: ActorContext, instance: Instance) => {
 }
 
 export const sleepIdle = () => {
-  const now = wallNow()
+  const now = logicalNow()
 
   // An instance whose journal segment passed its window's bounds starts again (the next event makes a new instance and segment):
   // a window starts at an instance's start.
@@ -713,4 +714,126 @@ export const sleepActor = async (id: string): Promise<boolean> => {
   if (await sleepHere(id)) return true
 
   return await sleepInPeers(id)
+}
+
+/** Evict idle objects in this process and await clean sleep completion after a virtual clock jump. */
+const sleepIdleNow = async (): Promise<number> => {
+  const now = logicalNow()
+  const sleeping: Array<Promise<void>> = []
+
+  for (const [key, object] of localObjects) {
+    if (object.sleeping !== undefined || object.active > 0 || now - object.used < sleepMs) continue
+
+    const instance = live.get(key)
+
+    if (instance !== undefined && instance.pages.size > 0) continue
+
+    if (eventsUnderWay(object.ctx.actorId)) continue
+
+    sleeping.push(putToSleep(key, object))
+  }
+
+  await Promise.all(sleeping)
+
+  return sleeping.length
+}
+
+/** Apply a virtual clock offset in this process and inform the supervisor for restarted workers. */
+export const shiftClockLocal = (offsetMs: number): void => {
+  setClockOffset(offsetMs)
+  process.send?.({ t: "clock-offset", offsetMs: clockOffset() })
+}
+
+/** Fire due wakes and evict idle objects in this process after its virtual clock was shifted. */
+export const tickClockLocal = async () => {
+  const wakesFired = await advanceWakes()
+  const actorsSlept = await sleepIdleNow()
+
+  return {
+    wakesFired,
+    actorsSlept,
+    nextWakeAt: nextWakeAt(),
+  }
+}
+
+export const machineClock = async (): Promise<{
+  readonly now: number
+  readonly offsetMs: number
+  readonly nextWakeAt: number | null
+}> => {
+  const peerClocks = await fromPeers(
+    "/admin/clock",
+    // SAFETY: a peer's /admin/clock answers { now, offsetMs, nextWakeAt }.
+    async (r) => (await r.json()) as { nextWakeAt: number | null },
+  )
+
+  const candidates = [nextWakeAt(), ...peerClocks.map((c) => c.nextWakeAt)].filter(
+    (v): v is number => typeof v === "number",
+  )
+
+  return {
+    now: logicalNow(),
+    offsetMs: clockOffset(),
+    nextWakeAt: candidates.length === 0 ? null : Math.min(...candidates),
+  }
+}
+
+export const machineAdvanceClock = async (options: {
+  readonly ms?: number | undefined
+  readonly toNextWake?: boolean | undefined
+}): Promise<{
+  readonly now: number
+  readonly offsetMs: number
+  readonly advancedMs: number
+  readonly wakesFired: number
+  readonly actorsSlept: number
+  readonly nextWakeAt: number | null
+}> => {
+  if (!virtualClockEnabled()) throw new Error("virtual clock is disabled")
+
+  const requested = options.ms !== undefined && Number.isFinite(options.ms) ? options.ms : 0
+  let deltaMs = Math.max(0, requested)
+
+  if (options.toNextWake === true) {
+    const state = await machineClock()
+
+    if (state.nextWakeAt !== null)
+      deltaMs = Math.max(deltaMs, Math.max(0, state.nextWakeAt - logicalNow() + 5))
+  }
+
+  const targetOffset = clockOffset() + deltaMs
+
+  // Phase 1: shift every process's offset before firing any wakes so cross-process calls see the same clock.
+  shiftClockLocal(targetOffset)
+  await fromPeers(`/admin/clock/shift?offset=${encodeURIComponent(String(targetOffset))}`, (r) =>
+    r.text(),
+  )
+
+  // Phase 2: fire due wakes and evict idle objects across all processes.
+  const [ownTick, peerResults] = await Promise.all([
+    tickClockLocal(),
+    fromPeers(
+      "/admin/clock/tick",
+      // SAFETY: a peer's /admin/clock/tick answers tickClockLocal's shape.
+      async (r) =>
+        (await r.json()) as {
+          wakesFired: number
+          actorsSlept: number
+          nextWakeAt: number | null
+        },
+    ),
+  ])
+
+  const nexts = [ownTick.nextWakeAt, ...peerResults.map((p) => p.nextWakeAt)].filter(
+    (v): v is number => typeof v === "number",
+  )
+
+  return {
+    now: logicalNow(),
+    offsetMs: clockOffset(),
+    advancedMs: deltaMs,
+    wakesFired: ownTick.wakesFired + peerResults.reduce((acc, p) => acc + p.wakesFired, 0),
+    actorsSlept: ownTick.actorsSlept + peerResults.reduce((acc, p) => acc + p.actorsSlept, 0),
+    nextWakeAt: nexts.length === 0 ? null : Math.min(...nexts),
+  }
 }

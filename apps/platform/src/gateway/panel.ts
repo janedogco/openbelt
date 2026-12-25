@@ -1,14 +1,13 @@
 import { studioPreviewOf } from "../lib/studio.ts"
 import { platformPlugins } from "../plugins/kernel/index.ts"
-import { rawHtml } from "../web/ui/html.ts"
 import { cappedBody } from "../objects/app/index.ts"
 import { appIconSvg } from "@openbelt/model/app-icons"
 import { colorOfName } from "../lib/colors.ts"
 import { type Standing } from "../auth/door.ts"
-import { appFrame, type FramePanel } from "../web/frame/index.ts"
-import { type Card, storePage, type Top } from "../web/home/index.ts"
-import { appOrigin, appUrl, frameUrl } from "@openbelt/model/hosts"
-import { crossOrigin, htmlOf, json, WORKSPACE_PAGE } from "../lib/http.ts"
+import { studioFrame } from "../web/frame/index.ts"
+import { type Card, launchDialog, storePage } from "../web/home/index.ts"
+import { appOrigin, appUrl, launchUrl } from "@openbelt/model/hosts"
+import { COI_HEADERS, crossOrigin, htmlOf, json, WORKSPACE_PAGE } from "../lib/http.ts"
 import {
   type AppRecord,
   AppView,
@@ -23,8 +22,7 @@ import {
 import { publicUrl } from "../lib/public.ts"
 import { fixPrompt } from "../lib/publish-secrets.ts"
 import { refusedPage } from "../web/pages/index.ts"
-import { startersList } from "../objects/workspace/starters.ts"
-import { cardOf, type GatewayContext, sidebarDataOf } from "./context.ts"
+import { cardOf, type GatewayContext } from "./context.ts"
 import { openGatewayPanelActions } from "./panel-actions.ts"
 import { openGatewayPanelSecrets } from "./panel-secrets.ts"
 import * as Effect from "effect/Effect"
@@ -44,9 +42,10 @@ const PanelMutableFields = {
   live: Schema.optionalKey(Schema.String),
   /** The viewer's own per-app auto-update preference (saved per account). */
   autoUpdate: Schema.optionalKey(Schema.Boolean),
-  /** From its Devices page: the viewer's computer `id` should have this app, or not (Settings > Devices, for one app). */
-  device: Schema.optionalKey(Schema.Struct({ id: Schema.String, want: Schema.Boolean })),
 } satisfies Record<PanelMutableField, Schema.Struct.Fields[string]>
+
+/** A "public" block that names every collection and function of a big app fits. */
+const PANEL_CHANGE_BYTES = 64 * 1024
 
 const PanelChange = Schema.fromJsonString(
   Schema.Struct({
@@ -76,12 +75,12 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
     session,
     viewerOf,
     admit,
-    workspacesForMenu,
     topOf,
-    workspacePicker,
   } = ctx
 
-  const { versionChanged, appDeleted, appPinned, appClassified } = openGatewayPanelActions(ctx)
+  const { versionChanged, appDeleted, appRestored, appPurged, appPinned, appClassified } =
+    openGatewayPanelActions(ctx)
+
   const { secretRoute } = openGatewayPanelSecrets(ctx)
 
   const storeShown = Effect.fn("gateway.storeShown")(function* (
@@ -90,6 +89,7 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
     url: URL,
     name: string,
     trace: string,
+    inner?: string,
   ) {
     const who = yield* viewerOf(false, url.host)
     const refusal = yield* admit(workspace, who, false, trace)
@@ -109,26 +109,12 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
         headers: WORKSPACE_PAGE,
       })
 
+    const request = yield* HttpServerRequest
+    const dialogOnly = inner === undefined && request.headers["x-openbelt-launch"] === "1"
     const appObj = apps.getByName(panel.record.id)
 
-    const [about, shown, facts, top, classifierEnabled] = yield* Effect.all(
-      [
-        holder.panelAbout(panel.record.id, panel.record.owner, viewer?.email ?? null),
-        appObj.panel(false),
-        appObj.storeFacts(panel.access === "manage"),
-        topOf(workspace, url, who),
-        holder.classifierEnabled(),
-      ],
-      { concurrency: 5 },
-    )
-
-    const form =
-      viewer === null
-        ? null
-        : (top.sidebar?.form ?? (yield* session.formToken(viewer.email, url.host)))
-
-    const app: Card =
-      about.entry === null
+    const fallbackCard = (entry: Parameters<typeof cardOf>[0] | null): Card =>
+      entry === null
         ? {
             name: panel.record.name,
             title: null,
@@ -148,27 +134,69 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
             manage: panel.access === "manage",
             people: 0,
           }
-        : cardOf(about.entry, panel.access === "manage")
+        : cardOf(entry, panel.access === "manage")
 
-    return htmlOf(
-      storePage({
-        workspace: workspace.name,
-        workspaceOrigin,
-        top,
-        admin: about.admin,
-        form,
-        classifierEnabled,
-        app,
-        ownerName: about.ownerName,
-        live: shown.live,
-        view: shown.published ? "public" : panel.view,
-        facts,
-      }),
-      { headers: WORKSPACE_PAGE },
+    const [about, shown, facts, top, classifierEnabled] = yield* Effect.all(
+      [
+        holder.panelAbout(panel.record.id, panel.record.owner, viewer?.email ?? null, true),
+        appObj.panel(false),
+        appObj.storeFacts(panel.access === "manage"),
+        dialogOnly ? Effect.succeed(null) : topOf(workspace, url, who),
+        holder.classifierEnabled(),
+      ],
+      { concurrency: 5 },
     )
+
+    const form =
+      viewer === null
+        ? null
+        : (top?.sidebar?.form ?? (yield* session.formToken(viewer.email, url.host)))
+
+    const app = fallbackCard(about.entry)
+
+    if (shown.live === null) {
+      if (panel.access === "manage" && studioEnabled(workspace.name))
+        return HttpServerResponse.redirect(`/d/${name}`, { status: 302 })
+
+      return HttpServerResponse.text("Not live yet.", { status: 404 })
+    }
+
+    const isolated = shown.crossOriginIsolated
+
+    const store = {
+      launch: {
+        expanded: inner !== undefined,
+        src: inner ?? appOrigin(workspaceOrigin, name) + "/",
+        related: about.related.map((item) => cardOf(item, false)),
+        pinned: panel.pinned,
+        devices: panel.devices,
+        edit: studioEnabled(workspace.name) ? `/d/${name}` : `/?change=${name}`,
+        crossOriginIsolated: isolated,
+      },
+      workspace: workspace.name,
+      workspaceOrigin,
+      admin: about.admin,
+      form,
+      classifierEnabled,
+      app,
+      ownerName: about.ownerName,
+      live: shown.live,
+      view: shown.published ? ("public" as const) : panel.view,
+      facts,
+    }
+
+    if (!top) {
+      if (isolated) return HttpServerResponse.empty({ status: 204, headers: WORKSPACE_PAGE })
+
+      return htmlOf(launchDialog(store), { headers: WORKSPACE_PAGE })
+    }
+
+    return htmlOf(storePage({ ...store, top }), {
+      headers: isolated ? { ...WORKSPACE_PAGE, ...COI_HEADERS } : WORKSPACE_PAGE,
+    })
   })
 
-  /** What an app's panel shows its viewer (frame.ts): About and Share to a member, every page to its owner or an admin. */
+  /** What an app's panel shows its viewer: About and Share to a member, every page to its owner or an admin. */
   const panelShown = Effect.fn("gateway.panelShown")(function* (
     workspace: Workspace,
     workspaceOrigin: string,
@@ -190,14 +218,13 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
     const holder = workspaces.getByName(workspace.id)
     const appObj = apps.getByName(record.id)
 
-    const [about, shown, envRows, from, autoUpdate, devices, made] = yield* Effect.all(
+    const [about, shown, envRows, from, autoUpdate, made] = yield* Effect.all(
       [
         holder.panelAbout(record.id, record.owner),
         appObj.panel(access === "manage"),
         holder.environments(record.id),
         platformPlugins.remix().remixedFrom(workspace.id, record.id),
         viewer === null ? Effect.succeed(null) : holder.autoUpdate(viewer.email, record.id),
-        viewer === null ? Effect.succeed([]) : holder.appDevices(viewer.email, record.name),
         appObj.remixes(),
       ],
       { concurrency: 7 },
@@ -227,7 +254,7 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
                     app: r.app,
                     by: r.by,
                     at: r.at,
-                    url: frameUrl(workspaceOrigin, r.app),
+                    url: launchUrl(workspaceOrigin, r.app),
                   },
                 ],
           )
@@ -262,7 +289,7 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
           looked: made.newest.length - gone.size,
           shown: listed.flat(),
         },
-        url: frameUrl(workspaceOrigin, record.name),
+        url: launchUrl(workspaceOrigin, record.name),
         publicUrl:
           shown.published && publicHost !== ""
             ? publicUrl(workspaceOrigin, record.name, workspace.name, publicHost)
@@ -279,7 +306,6 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
         access,
         view: shown.published ? "public" : view,
         autoUpdate,
-        devices,
         publicHost: publicHost !== "",
         live: shown.live,
         details:
@@ -326,7 +352,7 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
         403,
       )
 
-    const body = yield* cappedBody(request, 2048)
+    const body = yield* cappedBody(request, PANEL_CHANGE_BYTES)
 
     if (body.kind !== "read")
       return json({ error: "The request is too large.", code: "invalid", trace }, 400)
@@ -355,19 +381,7 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
       from,
       anyway,
       autoUpdate,
-      device,
     } = asked.value
-
-    if (device !== undefined)
-      return yield* workspaces
-        .getByName(workspace.id)
-        .setAppDevice(name, viewer, device.id, device.want)
-        .pipe(
-          Effect.map((devices) => json({ devices, trace })),
-          Effect.catchTags({
-            Refused: (e) => Effect.succeed(json({ error: e.message, code: "denied", trace }, 403)),
-          }),
-        )
 
     if (autoUpdate !== undefined)
       return yield* workspaces
@@ -479,12 +493,13 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
           ? null
           : yield* apps.getByName(there.record.id).publish(change, viewer.email, trace)
 
+      // Once it's published, never before: a refused publish leaves a private app, and what private allows it, as they were.
       if (there.view === "private") {
         const answer = yield* runOperation(
           workspace,
           viewer,
           "app_visibility",
-          { app: name, view: "workspace" },
+          { app: name, view: "workspace", keep_public: true },
           trace,
           url.origin,
         )
@@ -546,7 +561,6 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
     }
 
     const panelAsked = framed[2] === "/_panel"
-    const allowStudio = studioEnabled(workspace.name)
 
     // `_ob_*` pairs (`_ob_remixed`, `_ob_discarded`) are the frame's own, so the app's page doesn't get them.
     // Every other pair reaches the page exactly as it came.
@@ -561,6 +575,9 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
     const innerOrigin = appOrigin(workspaceOrigin, name)
     const inner = `${innerOrigin}${framed[2] ?? "/"}${search}`
 
+    if (!domainless && !draft && !panelAsked && request.method === "GET")
+      return yield* storeShown(workspace, workspaceOrigin, url, name, trace, inner)
+
     const who = yield* viewerOf(false, url.host)
     const refusal = yield* admit(workspace, who, panelAsked, trace)
 
@@ -570,146 +587,107 @@ export const openGatewayPanel = (ctx: GatewayContext) => {
     const holder = workspaces.getByName(workspace.id)
     const panel = yield* holder.panelOf(name, viewer)
 
-    let draftPreview: string | null = null
-    let viewerPersonId: string | null = null
-
-    if (allowStudio && viewer !== null) {
-      const admission = yield* holder.admit(viewer)
-
-      if (admission.kind === "member") {
-        viewerPersonId = admission.person.id
-
-        if (panel === null && !panelAsked && !domainless) {
-          draftPreview = yield* platformPlugins
-            .studio()
-            .resolveDraftPreview(workspace.id, viewerPersonId, name)
-        }
-      }
-    }
-
-    if ((panel === null && draftPreview === null) || domainless)
-      return panelAsked
+    const missing = () =>
+      panelAsked
         ? json({ error: `there's no app "${name}"`, code: "missing", trace }, 404)
         : HttpServerResponse.text("Not found.\n", { status: 404 })
 
-    if (panel !== null && panel.hidden && !panelAsked)
+    if (domainless) return missing()
+
+    if (panelAsked) {
+      if (panel === null) return missing()
+
+      if (request.method === "GET")
+        return yield* panelShown(workspace, workspaceOrigin, panel, viewer, trace)
+
+      if (request.method === "POST") return yield* panelChanged(workspace, url, name, viewer, trace)
+
+      return undefined
+    }
+
+    if (panel?.hidden)
       return htmlOf(refusedPage(`${name} is private`, privateApp(name, workspace.name), trace), {
         status: 403,
         headers: WORKSPACE_PAGE,
       })
 
-    if (!panelAsked && request.method === "GET") {
-      const [sb, counts, form, wsList, liveInfo] = yield* Effect.all(
-        [
-          holder.sidebar(viewer?.email ?? null),
-          holder.navCounts(viewer, url.origin),
-          viewer === null ? Effect.succeed(null) : session.formToken(viewer.email, url.host),
-          workspacesForMenu(workspace, url, viewer),
-          panel !== null && panel.access === "manage"
-            ? apps
-                .getByName(panel.record.id)
-                .panel(false)
-                .pipe(Effect.orElseSucceed(() => null))
-            : Effect.succeed(null),
-        ],
-        { concurrency: 5 },
-      )
+    if (!draft || request.method !== "GET") return panel === null ? missing() : undefined
 
-      const hasLive = panel === null ? false : liveInfo === null ? true : liveInfo.live !== null
+    const admission =
+      studioEnabled(workspace.name) && viewer !== null ? yield* holder.admit(viewer) : null
 
-      const studioDockParts =
-        allowStudio && viewer !== null
-          ? platformPlugins
-              .internalUiSlots("shell-dock")
-              .map((slot) => slot.render(form))
-              .filter((part): part is string => part !== undefined)
-          : []
+    if (admission?.kind !== "member" || (panel !== null && panel.access !== "manage"))
+      return panel === null
+        ? missing()
+        : HttpServerResponse.redirect(
+            `/a/${encodeURIComponent(name)}${framed[2] ?? ""}${url.search}`,
+            { status: 302 },
+          )
 
-      const studioDockHtml = studioDockParts.length === 0 ? undefined : studioDockParts.join("")
+    const { person } = admission
 
-      const top: Top = {
-        switcher: workspacePicker(workspace, url),
-        workspaces: wsList,
-        viewer: viewer === null ? null : { ...viewer, avatar: sb.avatar },
-        icon: sb.icon,
-        signOut: who.session !== null,
-        sidebar: sidebarDataOf(
-          sb,
-          viewer === null ? 0 : startersList().length,
-          form,
-          counts.needs,
-          counts.requests,
-        ),
-        studioDock: studioDockHtml === undefined ? undefined : rawHtml(studioDockHtml),
-      }
+    const preview =
+      panel === null
+        ? yield* platformPlugins.studio().resolveDraftPreview(workspace.id, person.id, name)
+        : studioPreviewOf(person.id, name)
 
-      const tile = {
-        color:
-          panel !== null && panel.color !== null && /^#[0-9a-f]{6}$/.test(panel.color)
-            ? panel.color
-            : colorOfName(name),
-        icon: panel !== null ? appIconSvg(panel.icon) : null,
-      }
+    if (preview === null) return missing()
 
-      const access = panel?.access ?? "manage"
-      const canStudio = allowStudio && access === "manage" && viewerPersonId !== null
+    const [top, liveInfo] = yield* Effect.all(
+      [
+        topOf(workspace, url, who),
+        panel === null
+          ? Effect.succeed(null)
+          : apps
+              .getByName(panel.record.id)
+              .panel(false, preview)
+              .pipe(Effect.orElseSucceed(() => null)),
+      ],
+      { concurrency: 2 },
+    )
 
-      // /a/<app> is only the live version and /d/<app> is the viewer's draft in Studio: send each to the other when it
-      // has nothing to show (no live version yet, or no Studio for this viewer).
-      if (draft ? !canStudio : canStudio && !hasLive)
-        return HttpServerResponse.redirect(
-          `/${draft ? "a" : "d"}/${encodeURIComponent(name)}${framed[2] ?? ""}${url.search}`,
-          { status: 302 },
-        )
+    const isolated = liveInfo?.crossOriginIsolated === true
+    const form = top.sidebar?.form ?? (yield* session.formToken(person.email, url.host))
 
-      const studio =
-        canStudio && viewerPersonId !== null
-          ? {
-              preview: draftPreview ?? studioPreviewOf(viewerPersonId, name),
-              appOrigin: innerOrigin,
-              draftOnly: !hasLive,
-              initialOpen: draft,
-            }
-          : undefined
+    return htmlOf(
+      studioFrame(name, inner, {
+        top,
+        admin: person.role === "admin",
+        title: panel?.title ?? null,
+        form,
+        workspace: workspace.name,
+        crossOriginIsolated: isolated,
+        preview,
+        draftOnly: panel === null || liveInfo?.live === null,
+      }),
+      {
+        headers: isolated ? { ...WORKSPACE_PAGE, ...COI_HEADERS } : WORKSPACE_PAGE,
+      },
+    )
+  })
 
-      const framePanel: FramePanel =
-        studio === undefined
-          ? {
-              title: panel?.title ?? null,
-              access,
-              form: access !== "none" ? form : null,
-              workspace: workspace.name,
-              pinned: panel?.pinned ?? false,
-            }
-          : {
-              title: panel?.title ?? null,
-              access,
-              form: access !== "none" ? form : null,
-              workspace: workspace.name,
-              pinned: panel?.pinned ?? false,
-              studio,
-            }
+  const trashAction = Effect.fnUntraced(function* (
+    workspace: Workspace,
+    url: URL,
+    action: "restore" | "purge",
+    trace: string,
+  ) {
+    const who = yield* viewerOf(false, url.host)
+    const refusal = yield* admit(workspace, who, true, trace)
 
-      return htmlOf(appFrame(name, inner, framePanel, { top, admin: sb.admin, tile }), {
-        headers: WORKSPACE_PAGE,
-      })
-    }
+    if (refusal !== undefined) return refusal
 
-    if (panel === null)
-      return json({ error: `there's no app "${name}"`, code: "missing", trace }, 404)
+    const actor = who.checked ? null : who.viewer
 
-    if (panelAsked && request.method === "GET")
-      return yield* panelShown(workspace, workspaceOrigin, panel, viewer, trace)
-
-    if (panelAsked && request.method === "POST")
-      return yield* panelChanged(workspace, url, name, viewer, trace)
-
-    return undefined
+    return action === "restore"
+      ? yield* appRestored(workspace, url, actor, trace)
+      : yield* appPurged(workspace, url, actor, trace)
   })
 
   return {
     storeShown,
     secretRoute,
     framedRoute,
+    trashAction,
   }
 }

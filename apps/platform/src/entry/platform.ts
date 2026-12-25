@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect"
 import Gateway from "../gateway/index.ts"
 import {
   bootPlatformProfile,
+  platformPlugins,
   reloadPlugins,
   sealFileStore,
   startPlatformPlugins,
@@ -31,6 +32,8 @@ else
   })
 
 await Runtime.startExport()
+
+Runtime.installVirtualClock()
 
 // OPENBELT_JOURNAL: record what objects' turns read, for scripts/replay.ts. Nothing otherwise.
 Runtime.startJournal()
@@ -85,6 +88,8 @@ const host = await Runtime.startHost({ namespace })
 
 Runtime.sweepStoreEvery()
 
+Runtime.sweepBlobCacheEvery()
+
 process.send?.({ t: "ready" } satisfies StartMessage)
 
 await go.promise
@@ -97,6 +102,10 @@ const server = Runtime.serve({
   host,
   worker,
 })
+
+if (process.env["OPENBELT_PROCESS"] === "0")
+  for (const observer of platformPlugins.dataObservers())
+    await Effect.runPromise(Runtime.observed(observer.ready))
 
 Runtime.stopOnSignals(server, stopPlatformPlugins)
 

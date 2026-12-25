@@ -133,7 +133,18 @@ Generated from `apps/platform/src/objects/mcp/management.ts`:
 | `ai_workspace_key_set`                | Get the browser link and CLI command to save a workspace-shared BYOK AI provider API key (openai, anthropic, gemini, opencode, or custom).                      |
 | `ai_workspace_openrouter_connect`     | Start connecting a workspace-shared OpenRouter account via OAuth PKCE.                                                                                          |
 | `ai_workspace_status`                 | Inspect the workspace-shared AI provider configuration (provider, label, model, and credit summary, never raw API keys).                                        |
+| `app_collection`                      | Put an app in one of your collections on Apps, or take it out, by the collection's name.                                                                        |
+| `app_device`                          | Save or remove an app in your workspace device lists.                                                                                                           |
+| `app_purge`                           | Permanently delete an app currently in Trash right away instead of waiting 30 days.                                                                             |
+| `app_restore`                         | Restore a recently deleted app from Trash (within 30 days of deletion), bringing back its URL, versions, data, files, and schedules.                            |
+| `app_trash`                           | List recently deleted apps in Trash (kept for 30 days before permanent deletion) that you can restore with app_restore or permanently purge with app_purge.     |
 | `app_visibility`                      | Set who in the workspace can view an app: private (owner and workspace admins only) or workspace (every member).                                                |
+| `automation_ask`                      | Ask your personal model to draft an automation from a message.                                                                                                  |
+| `automation_retry`                    | Retry the latest failed run using its updated timestamp from automations_list.                                                                                  |
+| `automation_run`                      | Queue one extra run of an active scheduled agent without changing its schedule.                                                                                 |
+| `automation_save`                     | Save a schedule by ID (lowercase alphanumeric, letter first, 21 max).                                                                                           |
+| `automation_set_paused`               | Pause or resume an automation by ID.                                                                                                                            |
+| `automations_list`                    | List your automations, instructions, pause state and recent runs.                                                                                               |
 | `connection_access_explain`           | Check a person's effective access and explain why they can or cannot use a connection tool, optionally through an app.                                          |
 | `connection_access_request`           | Ask workspace admins for read or all access to a connection.                                                                                                    |
 | `connection_access_request_cancel`    | Withdraw your pending request for more access to a connection.                                                                                                  |

@@ -93,6 +93,7 @@ export const PALETTE_ICONS = [
   "inbox",
   "grid",
   "settings",
+  "workflow",
   "users",
   "plug",
   "bot",
@@ -112,21 +113,8 @@ export const PALETTE_ICONS = [
   "arrowRight",
 ] as const
 
-/** The app a frame shows: its name, whether its panel shows (anyone who can see more than the page) and whether they manage it. */
-export type PaletteApp = {
-  readonly name: string
-  readonly title?: string | null
-  readonly panel: boolean
-  readonly manage: boolean
-}
-
-/**
- * The palette's script, on any page with `[data-palette]` or a frame: installed once per window (a tab switch runs a page's scripts
- * again), drawn into the page on its first open. `app` is the app a frame shows, or null on OpenBelt's own pages.
- */
-export const paletteJs = (app: PaletteApp | null, icons: Readonly<Record<string, string>>) =>
+export const paletteJs = (icons: Readonly<Record<string, string>>) =>
   renderClient(paletteSource, {
-    __PALETTE_APP__: JSON.stringify(app).replaceAll("<", "\\u003c"),
     __PALETTE_ICONS__: JSON.stringify(icons).replaceAll("<", "\\u003c"),
     __PALETTE_TYPOS__: typos.toString(),
   })

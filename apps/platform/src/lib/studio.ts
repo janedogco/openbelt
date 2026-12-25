@@ -1,7 +1,14 @@
 // Shared Studio config, deterministic actor/preview IDs, prompt slugging, and AgentDO RPC types.
 // Lives in Layer 1 (`platform-lib`) so McpDO, AgentDO, and Gateway share them with zero import cycles.
 import { createHash } from "node:crypto"
-import { appNameProblem, isSlug, type Refused, WorkspaceId, WorkspaceName } from "@openbelt/model"
+import {
+  AgentApps,
+  appNameProblem,
+  isSlug,
+  type Refused,
+  WorkspaceId,
+  WorkspaceName,
+} from "@openbelt/model"
 import * as Runtime from "@openbelt/runtime"
 import * as Config from "effect/Config"
 import type * as Effect from "effect/Effect"
@@ -125,7 +132,22 @@ export const slugCandidatesFor = (
   return candidates
 }
 
+export const StudioMatch = Schema.Struct({
+  name: Schema.String,
+  title: Schema.NullOr(Schema.String),
+  description: Schema.String,
+  shot: Schema.NullOr(Schema.String),
+})
+
+export const StudioSelection = Schema.Struct({
+  account: Schema.NonEmptyString.check(Schema.isMaxLength(100)),
+  provider: Schema.NonEmptyString.check(Schema.isMaxLength(80)),
+  model: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9.:_/-]{1,100}$/)),
+})
+
 export const AgentAboutSchema = Schema.Struct({
+  selection: Schema.optionalKey(Schema.NullOr(StudioSelection)),
+  searchApps: Schema.optionalKey(AgentApps),
   workspace: Schema.Struct({ id: WorkspaceId, name: WorkspaceName }),
   app: Schema.String,
   person: Schema.Struct({ id: Schema.String, email: Schema.String }),
@@ -134,11 +156,35 @@ export const AgentAboutSchema = Schema.Struct({
 
 export type AgentAbout = typeof AgentAboutSchema.Type
 
+export const STUDIO_IMAGE_MAX_COUNT = 6
+
+export const STUDIO_IMAGE_MAX_BYTES = 1_500_000
+
+const STUDIO_IMAGE_MIMES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const
+
+export const StudioImageId = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{8,64}$/))
+
+export const StudioImageSchema = Schema.Struct({
+  mimeType: Schema.Literals(STUDIO_IMAGE_MIMES),
+  data: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2_100_000)),
+  name: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+})
+
+export type StudioImage = typeof StudioImageSchema.Type
+
+const StudioItemImageSchema = Schema.Struct({
+  id: Schema.String,
+  mimeType: Schema.String,
+})
+
+export type StudioItemImage = typeof StudioItemImageSchema.Type
+
 const StudioItemSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("you"),
     id: Schema.String,
     text: Schema.String,
+    images: Schema.optionalKey(Schema.Array(StudioItemImageSchema)),
   }),
   Schema.Struct({
     kind: Schema.Literal("thought"),
@@ -152,6 +198,7 @@ const StudioItemSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("step"),
+    matches: Schema.optionalKey(Schema.Array(StudioMatch)),
     id: Schema.String,
     tool: Schema.String,
     label: Schema.String,
@@ -204,7 +251,17 @@ export type StudioAgentRpc<R = never> = {
     text: string,
     requestId: string,
     busy: "steer" | "queue",
+    images?: ReadonlyArray<StudioImage>,
+    imageIds?: ReadonlyArray<string>,
   ) => Effect.Effect<StudioSayResult, Refused, R>
+  readonly stageImage: (
+    image: StudioImage,
+  ) => Effect.Effect<{ readonly id: string; readonly mimeType: string }, Refused, R>
+  readonly deleteStagedImage: (id: string) => Effect.Effect<{ readonly ok: true }, never, R>
+  readonly image: (
+    entryId: string,
+    index: number,
+  ) => Effect.Effect<{ readonly data: string; readonly mimeType: string } | null, never, R>
   readonly stop: () => Effect.Effect<StudioView, never, R>
   readonly archive: () => Effect.Effect<{ readonly ok: true }, never, R>
 }

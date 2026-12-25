@@ -1,3 +1,5 @@
+import type { DeviceTarget } from "../../lib/device-apps.ts"
+import type { AppCollections } from "../../objects/workspace/app-collections.ts"
 import type { Plan } from "@openbelt/model"
 import type { AppCategory, ClassificationSource } from "@openbelt/model/categories"
 import type { Sort } from "../../objects/workspace/directory.ts"
@@ -6,6 +8,7 @@ import type { Inside } from "../../objects/workspace/starters.ts"
 import type { ArchivedDraft } from "../../plugins/contracts/index.ts"
 
 export type Card = {
+  readonly unopened?: boolean
   readonly name: string
   /** Its openbelt.json "title", or null to show its URL slug. */
   readonly title: string | null
@@ -14,6 +17,7 @@ export type Card = {
   readonly created: string
   readonly updated: string | null
   readonly shot: string | null
+  readonly backgrounds?: string | null
   /** The tint behind its picture, as CSS: its own colour or its name's (colors.ts). */
   readonly color: string
   /** Its Lucide icon's `<svg>` (app-icons.ts), or null for its first letter. */
@@ -33,19 +37,21 @@ export type Card = {
 
 /** What the home page shows: one page of the apps asked for, out of `total`; `next` is where the next page starts. */
 export type Gallery = {
+  readonly availableDevices: readonly DeviceTarget[]
   readonly cards: ReadonlyArray<Card>
   readonly total: number
   readonly next: number | null
-  /** The apps the viewer opened last, newest first, each with when (ISO): Jump back in. */
-  readonly jump: ReadonlyArray<{ readonly card: Card; readonly opened: string }>
+  readonly filter: "new" | "recent" | "pinned" | DeviceTarget | null
   readonly q: string
   readonly sort: Sort
   /** Active category filter (?category=), or null for All apps. */
   readonly category: AppCategory | null
   /** Non-empty categories in canonical order with counts visible to the viewer. */
   readonly categories: ReadonlyArray<{ readonly id: AppCategory; readonly count: number }>
-  /** Apps' New strip: the newest apps made. */
-  readonly newest: ReadonlyArray<Card>
+  readonly collection: string | null
+  readonly directory: boolean
+  readonly fromDirectory?: boolean
+  readonly collections: AppCollections | null
 }
 
 export type PluginBanner = {
@@ -81,8 +87,8 @@ export type Home = {
   readonly gallery: Gallery
   /** People who asked to join and aren't invited yet, shown to an admin. */
   readonly asks: ReadonlyArray<string>
-  /** Which tab on Apps: the workspace's apps (all, or only the viewer's with `mine`), the starter apps anyone can add, or archived Studio drafts. */
-  readonly tab: "apps" | "starters" | "archived"
+  /** Which tab on Apps: the workspace's apps (all, or only the viewer's with `mine`), the starter apps anyone can add, archived Studio drafts, or Trash. */
+  readonly tab: "apps" | "starters" | "archived" | "trash"
   readonly mine: boolean
   readonly admin: boolean
   /** Open the Change sheet for this app as the page loads (?change=<app>, from Change on its store page or panel). */
@@ -97,10 +103,24 @@ export type Home = {
   readonly aiConnected?: boolean | undefined
   /** Archived unsaved Studio drafts shown on Apps → Archived. */
   readonly archived?: ReadonlyArray<ArchivedDraft> | undefined
+  /** Soft-deleted apps kept in Trash for 30 days, shown on Apps → Trash. */
+  readonly trash?: ReadonlyArray<TrashedApp> | undefined
   /** Pinned apps, newest apps and nav counts for the workspace sidebar. */
   readonly sidebar: SidebarData
   /** Structured SafeHtml banners contributed by platform plugins for the workspace-banner slot. */
   readonly pluginBanners?: ReadonlyArray<PluginBanner> | undefined
+}
+
+/** One recently deleted app shown on the Trash tab. */
+export type TrashedApp = {
+  readonly id: string
+  readonly name: string
+  readonly title: string | null
+  readonly color: string
+  /** Its Lucide icon's `<svg>` (app-icons.ts), or null for its first letter. */
+  readonly icon: string | null
+  readonly deletedAt: string
+  readonly purgeAt: string
 }
 
 /** One app row inside the workspace sidebar (Pinned or New). */
@@ -156,8 +176,8 @@ export type Place =
   | "apps"
   | "build"
   | "you"
-  | "devices"
   | "appearance"
+  | "devices"
   | "people"
   | "connections"
   | "agents"
@@ -202,6 +222,15 @@ export type Top = {
 
 /** What an app's store page shows: the app, who made it, its live version and who can open it. */
 export type Store = {
+  readonly launch: {
+    readonly expanded: boolean
+    readonly src: string
+    readonly devices: readonly { target: DeviceTarget; added: boolean }[]
+    readonly pinned: boolean
+    readonly related: ReadonlyArray<Card>
+    readonly edit: string
+    readonly crossOriginIsolated: boolean
+  }
   readonly workspace: string
   readonly workspaceOrigin: string
   readonly top: Top

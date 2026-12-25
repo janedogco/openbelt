@@ -28,6 +28,7 @@ import type {
   PromiseAuditSink,
   PromisePluginAppCapability,
   PromiseStorage,
+  PromiseWorkspaceAccess,
   ProtocolRead,
   ProtocolReadOptions,
   RawCatalogFeedEntry,
@@ -173,7 +174,10 @@ export type PromisePluginHost<Config = Json | undefined> = {
     tool: Omit<PluginMcpTool, "handle"> & {
       readonly handle: (
         args: Readonly<Record<string, Json>>,
-        ctx: Omit<PluginMcpToolContext, "storage"> & { readonly storage: PromiseStorage },
+        ctx: Omit<PluginMcpToolContext, "storage" | "workspace"> & {
+          readonly storage: PromiseStorage
+          readonly workspace: PromiseWorkspaceAccess
+        },
       ) => Promise<Json> | Json
     },
   ) => void
@@ -181,7 +185,10 @@ export type PromisePluginHost<Config = Json | undefined> = {
     prompt: Omit<PluginMcpPrompt, "render"> & {
       readonly render: (
         args: Readonly<Record<string, string>>,
-        ctx: Omit<PluginMcpToolContext, "storage"> & { readonly storage: PromiseStorage },
+        ctx: Omit<PluginMcpToolContext, "storage" | "workspace"> & {
+          readonly storage: PromiseStorage
+          readonly workspace: PromiseWorkspaceAccess
+        },
       ) => Promise<ReadonlyArray<PluginMcpPromptMessage>> | ReadonlyArray<PluginMcpPromptMessage>
     },
   ) => void

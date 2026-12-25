@@ -36,6 +36,17 @@ export const AiProviderIdSchema = Schema.String.check(
 
 export type AiProviderId = typeof AiProviderIdSchema.Type
 
+export const AutomationProvider = Schema.Literals([
+  "chatgpt",
+  "opencode",
+  "openai",
+  "openrouter",
+  "anthropic",
+  "gemini",
+])
+
+export const isAutomationProvider = Schema.is(AutomationProvider)
+
 export const AiScopeSchema = Schema.Literals(["personal", "workspace"])
 
 export type AiScope = typeof AiScopeSchema.Type

@@ -154,9 +154,12 @@ export const openLive = (hooks: Hooks) => {
   const entries = new Map<string, Entry>()
   let rebuilt = false
 
-  const send = (socket: Runtime.Socket, body: Readonly<Record<string, Json>>) =>
+  const send = (
+    socket: Runtime.Socket,
+    body: { readonly sub: string } & Readonly<Record<string, Json>>,
+  ) =>
     socket
-      .send(JSON.stringify({ type: "query", ...body }))
+      .sendLatest(`q:${body.sub}`, JSON.stringify({ type: "query", ...body }))
       .pipe(Effect.catchDefect(() => Effect.sync(() => drop(socket, undefined))))
 
   const current = (entry: Entry) => entries.get(entry.key) === entry

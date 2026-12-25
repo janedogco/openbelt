@@ -42,6 +42,7 @@ export type AiReach = {
 export type ResolvedAiAuth =
   | {
       readonly kind: "siwc"
+      readonly model?: string | null
       readonly accessToken: string
       readonly baseUrl: string
       readonly email: string | null
@@ -185,6 +186,7 @@ export type AiFeature = {
     personEmail: string,
     workspaceOrigin: string,
     returnTo: string,
+    selection?: { provider: string; account?: string | undefined; model?: string },
   ) => Effect.Effect<AiResolveAgentResult>
   readonly runtime: AiRuntime
   readonly openGateway: (deps: AiGatewayDeps) => Effect.Effect<AiGatewayHandle>

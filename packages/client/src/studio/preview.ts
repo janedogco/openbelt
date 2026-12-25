@@ -1,10 +1,12 @@
 // Cross-origin 2-slot double-buffered preview host + scriptless in-place streaming draft overlay.
+// On a new app's first build the blank pane is a dot orb (orb.ts) that builds the streamed draft in as it arrives.
 // Keeps Slot 0 as the original server-rendered <iframe> so frame-host.browser.js stays intact on exit,
 // swaps follow-up draft builds offscreen in Slot 1 with zero flash frames, and patches partial
 // streaming HTML in place inside a persistent `sandbox="allow-same-origin"` (no allow-scripts) overlay.
 
+import { mountDraftOrb } from "./orb.ts"
+
 export type LoadLiveOptions = {
-  readonly forceReload?: boolean
   readonly animate?: boolean
   readonly beforeSwap?: () => void
 }
@@ -20,6 +22,7 @@ export type PreviewHost = {
   readonly loadLive: (liveSrc: string, options?: LoadLiveOptions) => void
   readonly patchStreamingHtml: (rawHtml: string) => void
   readonly clearStreamingHtml: () => void
+  readonly setStep: (step: string | null) => void
   readonly destroy: () => void
 }
 
@@ -85,10 +88,12 @@ export const createPreviewHost = (appOrigin: string): PreviewHost => {
 
   const activeSlotOf = (): 0 | 1 => (frameState.kind === "draft" ? frameState.activeSlot : 0)
 
-  const hideBlank = () => {
-    const blank = document.getElementById("studio-blank")
+  const blankEl = document.getElementById("studio-blank")
+  const orb = blankEl === null ? null : mountDraftOrb(blankEl)
 
-    if (blank !== null) blank.hidden = true
+  const hideBlank = () => {
+    if (orb !== null) orb.finish()
+    else if (blankEl !== null) blankEl.hidden = true
   }
 
   const ensureStacked = () => {
@@ -116,7 +121,26 @@ export const createPreviewHost = (appOrigin: string): PreviewHost => {
     return el
   }
 
+  let heldClear: ReturnType<typeof setTimeout> | undefined
+
   const clearStreamingHtml = () => {
+    // The orb's streamed page stays up when its stream ends, so the pane doesn't flash empty before the draft loads.
+    if (orb?.active() === true && orb.building()) {
+      heldClear ??= setTimeout(() => {
+        heldClear = undefined
+        clearNow()
+      }, SWAP_FALLBACK_MS)
+
+      return
+    }
+
+    clearNow()
+  }
+
+  const clearNow = () => {
+    clearTimeout(heldClear)
+    heldClear = undefined
+
     switch (draftOverlay.kind) {
       case "none":
         return
@@ -124,11 +148,13 @@ export const createPreviewHost = (appOrigin: string): PreviewHost => {
       case "loading":
         draftOverlay.pendingHtml = null
         draftOverlay.frame.classList.remove("visible")
+        orb?.reset()
 
         return
 
       case "ready": {
         draftOverlay.frame.classList.remove("visible")
+        orb?.reset()
         const doc = draftOverlay.frame.contentDocument
 
         if (doc !== null) {
@@ -188,10 +214,11 @@ export const createPreviewHost = (appOrigin: string): PreviewHost => {
     const hasVisible =
       hasBody && ((doc.body.textContent ?? "").trim().length > 0 || doc.body.childElementCount > 0)
 
-    if (hasVisible) {
-      frame.classList.add("visible")
-      hideBlank()
-    }
+    if (!hasVisible) return
+    frame.classList.add("visible")
+
+    if (orb?.active() === true) orb.patch(doc)
+    else hideBlank()
   }
 
   const ensureDraftOverlay = (): DraftOverlayState => {
@@ -233,6 +260,8 @@ export const createPreviewHost = (appOrigin: string): PreviewHost => {
   }
 
   const patchStreamingHtml = (rawHtml: string) => {
+    clearTimeout(heldClear)
+    heldClear = undefined
     const overlay = ensureDraftOverlay()
 
     switch (overlay.kind) {
@@ -401,10 +430,9 @@ export const createPreviewHost = (appOrigin: string): PreviewHost => {
   const loadLive = (liveSrc: string, options?: LoadLiveOptions) => {
     if (container === null || slot0 === null) return
 
-    const forceReload = options?.forceReload === true
     const animate = options?.animate === true
     const beforeSwap = options?.beforeSwap
-    const warm = !forceReload && slot0State.kind === "live" && slot0State.src === liveSrc
+    const warm = slot0State.kind === "live" && slot0State.src === liveSrc
 
     delete container.dataset.previewing
     const token = ++loadToken
@@ -469,8 +497,9 @@ export const createPreviewHost = (appOrigin: string): PreviewHost => {
 
   const destroy = () => {
     removeEventListener("openbelt:theme", onTheme)
+    orb?.destroy()
     loadToken += 1
-    clearStreamingHtml()
+    clearNow()
 
     if (draftOverlay.kind !== "none") draftOverlay.frame.remove()
 
@@ -490,6 +519,7 @@ export const createPreviewHost = (appOrigin: string): PreviewHost => {
     loadLive,
     patchStreamingHtml,
     clearStreamingHtml,
+    setStep: (step) => orb?.setStep(step),
     destroy,
   }
 }

@@ -1,9 +1,10 @@
-import { createDesktopBridge } from "./desktop.js"
-import { closeShare, openShare, sharePop, shareValue, toggled, visitors } from "./share.js"
-import { buildTitles, buildViewMeta, createState, detectMobile, esc } from "./state.js"
+import { bindAppMenu, bindPageMotion } from "./mobile.ts"
+import { attachMobileSheet } from "../shared/sheet.ts"
+import { closeShare, sharePop, toggled, visitors } from "./share.js"
+import { appLabelOf, buildTitles, buildViewMeta, createState, esc } from "./state.js"
 import { renderData, renderLogs, renderStats } from "./views-data-logs.js"
 import { createHistoryActions, drawBar, renderHistory } from "./views-history.js"
-import { renderAbout, renderDevices, renderRemixes, renderRoot } from "./views-info.js"
+import { launchAbout, launchSettings, launchManage, renderRemixes } from "./views-info.js"
 
 /**
  * @typedef {import("./state.js").PanelConfig} PanelConfig
@@ -11,49 +12,47 @@ import { renderAbout, renderDevices, renderRemixes, renderRoot } from "./views-i
  */
 
 const init = () => {
+  const launcher = document.querySelector("dialog.launcher")
+  const aside = launcher?.querySelector("aside")
+
+  if (!launcher || !aside?.dataset.panel) return
   /** @type {PanelConfig} */
-  const C = JSON.parse(document.getElementById("panel-config")?.textContent ?? "{}")
+  const C = JSON.parse(aside.dataset.panel)
 
   /** @type {Record<string, string>} */
   const I = C.icons
   const panel = document.getElementById("panel")
-  const shell = document.getElementById("ob-shell")
-  const toggle = document.getElementById("panel-toggle")
-  const frame = /** @type {HTMLElement | null} */ (document.querySelector(".frame"))
+  const toggle = aside.querySelector('[data-page="preferences"]')
+  const frame = /** @type {HTMLElement | null} */ (launcher.querySelector(".frame"))
   const inner = frame?.querySelector("iframe") ?? null
 
   if (!panel || !toggle || !frame || !inner) return
 
+  const template = aside.querySelector("template[data-install]")
+
+  const install =
+    template instanceof HTMLTemplateElement ? template.content.firstElementChild : null
+
   const S = createState()
-
-  // The Share popover hangs under the app's name (the name menu's Share opens it); a sheet on a phone.
-  const pop = document.createElement("div")
-
-  pop.className = "sharepop"
-  pop.setAttribute("role", "dialog")
-  pop.setAttribute("aria-label", "Share")
-  pop.hidden = true
-
-  const scrim = document.createElement("div")
-
-  scrim.className = "share-scrim"
-  scrim.hidden = true
-  document.querySelector(".namemenu")?.append(pop)
-  document.body.append(scrim)
 
   const bar = document.createElement("div")
 
   bar.className = "pvbar"
 
   const narrow = matchMedia("(max-width: 720px)")
-  const mobile = detectMobile()
   const manage = C.access === "manage"
   const viewMeta = buildViewMeta(C.workspace)
   const titles = buildTitles(manage)
-  const chev = (I.right ?? "").replace('class="icon"', 'class="icon chev"')
 
-  const close =
-    '<button class="iconbtn" data-act="close" aria-label="Close">' + I.panel + "</button>"
+  titles.install = { id: "install", title: "Install", icon: "download" }
+  titles.preferences = { id: "preferences", title: "Preferences", icon: "settings" }
+
+  if (manage) {
+    titles.manage = { id: "manage", title: "Manage app", icon: "users" }
+    titles.access = { id: "access", title: "Access", icon: "users" }
+  }
+
+  const chev = (I.right ?? "").replace('class="icon"', 'class="icon chev"')
 
   const back = '<button class="iconbtn" data-act="back" aria-label="Back">' + I.left + "</button>"
 
@@ -63,13 +62,11 @@ const init = () => {
     icons: I,
     state: S,
     manage,
-    mobile,
     narrow,
     viewMeta,
     titles,
     chev,
     back,
-    close,
     frame,
     inner,
     bar,
@@ -77,14 +74,15 @@ const init = () => {
     load: () => load(),
   }
 
-  const desktop = createDesktopBridge(ctx)
   const historyActions = createHistoryActions(ctx)
 
   /** @type {Record<string, (d: any) => string>} */
   const PAGE = {
-    about: (d) => renderAbout(ctx, d),
+    about: (d) => launchAbout(ctx, d),
+    preferences: () => launchSettings(ctx),
+    manage: (d) => (manage ? launchManage(ctx, d) : ""),
+    access: () => (manage ? sharePop(ctx) : ""),
     visitors: (d) => visitors(ctx, d),
-    devices: (d) => renderDevices(ctx, d, desktop.getLocalHost()),
     remixes: (d) => renderRemixes(ctx, d),
     history: (d) => renderHistory(ctx, d),
     data: (d) => renderData(ctx, d),
@@ -97,44 +95,69 @@ const init = () => {
     const t = titles[id]
     const draw = PAGE[id]
 
-    const body = S.error
-      ? '<p class="note error">' + esc(S.error) + "</p>"
-      : !S.data
-        ? '<p class="note">Loading</p>'
-        : draw
-          ? draw(S.data)
-          : ""
+    const body =
+      id === "install"
+        ? ""
+        : S.error
+          ? '<p class="note error">' + esc(S.error) + "</p>"
+          : !S.data
+            ? '<p class="note">Loading</p>'
+            : draw
+              ? draw(S.data)
+              : ""
 
     return (
       '<div class="page"><div class="ph">' +
       back +
       "<h2>" +
-      (t ? I[t.icon] + t.title : "") +
+      (t?.title ?? "") +
       "</h2>" +
-      close +
+      "<small>" +
+      esc(appLabelOf(ctx)) +
+      "</small>" +
       '</div><div class="pb">' +
       body +
       "</div></div>"
     )
   }
 
+  const pageMotion = bindPageMotion(aside)
+
   const render = () => {
-    toggle.setAttribute("aria-expanded", String(S.open))
+    const previous = panel.dataset.current
 
-    if (S.open && S.nav[S.nav.length - 1] === "devices") desktop.askLocal()
+    S.open = S.nav.length > 0
 
-    if (shell) shell.classList.toggle("panel-open", S.open)
+    if (S.open && !previous && launcher.querySelector('#launch-actions[aria-expanded="true"]')) {
+      aside.style.setProperty("--sheet-height", aside.getBoundingClientRect().height + "px")
+    }
+
+    panel.dataset.current = S.nav.at(-1) ?? ""
+    const audience = launcher.querySelector("[data-audience]")
+
+    if (audience && S.data)
+      audience.textContent =
+        S.data.view === "private" ? "Only owner" : S.data.view === "public" ? "Anyone" : "Workspace"
 
     panel.classList.toggle("open", S.open)
-    panel.innerHTML = S.open
-      ? S.nav.length
-        ? page(S.nav[S.nav.length - 1] ?? "")
-        : renderRoot(ctx)
-      : ""
-    pop.hidden = !S.share
-    scrim.hidden = !S.share
-    pop.innerHTML = S.share ? sharePop(ctx) : ""
-    shareValue(ctx)
+    panel.innerHTML = S.open ? page(S.nav.at(-1) ?? "") : ""
+    const pageId = panel.dataset.current
+
+    if (pageId === "install" && install) panel.querySelector(".pb")?.append(install)
+
+    if (pageId !== previous) {
+      aside.scrollTop = 0
+      pageMotion?.move(S.nav.length)
+
+      const focus = pageId
+        ? panel.querySelector('[data-act="back"]')
+        : previous === "about"
+          ? aside.querySelector('[aria-controls="launch-menu"]')
+          : aside.querySelector('[data-page="' + previous + '"]')
+
+      if (focus instanceof HTMLElement) focus.focus({ preventScroll: true })
+    }
+
     drawBar(ctx)
   }
 
@@ -249,56 +272,10 @@ const init = () => {
     if (!S.data) fetchPanel(false).catch(() => {})
   }
 
-  const nameBtn = document.getElementById("name-btn")
-
-  for (const trigger of [toggle, nameBtn]) {
-    if (!trigger) continue
-
-    trigger.addEventListener("mouseover", warmPanel, { ...sig, passive: true })
-    trigger.addEventListener("focusin", warmPanel, sig)
-    trigger.addEventListener("pointerdown", warmPanel, sig)
-  }
-
-  nameBtn?.addEventListener("click", () => {
-    if (S.data) shareValue(ctx)
-    else if (manage) {
-      load()
-        .then(() => {
-          shareValue(ctx)
-
-          return undefined
-        })
-        .catch(() => {})
-    }
-  })
-  scrim.addEventListener(
-    "click",
-    () => {
-      if (S.share && !S.saving) {
-        closeShare(S)
-        render()
-      }
-    },
-    sig,
-  )
-  document.addEventListener(
-    "pointerdown",
-    (e) => {
-      if (
-        S.share &&
-        !S.saving &&
-        e.target instanceof Element &&
-        !e.target.closest(".sharepop, #name-share, .share-scrim")
-      ) {
-        closeShare(S)
-        render()
-      }
-    },
-    sig,
-  )
-
+  toggle.addEventListener("mouseover", warmPanel, { ...sig, passive: true })
+  toggle.addEventListener("focusin", warmPanel, sig)
+  toggle.addEventListener("pointerdown", warmPanel, sig)
   narrow.addEventListener("change", () => render(), sig)
-  desktop.startPolling(signal)
 
   document.addEventListener(
     "click",
@@ -309,31 +286,24 @@ const init = () => {
 
       const t = /** @type {HTMLElement | null} */ (target.closest("[data-act]"))
 
-      if (!t) return
+      if (!t || !launcher.contains(t)) return
 
       const act = t.dataset.act
 
-      if (act === "toggle") {
-        S.open = !S.open
-        S.nav = []
-        closeShare(S)
+      if (act === "back") {
+        if (S.vis) S.vis = false
+        else {
+          S.nav.pop()
+          closeShare(S)
+        }
 
-        if (S.open) load().catch(() => {})
-
-        render()
-      } else if (act === "close") {
-        S.open = false
-        S.nav = []
-        render()
-      } else if (act === "back") {
-        S.nav.pop()
         S.saveError = null
         render()
       } else if (act === "go") {
+        if (!S.nav.length && t.dataset.page !== "install") load().catch(() => {})
+        pageMotion?.remember()
         S.nav.push(t.dataset.page ?? "")
         render()
-      } else if (act === "share") {
-        openShare(ctx)
       } else if (act === "vis") {
         S.vis = true
         render()
@@ -359,22 +329,32 @@ const init = () => {
         const k = t.dataset.value ?? null
 
         S.pending = k === S.data.view ? null : k
+        S.offered = S.pending === "public" && S.data.details ? S.data.details.public || {} : null
         S.secrets = null
         S.saveError = null
         render()
       } else if (act === "cancel" && !S.saving) {
         S.pending = null
+        S.offered = null
         S.secrets = null
         S.saveError = null
         render()
       } else if ((act === "confirm" || act === "anyway") && S.data && S.pending) {
         const before = S.data.publicUrl || S.data.url
 
-        save(act === "anyway" ? { view: S.pending, anyway: true } : { view: S.pending }, "view")
+        save(
+          Object.assign(
+            { view: S.pending },
+            S.offered ? { public: S.offered } : {},
+            act === "anyway" ? { anyway: true } : {},
+          ),
+          "view",
+        )
           .then(() => {
             if (S.saveError || S.secrets) return undefined
 
             S.pending = null
+            S.offered = null
 
             if ((S.data.publicUrl || S.data.url) !== before) {
               S.fresh = true
@@ -390,6 +370,12 @@ const init = () => {
             return undefined
           })
           .catch(() => {})
+      } else if ((act === "op" || act === "fn") && S.data && S.offered) {
+        S.offered =
+          act === "op"
+            ? toggled(S, "op", t.dataset.c ?? "", t.dataset.op)
+            : toggled(S, "fn", t.dataset.f ?? "")
+        render()
       } else if (act === "op" && S.data) {
         save(
           { public: toggled(S, "op", t.dataset.c ?? "", t.dataset.op) },
@@ -478,12 +464,6 @@ const init = () => {
             S.updating = false
             render()
           })
-      } else if (act === "connect-install") {
-        desktop.handleConnectInstall(event)
-      } else if (act === "device") {
-        desktop.handleDevice(t, event)
-      } else if (act === "install") {
-        desktop.handleInstall()
       } else if (act === "copy") {
         navigator.clipboard
           .writeText(t.dataset.url ?? "")
@@ -514,43 +494,54 @@ const init = () => {
 
   // ⌘K opens one of the panel's pages, or Who can view it on its first page (palette.ts).
   window.openbeltPanel = (id) => {
-    if (id === "who") {
-      openShare(ctx)
+    const expand = launcher.querySelector("#launch-expand")
+    const actions = launcher.querySelector("#launch-actions")
 
-      return
-    }
+    if (
+      expand instanceof HTMLElement &&
+      expand.offsetWidth &&
+      launcher.classList.contains("is-expanded")
+    )
+      expand.click()
+
+    if (actions instanceof HTMLElement && actions.offsetWidth)
+      actions.setAttribute("aria-expanded", "true")
 
     S.open = true
     closeShare(S)
     S.saveError = null
-    S.nav = [id]
+    S.nav = id !== "about" ? ["manage", id === "who" ? "access" : id] : [id]
     load().catch(() => {})
     render()
   }
 
-  document.addEventListener(
-    "keydown",
-    (event) => {
-      if (event.key !== "Escape") return
+  bindAppMenu(launcher, signal)
+  const palette = window.openbeltPalette
+  const grip = aside.querySelector(".launch-grip")
+  const actions = launcher.querySelector("#launch-actions")
 
-      if (S.share) {
-        if (!S.saving) {
-          closeShare(S)
+  if (grip instanceof HTMLElement && actions instanceof HTMLElement) {
+    const sheet = attachMobileSheet({
+      sheet: aside,
+      grip,
+      actions,
+      onHidden: () => {
+        if (S.nav.at(-1) === "install") {
+          S.nav.pop()
           render()
         }
+      },
+    })
 
-        return
-      }
+    signal?.addEventListener("abort", sheet.destroy)
+  }
 
-      if (!S.open) return
-
-      if (S.nav.length) S.nav.pop()
-      else S.open = false
-
-      render()
-    },
-    sig,
-  )
+  if (palette) palette.app = { name: C.app, title: C.title ?? null, manage }
+  signal?.addEventListener("abort", () => {
+    if (palette) palette.app = null
+    delete window.openbeltPanel
+    delete window.openbeltPanelData
+  })
 }
 
 init()

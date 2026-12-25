@@ -22,7 +22,7 @@ import {
 } from "@openbelt/model"
 import { exposes } from "../../lib/public.ts"
 import type { AppRealtime } from "./realtime.ts"
-import { PUBLIC_RULE, UNREADABLE } from "@openbelt/model/rules"
+import { PUBLIC_RULE, UNREADABLE, VISITORS_CANT } from "@openbelt/model/rules"
 import type { StoredConfig } from "./versions.ts"
 import type { AppBase } from "./context.ts"
 import {
@@ -157,7 +157,7 @@ export const openHttpDataHandlers = (base: AppBase, deps: HttpDataDeps) => {
     const minute = Math.floor(now / 60_000)
     // A check's report doesn't hide the same error from a person's browser, nor the other way round.
     const from = CHECK_AGENT.test(request.headers["user-agent"] ?? "") ? "check" : "page"
-    const key = `${from} ${kind} ${page} ${message} ${at ?? ""}`
+    const key = `${from} ${data} ${version ?? ""} ${kind} ${page} ${message} ${at ?? ""}`
     const seen = reports.last.get(key)
 
     if (minute !== reports.minute) {
@@ -263,6 +263,7 @@ export const openHttpDataHandlers = (base: AppBase, deps: HttpDataDeps) => {
             message: `denied by ${PUBLIC_RULE}: it doesn't list "read" for ${collection}`,
             rule: PUBLIC_RULE,
             hint: 'openbelt.json "public".collections lists what anyone may do in each collection; nothing else is reachable from the public host',
+            visitor: VISITORS_CANT.read,
           }),
         ),
       )
@@ -285,6 +286,7 @@ export const openHttpDataHandlers = (base: AppBase, deps: HttpDataDeps) => {
             message: `denied by ${PUBLIC_RULE}: it doesn't list ${needs.map((op) => `"${op}"`).join(" or ")} for ${collection}`,
             rule: PUBLIC_RULE,
             hint: 'openbelt.json "public".collections lists what anyone may do in each collection; nothing else is reachable from the public host',
+            visitor: VISITORS_CANT[needs[0] ?? "update"],
           }),
         ),
       )
@@ -487,7 +489,7 @@ export const openHttpDataHandlers = (base: AppBase, deps: HttpDataDeps) => {
 
     const viewerEmail = asker.audience === "workspace" ? meOf(asker.writer) : null
 
-    deps.realtime.register(ws, {
+    deps.realtime.register(ws, base.workspaceId() ?? "", {
       dataset,
       audience: asker.audience,
       email: viewerEmail,
@@ -519,7 +521,13 @@ export const openHttpDataHandlers = (base: AppBase, deps: HttpDataDeps) => {
     }
 
     yield* ws.send(
-      JSON.stringify({ type: "hello", seq: data.seq(), version: version ?? null, hiddenMs }),
+      JSON.stringify({
+        type: "hello",
+        binary: true,
+        seq: data.seq(),
+        version: version ?? null,
+        hiddenMs,
+      }),
     )
 
     return response

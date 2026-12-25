@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>iPhone widget preview</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f6f6f5;
+      color: #222324;
+      font:
+        14px system-ui,
+        sans-serif;
+    }
+    main {
+      width: fit-content;
+      max-width: 100%;
+      margin: 0 auto;
+      padding: 42px 16px;
+    }
+    h1 {
+      font-size: 22px;
+      letter-spacing: -0.7px;
+      margin: 0;
+    }
+    p {
+      margin: 6px 0 26px;
+      color: #606369;
+      line-height: 1.5;
+    }
+    section {
+      display: flex;
+      gap: 24px;
+      align-items: start;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    article {
+      max-width: 100%;
+    }
+    header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 10px;
+      font-weight: 600;
+    }
+    small {
+      font: 12px system-ui;
+      color: #656970;
+    }
+    .widget {
+      position: relative;
+      border-radius: 23px;
+      overflow: hidden;
+      background: #e5e6e8;
+      box-shadow:
+        0 1px 3px #0001,
+        0 6px 20px #00000008;
+      font: 14px/1.18 system-ui;
+      display: flex;
+      align-items: start;
+    }
+    .node {
+      display: flex;
+      flex: none;
+      min-width: 0;
+      position: relative;
+      align-items: center;
+    }
+    .widget > .node,
+    .node > .text {
+      max-width: 100%;
+    }
+    .widget > .node {
+      width: 100%;
+    }
+    .text {
+      display: block;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+      min-width: 0;
+    }
+    .row > .text {
+      flex-shrink: 1;
+    }
+    footer {
+      font-size: 12px;
+      line-height: 1.45;
+      color: #a03c10;
+      margin-top: 11px;
+      overflow-wrap: anywhere;
+    }
+    footer:empty {
+      display: none;
+    }
+    @media (max-width: 960px) {
+      section {
+        flex-direction: column;
+        align-items: center;
+      }
+      main {
+        width: 396px;
+        padding: 24px 12px;
+      }
+    }
+    @media (prefers-color-scheme: dark) {
+      body {
+        background: #17181a;
+        color: #fafafa;
+      }
+      p,
+      small {
+        color: #a6abb2;
+      }
+      footer {
+        color: #ffb78e;
+      }
+      .widget {
+        background: #313338;
+      }
+    }
+  </style>
+  <main>
+    <h1>iPhone widget preview</h1>
+    <p>Estimated layout. Check final spacing on iPhone.</p>
+    <section></section>
+  </main>
+  <script type="module">
+    const source = "WIDGET_SOURCE"
+    const create = (parent, tag, cls = "", label = "") => {
+      const el = document.createElement(tag)
+      el.className = cls
+      el.textContent = label
+      parent.append(el)
+      return el
+    }
+    const color = (v, fallback) =>
+      /^#(?:[a-f\d]{3}|[a-f\d]{6}|[a-f\d]{8})$/i.test(v) ? v : fallback
+    const px = (v, fallback = 0) =>
+      Math.max(0, Math.min(4096, Number.isFinite(v) ? v : fallback)) + "px"
+    const fontWeight = { bold: 700, heavy: 800, semibold: 600, medium: 500 }
+    function chart(el, n) {
+      const canvas = create(el, "canvas")
+      const bars = n.bars ?? [],
+        line = n.line ?? [],
+        all = [...bars, ...line]
+      if (all.length > 2048) throw Error("Reduce the chart to 2048 points for preview.")
+      const w = (canvas.width = 600),
+        h = (canvas.height = 124)
+      canvas.style.cssText = "width:100%;height:100%"
+      const c = canvas.getContext("2d")
+      const xs = all.map((p) => p.x),
+        min = Math.min(...xs),
+        range = Math.max(1, Math.max(...xs) - min)
+      const x = (p) => 6 + ((w - 12) * (p.x - min)) / range,
+        y = (p) => h * (1 - p.y / 3.3)
+      for (const p of bars) {
+        c.fillStyle = color(p.hi ? n.accentColor : n.barColor, "#71717a")
+        c.fillRect(x(p) - 5, y(p), 10, h - y(p))
+      }
+      c.strokeStyle = color(n.lineColor, "#fafafa")
+      c.lineWidth = 3
+      for (const p of line) c.lineTo(x(p), y(p))
+      c.stroke()
+    }
+    function draw(parent, n, path, ctx, depth = 0) {
+      if (++ctx.count > 512 || depth > 32) throw Error("Simplify the layout for preview.")
+      const el = create(parent, "div", "node"),
+        s = el.style,
+        k = n.kind
+      el.dataset.path = path
+      s.padding = px(n.padding ?? n.paddingV) + " " + px(n.padding ?? n.paddingH)
+      s.color = color(n.color, "#fafafa")
+      s.fontSize = px(n.size, k === "timer" ? 32 : k === "pill" ? 9 : k === "icon" ? 14 : 12)
+      s.fontWeight = fontWeight[n.weight] ?? 400
+      if (n.design === "monospaced") s.fontFamily = "monospace"
+      if (n.design === "rounded") s.fontFamily = "ui-rounded,system-ui"
+      if (n.height != null) s.height = px(n.height)
+      if (n.width != null && n.height != null) s.width = px(n.width)
+      else if (n.maxWidth || ["segments", "bar", "progress", "divider", "chart"].includes(k)) {
+        if (parent.style.flexDirection === "row") s.flex = "1 1 0"
+        else s.width = "100%"
+      }
+      if (["vstack", "hstack", "card", "zstack", "button"].includes(k)) {
+        const overlay = k === "zstack" || k === "card"
+        if (overlay) {
+          s.display = "grid"
+          s.placeItems = "center"
+        } else {
+          s.flexDirection = k === "vstack" ? "column" : "row"
+          if (s.flexDirection === "row") el.classList.add("row")
+          if (k === "vstack" && depth === 0 && n.children?.some((child) => child.kind === "spacer"))
+            s.height = "100%"
+          s.gap = px(n.spacing, 4)
+          s.alignItems =
+            { center: "center", trailing: "end", bottom: "end", top: "start" }[n.align] ??
+            (k === "vstack" ? "start" : "center")
+        }
+        if (k === "card" || k === "button") {
+          s.backgroundColor = color(n.background, "transparent")
+          s.borderRadius = px(n.cornerRadius, k === "card" ? 10 : 8)
+        }
+        for (const [i, child] of (n.children ?? []).entries()) {
+          const item = draw(el, child, path + ".children[" + i + "]", ctx, depth + 1)
+          if (overlay) item.style.gridArea = "1/1"
+        }
+      } else if (k === "spacer") {
+        s.flex = "1 0 " + px(n.spacing, 2)
+      } else if (k === "divider") {
+        s.height = "1px"
+        s.backgroundColor = color(n.color, "#27272a")
+      } else if (["text", "pill", "timer", "icon"].includes(k)) {
+        el.classList.add("text")
+        el.textContent = n.text ?? ""
+        if (k === "timer") {
+          const remaining = Math.ceil(n.targetEpoch - Date.now() / 1000)
+          const t = n.countsDown === false ? 0 : remaining
+          const hours = Math.floor(t / 3600)
+          const minutes = String(Math.floor(t / 60) % 60).padStart(hours ? 2 : 1, "0")
+          el.textContent =
+            remaining > 0
+              ? (hours ? hours + ":" : "") + minutes + ":" + String(t % 60).padStart(2, "0")
+              : (n.pausedText ?? "0:00")
+          s.color = color(n.color, "#ff9f7a")
+        }
+        if (k === "pill") {
+          s.padding = "2px 6px"
+          s.borderRadius = "4px"
+          s.backgroundColor = color(n.background, "#27272a")
+        }
+        if (k === "icon") {
+          el.textContent =
+            {
+              "bolt.fill": "ϟ",
+              "moon.stars.fill": "☾",
+              "stopwatch.fill": "◷",
+              "star.fill": "★",
+              "heart.fill": "♥",
+            }[n.symbol] ?? "◉"
+          ctx.notes.add("Approximate symbol")
+        }
+        if (n.lines === 1 || k === "timer") s.whiteSpace = "nowrap"
+        if (n.lines || k === "timer") ctx.labels.push([el, n])
+      } else if (["segments", "bar", "progress"].includes(k)) {
+        s.height = px(n.barHeight, 4)
+        const total = k === "segments" ? Math.min(128, Math.max(1, n.total ?? 8)) : 1
+        s.gap = "2px"
+        for (let i = 0; i < total; i++) {
+          const part = create(el, "div").style
+          const pct =
+            k === "segments"
+              ? i < n.filled
+                ? 100
+                : 0
+              : Math.max(0, Math.min(100, n.value * 100 || 0))
+          part.cssText = "flex:1;height:100%;border-radius:2px"
+          part.background =
+            "linear-gradient(to right," +
+            color(n.tint, "#fafafa") +
+            " " +
+            pct +
+            "%," +
+            color(n.trackColor, "#27272a") +
+            " " +
+            pct +
+            "%)"
+        }
+      } else if (k === "chart") {
+        s.height = px(n.height, 62)
+        chart(el, n)
+        ctx.notes.add("Approximate chart")
+      } else if (k === "image") {
+        s.width ||= "100%"
+        s.height ||= "64px"
+        s.overflow = "hidden"
+        const url = new URL(n.imageUrl, location.href)
+        const base = new URL(".", location.href)
+        if (
+          url.origin === base.origin &&
+          url.pathname.startsWith(base.pathname) &&
+          !url.pathname.slice(base.pathname.length).startsWith("_")
+        ) {
+          const img = create(el, "img")
+          img.alt = "Image"
+          img.style.cssText = "width:100%;height:100%;object-fit:cover"
+          img.src = url.href
+          ctx.images.push(img.decode().catch(() => ctx.notes.add("Image unavailable")))
+        } else {
+          el.textContent = "Image"
+          ctx.notes.add("External image omitted")
+        }
+      } else throw Error(path + ".kind is unsupported. Check the widget docs.")
+      return el
+    }
+    function measure(box, ctx) {
+      for (const [el, n] of ctx.labels) {
+        const size = parseFloat(getComputedStyle(el).fontSize)
+        const min =
+          size * Math.max(0.1, Math.min(1, n.minScale ?? (n.kind === "timer" ? 0.7 : 0.85)))
+        const lines = n.lines ?? 1
+        const tooBig = () =>
+          el.scrollWidth > el.clientWidth + 1 ||
+          el.scrollHeight > parseFloat(getComputedStyle(el).lineHeight) * lines + 1
+        for (let i = 1; i <= 12 && tooBig(); i++)
+          el.style.fontSize = px(size - ((size - min) * i) / 12)
+        if (tooBig()) {
+          const dx = el.scrollWidth - el.clientWidth
+          const dy = Math.ceil(
+            el.scrollHeight - parseFloat(getComputedStyle(el).lineHeight) * lines,
+          )
+          ctx.notes.add(
+            el.dataset.path +
+              " may truncate (" +
+              (dx > 1 ? dx + "px too wide" : dy + "px too tall") +
+              ")",
+          )
+          el.style.overflow = "hidden"
+          el.style.display = "-webkit-box"
+          el.style.webkitBoxOrient = "vertical"
+          el.style.webkitLineClamp = String(lines)
+        }
+      }
+      const r = box.getBoundingClientRect()
+      for (const el of [...box.querySelectorAll(".node")].reverse()) {
+        const b = el.getBoundingClientRect()
+        if (
+          b.right > r.right + 1 ||
+          b.bottom > r.bottom + 1 ||
+          b.left < r.left - 1 ||
+          b.top < r.top - 1
+        ) {
+          const dx = Math.ceil(Math.max(b.right - r.right, r.left - b.left))
+          const dy = Math.ceil(Math.max(b.bottom - r.bottom, r.top - b.top))
+          ctx.notes.add(
+            el.dataset.path +
+              " may clip (" +
+              (dx > 1 ? dx + "px too wide" : dy + "px too tall") +
+              ")",
+          )
+          break
+        }
+      }
+    }
+    async function read(family) {
+      const dynamic = source === "query"
+      const response = await fetch(
+        dynamic ? "_fn/widget" : "widget.json",
+        dynamic
+          ? {
+              method: "POST",
+              headers: { "content-type": "application/json", "x-openbelt-kind": "query" },
+              body: JSON.stringify({ family }),
+            }
+          : { cache: "no-store" },
+      )
+      if (!response.ok)
+        throw Error(
+          "HTTP " +
+            response.status +
+            (dynamic ? ". Declare widget as a query and check its logs." : ". Check widget.json."),
+        )
+      return response.json()
+    }
+    const shared = source === "static" ? read() : null
+    await Promise.all(
+      ["small", "medium", "large"].map(async (family) => {
+        const w = family === "small" ? 158 : 338,
+          h = family === "large" ? 354 : 158
+        const card = create(document.querySelector("section"), "article")
+        card.style.width = w + "px"
+        const header = create(card, "header", "", family[0].toUpperCase() + family.slice(1))
+        create(header, "small", "", w + " × " + h)
+        const box = create(card, "div", "widget")
+        box.style.width = w + "px"
+        box.style.height = h + "px"
+        const note = create(card, "footer", "", "Loading…")
+        const ctx = { count: 0, labels: [], notes: new Set(), images: [] }
+        try {
+          const doc = await (shared ?? read(family))
+          box.style.backgroundColor = color(doc.background, "#17181a")
+          box.style.padding = doc.mode === "image" ? "0" : "14px"
+          draw(box, doc.root, "root", ctx)
+          await Promise.all(ctx.images)
+          measure(box, ctx)
+          note.textContent = [...ctx.notes].slice(0, 4).join(" · ")
+        } catch (error) {
+          box.replaceChildren()
+          note.textContent = family + " preview failed. " + error.message
+        }
+      }),
+    )
+    document.body.dataset.ready = "true"
+  </script>
+</html>

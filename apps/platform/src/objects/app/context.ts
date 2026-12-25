@@ -6,9 +6,11 @@ import { nonceBook, openSecrets } from "./capabilities.ts"
 import { openActivityReport } from "./activity-report.ts"
 import { openAppCache } from "./cache.ts"
 import type { Purger } from "../../lib/cdn.ts"
+import { appUrl } from "@openbelt/model/hosts"
 import { type InputReads, observe, readPart } from "@openbelt/model/contracts"
 import { openFunctions } from "./functions.ts"
 import { openHookSecrets } from "./hooks.ts"
+import { openAppLimits } from "./limits.ts"
 import type { openLive } from "./live.ts"
 import {
   type DatasetName,
@@ -61,6 +63,14 @@ export type AppConfigValues = {
   readonly uploads: boolean
 }
 
+const isLocalOrigin = (value: string | undefined) => {
+  if (value === undefined || !URL.canParse(value)) return false
+
+  const hostname = new URL(value).hostname.toLowerCase()
+
+  return hostname === "localhost" || hostname.endsWith(".localhost")
+}
+
 export const createAppBase = Effect.fnUntraced(function* (
   state: AppState,
   loader: Runtime.SandboxLoader,
@@ -77,6 +87,29 @@ export const createAppBase = Effect.fnUntraced(function* (
     workspace: workspaceId(),
     origin: kv.get<string>("origin") ?? "",
   })
+
+  /** Replaces a stale *.localhost origin when an app is reached on a real workspace host. */
+  const repairOrigin = (callerOrigin: string | undefined) => {
+    const appName = kv.get<string>("name")
+
+    if (appName === undefined || callerOrigin === undefined || !URL.canParse(callerOrigin))
+      return undefined
+
+    const parsed = new URL(callerOrigin)
+
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      isLocalOrigin(parsed.origin)
+    )
+      return undefined
+
+    const current = kv.get<string>("origin")
+
+    if (current === undefined || !URL.canParse(current) || isLocalOrigin(current))
+      kv.put("origin", parsed.origin)
+
+    return appUrl(parsed.origin, appName)
+  }
 
   /** A document as anyone on the public host sees it: members' emails as opaque ids (public.ts). */
   const masked = <D extends Doc>(doc: D): D =>
@@ -240,6 +273,7 @@ export const createAppBase = Effect.fnUntraced(function* (
   )
 
   const nonces = nonceBook()
+  const appLimits = openAppLimits(state.storage)
   const sealer = yield* Runtime.sealing(config.secretsKey)
   const sealed = yield* openSecrets(state.storage, sealer, state.id.toString())
   const hookSecrets = openHookSecrets(kv, sealer, state.id.toString())
@@ -294,6 +328,7 @@ export const createAppBase = Effect.fnUntraced(function* (
     name,
     workspaceId,
     workspaceOf,
+    repairOrigin,
     masked,
     log,
     listeners,
@@ -312,6 +347,7 @@ export const createAppBase = Effect.fnUntraced(function* (
     environments,
     functions,
     nonces,
+    appLimits,
     sealed,
     hookSecrets,
     publicBudget,

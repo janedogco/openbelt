@@ -79,7 +79,8 @@ browser error on /standup/: Uncaught TypeError: list is null (app.js:12:5) (Chro
 ```
 
 - Failed SDK calls log under that call's `trace`; `check_app` errors log under the check's `trace`.
-- Rate limits: at most 20 distinct reports per page load, 30 per app per minute, and 1 per minute for the same error from the same page and browser.
+- Studio's agent gets the last five errors people's browsers hit in the draft it's editing with each message (not `check_app`'s, and not an earlier version's), so "it broke" is enough. Pages on the public host report nothing.
+- Rate limits: at most 20 distinct reports per page load, 30 per app per minute, and 1 per minute for the same error from the same page and version.
 
 ## Trace ids and logs
 

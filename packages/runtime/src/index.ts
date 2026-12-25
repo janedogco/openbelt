@@ -3,6 +3,8 @@
 export {
   hasFile,
   localActors,
+  machineAdvanceClock,
+  machineClock,
   machineInflight,
   machineLogs,
   machineMetrics,
@@ -40,6 +42,7 @@ export {
   NESTED_RUN,
   ranPastWall,
   type SandboxLoader,
+  importsOf,
   stripTypeScript,
   syntaxProblem,
   WorkerLoader,
@@ -63,10 +66,22 @@ export {
 
 export { dataDir } from "./localdb.ts"
 
-export { dataDiskFree, dataLimits } from "./data-limits.ts"
+export { blobLimits, dataDiskFree, dataLimits } from "./data-limits.ts"
+
+export {
+  blobCacheFetch,
+  blobCacheRead,
+  blobCacheStat,
+  blobCacheWrite,
+  sweepBlobCache,
+  sweepBlobCacheEvery,
+} from "./blob-cache.ts"
+
+export type { BlobCacheResult } from "./blob-cache.ts"
 
 export {
   checkFileStore,
+  copyFileInStore,
   diskFree,
   fileLimits,
   fileStore,
@@ -104,15 +119,21 @@ export { away, holdingTimeout, idle, tell, yieldOnFetch } from "./wait.ts"
 
 export { input } from "./events.ts"
 
+export { installVirtualClock, virtualClockEnabled } from "./clock.ts"
+
 export { startJournal } from "./journal.ts"
 
-export { type Socket, upgrade } from "./socket.ts"
+export { realtimeBudget } from "./realtime-budget.ts"
+
+export { openTopic, sendEphemeral, type Socket, upgrade } from "./socket.ts"
 
 export { type SqlValue } from "./sql.ts"
 
 export { DurableObjectState } from "./state.ts"
 
 export { type DurableObjectStorage, HoldingTurn } from "./storage.ts"
+
+export { diffPatch } from "./diff.ts"
 
 export { markdownHtml } from "./markdown.ts"
 

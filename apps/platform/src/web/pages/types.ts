@@ -2,7 +2,6 @@ import * as Match from "effect/Match"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import type { AiProviderId, AiScope } from "../../lib/ai-shared.ts"
-import type { Device } from "../../auth/devices.ts"
 import type { Top, WorkspaceNavPage } from "../home/index.ts"
 import type { Inbox } from "../../auth/inbox.ts"
 import {
@@ -53,16 +52,12 @@ export type WorkspacePage =
   | { readonly kind: "requests" }
   | { readonly kind: "request"; readonly connection: string; readonly want: Want }
   | { readonly kind: "catalog" }
-  | { readonly kind: "import" }
   | { readonly kind: "provider"; readonly id: string }
   | { readonly kind: "address" }
   | { readonly kind: "settings" }
 
 export const isConnectionsPage = (page: WorkspacePage) =>
-  page.kind === "catalog" ||
-  page.kind === "import" ||
-  page.kind === "provider" ||
-  page.kind === "address"
+  page.kind === "catalog" || page.kind === "provider" || page.kind === "address"
 
 const decodeWant = Schema.decodeUnknownOption(Want)
 
@@ -95,7 +90,6 @@ export const workspacePageAt = (below: string): WorkspacePage | undefined => {
   return Match.value(below).pipe(
     Match.when("requests", () => ({ kind: "requests" as const })),
     Match.when("connections/add", () => ({ kind: "catalog" as const })),
-    Match.when("connections/import", () => ({ kind: "import" as const })),
     Match.when("connections/address", () => ({ kind: "address" as const })),
     Match.when("workspace", () => ({ kind: "settings" as const })),
     Match.orElse(() => undefined),
@@ -109,10 +103,7 @@ export const pageAfter = (
 ): "connections" | "workspace-connections" | "agents" | WorkspacePage =>
   Match.value(action).pipe(
     // Sent back to the page it came from (its notice's go), or refused there; the Agents page is anyone's.
-    Match.when(
-      Match.is("avatar", "avatar/clear", "devices/want", "devices/forget"),
-      () => "agents" as const,
-    ),
+    Match.when(Match.is("avatar", "avatar/clear"), () => "agents" as const),
     Match.when(
       Match.is(
         "tokens/create",
@@ -241,17 +232,6 @@ export type AiSummary = {
   readonly personal: AiProviderSummary | null
   readonly workspace: AiProviderSummary | null
   readonly apiKeyConfigured: boolean
-}
-
-export type DevicesData = {
-  readonly formToken: string
-  readonly devices: ReadonlyArray<Device>
-  /** The apps the viewer can see, to add to a computer. */
-  readonly apps: ReadonlyArray<{
-    readonly name: string
-    readonly color: string
-    readonly icon: string | null
-  }>
 }
 
 export type AiConnectView = {

@@ -5,21 +5,13 @@
     "apps/platform/src/entry/server.ts",
     "packages/runtime/src/browser-lifeline.ts",
     "apps/platform/src/entry/binary.ts",
-    "packages/client/src/sdk/index.js",
+    "apps/platform/src/plugins/builtin/browser/sdk.js",
     "packages/client/src/studio/index.tsx",
     "packages/client/src/frame-panel/index.js",
+    "packages/client/src/app-collections/index.ts",
     "packages/client/src/home-gallery/index.js",
     "packages/client/src/palette/index.js",
-    "brand/**/*.css",
-    "apps/desktop/src/main.cjs",
-    "apps/desktop/src/preload.cjs",
-    "apps/desktop/src/sheet-preload.cjs",
-    "apps/desktop/src/intro-preload.cjs",
-    "apps/desktop/src/capture-preload.cjs",
-    "apps/desktop/intro/app.js",
-    "apps/desktop/src/doctor.cjs",
-    "apps/desktop/src/timing.cjs",
-    "apps/desktop/build/package-mac.mjs"
+    "brand/**/*.css"
   ],
   "supportEntry": [
     "scripts/check/index.ts",
@@ -29,7 +21,8 @@
     "scripts/dev/dev.ts",
     "scripts/dev/tailnet/index.ts",
     "scripts/ops/compile/build.ts",
-    "scripts/ops/compile/release.ts"
+    "scripts/ops/compile/release.ts",
+    "tools/oxlint/openbelt/index.ts"
   ],
   "ignoreDependencies": ["agent-browser", "@oxlint/plugins", "lucide-static"],
   "rules": {
@@ -58,7 +51,7 @@
       },
       {
         "name": "client",
-        "patterns": ["packages/client/src/**"]
+        "patterns": ["packages/client/src/**", "apps/platform/src/plugins/builtin/browser/**/*.js"]
       },
       {
         "name": "platform-plugins",
@@ -70,19 +63,23 @@
       },
       {
         "name": "platform-plugin-ai",
-        "patterns": ["apps/platform/src/plugins/builtin/ai/**"]
+        "patterns": ["apps/platform/src/plugins/builtin/server/ai/**"]
       },
       {
         "name": "platform-plugin-connections",
-        "patterns": ["apps/platform/src/plugins/builtin/connections/**"]
+        "patterns": ["apps/platform/src/plugins/builtin/server/connections/**"]
       },
       {
         "name": "platform-plugin-studio",
-        "patterns": ["apps/platform/src/plugins/builtin/studio/**"]
+        "patterns": ["apps/platform/src/plugins/builtin/server/studio/**"]
       },
       {
         "name": "platform-features-builtin",
-        "patterns": ["apps/platform/src/plugins/builtin/**"]
+        "patterns": [
+          "apps/platform/src/plugins/builtin/index.ts",
+          "apps/platform/src/plugins/builtin/server/**",
+          "apps/platform/src/plugins/builtin/browser/**/*.ts"
+        ]
       },
       {
         "name": "platform-lib",
@@ -147,10 +144,6 @@
       {
         "name": "platform-entry",
         "patterns": ["apps/platform/src/entry/**"]
-      },
-      {
-        "name": "apps-desktop",
-        "patterns": ["apps/desktop/src/**", "apps/desktop/intro/**"]
       }
     ],
     "rules": [
@@ -462,10 +455,6 @@
           "platform-features-builtin",
           "platform-gateway"
         ]
-      },
-      {
-        "from": "apps-desktop",
-        "allow": []
       }
     ],
     "coverage": {
@@ -473,7 +462,6 @@
       "allowUnmatched": [
         "scripts/**",
         "tools/**",
-        "apps/desktop/build/**",
         "brand/**",
         "apps/cli/npm/**",
         "apps/platform/providers/**",
@@ -481,12 +469,7 @@
       ]
     }
   },
-  "ignorePatterns": [
-    "tools/oxlint/anti-slop/**",
-    ".references/**",
-    "apps/platform/starters/**",
-    "apps/desktop/intro/vendor/**"
-  ],
+  "ignorePatterns": ["tools/oxlint/anti-slop/**", ".references/**", "apps/platform/starters/**"],
   "ignoreBinaries": [
     "gitleaks",
     "grim",

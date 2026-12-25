@@ -3,14 +3,20 @@ import { Database } from "bun:sqlite"
 import { lstatSync, readdirSync, renameSync } from "node:fs"
 import { join as joinPath } from "node:path"
 import { isReplaying, nameOf, SELF } from "./actor-state.ts"
-import { wallNow } from "./clock.ts"
+import { logicalNow } from "./clock.ts"
 import { objectFileId } from "./object-id.ts"
 import { say } from "./observe.ts"
 
 /** Wake-ups booked by objects this process owns (asleep or awake), by key. */
 const localTimers = new Map<
   string,
-  { readonly at: number; readonly timer: ReturnType<typeof setTimeout> }
+  {
+    readonly cls: string
+    readonly name: string
+    readonly at: number
+    readonly onFire: (cls: string, name: string) => Promise<void>
+    readonly timer: ReturnType<typeof setTimeout>
+  }
 >()
 
 let wakeIndex: Database | undefined
@@ -37,21 +43,51 @@ const armLocalTimer = (
 
   clearTimeout(localTimers.get(key)?.timer)
 
-  const wait = Math.max(0, at - wallNow())
+  const wait = Math.max(0, at - logicalNow())
 
   const timer = setTimeout(
     () => {
       localTimers.delete(key)
 
       // Woken early (setTimeout holds at most 24.8 days): look again.
-      if (wallNow() < at) return armLocalTimer(cls, name, at, onFire)
+      if (logicalNow() < at) return armLocalTimer(cls, name, at, onFire)
 
       void onFire(cls, name)
     },
     Math.min(wait, 3_600_000),
   )
 
-  localTimers.set(key, { at, timer })
+  localTimers.set(key, { cls, name, at, onFire, timer })
+}
+
+/** Earliest booked wake-up timestamp in this process, or null if none. */
+export const nextWakeAt = (): number | null => {
+  let min: number | null = null
+
+  for (const entry of localTimers.values()) if (min === null || entry.at < min) min = entry.at
+
+  return min
+}
+
+/** Fire all due wake-ups immediately after a virtual clock jump and re-arm future ones. */
+export const advanceWakes = async (): Promise<number> => {
+  const now = logicalNow()
+  const snapshot = [...localTimers.entries()]
+  const fired: Array<Promise<void>> = []
+
+  for (const [key, entry] of snapshot) {
+    if (localTimers.get(key) !== entry) continue
+
+    clearTimeout(entry.timer)
+    localTimers.delete(key)
+
+    if (entry.at <= now) fired.push(entry.onFire(entry.cls, entry.name))
+    else armLocalTimer(entry.cls, entry.name, entry.at, entry.onFire)
+  }
+
+  await Promise.all(fired)
+
+  return fired.length
 }
 
 /** Update an object's booked wake-up timer and its row in this process's wake index. */

@@ -10,6 +10,7 @@ import { showSheet } from "./sheets.js"
  *   fix?: string | null
  *   url?: string | null
  *   rule?: unknown
+ *   detail?: string
  *   tool?: string
  *   setting?: string | null
  *   result?: unknown
@@ -124,8 +125,12 @@ export const request = async (base, path, init = {}) => {
     const message = (body && body.error) || response.status + " " + response.statusText
     const rule = response.status === 403 && body && body.rule
     const hint = body && body.hint ? " (" + body.hint + ")" : ""
+    const full = message + hint + " (trace " + trace + ")"
+    // On the public host a refusal's words are for the visitor; whoever builds the app finds the rule in detail.
     /** @type {SdkError} */
-    const error = new Error(message + hint + " (trace " + trace + ")")
+    const error = new Error((body && body.visitor) || full)
+
+    if (body && body.visitor) error.detail = full
 
     error.status = response.status
     error.code = (body && body.code) || null

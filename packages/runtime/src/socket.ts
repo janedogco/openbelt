@@ -16,7 +16,11 @@ class SocketAttachmentError extends Data.TaggedError("SocketAttachmentError")<{
 
 /** What the actor's raw socket does for a Socket: send to the page, close it. */
 export type Wire = {
-  readonly send: (data: string | ArrayBuffer) => void
+  readonly native?: {
+    readonly server: Pick<Bun.Server<unknown>, "publish">
+    readonly peer: Pick<Bun.ServerWebSocket<unknown>, "subscribe" | "unsubscribe">
+  }
+  readonly send: (data: string | ArrayBuffer) => number | void
   readonly close: (code: number, reason: string) => void
   readonly bufferedAmount?: () => number
 }
@@ -30,6 +34,14 @@ export type Socket = {
   /** The page's end went away. */
   readonly disconnected: () => void
   readonly send: (data: string | ArrayBuffer) => Effect.Effect<void>
+  /**
+   * Durable latest-value send: respects the output gate, and when the socket is backpressured past
+   * the high-water mark, coalesces superseded frames by `key` (preserving latest insertion order)
+   * until the socket drains.
+   */
+  readonly sendLatest: (key: string, data: string) => Effect.Effect<void>
+  /** Notify the socket that the underlying wire's send buffer drained. */
+  readonly drain: () => void
   /**
    * Synchronous best-effort send for ephemeral frames (bypasses Effect allocation).
    * Returns false if the socket is closed or backpressured past `maxBufferedBytes`.
@@ -59,6 +71,32 @@ export const claimSocket = (id: string): Socket | undefined => {
 
 /** The most text one batch frame carries; a replay of more goes out as several. */
 const BATCH_BYTES = 256 * 1024
+
+/** Keep ordered sends below Bun's drop threshold. A stalled reader must see a disconnect. */
+export const ORDERED_BUFFER_LIMIT = 8 * 1024 * 1024
+
+/** Per-socket send buffer threshold above which `sendLatest` starts coalescing instead of growing wire buffers. */
+const COALESCE_HIGH_WATER = 64 * 1024
+
+/** Hard cap on distinct coalesced keys held for one stalled socket before disconnecting with 1013. */
+const COALESCE_MAX_BYTES = 512 * 1024
+
+/** Fallback poll while coalesced frames wait for the wire's drain callback. */
+const COALESCE_DRAIN_MS = 100
+
+const wireBackpressured = (wire: Wire) => (wire.bufferedAmount?.() ?? 0) > COALESCE_HIGH_WATER
+
+const sendFrame = (wire: Wire, frame: string): "ok" | "backpressure" | "dropped" => {
+  if ((wire.bufferedAmount?.() ?? 0) > ORDERED_BUFFER_LIMIT) return "dropped"
+
+  const sent = wire.send(frame)
+
+  if (sent === 0 && frame.length > 0) return "dropped"
+
+  if (sent === -1 || wireBackpressured(wire)) return "backpressure"
+
+  return "ok"
+}
 
 /**
  * Messages as frames. A reconnect that replays 1,200 missed changes sent 1,200 frames, and a socket between that dropped frames once
@@ -104,6 +142,7 @@ export const gateSocket = (socket: Socket, gate: OutputGate) => {
 
 type QueuedFrame = {
   readonly data: string | ArrayBuffer
+  readonly coalesceKey?: string
   settled: boolean
   ok: boolean
 }
@@ -122,11 +161,219 @@ type SocketState =
       readonly pendingClose?: { readonly code: number; readonly reason: string }
     }
 
+const connected = new WeakMap<Socket, Wire>()
+
+const readyWire = (socket: Socket) => {
+  const wire = connected.get(socket)
+
+  if (!wire || socket.closed()) return undefined
+
+  // Disconnect a stalled peer before another batch. Rejoining recovers a full snapshot.
+  if ((wire.bufferedAmount?.() ?? 0) > 256 * 1024) {
+    wire.close(1013, "realtime client fell behind")
+
+    return undefined
+  }
+
+  return wire
+}
+
+/** Match native publish ordering. A join and its snapshot must reach the wire
+ * before the next topic update, even when a database change awaits commit. */
+export const sendEphemeral = (socket: Socket, ...frames: Array<string | ArrayBuffer>) => {
+  const wire = readyWire(socket)
+
+  if (!wire) return false
+
+  for (const frame of frames) wire.send(frame)
+
+  return true
+}
+
+/** One opaque subscription per room. The public listener and the loopback bridge
+ * each own a Bun server, so publish once per participating server. */
+export const openTopic = () => {
+  const key = crypto.randomUUID()
+  const members = new Set<Socket>()
+
+  const leave = (socket: Socket) => {
+    if (members.delete(socket)) connected.get(socket)?.native?.peer.unsubscribe(key)
+  }
+
+  return {
+    join(socket: Socket) {
+      connected.get(socket)?.native?.peer.subscribe(key)
+      members.add(socket)
+    },
+    leave,
+    publish(data: string | ArrayBuffer) {
+      const servers = new Set<Pick<Bun.Server<unknown>, "publish">>()
+
+      for (const socket of members) {
+        const wire = readyWire(socket)
+
+        if (!wire) leave(socket)
+        else if (wire.native !== undefined) servers.add(wire.native.server)
+        else wire.send(data)
+      }
+
+      for (const server of servers)
+        server.publish(key, typeof data === "string" ? data : new Uint8Array(data))
+    },
+  }
+}
+
 const makeSocket = (batching: boolean): Socket => {
   const id = crypto.randomUUID()
   /** The attachment, as encoded by its schema. */
   let attachment: unknown = undefined
   let state: SocketState = { t: "pending", queued: [] }
+  const coalesced = new Map<string, { readonly data: string; readonly bytes: number }>()
+  let coalescedBytes = 0
+  let drainTimer: ReturnType<typeof setTimeout> | undefined
+
+  const clearCoalesced = () => {
+    coalesced.clear()
+    coalescedBytes = 0
+
+    if (drainTimer !== undefined) {
+      clearTimeout(drainTimer)
+      drainTimer = undefined
+    }
+  }
+
+  const closeStalled = (wire: Wire) => {
+    clearCoalesced()
+    connected.delete(socket)
+    state = { t: "closed" }
+    wire.close(1013, "realtime client fell behind")
+  }
+
+  const armDrainFallback = () => {
+    if (drainTimer !== undefined || state.t !== "connected" || coalesced.size === 0) return
+
+    drainTimer = setTimeout(() => {
+      drainTimer = undefined
+      drainCoalesced()
+    }, COALESCE_DRAIN_MS)
+    drainTimer.unref()
+  }
+
+  const enqueueCoalesced = (wire: Wire, key: string, data: string): boolean => {
+    const prev = coalesced.get(key)
+
+    if (prev !== undefined) {
+      coalescedBytes -= prev.bytes
+      coalesced.delete(key)
+    }
+
+    const bytes = Buffer.byteLength(data)
+
+    coalesced.set(key, { data, bytes })
+    coalescedBytes += bytes
+
+    if (coalescedBytes > COALESCE_MAX_BYTES) {
+      closeStalled(wire)
+
+      return false
+    }
+
+    armDrainFallback()
+
+    return true
+  }
+
+  const drainCoalesced = () => {
+    if (state.t !== "connected" || coalesced.size === 0) return
+
+    const wire = state.wire
+
+    if (wireBackpressured(wire)) {
+      armDrainFallback()
+
+      return
+    }
+
+    const texts: Array<string> = []
+    let batchBytes = 0
+    let stop: "backpressure" | "dropped" | undefined
+
+    const flushBatch = () => {
+      if (texts.length === 0) return
+
+      const frames = batching ? framesOf(texts) : texts
+
+      texts.length = 0
+      batchBytes = 0
+
+      for (const frame of frames) {
+        const status = sendFrame(wire, frame)
+
+        if (status === "dropped") {
+          stop = "dropped"
+
+          return
+        }
+
+        if (status === "backpressure") stop = "backpressure"
+      }
+    }
+
+    for (const [key, item] of coalesced) {
+      if (!batching) {
+        coalesced.delete(key)
+        coalescedBytes -= item.bytes
+
+        const status = sendFrame(wire, item.data)
+
+        if (status !== "ok") {
+          stop = status
+          break
+        }
+
+        continue
+      }
+
+      if (texts.length > 0 && batchBytes + item.bytes > BATCH_BYTES) {
+        flushBatch()
+
+        if (stop !== undefined) break
+      }
+
+      coalesced.delete(key)
+      coalescedBytes -= item.bytes
+      texts.push(item.data)
+      batchBytes += item.bytes
+    }
+
+    if (stop !== "dropped") flushBatch()
+
+    if (stop === "dropped") {
+      closeStalled(wire)
+
+      return
+    }
+
+    if (coalesced.size > 0) {
+      armDrainFallback()
+    } else if (drainTimer !== undefined) {
+      clearTimeout(drainTimer)
+      drainTimer = undefined
+    }
+
+    if (
+      state.t === "connected" &&
+      state.pendingClose !== undefined &&
+      state.queued.length === 0 &&
+      coalesced.size === 0
+    ) {
+      const { code, reason } = state.pendingClose
+
+      connected.delete(socket)
+      state = { t: "closed" }
+      wire.close(code, reason)
+    }
+  }
 
   const scheduleFlush = () => {
     if (state.t !== "connected" || state.flushing) return
@@ -147,33 +394,102 @@ const makeSocket = (batching: boolean): Socket => {
     while (readyCount < state.queued.length && state.queued[readyCount]?.settled === true)
       readyCount++
 
+    let pressured = wireBackpressured(wire)
+    let dropped = false
+
     if (readyCount > 0) {
       const out = state.queued.splice(0, readyCount)
       let texts: Array<string> = []
+      let textsBytes = 0
 
       const sendTexts = () => {
         if (texts.length === 0) return
 
-        for (const frame of batching ? framesOf(texts) : texts) wire.send(frame)
+        const frames = batching ? framesOf(texts) : texts
+
         texts = []
+        textsBytes = 0
+
+        for (const frame of frames) {
+          const status = sendFrame(wire, frame)
+
+          if (status === "dropped") {
+            dropped = true
+
+            return
+          }
+
+          if (status === "backpressure") pressured = true
+        }
       }
 
       for (const entry of out) {
         if (!entry.ok) continue
 
-        if (typeof entry.data === "string") texts.push(entry.data)
-        else {
+        if (dropped) break
+
+        if (
+          entry.coalesceKey !== undefined &&
+          typeof entry.data === "string" &&
+          (coalesced.size > 0 || pressured || wireBackpressured(wire))
+        ) {
           sendTexts()
+
+          if (dropped) break
+
+          if (!enqueueCoalesced(wire, entry.coalesceKey, entry.data)) return
+
+          continue
+        }
+
+        if (typeof entry.data === "string") {
+          if (texts.length > 0 && textsBytes + entry.data.length > BATCH_BYTES) {
+            sendTexts()
+
+            if (dropped) break
+
+            if (
+              entry.coalesceKey !== undefined &&
+              (coalesced.size > 0 || pressured || wireBackpressured(wire))
+            ) {
+              if (!enqueueCoalesced(wire, entry.coalesceKey, entry.data)) return
+
+              continue
+            }
+          }
+
+          texts.push(entry.data)
+          textsBytes += entry.data.length
+        } else {
+          sendTexts()
+
+          if (dropped) break
+
           wire.send(entry.data)
         }
       }
 
-      sendTexts()
+      if (!dropped) sendTexts()
     }
 
-    if (state.t === "connected" && state.pendingClose !== undefined && state.queued.length === 0) {
+    if (dropped) {
+      closeStalled(wire)
+
+      return
+    }
+
+    if (state.t === "connected" && coalesced.size > 0 && !pressured && !wireBackpressured(wire))
+      drainCoalesced()
+
+    if (
+      state.t === "connected" &&
+      state.pendingClose !== undefined &&
+      state.queued.length === 0 &&
+      coalesced.size === 0
+    ) {
       const { code, reason } = state.pendingClose
 
+      connected.delete(socket)
       state = { t: "closed" }
       wire.close(code, reason)
     }
@@ -183,14 +499,22 @@ const makeSocket = (batching: boolean): Socket => {
     queued: Array<QueuedFrame>,
     data: string | ArrayBuffer,
     wait: Promise<boolean> | undefined,
+    coalesceKey?: string,
   ) => {
     if (wait === undefined) {
-      queued.push({ data, settled: true, ok: true })
+      queued.push(
+        coalesceKey === undefined
+          ? { data, settled: true, ok: true }
+          : { data, coalesceKey, settled: true, ok: true },
+      )
 
       return false
     }
 
-    const entry: QueuedFrame = { data, settled: false, ok: false }
+    const entry: QueuedFrame =
+      coalesceKey === undefined
+        ? { data, settled: false, ok: false }
+        : { data, coalesceKey, settled: false, ok: false }
 
     queued.push(entry)
     void wait.then(
@@ -217,8 +541,11 @@ const makeSocket = (batching: boolean): Socket => {
 
   const socket: Socket = {
     id,
-    closed: () => state.t === "closed",
+    closed: () =>
+      state.t === "closed" || (state.t === "connected" && state.pendingClose !== undefined),
     connect: (to) => {
+      if (state.t !== "closed") connected.set(socket, to)
+
       switch (state.t) {
         case "closed":
           to.close(state.pendingClose?.code ?? 1000, state.pendingClose?.reason ?? "")
@@ -242,8 +569,42 @@ const makeSocket = (batching: boolean): Socket => {
       }
     },
     disconnected: () => {
+      connected.delete(socket)
+      clearCoalesced()
       state = { t: "closed" }
     },
+    drain: () => {
+      drainCoalesced()
+    },
+    sendLatest: (key, data) =>
+      Effect.sync(() => {
+        switch (state.t) {
+          case "closed":
+            return
+
+          case "pending": {
+            enqueueFrame(state.queued, data, gates.get(socket)?.(), key)
+
+            return
+          }
+
+          case "connected": {
+            if (state.pendingClose !== undefined) return
+
+            const gated = enqueueFrame(state.queued, data, gates.get(socket)?.(), key)
+
+            if (gated) return
+
+            if (!batching && state.queued.length === 1 && coalesced.size === 0) {
+              flush()
+
+              return
+            }
+
+            scheduleFlush()
+          }
+        }
+      }),
     send: (data) =>
       Effect.sync(() => {
         switch (state.t) {
@@ -312,6 +673,7 @@ const makeSocket = (batching: boolean): Socket => {
             return
 
           case "pending":
+            clearCoalesced()
             state = { t: "closed", pendingClose: { code, reason } }
 
             return
@@ -325,8 +687,12 @@ const makeSocket = (batching: boolean): Socket => {
               return
             }
 
+            if (state.t !== "connected") return
+
             const wire = state.wire
 
+            clearCoalesced()
+            connected.delete(socket)
             state = { t: "closed" }
             wire.close(code, reason)
           }

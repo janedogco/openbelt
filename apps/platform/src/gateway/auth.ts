@@ -241,6 +241,7 @@ export const openGatewayAuth = (ctx: GatewayContext) => {
             "cache-control": "no-store",
             "content-security-policy": "frame-ancestors 'self'",
             "x-frame-options": "SAMEORIGIN",
+            "cross-origin-embedder-policy": "credentialless",
           },
         })
 

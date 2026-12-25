@@ -1,13 +1,16 @@
+import * as Runtime from "@openbelt/runtime"
 import type { DurableObjectStorage, HoldingTurn } from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
-import { dataLimits, dataDiskFree } from "@openbelt/runtime/data-limits"
+import { dataDiskFree, dataLimits } from "@openbelt/runtime/data-limits"
 import { recordRefused } from "@openbelt/runtime/metrics"
-import { sizeOf } from "../../lib/files.ts"
+import { SHA256_HEX, sizeOf } from "../../lib/files.ts"
 import { applyEdits, type EditTarget } from "./edits.ts"
+import type { AppLimits } from "./limits.ts"
 import { skillProblems } from "../../lib/skills.ts"
 import {
   Refused,
   type LogLine,
+  type AppConfig,
   type AppEdit,
   type AppFile,
   type VersionEntry,
@@ -34,16 +37,29 @@ import {
   versionOf,
 } from "./versions-config.ts"
 import { COLUMNS, encodeFiles, openVersionStore } from "./versions-store.ts"
+import {
+  isInlineControlPath,
+  prepareExternalSpillover,
+  readExternalBlobBytes,
+} from "./versions-external.ts"
+import { matchKey } from "@openbelt/model/rules"
 import { openVersionFiles, type Review } from "./versions-files.ts"
 import { bumpEpoch } from "./owner-schedules.ts"
 import { functionPath } from "./functions-protocol.ts"
+import { pageScriptProblems } from "./page-scripts.ts"
 import { platformPlugins } from "../../plugins/kernel/index.ts"
 
 export { fromLaterOpenBelt, settingsOf, type StoredConfig }
 
-const MAX_FILE = 5_000_000
-
 type Hooks = {
+  readonly collections: (
+    env: string | undefined,
+  ) => Effect.Effect<ReadonlyArray<{ readonly name: string }>, never, HoldingTurn>
+  readonly envVersion: (env: string) => Effect.Effect<string | undefined, never, HoldingTurn>
+  readonly appId: string
+  readonly workspaceId: () => string | undefined
+  readonly limits: AppLimits
+  readonly bookBlobGc: (afterMs?: number) => Effect.Effect<void, never, HoldingTurn>
   readonly checkStorage: (trace: string) => Effect.Effect<void, Refused, HoldingTurn>
   /** The app's name: a skill can't take it (its own skill, OpenBelt's, has it). */
   readonly name: () => string
@@ -71,6 +87,8 @@ type Hooks = {
 
 export type DeployRequest = {
   readonly files: ReadonlyArray<AppFile> | undefined
+  readonly confirmRuleRemoval?: ReadonlyArray<string>
+  readonly seedLive?: boolean
   readonly keepOthers: boolean
   readonly remove: ReadonlyArray<string>
   readonly edits: ReadonlyArray<AppEdit>
@@ -105,8 +123,18 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     live,
     next,
     body,
+    readAny,
+    isExternal,
+    activeExternal,
+    waitForGcIfDeleting,
     bytesOf,
+    storageUsage,
+    markUnreferencedExternal,
     prune,
+    sweepExternalBlobs,
+    haveHashes,
+    stageExternalBlob,
+    externalBlobsIn,
     movedSince,
     history,
     config,
@@ -115,6 +143,35 @@ export const openVersions = Effect.fn("Versions.open")(function* (
   } = store
 
   const { reviewDiff, conflict, contents, diff, patch } = openVersionFiles(store, hooks.log)
+
+  const guardRules = Effect.fnUntraced(function* (
+    target: AppConfig,
+    confirmed: ReadonlyArray<string> = [],
+    env?: string,
+  ) {
+    const previous = env === undefined ? liveName() : yield* hooks.envVersion(env)
+
+    if (previous === undefined) return
+
+    const rules = settingsOf(yield* config(previous)).rules ?? {}
+    const missing = (key: string) => !Object.hasOwn(target.rules ?? {}, key)
+
+    if (!Object.keys(rules).some(missing)) return
+
+    const removed = (yield* hooks.collections(env))
+      .map((c) => c.name)
+      .filter((name) => {
+        const rule = matchKey(rules, name)
+
+        return rule !== undefined && missing(rule.key)
+      })
+
+    if (removed.some((name) => !confirmed.includes(name))) {
+      yield* new Refused({
+        message: `${hooks.name()} would remove access rules for existing documents in ${removed.join(", ")}. Other people may gain access. Keep the rules in openbelt.json or patch with keep_others: true. To remove them intentionally, review access and repeat for this app with confirm_rule_removal: ${JSON.stringify(removed)}.`,
+      })
+    }
+  })
 
   const codeDigestOf = Effect.fnUntraced(function* (ver: string | undefined) {
     if (ver === undefined) return null
@@ -140,7 +197,11 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     const files = request.files ?? []
     const keepOthers = request.keepOthers || edits.length > 0
     const problems: Array<string> = []
+    const maxFile = hooks.limits.maxFile().bytes
+    const versionsCap = hooks.limits.versions().bytes
+    const inlineCap = hooks.limits.inline().bytes
     const sent = new Map<string, Uint8Array>()
+    const preUploaded = new Map<string, string>()
 
     if (request.files === undefined && !keepOthers) {
       problems.push(
@@ -156,24 +217,41 @@ export const openVersions = Effect.fn("Versions.open")(function* (
         continue
       }
 
-      if (sent.has(file.path)) problems.push(`"${file.path}" is in files twice`)
+      if (sent.has(file.path) || preUploaded.has(file.path))
+        problems.push(`"${file.path}" is in files twice`)
+
+      const sources =
+        (file.content !== undefined ? 1 : 0) +
+        (file.base64 !== undefined ? 1 : 0) +
+        (file.blob !== undefined ? 1 : 0)
+
+      if (sources !== 1) {
+        problems.push(
+          `"${file.path}": give it content (text), base64 (bytes), or blob (pre-uploaded sha256), not more than one or none`,
+        )
+        continue
+      }
+
+      if (file.blob !== undefined) {
+        if (!SHA256_HEX.test(file.blob)) {
+          problems.push(`"${file.path}": blob must be a 64-character lowercase sha256 hex digest`)
+        } else {
+          preUploaded.set(file.path, file.blob)
+        }
+
+        continue
+      }
 
       const bytes =
         file.base64 !== undefined
           ? fromBase64(file.base64)
-          : file.content === undefined
-            ? undefined
-            : new TextEncoder().encode(file.content)
+          : new TextEncoder().encode(file.content ?? "")
 
-      if ((file.base64 === undefined) === (file.content === undefined)) {
-        problems.push(
-          `"${file.path}": give it content (text) or base64 (bytes), not both or neither`,
-        )
-      } else if (bytes === undefined) {
+      if (bytes === undefined) {
         problems.push(`"${file.path}": base64 isn't valid base64`)
-      } else if (bytes.length > MAX_FILE) {
+      } else if (bytes.length > maxFile) {
         problems.push(
-          `"${file.path}" is ${bytes.length} bytes; files are limited to ${MAX_FILE / 1_000_000} MB`,
+          `"${file.path}" is ${bytes.length} bytes; files are limited to ${sizeOf(maxFile)}`,
         )
       } else {
         const invalid = file.path === CONFIG ? configProblem(bytes) : undefined
@@ -194,7 +272,7 @@ export const openVersions = Effect.fn("Versions.open")(function* (
 
       if (problem !== undefined) problems.push(problem)
 
-      if (sent.has(path)) {
+      if (sent.has(path) || preUploaded.has(path)) {
         problems.push(
           `"${path}" is both in files and in edits: edits change base_version's file, so send the whole file or edits to it, not both`,
         )
@@ -204,7 +282,8 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     }
 
     for (const path of remove) {
-      if (sent.has(path)) problems.push(`"${path}" is both in files and in delete`)
+      if (sent.has(path) || preUploaded.has(path))
+        problems.push(`"${path}" is both in files and in delete`)
     }
 
     const current = yield* live()
@@ -222,11 +301,71 @@ export const openVersions = Effect.fn("Versions.open")(function* (
       return yield* new Refused({ message: problems.join("; ") })
     }
 
+    const blobRefs: Array<RemixRef> = []
+
+    for (const [path, hash] of preUploaded) {
+      const [inlineRow] = yield* (yield* sql.exec<{ size: number }>(
+        "SELECT length(body) AS size FROM blobs WHERE hash = ?",
+        hash,
+      )).toArray()
+
+      const [extRow] =
+        inlineRow !== undefined
+          ? [undefined]
+          : yield* (yield* sql.exec<{ size: number }>(
+              "SELECT size FROM external_blobs WHERE hash = ?",
+              hash,
+            )).toArray()
+
+      const size = inlineRow?.size ?? extRow?.size
+
+      if (size === undefined) {
+        return yield* new Refused({
+          message: `"${path}" names blob ${hash.slice(0, 12)}, which isn't uploaded for this app; upload it to /_deploy/${hooks.name()}/blobs/${hash} first`,
+        })
+      }
+
+      if (size > maxFile) {
+        return yield* new Refused({
+          message: `"${path}" is ${size} bytes; files are limited to ${sizeOf(maxFile)}`,
+        })
+      }
+
+      if (isInlineControlPath(path) && inlineRow === undefined) {
+        const ws = hooks.workspaceId()
+
+        const loaded =
+          ws === undefined
+            ? undefined
+            : yield* Runtime.away(
+                readExternalBlobBytes(ws, hooks.appId, hash).pipe(
+                  Effect.catch(() => Effect.succeed(undefined)),
+                ),
+              )
+
+        if (loaded === undefined) {
+          return yield* new Refused({
+            message: `"${path}" names blob ${hash.slice(0, 12)}, which couldn't be read from the file store; upload it again`,
+          })
+        }
+
+        if (path === CONFIG) {
+          const invalid = configProblem(loaded)
+
+          if (invalid !== undefined) return yield* new Refused({ message: invalid })
+        }
+
+        sent.set(path, loaded)
+      } else {
+        blobRefs.push({ path, hash, size })
+      }
+    }
+
     const texts = new Map<string, EditTarget>()
 
     for (const path of new Set(edits.map((e) => e.path))) {
       const entry = base?.files.get(path)
-      const bytes = entry === undefined ? undefined : yield* body(entry.hash)
+      const bytes = entry === undefined ? undefined : yield* readAny(entry.hash)
       const text = bytes === undefined ? undefined : asText(bytes)
 
       texts.set(
@@ -260,9 +399,9 @@ export const openVersions = Effect.fn("Versions.open")(function* (
         return yield* new Refused({ message: `after your edits, ${invalid}` })
       }
 
-      if (bytes.length > MAX_FILE) {
+      if (bytes.length > maxFile) {
         return yield* new Refused({
-          message: `after your edits "${path}" is ${bytes.length} bytes; files are limited to ${MAX_FILE / 1_000_000} MB`,
+          message: `after your edits "${path}" is ${bytes.length} bytes; files are limited to ${sizeOf(maxFile)}`,
         })
       }
 
@@ -277,9 +416,10 @@ export const openVersions = Effect.fn("Versions.open")(function* (
 
     for (const file of hashed) mine.set(file.path, { hash: file.hash, size: file.bytes.length })
 
-    for (const ref of request.refs ?? []) {
+    for (const ref of [...(request.refs ?? []), ...blobRefs]) {
       const [here] = yield* (yield* sql.exec<{ n: number }>(
-        "SELECT 1 AS n FROM blobs WHERE hash = ?",
+        "SELECT 1 AS n FROM blobs WHERE hash = ? UNION ALL SELECT 1 AS n FROM external_blobs WHERE hash = ? LIMIT 1",
+        ref.hash,
         ref.hash,
       )).toArray()
 
@@ -372,24 +512,23 @@ export const openVersions = Effect.fn("Versions.open")(function* (
 
     const sentBytes = new Map(hashed.map((file) => [file.hash, file.bytes]))
 
-    if (!platformPlugins.connections().enabled) {
-      const nextBytes = yield* bytesOf(result, sentBytes, CONFIG)
+    const nextBytes = yield* bytesOf(result, sentBytes, CONFIG)
 
-      if (nextBytes !== undefined) {
-        const nextConfig = settingsOf(readConfig(asText(nextBytes) ?? "", "new"))
+    const nextConfig = settingsOf(
+      readConfig(nextBytes === undefined ? "" : (asText(nextBytes) ?? ""), "new"),
+    )
 
-        if (
-          Object.keys(nextConfig.uses ?? {}).length > 0 ||
-          Object.keys(nextConfig.tools ?? {}).length > 0
-        ) {
-          const message =
-            'External connections are disabled on this server; remove "uses" / "tools" from openbelt.json or enable the connections plugin.'
+    if (
+      !platformPlugins.connections().enabled &&
+      (Object.keys(nextConfig.uses ?? {}).length > 0 ||
+        Object.keys(nextConfig.tools ?? {}).length > 0)
+    ) {
+      const message =
+        'External connections are disabled on this server; remove "uses" / "tools" from openbelt.json or enable the connections plugin.'
 
-          yield* hooks.log("warn", trace, `deploy refused: ${message}`)
+      yield* hooks.log("warn", trace, `deploy refused: ${message}`)
 
-          return yield* new Refused({ message })
-        }
-      }
+      return yield* new Refused({ message })
     }
 
     const unrunnable = [
@@ -398,6 +537,14 @@ export const openVersions = Effect.fn("Versions.open")(function* (
         Effect.map(bytesOf(result, sentBytes, path), (bytes) =>
           bytes === undefined ? undefined : asText(bytes),
         ),
+      )),
+      ...(yield* pageScriptProblems(
+        hashed.flatMap(({ path, hash }) => (base?.files.get(path)?.hash === hash ? [] : [path])),
+        result,
+        (path) =>
+          Effect.map(bytesOf(result, sentBytes, path), (bytes) =>
+            bytes === undefined ? undefined : asText(bytes),
+          ),
       )),
     ]
 
@@ -411,19 +558,7 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     let newlyPublished = false
 
     if (!preview) {
-      const nextBytes = yield* bytesOf(result, sentBytes, CONFIG)
-
-      const nextConfig = settingsOf(
-        readConfig(nextBytes === undefined ? "" : (asText(nextBytes) ?? ""), "new"),
-      )
-
-      const liveEntry = current?.files.get(CONFIG)
-      const liveBytes = liveEntry === undefined ? undefined : yield* body(liveEntry.hash)
-
-      const liveSettings =
-        liveEntry === undefined
-          ? {}
-          : settingsOf(readConfig(liveBytes === undefined ? "" : (asText(liveBytes) ?? ""), "live"))
+      const liveSettings = settingsOf(yield* config())
 
       newlyPublished = nextConfig.public !== undefined && liveSettings.public === undefined
 
@@ -454,7 +589,8 @@ export const openVersions = Effect.fn("Versions.open")(function* (
 
         for (const hash of carriedHashes) {
           const [exists] = yield* (yield* sql.exec<{ n: number }>(
-            "SELECT 1 AS n FROM blobs WHERE hash = ?",
+            "SELECT 1 AS n FROM blobs WHERE hash = ? UNION ALL SELECT 1 AS n FROM external_blobs WHERE hash = ? LIMIT 1",
+            hash,
             hash,
           )).toArray()
 
@@ -473,112 +609,189 @@ export const openVersions = Effect.fn("Versions.open")(function* (
 
     const previousCodeDigest = preview ? null : yield* codeDigestOf(current?.version)
 
-    const uploaded = yield* storage.transaction(
-      Effect.gen(function* () {
-        const used = Effect.flatMap(
-          sql.exec<{ n: number }>("SELECT COALESCE(SUM(length(body)), 0) AS n FROM blobs"),
-          (rows) => rows.toArray(),
-        ).pipe(Effect.map(([row]) => row?.n ?? 0))
+    const { chosenExternal, uploaded: freshlyUploaded } = yield* prepareExternalSpillover(
+      {
+        sql,
+        appId: hooks.appId,
+        workspaceId: hooks.workspaceId(),
+        inlineCap,
+        currentVersion: current?.version,
+        liveName,
+        getVersion: get,
+        body,
+        activeExternal,
+        waitForGcIfDeleting,
+        logError: (message) => hooks.log("error", trace, message),
+      },
+      result,
+      hashed,
+      sentBytes,
+    )
 
-        const before = yield* used
-        let fresh = 0
+    const uploaded = yield* storage
+      .transaction(
+        Effect.gen(function* () {
+          yield* guardRules(nextConfig, request.confirmRuleRemoval, request.env)
 
-        for (const file of hashed) {
-          const cursor = yield* sql.exec(
-            "INSERT OR IGNORE INTO blobs (hash, body) VALUES (?, ?)",
-            file.hash,
-            file.bytes,
+          if (request.seedLive) yield* guardRules(nextConfig, request.confirmRuleRemoval)
+
+          const before = yield* storageUsage()
+          let fresh = 0
+
+          for (const file of hashed) {
+            if (chosenExternal.has(file.hash)) continue
+
+            const control = isInlineControlPath(file.path)
+
+            if (!control && (yield* isExternal(file.hash))) continue
+
+            const cursor = yield* sql.exec(
+              "INSERT OR IGNORE INTO blobs (hash, body) VALUES (?, ?)",
+              file.hash,
+              file.bytes,
+            )
+
+            fresh += (yield* cursor.rowsWritten) > 0 ? 1 : 0
+
+            if (control) {
+              yield* sql.exec(
+                "UPDATE external_blobs SET deleted_at = ? WHERE hash = ? AND deleted_at IS NULL",
+                new Date().toISOString(),
+                file.hash,
+              )
+            }
+          }
+
+          for (const [hash, size] of chosenExternal) {
+            const existed = yield* isExternal(hash)
+
+            yield* sql.exec(
+              `INSERT INTO external_blobs (hash, size, deleted_at) VALUES (?, ?, NULL)
+             ON CONFLICT (hash) DO UPDATE SET size = excluded.size, deleted_at = NULL`,
+              hash,
+              size,
+            )
+            yield* sql.exec("DELETE FROM blobs WHERE hash = ?", hash)
+
+            if (!existed) fresh += 1
+          }
+
+          // Resurrect any staged/soft-deleted external blobs referenced by this version (excluding hashes stored inline in blobs).
+          const referencedHashes = [...new Set([...result.values()].map((e) => e.hash))]
+
+          if (referencedHashes.length > 0) {
+            const resurrected = yield* sql.exec(
+              `UPDATE external_blobs SET deleted_at = NULL
+             WHERE deleted_at IS NOT NULL
+               AND hash IN (SELECT value FROM json_each(?))
+               AND hash NOT IN (SELECT hash FROM blobs)`,
+              JSON.stringify(referencedHashes),
+            )
+
+            fresh += yield* resurrected.rowsWritten
+          }
+
+          const listed = encodeFiles(
+            [...result.keys()].toSorted().map((path) => ({
+              path,
+              hash: result.get(path)?.hash ?? "",
+              size: result.get(path)?.size ?? 0,
+            })),
           )
 
-          fresh += (yield* cursor.rowsWritten) > 0 ? 1 : 0
-        }
-
-        const listed = encodeFiles(
-          [...result.keys()].toSorted().map((path) => ({
-            path,
-            hash: result.get(path)?.hash ?? "",
-            size: result.get(path)?.size ?? 0,
-          })),
-        )
-
-        yield* sql.exec(
-          `INSERT INTO versions (${COLUMNS}, n) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          yield* sql.exec(
+            `INSERT INTO versions (${COLUMNS}, n) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (version) DO UPDATE SET kind = excluded.kind, anchor = excluded.anchor,
                deployed_at = excluded.deployed_at, deployed_by = excluded.deployed_by,
                promoted_at = COALESCE(excluded.promoted_at, promoted_at),
                promoted_by = COALESCE(excluded.promoted_by, promoted_by), n = excluded.n`,
-          version,
-          listed,
-          kind,
-          current?.version ?? null,
-          now,
-          request.by,
-          preview ? null : now,
-          preview ? null : request.by,
-          yield* next(),
-        )
-        yield* forget
-
-        if (!preview) {
-          kv.put("live", version)
-
-          const nextCodeDigest = yield* codeDigestOf(version)
-
-          if (previousCodeDigest !== nextCodeDigest) bumpEpoch(kv)
-        }
-
-        yield* prune()
-
-        if (dataLimits.versions > 0 && (yield* used) > dataLimits.versions) {
-          const protectedVersions = new Set([
             version,
-            current?.version ?? "",
-            ...(yield* hooks.pinned()),
-          ])
-
-          const older = yield* sql
-            .exec<{ version: string }>("SELECT version FROM versions ORDER BY n")
-            .pipe(Effect.flatMap((rows) => rows.toArray()))
-
-          for (const old of older) {
-            if ((yield* used) <= dataLimits.versions) break
-
-            if (protectedVersions.has(old.version)) continue
-            yield* sql.exec("DELETE FROM versions WHERE version = ?", old.version)
-            yield* sql.exec(
-              "DELETE FROM blobs WHERE hash NOT IN (SELECT json_extract(f.value, '$.hash') FROM versions, json_each(versions.files) AS f)",
-            )
-          }
-
+            listed,
+            kind,
+            current?.version ?? null,
+            now,
+            request.by,
+            preview ? null : now,
+            preview ? null : request.by,
+            yield* next(),
+          )
           yield* forget
-        }
 
-        const after = yield* used
+          if (!preview) {
+            kv.put("live", version)
 
-        if (after > before) {
-          const free = yield* Effect.promise(dataDiskFree)
+            const nextCodeDigest = yield* codeDigestOf(version)
 
-          const problem =
-            dataLimits.versions > 0 && after > dataLimits.versions
-              ? `this app's retained deploy files would hold ${sizeOf(after)}, over its ${sizeOf(dataLimits.versions)} budget (OPENBELT_VERSIONS_APP_MB). Deploy fewer or smaller files, or ask the operator to raise the budget.`
-              : free === undefined || free - (after - before) < dataLimits.floor
-                ? "the server cannot reserve disk space for these deploy files (OPENBELT_DATA_DISK_FLOOR_MB). Ask the operator to check disk space."
-                : undefined
-
-          if (problem !== undefined) {
-            recordRefused("storage", "versions")
-
-            return yield* new Refused({
-              message: `${problem} Nothing was deployed; live and preview versions are unchanged.`,
-            })
+            if (previousCodeDigest !== nextCodeDigest) bumpEpoch(kv)
           }
-        }
 
-        yield* hooks.checkStorage(request.trace)
+          yield* prune()
 
-        return fresh
-      }),
-    )
+          if (versionsCap > 0 && (yield* storageUsage()).retainedBytes > versionsCap) {
+            const protectedVersions = new Set([
+              version,
+              current?.version ?? "",
+              ...(yield* hooks.pinned()),
+            ])
+
+            const older = yield* sql
+              .exec<{ version: string }>("SELECT version FROM versions ORDER BY n")
+              .pipe(Effect.flatMap((rows) => rows.toArray()))
+
+            for (const old of older) {
+              if ((yield* storageUsage()).retainedBytes <= versionsCap) break
+
+              if (protectedVersions.has(old.version)) continue
+              yield* sql.exec("DELETE FROM versions WHERE version = ?", old.version)
+              yield* sql.exec(
+                "DELETE FROM blobs WHERE hash NOT IN (SELECT json_extract(f.value, '$.hash') FROM versions, json_each(versions.files) AS f)",
+              )
+              yield* markUnreferencedExternal()
+            }
+
+            yield* forget
+          }
+
+          const after = yield* storageUsage()
+
+          if (after.retainedBytes > before.retainedBytes) {
+            const free = yield* Effect.promise(dataDiskFree)
+
+            const diskDelta =
+              Runtime.fileStore.kind === "disk"
+                ? after.retainedBytes - before.retainedBytes
+                : Math.max(0, after.inlineBytes - before.inlineBytes)
+
+            const problem =
+              versionsCap > 0 && after.retainedBytes > versionsCap
+                ? `this app's retained deploy files would hold ${sizeOf(after.retainedBytes)}, over its ${sizeOf(versionsCap)} budget (OPENBELT_VERSIONS_APP_MB). Deploy fewer or smaller files, or ask the operator to raise the budget.`
+                : diskDelta > 0 && (free === undefined || free - diskDelta < dataLimits.floor)
+                  ? "the server cannot reserve disk space for these deploy files (OPENBELT_DATA_DISK_FLOOR_MB). Ask the operator to check disk space."
+                  : undefined
+
+            if (problem !== undefined) {
+              recordRefused("storage", "versions")
+
+              return yield* new Refused({
+                message: `${problem} Nothing was deployed; live and preview versions are unchanged.`,
+              })
+            }
+          }
+
+          yield* hooks.checkStorage(request.trace)
+
+          return fresh
+        }),
+      )
+      .pipe(
+        Effect.tapError(() =>
+          freshlyUploaded.length === 0
+            ? Effect.void
+            : Effect.forEach(freshlyUploaded, (item) => stageExternalBlob(item.hash, item.size), {
+                discard: true,
+              }),
+        ),
+      )
 
     const changed = differing(base?.files ?? new Map(), result)
 
@@ -624,6 +837,7 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     by: string,
     trace: string,
     reach: boolean,
+    confirmRuleRemoval?: ReadonlyArray<string>,
   ) {
     const target = yield* get(version)
 
@@ -686,6 +900,8 @@ export const openVersions = Effect.fn("Versions.open")(function* (
     }
 
     const previous = liveName() ?? null
+    yield* guardRules(settingsOf(targetConfig), confirmRuleRemoval)
+
     const wasPublicLive = settingsOf(yield* config()).public !== undefined
     const previousCodeDigest = yield* codeDigestOf(previous ?? undefined)
     const now = new Date().toISOString()
@@ -754,11 +970,19 @@ export const openVersions = Effect.fn("Versions.open")(function* (
   return {
     blobsOut,
     blobsIn,
+    externalBlobsIn,
+    isExternal,
+    storageUsage,
+    sweepExternalBlobs,
+    haveHashes,
+    stageExternalBlob,
     get,
     live,
     liveName,
     body,
+    readAny,
     patch,
+    guardRules,
     deploy: (request: DeployRequest) => Effect.ensuring(deploy(request), forget),
     promote: (...args: Parameters<typeof promote>) => Effect.ensuring(promote(...args), forget),
     restore: (...args: Parameters<typeof restore>) => Effect.ensuring(restore(...args), forget),

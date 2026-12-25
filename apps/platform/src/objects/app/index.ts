@@ -1,3 +1,4 @@
+import type { Committed } from "./data-codec.ts"
 import * as Runtime from "@openbelt/runtime"
 import * as Config from "effect/Config"
 import * as Duration from "effect/Duration"
@@ -13,6 +14,7 @@ import { openLive, type LiveRan, type SocketInfo } from "./live.ts"
 import {
   aiEnabledOf,
   aiWebSearchOf,
+  type AppLimitsOverride,
   envDataset,
   isOwnerSchedule,
   type Json,
@@ -38,6 +40,7 @@ import { openCheckOps } from "./check-ops.ts"
 import { createAppBase, type AppDataAccess } from "./context.ts"
 import { openDataOps } from "./data-ops.ts"
 import { openDeployOps } from "./deploy.ts"
+import { openAppLifecycle } from "./lifecycle.ts"
 import { openFunctionsOps } from "./functions-ops.ts"
 import { openHooksSecrets } from "./hooks-secrets.ts"
 import { openHttpHandlers } from "./http.ts"
@@ -114,6 +117,7 @@ export default class AppDO extends Runtime.DurableObject(
       yield* sql.exec(`CREATE TABLE IF NOT EXISTS logs (
         id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, level TEXT NOT NULL,
         trace TEXT NOT NULL, message TEXT NOT NULL)`)
+      yield* sql.exec("CREATE INDEX IF NOT EXISTS logs_trace ON logs (trace, id)")
 
       yield* sql.exec(`CREATE TABLE IF NOT EXISTS environments (
         env TEXT PRIMARY KEY, version TEXT NOT NULL)`)
@@ -122,6 +126,8 @@ export default class AppDO extends Runtime.DurableObject(
       yield* sql.exec(`CREATE TABLE IF NOT EXISTS files (
         id TEXT PRIMARY KEY, env TEXT NOT NULL, name TEXT, type TEXT NOT NULL, size INTEGER NOT NULL,
         sha256 TEXT NOT NULL, author TEXT NOT NULL, created TEXT NOT NULL)`)
+      yield* sql.exec("CREATE INDEX IF NOT EXISTS files_env ON files (env, created)")
+      yield* sql.exec("CREATE INDEX IF NOT EXISTS files_created ON files (created)")
 
       // How many files each upload link (file_upload_url) has stored or is storing: a link stores its count, then refuses.
       yield* sql.exec(
@@ -153,11 +159,13 @@ export default class AppDO extends Runtime.DurableObject(
         if (!laterCols.has(col)) yield* sql.exec(`ALTER TABLE laters ADD COLUMN ${col} ${def}`)
       }
 
-      yield* sql.exec("UPDATE laters SET next_at = at WHERE next_at = 0")
+      if (!laterCols.has("next_at"))
+        yield* sql.exec("UPDATE laters SET next_at = at WHERE next_at = 0")
+      yield* sql.exec("CREATE INDEX IF NOT EXISTS laters_booking ON laters (booking)")
 
       yield* state.setWebSocketAutoResponse("ping", "pong")
 
-      const realtime = openRealtime()
+      const realtime = openRealtime(state.id.toString())
 
       yield* state.setWebSocketEphemeralHandler(realtime.handler)
       yield* Effect.addFinalizer(() => Effect.sync(() => realtime.stop()))
@@ -269,6 +277,37 @@ export default class AppDO extends Runtime.DurableObject(
         refreshMs: shotRefreshMs,
       })
 
+      const appId = state.id.toString()
+
+      const observed = yield* Runtime.makeCallback(
+        "data-observers",
+        Effect.fnUntraced(function* ({
+          collection,
+          document,
+        }: {
+          collection: string
+          document: string
+        }) {
+          for (const observer of platformPlugins.dataObservers())
+            if (observer.watches(appId, collection, document))
+              yield* observer.changed(appId, collection, document)
+        }),
+      )
+
+      const observe = Effect.fnUntraced(function* (changes: ReadonlyArray<Committed>) {
+        const observers = platformPlugins.dataObservers()
+
+        if (!observers.length) return
+
+        for (const {
+          change: { doc },
+        } of changes) {
+          if (!observers.some((o) => o.watches(appId, doc.collection, doc.id))) continue
+          const payload = { collection: doc.collection, document: doc.id }
+          yield* observed.schedule(JSON.stringify(payload), { at: Date.now(), payload })
+        }
+      })
+
       const live = yield* openDataset(state.storage, "live", {
         checkStorage: (_trace, addedBytes) => dataOps.storageCommit(addedBytes),
         log,
@@ -292,7 +331,10 @@ export default class AppDO extends Runtime.DurableObject(
         },
         label: "",
         committed: (changes, trace, chain, origin, tree, aiDbOnly): Announced =>
-          hooksSecrets.triggered(undefined, changes, trace, chain, origin, tree, aiDbOnly),
+          Effect.andThen(
+            hooksSecrets.triggered(undefined, changes, trace, chain, origin, tree, aiDbOnly),
+            observe(changes),
+          ),
       })
 
       const envData = Effect.fnUntraced(function* (env: string) {
@@ -369,7 +411,30 @@ export default class AppDO extends Runtime.DurableObject(
         }
       })
 
+      const blobGcJob: Runtime.Callback<Record<string, never>> = yield* Runtime.makeCallback(
+        "blob-gc",
+        () => Effect.asVoid(versions.sweepExternalBlobs()),
+        { retry: { delay: "10 minutes" } },
+      )
+
+      const bookBlobGc = Effect.fnUntraced(function* (afterMs?: number) {
+        if ((yield* blobGcJob.pending("sweep")).length > 0) return
+
+        yield* blobGcJob
+          .schedule("sweep", {
+            after: Duration.millis(afterMs ?? Runtime.blobLimits.gcMs + 1000),
+            payload: {},
+          })
+          .pipe(Effect.orDie)
+      })
+
       const versions = yield* openVersions(state.storage, {
+        appId: state.id.toString(),
+        workspaceId,
+        collections: (env) => Effect.flatMap(dataOf(env), (data) => data.counts()),
+        envVersion: base.envVersion,
+        limits: base.appLimits,
+        bookBlobGc,
         checkStorage: () => dataOps.storageCommit(),
         name,
         log,
@@ -631,6 +696,7 @@ export default class AppDO extends Runtime.DurableObject(
         )
 
       const deployOps = openDeployOps(base, {
+        realtime,
         access: () => access,
         shots: () => shots,
         watched: () => watched,
@@ -688,6 +754,13 @@ export default class AppDO extends Runtime.DurableObject(
         deliver: hooksSecrets.deliver,
       })
 
+      const lifecycleOps = openAppLifecycle(base, {
+        watched: () => watched,
+        realtime,
+        schedules: () => schedules,
+        directoryEntry: deployOps.directoryEntry,
+      })
+
       return {
         deploy: deployOps.deploy,
         preview: deployOps.preview,
@@ -701,12 +774,16 @@ export default class AppDO extends Runtime.DurableObject(
         dropEnv: deployOps.dropEnv,
         info: checkOps.info,
         studioSnapshot: checkOps.studioSnapshot,
+        browserErrors: checkOps.browserErrors,
         disconnect: deployOps.disconnect,
-        destroy: deployOps.destroy,
+        suspend: lifecycleOps.suspend,
+        resume: lifecycleOps.resume,
+        destroy: lifecycleOps.destroy,
         setEventSubs,
         shootSoon: shots.soon,
         shootNow: shots.now,
         shootDraft: shots.draft,
+        refreshShot: shots.refresh,
         starterPicture: deployOps.starterPicture,
         entry: deployOps.directoryEntry,
         listing: deployOps.listing,
@@ -747,16 +824,6 @@ export default class AppDO extends Runtime.DurableObject(
           Effect.map(versions.config(version), (stored) =>
             stored.kind === "read" ? (stored.invalidCategory ?? null) : null,
           ),
-        desktopMeta: Effect.fn("AppDO.desktopMeta")(function* () {
-          const liveVersion = yield* versions.live()
-          const settings = settingsOf(yield* versions.config())
-
-          return {
-            version: liveVersion?.version ?? null,
-            updatedBy: liveVersion?.promotedBy ?? liveVersion?.deployedBy ?? null,
-            desktop: settings.desktop ?? null,
-          }
-        }),
         /**
          * The live version's own web app manifest (`manifest.webmanifest` at its root) as text, or null when it ships none or one
          * over OWN_MANIFEST_BYTES (every install-manifest request parses it).
@@ -778,6 +845,38 @@ export default class AppDO extends Runtime.DurableObject(
         remixSource: checkOps.remixSource,
         remixBlobs: checkOps.remixBlobs,
         blobsIn: checkOps.blobsIn,
+        externalBlobsIn: versions.externalBlobsIn,
+        haveHashes: versions.haveHashes,
+        stageExternalBlob: versions.stageExternalBlob,
+        getLimits: Effect.fn("AppDO.getLimits")(function* () {
+          return {
+            limits: base.appLimits.effective(),
+            storage: yield* versions.storageUsage(),
+          }
+        }),
+        setLimits: Effect.fn("AppDO.setLimits")(function* (
+          patch: AppLimitsOverride,
+          trace: string,
+        ) {
+          const limits = base.appLimits.set(patch)
+
+          yield* log("info", trace, `operator updated app limits: ${JSON.stringify(patch)}`)
+
+          return {
+            limits,
+            storage: yield* versions.storageUsage(),
+          }
+        }),
+        clearLimits: Effect.fn("AppDO.clearLimits")(function* (trace: string) {
+          const limits = base.appLimits.clear()
+
+          yield* log("info", trace, "operator cleared per-app limit overrides")
+
+          return {
+            limits,
+            storage: yield* versions.storageUsage(),
+          }
+        }),
         remixDocs: checkOps.remixDocs,
         remixDocsIn: checkOps.remixDocsIn,
         remixed: checkOps.remixed,

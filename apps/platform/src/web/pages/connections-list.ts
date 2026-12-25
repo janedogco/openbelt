@@ -1,3 +1,4 @@
+import { accountSlot } from "../home/ai-accounts.ts"
 import * as Match from "effect/Match"
 import type { ConnectionView } from "@openbelt/model"
 import { aiProviderName, formatCreditSummary } from "../../lib/ai-shared.ts"
@@ -122,9 +123,10 @@ export const yoursCards = (
   admin: boolean,
   keep: Readonly<Record<string, string>>,
   icons: AccountData["icons"],
-): SafeHtml => html`<div class="c-cards" id="usable">
-  ${given.map((v) => connectionCard(v, admins, admin, keep, icons))}
-</div>`
+): SafeHtml =>
+  html`<div class="c-cards" id="usable">
+    ${given.map((v) => connectionCard(v, admins, admin, keep, icons))}
+  </div>`
 
 /** An app that asked for accounts while you used it: its tile and name, what it wants, then Review and Not now (×). */
 export const needRow = (
@@ -338,18 +340,14 @@ export const workspaceList = (
 }
 
 /** Dedicated dual-scope AI provider page (?tab=ai): Your AI (personal override) and Workspace AI (shared default). */
-export const aiProviderView = (workspace: string, admin: boolean, ai: AiSummary): SafeHtml => {
+export const aiProviderView = (
+  workspace: string,
+  admin: boolean,
+  ai: AiSummary,
+  token: string,
+): SafeHtml => {
   const back = encodeURIComponent("/connections?tab=ai")
-  const personalHref = `/_ai/connect?return=${back}`
   const workspaceHref = `/_ai/connect?scope=workspace&return=${back}`
-
-  const personalCredit =
-    ai.personal === null
-      ? null
-      : formatCreditSummary({
-          limit: ai.personal.creditLimit,
-          limitRemaining: ai.personal.creditRemaining,
-        })
 
   const workspaceCredit =
     ai.workspace === null
@@ -358,69 +356,6 @@ export const aiProviderView = (workspace: string, admin: boolean, ai: AiSummary)
           limit: ai.workspace.creditLimit,
           limitRemaining: ai.workspace.creditRemaining,
         })
-
-  const personalCard =
-    ai.personal !== null
-      ? html`<div class="ai-scope-card" data-ai-strip="personal">
-          <div class="ai-scope-head">
-            <div class="ai-scope-left">
-              ${aiChipHtml(ai.personal.provider, "sm")}
-              <div>
-                <b>Your AI · ${aiProviderName(ai.personal.provider)}</b>
-                <small
-                  >${
-                    personalCredit ??
-                    ai.personal.email ??
-                    ai.personal.label ??
-                    `Personal AI in ${workspace}`
-                  }</small
-                >
-              </div>
-            </div>
-            <div class="ai-scope-acts">
-              <span class="state is-success">Ready</span>
-              <a class="btn btn-secondary ai-scope-btn" href="${personalHref}">Change</a>
-            </div>
-          </div>
-        </div>`
-      : ai.workspace !== null
-        ? html`<div class="ai-scope-card" data-ai-strip="personal">
-            <div class="ai-scope-head">
-              <div class="ai-scope-left">
-                <span class="ai-chip sm ai-chip-neutral">${icon("sparkles")}</span>
-                <div>
-                  <b>Your AI</b>
-                  <small>Inheriting Workspace AI (${aiProviderName(ai.workspace.provider)})</small>
-                </div>
-              </div>
-              <a class="btn btn-primary ai-scope-btn" href="${personalHref}">Connect your own</a>
-            </div>
-            <div class="ai-scope-foot">Optional: use your own provider and billing.</div>
-          </div>`
-        : html`<div class="ai-scope-card" data-ai-strip="personal">
-            <div class="ai-scope-head">
-              <div class="ai-scope-left">
-                ${aiStackHtml()}
-                <div>
-                  <b>Your AI</b>
-                  <small
-                    >${
-                      ai.apiKeyConfigured
-                        ? "Server API key active"
-                        : `For Studio and AI apps in ${workspace}`
-                    }</small
-                  >
-                </div>
-              </div>
-              <div class="ai-scope-acts">
-                ${ai.apiKeyConfigured ? html`<span class="state is-success">Ready</span>` : ""}
-                <a class="btn btn-primary ai-scope-btn" href="${personalHref}"
-                  >${ai.apiKeyConfigured ? "Connect your own" : "Connect"}</a
-                >
-              </div>
-            </div>
-            <div class="ai-scope-foot">Connect OpenRouter, OpenCode Go, Anthropic, or OpenAI.</div>
-          </div>`
 
   const workspaceDetail =
     ai.workspace === null
@@ -440,7 +375,7 @@ export const aiProviderView = (workspace: string, admin: boolean, ai: AiSummary)
               <div class="ai-scope-left">
                 ${aiChipHtml(ai.workspace.provider, "sm")}
                 <div>
-                  <b>Workspace AI · ${aiProviderName(ai.workspace.provider)}</b>
+                  <b>${aiProviderName(ai.workspace.provider)}</b>
                   <small>${workspaceDetail}</small>
                 </div>
               </div>
@@ -466,7 +401,16 @@ export const aiProviderView = (workspace: string, admin: boolean, ai: AiSummary)
             </div>
           </div>`
 
-  return html`<div class="ai-inherit" id="ai-provider">${personalCard}${workspaceCard}</div>`
+  return html`<div id="ai-provider">
+    ${accountSlot(token)}${
+      admin || ai.workspace
+        ? html`<section data-ai-strip="workspace">
+            <h2>Workspace AI</h2>
+            ${workspaceCard}
+          </section>`
+        : ""
+    }
+  </div>`
 }
 
 /** One row per app: the accounts it may use, since the first was allowed; Revoke takes back all of them. */

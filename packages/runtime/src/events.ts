@@ -201,10 +201,18 @@ export const eventsEnded = async (actorId: string, ms: number): Promise<boolean>
 
   if (gen === undefined || gen.under === 0) return true
 
-  return await Promise.race([
-    new Promise<boolean>((resolve) => gen.ended.push(() => resolve(true))),
-    Bun.sleep(ms).then(() => false),
-  ])
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  try {
+    return await Promise.race([
+      new Promise<boolean>((resolve) => gen.ended.push(() => resolve(true))),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), ms)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** Whether any event of the object is under way: holding its turn, in line for it, or waiting outside with it given up. */

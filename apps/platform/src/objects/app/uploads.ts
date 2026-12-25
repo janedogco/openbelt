@@ -147,13 +147,7 @@ export const storeUpload = Effect.fn("uploads.store")(function* (
   const fileId = crypto.randomUUID()
   const unclaim = upload.link === undefined ? Effect.void : app.uploadLinkGiveBack(upload.link.id)
 
-  const room = yield* workspace.filesReserve(
-    upload.appId,
-    fileId,
-    length,
-    Runtime.fileLimits.workspace,
-    HOLD_MS,
-  )
+  const room = yield* workspace.filesReserve(upload.appId, fileId, length, HOLD_MS)
 
   if (!room.ok) {
     yield* unclaim
@@ -163,7 +157,7 @@ export const storeUpload = Effect.fn("uploads.store")(function* (
       "workspace_storage_full",
       "workspace_full",
       room.message ??
-        `the workspace has used ${sizeOf(room.used)} of its ${sizeOf(Runtime.fileLimits.workspace)} for files, and this one is ${sizeOf(length)}: delete files it no longer needs (files.delete(id) in a page, file_delete for an agent; /settings shows which apps use the most)`,
+        `the workspace has used ${sizeOf(room.used)} of its ${sizeOf(room.limit)} for files, and this one is ${sizeOf(length)}: delete files it no longer needs (files.delete(id) in a page, file_delete for an agent; /settings shows which apps use the most)`,
     )
   }
 

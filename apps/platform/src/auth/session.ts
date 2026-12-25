@@ -177,6 +177,7 @@ export const GATEWAY_HEADERS = [
   "x-openbelt-readonly",
   "x-openbelt-grant",
   "x-openbelt-path",
+  "x-openbelt-origin",
   "x-openbelt-from",
   "x-openbelt-trace",
   "x-openbelt-body",
@@ -285,44 +286,6 @@ export const sessions = (secret: Redacted.Redacted) => {
       )
 
       return base64url(new Uint8Array(signature)).slice(0, 32)
-    }),
-
-    iconToken: Effect.fnUntraced(function* (host: string, version: string, until: number) {
-      const k = yield* key
-
-      const signature = yield* Effect.promise(() =>
-        crypto.subtle.sign("HMAC", k, new TextEncoder().encode(`icon:${host}:${version}:${until}`)),
-      )
-
-      return `${until}.${base64url(new Uint8Array(signature))}`
-    }),
-
-    verifyIconToken: Effect.fnUntraced(function* (
-      token: string | null,
-      host: string,
-      version: string,
-    ) {
-      if (token === null || token === "") return false
-
-      const [untilText = "", signature = "", extra] = token.split(".")
-      const until = Number(untilText)
-      const sig = fromBase64url(signature)
-
-      if (
-        extra !== undefined ||
-        !Number.isSafeInteger(until) ||
-        until <= Date.now() ||
-        sig === undefined
-      )
-        return false
-
-      const k = yield* key
-
-      return yield* Effect.promise(() =>
-        crypto.subtle
-          .verify("HMAC", k, sig, new TextEncoder().encode(`icon:${host}:${version}:${until}`))
-          .catch(() => false),
-      )
     }),
 
     seal: Effect.fnUntraced(function* (session: Session) {

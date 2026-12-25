@@ -102,9 +102,8 @@
     if (app) {
       const here = { section: app.title || app.name, tileOf: app.name };
       const panel = (id, title, glyph, words) => list.push({ ...here, kind: "panel", id, title, glyph, words });
-      if (app.panel)
-        panel("about", "About", "info", "details owner description");
-      if (app.panel && app.manage) {
+      panel("about", "About", "info", "details owner description");
+      if (app.manage) {
         panel("stats", "Stats", "activity", "usage people opens analytics");
         panel("history", "History", "history", "versions deploys rollback live");
         panel("data", "Data", "database", "collections documents docs");
@@ -188,7 +187,7 @@
             kind: "app",
             app: a,
             title: a.title || a.name,
-            href: "/a/" + encodeURIComponent(a.name),
+            href: a.href,
             ...a.title ? { words: a.name } : {}
           });
       }
@@ -199,8 +198,8 @@
     if (!q) {
       const home = state.home;
       const recent = home ? home.used.length ? apps(home.used, "Recent").slice(0, 5) : apps(home.apps, "Most used").slice(0, 5) : [];
-      const own2 = cmds.filter((c) => appSection !== null && c.section === appSection);
-      const rest2 = cmds.filter((c) => !(appSection !== null && c.section === appSection) && !c.title.startsWith("Theme: "));
+      const own = cmds.filter((c) => appSection !== null && c.section === appSection);
+      const rest = cmds.filter((c) => !(appSection !== null && c.section === appSection) && !c.title.startsWith("Theme: "));
       const chosen = document.documentElement.dataset.theme;
       const theme = chosen === "light" || chosen === "dark" ? chosen : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
       const themeRow = {
@@ -210,7 +209,7 @@
         title: theme === "dark" ? "Switch to light" : "Switch to dark",
         glyph: theme === "dark" ? "sun" : "moon"
       };
-      return own2.concat(recent, rest2, [themeRow]);
+      return own.concat(recent, rest, [themeRow]);
     }
     const scored = [];
     for (const c of cmds) {
@@ -260,9 +259,8 @@
 
   // packages/client/src/palette/index.js
   var init = () => {
-    const APP = __PALETTE_APP__;
     if (window.openbeltPalette) {
-      window.openbeltPalette.app = APP;
+      window.openbeltPalette.app = null;
       return;
     }
     const I = __PALETTE_ICONS__;
@@ -359,7 +357,7 @@
         }, () => {});
       }, q ? 70 : 0);
       const app = APP_FRAME();
-      if (app && app.panel && !S.panelAsked) {
+      if (app && !S.panelAsked) {
         S.panelAsked = true;
         (window.openbeltPanelData ? window.openbeltPanelData() : fetch("/a/" + encodeURIComponent(app.name) + "/_panel", {
           headers: { accept: "application/json" }
@@ -404,18 +402,11 @@
           window.openbeltPanel(r.id);
         return;
       }
-      if (r.kind === "full") {
+      if (r.kind === "full" || r.kind === "copy") {
         close();
-        document.getElementById("name-open")?.click();
-        return;
-      }
-      if (r.kind === "copy") {
-        navigator.clipboard.writeText(location.href).then(() => {
-          r.title = "Copied";
-          render();
-          setTimeout(close, 600);
-          return;
-        }).catch(() => {});
+        const action = document.querySelector(r.kind === "full" ? ".launcher .standalone" : ".launcher [data-copy]");
+        if (action instanceof HTMLElement)
+          action.click();
       }
     }
     function draw() {
@@ -539,7 +530,7 @@
         open();
       }
     });
-    window.openbeltPalette = { open, close, app: APP };
+    window.openbeltPalette = { open, close, app: null };
     label();
     addEventListener("openbelt:swap", () => {
       homeReq = null;

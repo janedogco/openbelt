@@ -3,6 +3,7 @@ import {
   AppFile,
   AppInfo,
   AppName,
+  Collection,
   Deployed,
   FileContent,
   LineRange,
@@ -13,11 +14,17 @@ import { EnvParam, Reach, Traced } from "./remote.ts"
 import { Tool } from "effect/ai"
 import * as Schema from "effect/Schema"
 
+const confirmRuleRemoval = Schema.optionalKey(Schema.Array(Collection)).annotate({
+  description:
+    "Only after reviewing lost access rules, name each populated collection that may lose its rule. Applies to one app.",
+})
+
 export const DeployApp = Tool.make("deploy_app", {
   description:
     'Publish an app\'s files as a new version; the first deploy creates the app (its name is then yours). Without preview it goes live at once; with preview: "<env>" it goes into that preview environment, over its own data, and promote_app takes it live. To change an app, read it with app_files, then send edits ({ path, find, replace }) with base_version. Format HTML, CSS and JS across multiple lines rather than minifying. The result has the URL, who can open it (reach), the public URL and what anyone reaches there when openbelt.json has "public" (public), and, for edits, a diff. If anything is wrong nothing deploys, and the refusal says what to fix.',
   parameters: Schema.Struct({
     app: AppName,
+    confirm_rule_removal: confirmRuleRemoval,
     files: Schema.optionalKey(Schema.Array(AppFile)).annotate({
       description:
         "Whole files: the whole app, or with edits or keep_others only new or rewritten files. Leave it out with keep_others: true to deploy the app as it is (into a preview environment).",
@@ -38,6 +45,12 @@ export const DeployApp = Tool.make("deploy_app", {
       description:
         "With preview: what the environment is for, shown in app_info and to anyone else who deploys into it, so teammates know whose work it is",
     }),
+    create_only: Schema.optionalKey(Schema.Boolean).annotate({
+      description: "Refuse if the name is already taken, even by you",
+    }),
+    expected_app_id: Schema.optionalKey(Schema.String).annotate({
+      description: "Only deploy to this exact app_id from app_files or deploy_app",
+    }),
     base_version: Schema.optionalKey(Schema.String).annotate({
       description:
         "The version your edits and files start from: from app_files, app_info, or your last deploy_app (a preview's too). Default: the live version, or with preview, the app's version in that environment once it's deployed there (so fixes pile up). A deploy that would undo someone else's newer change is refused, and nothing changes.",
@@ -56,6 +69,11 @@ export const DeployApp = Tool.make("deploy_app", {
   }),
   success: Traced({
     ...Deployed.fields,
+    widgetPreview: Schema.optionalKey(Schema.String).annotate({
+      description:
+        'Estimated iPhone layouts at all three sizes. Open this URL or use check_app with path "_widget-preview" and the same preview environment for an automatic screenshot.',
+    }),
+    app_id: Schema.String,
     url: Schema.String.annotate({
       description:
         "Where people open it: the app in the workspace's frame, in a browser. Give this link to people, with a page's path after it (url + \"/about.html\")",
@@ -79,11 +97,18 @@ export const PromoteApp = Tool.make("promote_app", {
   description:
     "Make versions live. { apps: [...], env }: each app goes live with the version it runs in that preview environment, all or none (every app is checked first, and if one fails the others are put back). It's refused if an app's live version changed since its environment version was made, saying who and when. { app, version }: one version, e.g. an earlier one to roll back to (app_info lists the last 20). Open pages reload. It never copies data: live apps keep their live data.",
   parameters: Schema.Struct({
+    confirm_rule_removal: confirmRuleRemoval,
     apps: Schema.optionalKey(Schema.Array(AppName).check(Schema.isMinLength(1))).annotate({
       description: "With env: the apps to take live together",
     }),
     env: Schema.optionalKey(Schema.String).annotate({
       description: "The preview environment whose versions go live",
+    }),
+    expected_app_id: Schema.optionalKey(Schema.String).annotate({
+      description: "For a single app, refuse if its app_id changed",
+    }),
+    expected_version: Schema.optionalKey(Schema.String).annotate({
+      description: "For one preview, only promote this exact version",
     }),
     app: Schema.optionalKey(AppName).annotate({ description: "With version: one app" }),
     version: Schema.optionalKey(Schema.String),
@@ -111,15 +136,28 @@ export const PromoteApp = Tool.make("promote_app", {
 
 export const AppDelete = Tool.make("app_delete", {
   description:
-    "Delete an app for good: every version, its data, files, functions' runs and logs, its preview environments and the connections allowed to it. Its link 404s at once, its open pages reload, and a new app can take the name. There is no undo: ask the person first, naming the app, unless they asked for this delete. Only the app's owner or a workspace admin may.",
+    "Move an app to Trash for 30 days: its link 404s at once, open pages close, schedules pause, and a new app can take the name. Restore it within 30 days with app_restore, or pass permanent: true to permanently destroy an active or trashed app right away. Ask the person first, naming the app, unless they asked for this delete. Only the app's owner or a workspace admin may.",
   parameters: Schema.Struct({
-    app: AppName,
+    app: Schema.String.annotate({
+      description: "The app's name (or trashed app id when permanent is true)",
+    }),
     confirm: Schema.String.annotate({
-      description: "The app's name again, to confirm",
+      description: "The app's name (or id) again, to confirm",
+    }),
+    permanent: Schema.optionalKey(Schema.Boolean).annotate({
+      description:
+        "Delete permanently right now instead of keeping in Trash for 30 days (also purges an app already in Trash)",
     }),
   }),
   success: Traced({
     deleted: Schema.String.annotate({ description: "The app's name, now free" }),
+    id: Schema.String.annotate({ description: "The deleted app's permanent id" }),
+    permanent: Schema.Boolean.annotate({
+      description: "True when permanently destroyed, false when moved to Trash for 30 days",
+    }),
+    purgeAt: Schema.NullOr(Schema.String).annotate({
+      description: "ISO timestamp when the trashed app will be permanently deleted, or null",
+    }),
   }),
   failure: Refused,
 })
@@ -279,6 +317,7 @@ export const AppFiles = Tool.make("app_files", {
   success: Traced({
     app: Schema.String,
     version: Schema.String,
+    app_id: Schema.String,
     files: Schema.Array(FileContent),
   }),
   failure: Refused,

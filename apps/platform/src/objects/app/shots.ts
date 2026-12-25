@@ -5,8 +5,17 @@ import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 import { type CardAsk, type Checker, ColorSource } from "../../plugins/contracts/index.ts"
 import { platformPlugins } from "../../plugins/kernel/index.ts"
+import { GALLERY_SHOT_FORMAT, galleryTileOf } from "../../lib/app-cards.ts"
 import { APP_SEPARATOR } from "@openbelt/model/hosts"
 import { type LogLine, newTrace } from "@openbelt/model"
+
+const isLocalUrl = (value: string | undefined) => {
+  if (value === undefined || !URL.canParse(value)) return false
+
+  const hostname = new URL(value).hostname.toLowerCase()
+
+  return hostname === "localhost" || hostname.endsWith(".localhost")
+}
 
 type Hooks = {
   readonly log: (
@@ -62,17 +71,19 @@ const ADDED = [
   ["color_source", "TEXT"],
 ] as const
 
+const BACKGROUNDS = "shot:backgrounds"
+
 const ROOT = "shot:root"
 
 const DRAFT_ENV = "shot:draft"
 
 const TRIED = "shot:tried"
 
-/** How pictures are taken now: 4 since link preview cards use the pastel wash, hue-matched ink and borderless screenshot window, 3
- * since they were painted at a calm chroma with the picture clear of the text, 2 since they came at 1.5× (1920×1200), 1 before
- * (800×500, and before that light only). One of an older format is taken again, once, the next time the home page shows it or a
- * link previewer asks for its card. */
-const FORMAT = 4
+/** How pictures are taken now: 7 since editorial mosaic tile viewports (16:10, 1:1, 3:4), 6 since light and dark backgrounds, 5
+ * since link previews use the slot print, 4 since the pastel wash, 3 since they were painted at a calm chroma with the picture
+ * clear of the text, 2 since they came at 1.5× (1920×1200), 1 before (800×500, and before that light only). One of an older
+ * format is taken again, once, the next time the home page shows it or a link previewer asks for its card. */
+const FORMAT = GALLERY_SHOT_FORMAT
 
 /** The format of the picture kept (none: one from before formats were kept, so 1). */
 const KEPT_FORMAT = "shot:format"
@@ -174,7 +185,7 @@ export const openShots = Effect.fn("Shots.open")(function* (
     })
 
   const due = Effect.fnUntraced(function* (inMs: number) {
-    if (!platformPlugins.checker().enabled) return
+    if (!platformPlugins.checker().enabled || kv.get<boolean>("suspended") === true) return
 
     const ring = kv.get<number>(DUE)
     const at = Date.now() + inMs
@@ -188,7 +199,12 @@ export const openShots = Effect.fn("Shots.open")(function* (
     kv.delete(DUE)
     const trace = newTrace()
 
-    if (root === undefined || !platformPlugins.checker().enabled) return
+    if (
+      root === undefined ||
+      !platformPlugins.checker().enabled ||
+      kv.get<boolean>("suspended") === true
+    )
+      return
 
     if (taking) {
       yield* book(Date.now() + 2_000)
@@ -245,15 +261,20 @@ export const openShots = Effect.fn("Shots.open")(function* (
           ? asked
           : { ...asked, color: { color: before.cards.color, source: before.cards.source } }
 
+      const appName = new URL(root).hostname.split(APP_SEPARATOR)[0] ?? ""
+      const tile = galleryTileOf(appName)
+
       const checked = yield* hooks
         .check({
           by: null,
           // Its host, <app>--<workspace>, names the app.
-          scope: { kind: "picture", app: new URL(root).hostname.split(APP_SEPARATOR)[0] ?? "" },
+          scope: { kind: "picture", app: appName },
           root: targetRoot,
           path: "",
           steps: [],
-          width: 1280,
+          width: tile.width,
+          height: tile.height,
+          screenshotScale: tile.scale,
           screenshot: "gallery",
           blockWrites: true,
           people: [],
@@ -270,6 +291,9 @@ export const openShots = Effect.fn("Shots.open")(function* (
           ),
           Effect.catchTag("Refused", (refused) =>
             Effect.gen(function* () {
+              // The app may have been destroyed while the browser check was away: drop the shot silently.
+              if (kv.get<string>(ROOT) === undefined) return
+
               const busy = (kv.get<number>(BUSY) ?? 0) + 1
               const again = busy <= BUSY_RETRIES
 
@@ -286,7 +310,7 @@ export const openShots = Effect.fn("Shots.open")(function* (
           ),
         )
 
-      if (checked === undefined) return
+      if (checked === undefined || kv.get<string>(ROOT) === undefined) return
 
       kv.delete(BUSY)
 
@@ -336,6 +360,9 @@ export const openShots = Effect.fn("Shots.open")(function* (
       if (cards.kind === "none" && card !== null)
         yield* hooks.log("warn", trace, `no link preview cards for ${version}: ${cards.why}`)
 
+      if (drawn?.backgrounds) kv.put(BACKGROUNDS, drawn.backgrounds)
+      else kv.delete(BACKGROUNDS)
+
       kv.put(KEPT_FORMAT, FORMAT)
 
       if (draftEnv !== undefined) kv.delete(DRAFT_ENV)
@@ -344,7 +371,7 @@ export const openShots = Effect.fn("Shots.open")(function* (
 
       yield* hooks.note(
         trace,
-        `took the ${draftEnv === undefined ? "workspace's home page" : `preview "${draftEnv}"`} picture of ${version} (${Math.round(screenshot.length / 1024)} KB light, ${dark === undefined ? "no dark" : `${Math.round(dark.length / 1024)} KB dark`}, ${(ms / 1000).toFixed(1)}s of browser time)${drawn === undefined ? "" : `, and its link preview cards (${drawn.color}, from its ${SOURCE_SAID[drawn.source]})`}`,
+        `took the ${draftEnv === undefined ? "workspace's home page" : `preview "${draftEnv}"`} picture of ${version} (${tile.kind} ${tile.width * tile.scale}×${tile.height * tile.scale}, ${Math.round(screenshot.length / 1024)} KB light, ${dark === undefined ? "no dark" : `${Math.round(dark.length / 1024)} KB dark`}, ${(ms / 1000).toFixed(1)}s of browser time)${drawn === undefined ? "" : `, and its link preview cards (${drawn.color}, from its ${SOURCE_SAID[drawn.source]})`}`,
       )
     }).pipe(
       Effect.ensuring(
@@ -359,11 +386,13 @@ export const openShots = Effect.fn("Shots.open")(function* (
   const job = yield* Runtime.makeCallback("shot", () =>
     take().pipe(
       Effect.catchDefect((defect) =>
-        hooks.log(
-          "warn",
-          newTrace(),
-          `no picture for the workspace's home page: ${String(defect).slice(0, 300)}`,
-        ),
+        defect instanceof Error && defect.constructor.name === "ObjectRestarted"
+          ? Effect.die(defect)
+          : hooks.log(
+              "warn",
+              newTrace(),
+              `no picture for the workspace's home page: ${String(defect).slice(0, 300)}`,
+            ),
       ),
     ),
   )
@@ -371,7 +400,7 @@ export const openShots = Effect.fn("Shots.open")(function* (
   // rolled back to drained its job.
   const pending = kv.get<number>(DUE)
 
-  if (pending !== undefined) yield* book(pending)
+  if (pending !== undefined && kv.get<boolean>("suspended") !== true) yield* book(pending)
 
   // An app deployed before #107 kept its page as `<app>.<workspace>.<host>`, a host nothing answers now: it becomes
   // `<app>--<workspace>.<host>`, or no picture of the app is taken again until its next deploy.
@@ -389,6 +418,7 @@ export const openShots = Effect.fn("Shots.open")(function* (
 
   return {
     get,
+    backgrounds: () => kv.get<string>(BACKGROUNDS) ?? null,
 
     taken: Effect.fnUntraced(function* () {
       const [row] = yield* (yield* sql.exec<{ at: string }>(
@@ -501,7 +531,8 @@ export const openShots = Effect.fn("Shots.open")(function* (
         color.toLowerCase(),
       )
 
-      kv.put(KEPT_FORMAT, FORMAT)
+      kv.delete(BACKGROUNDS)
+      kv.delete(KEPT_FORMAT)
       yield* hooks.taken()
     }),
 
@@ -520,8 +551,25 @@ export const openShots = Effect.fn("Shots.open")(function* (
       yield* due(wait + spread(hooks.delayMs))
     }),
 
-    missing: Effect.fnUntraced(function* () {
-      if (hooks.live() === undefined || kv.get<string>(ROOT) === undefined) return false
+    missing: Effect.fnUntraced(function* (root?: string) {
+      if (hooks.live() === undefined) return false
+
+      const current = kv.get<string>(ROOT)
+
+      if (
+        root !== undefined &&
+        !isLocalUrl(root) &&
+        (current === undefined || isLocalUrl(current))
+      ) {
+        kv.put(ROOT, root)
+        kv.delete(TRIED)
+        kv.delete(BUSY)
+        yield* due(0)
+
+        return true
+      }
+
+      if (current === undefined) return false
 
       const sinceTried = Date.now() - (kv.get<number>(TRIED) ?? 0)
 
@@ -542,6 +590,25 @@ export const openShots = Effect.fn("Shots.open")(function* (
 
       kv.put(REBOOKED_FORMAT, FORMAT)
       yield* due(0)
+    }),
+
+    /** Operator backfill: book a fresh capture when outdated or missing (or always with `force`). */
+    refresh: Effect.fnUntraced(function* (root: string, force = false, delayMs = 0) {
+      if (!platformPlugins.checker().enabled || kv.get<boolean>("suspended") === true)
+        return "skipped" as const
+
+      if (hooks.live() === undefined) return "no_live" as const
+
+      if (!force && (kv.get<number>(KEPT_FORMAT) ?? 1) === FORMAT) return "current" as const
+
+      if (!isLocalUrl(root) || kv.get<string>(ROOT) === undefined) kv.put(ROOT, root)
+
+      kv.delete(DRAFT_ENV)
+      kv.delete(BUSY)
+      kv.put(REBOOKED_FORMAT, FORMAT)
+      yield* book(Date.now() + Math.max(0, delayMs))
+
+      return "booked" as const
     }),
   }
 })

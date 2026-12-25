@@ -29,7 +29,7 @@ import { join } from "node:path"
 import { S3Client } from "bun"
 import { unyieldedFetch } from "./fetch.ts"
 import { dlopen, FFIType } from "bun:ffi"
-import { bundleManifest, type Manifest } from "./journal-bundle.ts"
+import { bundleManifest, trimUploadedBundles, type Manifest } from "./journal-bundle.ts"
 import { recordJournalUpload } from "./metrics.ts"
 import { say } from "./observe.ts"
 import { positive } from "./settings.ts"
@@ -328,6 +328,7 @@ const drainOnce = async (state: UploaderState): Promise<number | undefined> => {
       try {
         // oxlint-disable-next-line no-await-in-loop -- strictly 1 upload at a time to bound memory and bandwidth
         await uploadOne(state, bundle.name, bundle.path)
+        trimUploadedBundles(state.dir)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
 
@@ -343,6 +344,8 @@ const drainOnce = async (state: UploaderState): Promise<number | undefined> => {
         return Math.min(MAX_RETRY_MS, BASE_RETRY_MS * 2 ** Math.min(state.failures - 1, 8))
       }
     }
+
+    trimUploadedBundles(state.dir)
 
     return undefined
   } finally {

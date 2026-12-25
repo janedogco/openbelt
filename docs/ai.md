@@ -223,6 +223,12 @@ OpenBelt resolves credentials per viewer in this order:
 
 When a signed-in viewer has no credentials yet, `ai.stream` and `ai.run` open OpenBelt's connect sheet automatically. Pass `connectPrompt: false` to render your own link using `ev.url` or `status.url`.
 
+### Manage personal accounts and models
+
+In **Connections → AI**, use **Add provider** to keep multiple personal accounts, including two from the same provider. Select a model in a provider row to change its default. Open the account name to make it the default for Studio and apps, reconnect it, or disconnect it. The model picker searches the installed catalog. Availability depends on your provider plan. Stars are saved in this browser.
+
+In **Automations**, open a personal automation and select **Model** to pin an account and model. Changing the Studio default leaves those choices alone. When disconnecting an account, choose replacements for affected automations and, if needed, the default provider. Cancel discards the pending choices. On the Build page, a model choice applies to that Studio draft.
+
 ### Hosted prod vs tailnet and local
 
 Credentials never cross instances: connecting a provider on a local or tailnet OpenBelt instance stays sealed in that instance's SQLite data and does not apply to hosted `openbelt.com` (or vice versa).

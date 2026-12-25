@@ -38,6 +38,7 @@ export const WhoAmITool = Tool.make("whoami", {
     "Who this token is in the workspace: the person (id, email, name, role, status), their groups, the workspace, how people join it (open or invite), its admins, and what this agent may do there (agent: level, apps, and mcp_url, the workspace's own MCP address). What your writes are stamped with.",
   success: Traced({
     ...WhoAmI.fields,
+    workspace_id: Schema.String,
     agent: Schema.Struct({
       level: AgentLevel,
       apps: AgentApps,
@@ -57,7 +58,7 @@ export const WhoAmITool = Tool.make("whoami", {
 
 export const Docs = Tool.make("docs", {
   description:
-    "How to build and deploy an app or manage workspace settings, a page at a time. With no arguments, the index: each page with a line on what it covers and its sections. page returns one page; page and section one section of it. Read apps and sdk before your first deploy; functions covers server code, webhooks, long jobs (work that takes minutes at an outside service) and Stripe payments; workspace covers people, groups, connections and personal settings.",
+    'How to build and deploy an app or manage workspace settings, a page at a time. For an iPhone widget, use page "widgets". With no arguments, the index: each page with a line on what it covers and its sections. page returns one page; page and section one section of it. Read apps and sdk before your first deploy; functions covers server code, webhooks, long jobs (work that takes minutes at an outside service) and Stripe payments; workspace covers people, groups, connections and personal settings.',
   parameters: Schema.Struct({
     page: Schema.optionalKey(Schema.Literals(DOC_PAGES)).annotate({
       description: "One page of the index, whole (check_app's actions and examples: debugging)",
@@ -584,6 +585,7 @@ export const openWorkspaceToolHandlers = (
     whoami: Effect.fn("tool.whoami")(function* () {
       return {
         ...(yield* remote(workspace().whoami(caller().workspaceName, caller().person))),
+        workspace_id: caller().workspace,
         agent: {
           level: caller().level,
           apps: caller().apps,

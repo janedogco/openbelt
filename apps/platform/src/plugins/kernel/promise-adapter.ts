@@ -6,10 +6,12 @@ import {
   type EffectPluginDefinition,
   type OidcProviderConfig,
   type PluginHost,
+  type PluginWorkspaceAccess,
   type PluginWorkspaceStorage,
   type PromisePluginDefinition,
   type PromisePluginHost,
   type PromiseStorage,
+  type PromiseWorkspaceAccess,
 } from "@openbelt/plugin"
 import { runPluginEffect, runPluginEffectSync } from "@openbelt/runtime/plugin-host"
 import * as Cause from "effect/Cause"
@@ -37,6 +39,21 @@ const toPromiseStorage = (storage: PluginWorkspaceStorage): PromiseStorage => ({
   set: (key, value) => runPluginEffect(storage.set(key, value)),
   remove: (key) => runPluginEffect(storage.remove(key)),
   list: (prefix, limit) => runPluginEffect(storage.list(prefix, limit)),
+})
+
+const runWorkspaceEffect = async <A>(effect: Effect.Effect<A, Refused>): Promise<A> => {
+  const exit = await runPluginEffect(Effect.exit(effect))
+
+  if (Exit.isSuccess(exit)) return exit.value
+
+  throw Cause.squash(exit.cause)
+}
+
+const toPromiseWorkspace = (workspace: PluginWorkspaceAccess): PromiseWorkspaceAccess => ({
+  listDocs: (input) => runWorkspaceEffect(workspace.listDocs(input)),
+  addDocs: (input) => runWorkspaceEffect(workspace.addDocs(input)),
+  readAppFiles: (input) => runWorkspaceEffect(workspace.readAppFiles(input)),
+  deployFiles: (input) => runWorkspaceEffect(workspace.deployFiles(input)),
 })
 
 /** Adapts a plain-async external plugin onto the Effect v4 PluginHost. */
@@ -117,12 +134,19 @@ export const fromPromisePlugin = <Config = unknown>(
             level: tool.level,
             readonly: tool.readonly,
             handle: (args, ctx) =>
-              Effect.promise(() =>
-                Promise.resolve(
-                  tool.handle(args, {
-                    ...ctx,
-                    storage: toPromiseStorage(ctx.storage),
-                  }),
+              Effect.tryPromise({
+                try: () =>
+                  Promise.resolve(
+                    tool.handle(args, {
+                      ...ctx,
+                      storage: toPromiseStorage(ctx.storage),
+                      workspace: toPromiseWorkspace(ctx.workspace),
+                    }),
+                  ),
+                catch: (err) => err,
+              }).pipe(
+                Effect.catch((err) =>
+                  err instanceof Refused ? Effect.fail(err) : Effect.die(err),
                 ),
               ),
           }),
@@ -148,12 +172,19 @@ export const fromPromisePlugin = <Config = unknown>(
             adminOnly: prompt.adminOnly,
             level: prompt.level,
             render: (args, ctx) =>
-              Effect.promise(() =>
-                Promise.resolve(
-                  prompt.render(args, {
-                    ...ctx,
-                    storage: toPromiseStorage(ctx.storage),
-                  }),
+              Effect.tryPromise({
+                try: () =>
+                  Promise.resolve(
+                    prompt.render(args, {
+                      ...ctx,
+                      storage: toPromiseStorage(ctx.storage),
+                      workspace: toPromiseWorkspace(ctx.workspace),
+                    }),
+                  ),
+                catch: (err) => err,
+              }).pipe(
+                Effect.catch((err) =>
+                  err instanceof Refused ? Effect.fail(err) : Effect.die(err),
                 ),
               ),
           }),

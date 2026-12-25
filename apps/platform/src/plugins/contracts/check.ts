@@ -24,6 +24,7 @@ export type CardAsk = {
 }
 
 export type Cards = {
+  readonly backgrounds: string | null
   readonly card: Uint8Array
   readonly private: Uint8Array
   readonly title: string
@@ -52,6 +53,8 @@ export type CheckTarget = {
   readonly path: string
   readonly steps: ReadonlyArray<CheckStep>
   readonly width: number
+  readonly height?: number
+  readonly screenshotScale?: number
   readonly screenshot: "none" | "report" | "gallery"
   readonly blockWrites: boolean
   readonly people: ReadonlyArray<CheckPerson>

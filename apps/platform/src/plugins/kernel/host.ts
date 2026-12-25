@@ -25,7 +25,6 @@ import type {
   BillingFeature,
   CheckerFeature,
   ConnectionsFeature,
-  DesktopAuthGatewayFeature,
   DownloadsFeature,
   FeedbackFeature,
   FunnelSeam,
@@ -40,6 +39,7 @@ import type {
   SettingsSlot,
   StudioFeature,
   TrialsFeature,
+  DataObserver,
   WorkspaceObjectModule,
   WwwFeature,
 } from "../contracts/index.ts"
@@ -76,6 +76,9 @@ export type InternalCapabilities = {
   ) => Effect.Effect<Registration, never, Scope.Scope>
   readonly registerChecker: (
     checker: CheckerFeature,
+  ) => Effect.Effect<Registration, never, Scope.Scope>
+  readonly registerDataObserver: (
+    mod: DataObserver,
   ) => Effect.Effect<Registration, never, Scope.Scope>
   readonly registerWorkspaceModule: (
     mod: WorkspaceObjectModule,
@@ -120,9 +123,6 @@ export type InternalCapabilities = {
   readonly registerRemix: (remix: RemixFeature) => Effect.Effect<Registration, never, Scope.Scope>
   readonly registerOAuthDevices: (
     oauthDevices: OAuthDevicesGatewayFeature,
-  ) => Effect.Effect<Registration, never, Scope.Scope>
-  readonly registerDesktopAuth: (
-    desktopAuth: DesktopAuthGatewayFeature,
   ) => Effect.Effect<Registration, never, Scope.Scope>
   readonly registerHeadless: (
     headless: HeadlessGatewayFeature,

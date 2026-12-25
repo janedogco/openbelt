@@ -8,5 +8,5 @@
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "types": []
   },
-  "include": ["src/studio/**/*.ts", "src/studio/**/*.tsx"]
+  "include": ["src/studio/**/*.ts", "src/studio/**/*.tsx", "src/shared/sheet.ts"]
 }

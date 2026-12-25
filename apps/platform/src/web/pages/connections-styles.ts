@@ -165,7 +165,7 @@ section.empty, #connections.empty { gap: var(--openbelt-space-2xs); }
 .c-card { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 10px; padding: 13px 15px; border: 1px solid var(--openbelt-color-border); border-radius: var(--openbelt-radius-md); background: var(--openbelt-color-neutral); color: inherit; min-width: 0; transition: background-color var(--openbelt-duration) var(--openbelt-ease), border-color var(--openbelt-duration) var(--openbelt-ease); }
 .c-card[hidden] { display: none; }
 .c-card:hover { background: var(--openbelt-color-surface); border-color: var(--openbelt-color-border-strong); }
-.c-card:has(.c-card-link:focus-visible) { outline: 2px solid var(--openbelt-color-primary); outline-offset: 2px; }
+.c-card:has(.c-card-link:focus-visible) { outline: var(--openbelt-focus-ring); outline-offset: 2px; }
 .c-card-top { display: flex; align-items: flex-start; gap: 11px; min-width: 0; }
 .c-card-top > .mark { width: 28px; height: 28px; margin-top: 1px; }
 .c-card-txt { flex: 1; min-width: 0; display: grid; gap: 2px; }

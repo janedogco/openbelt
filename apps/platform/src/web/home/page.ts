@@ -1,14 +1,22 @@
+import { formats } from "./devices.ts"
+import {
+  collectionDirectory,
+  collectionHeading,
+  collectionScript,
+  collectionShelf,
+} from "./collections.ts"
+import { COLLECTION_CSS } from "./collection-styles.ts"
 import { AGENT_MARK_CSS, AGENTS } from "../ui/agents.ts"
-import { aiProviderSvg, STACK_PROVIDERS } from "../ui/ai-chips.ts"
 import { categoryInfo, categoryLabel } from "@openbelt/model/categories"
 import { renderClient } from "@openbelt/client/inline"
+import { LAUNCH_SCRIPT, LAUNCH_CSS } from "./launch.ts"
 import homeGallerySource from "@openbelt/client/home-gallery.bundle.txt" with { type: "text" }
 import { FAVICON_URL } from "../ui/favicon.ts"
 import { html, rawHtml, renderHtml, type SafeHtml } from "../ui/html.ts"
 import { PWA_HEAD } from "../ui/pwa.ts"
 import { THEME_SCRIPT } from "../ui/theme.ts"
 import { AGENT_CONNECT_CSS, agentConnectDialog } from "./agent-connect.ts"
-import { card, galleryCards } from "./cards.ts"
+import { galleryCards } from "./cards.ts"
 import { STORE_CSS, STYLE } from "./gallery-styles.ts"
 import { headingHtml, icon, pictures, sub } from "./icons.ts"
 import { MAIN_CSS } from "./shell-styles.ts"
@@ -23,11 +31,13 @@ import {
 } from "./starters.ts"
 import { ARCHIVED_TAB } from "../../plugins/contracts/index.ts"
 import { platformPlugins } from "../../plugins/kernel/index.ts"
+import { TRASH_CSS, TRASH_SCRIPT, TRASH_TAB, trashTab } from "./trash.ts"
 import type { Home, PluginBanner, SidebarData } from "./types.ts"
 
 const SCRIPT = [
   "{",
   MAIN_SCRIPT,
+  LAUNCH_SCRIPT,
   renderClient(homeGallerySource, {
     __SHOT_HTML__: JSON.stringify(renderHtml(pictures("/a/APP/_shot?t=NOW"))),
     __ICON_CHECK__: JSON.stringify(renderHtml(icon("check"))),
@@ -42,13 +52,13 @@ const SORTS: ReadonlyArray<readonly [Home["gallery"]["sort"], string]> = [
   ["name", "Name"],
 ]
 
-/** The question before removing an added starter app. */
+/** The question before moving an app to Trash (or removing an added starter). */
 const CONFIRM_DELETE: SafeHtml = html`<dialog
   class="confirm overlay"
   id="confirm-delete"
   aria-labelledby="confirm-title"
 >
-  ${headingHtml("h2", "Delete this app?", sub("Its pages, data and files go for good."), { id: "confirm-title" })}
+  ${headingHtml("h2", "Delete this app?", sub("Moved to Trash for 30 days."), { id: "confirm-title" })}
   <p class="error" role="alert" hidden></p>
   <div class="btns">
     <button type="button" class="btn btn-secondary" data-keep>Cancel</button
@@ -103,34 +113,17 @@ const pluginBannersNotice = (banners: ReadonlyArray<PluginBanner>): SafeHtml =>
         </aside>`
       })}`
 
-const NEW_APP_AGENTS = AGENTS.filter((a) =>
-  ["claude-code", "codex", "cursor", "opencode", "pi"].includes(a.id),
-)
-
 /** New app sheet: copy a prompt for your own agent, or (when Studio is enabled without AI connected) pick between your own agent and connecting an API key. */
 const newAppDialog = (chooseAi = false): SafeHtml => {
-  const promptBody = html`<label class="field" for="new-app-what"
-      >What should your agent build?</label
-    >
-    <textarea
+  const promptBody = html`<textarea
       class="input"
       id="new-app-what"
       rows="4"
       placeholder="A team standup board with daily check-ins"
+      aria-label="What should your agent build?"
     ></textarea>
-    <details class="prompt-disclosure" id="new-app-disclosure">
-      <summary>${icon("chevronRight")}Preview prompt</summary>
-      <div class="prompt-preview-box" id="new-app-preview"></div>
-    </details>
-    <div class="agents-line">
-      <span class="marks"
-        >${NEW_APP_AGENTS.map(
-          (a) => html`<span class="agent-mark" title="${a.name}">${rawHtml(a.mark)}</span>`,
-        )}</span
-      ><span>Copy it, then paste it into Claude Code, Codex, Cursor or another agent.</span>
-    </div>
-    <div class="sheet-acts">
-      <button type="button" class="btn btn-ghost" data-open="connect">Connect an agent</button
+    <div class="sheet-acts split">
+      <button type="button" class="btn btn-ghost" data-open="connect">Connect agent</button
       ><button type="button" class="btn btn-primary" id="new-app-copy" disabled>
         ${icon("copy")}<span>Copy prompt</span>
       </button>
@@ -143,20 +136,8 @@ const newAppDialog = (chooseAi = false): SafeHtml => {
       aria-labelledby="new-app-title"
     >
       <div class="sheet-head">
-        <h2 id="new-app-title">New app</h2>
-        <button type="button" class="btn btn-ghost btn-square" data-close aria-label="Close">
-          ${icon("x")}
-        </button>
-      </div>
-      ${promptBody}
-    </dialog>`
-  }
-
-  return html`<dialog class="sheet overlay change-app" id="new-app" aria-labelledby="new-app-title">
-    <div data-pane="choose">
-      <div class="sheet-head">
         <div class="sheet-head-stack">
-          ${headingHtml("h2", "New app", sub("How do you want to build?"), {
+          ${headingHtml("h2", "New app", sub("Describe an app for your agent."), {
             id: "new-app-title",
             cls: "sheet-sub",
           })}
@@ -165,41 +146,40 @@ const newAppDialog = (chooseAi = false): SafeHtml => {
           ${icon("x")}
         </button>
       </div>
-      <div class="new-app-choices">
-        <button
-          type="button"
-          class="new-app-choice"
-          id="new-app-use-agent"
-          data-new-app-pane="agent"
-        >
-          <span class="new-app-choice-body">
-            <span class="new-app-choice-head">
-              <b>I already use an agent</b>
-              <span>Claude Code, Codex, Cursor, OpenCode, or Pi</span>
-            </span>
-            <span class="new-app-icons" aria-hidden="true"
-              >${NEW_APP_AGENTS.map(
-                (a) => html`<span class="new-app-ic" title="${a.name}">${rawHtml(a.mark)}</span>`,
-              )}</span
-            >
+      ${promptBody}
+    </dialog>`
+  }
+
+  return html`<dialog
+    class="sheet overlay change-app choice-dialog"
+    id="new-app"
+    aria-labelledby="new-app-title"
+  >
+    <div data-pane="choose">
+      <div class="sheet-head sheet-head-center">
+        <h2 id="new-app-title">New app</h2>
+        <button type="button" class="btn btn-ghost btn-square" data-close aria-label="Close">
+          ${icon("x")}
+        </button>
+      </div>
+      <div class="choice-list">
+        <button type="button" class="choice-row" id="new-app-use-agent" data-new-app-pane="agent">
+          <span class="choice-row-ic" aria-hidden="true">${icon("bot")}</span>
+          <span class="choice-row-txt">
+            <b>Use your agent</b>
+            <span>Claude Code, Codex, Cursor, or others</span>
           </span>
           ${icon("chevronRight")}
         </button>
         <a
-          class="new-app-choice"
+          class="choice-row"
           id="new-app-connect-ai"
           href="/_ai/connect?return=${encodeURIComponent("/build")}"
         >
-          <span class="new-app-choice-body">
-            <span class="new-app-choice-head">
-              <b>I have an API key</b>
-              <span>OpenRouter, OpenAI, Anthropic, Gemini, or OpenCode Go</span>
-            </span>
-            <span class="new-app-icons" aria-hidden="true"
-              >${STACK_PROVIDERS.map(
-                (id) => html`<span class="new-app-ic">${aiProviderSvg(id)}</span>`,
-              )}</span
-            >
+          <span class="choice-row-ic" aria-hidden="true">${icon("key")}</span>
+          <span class="choice-row-txt">
+            <b>Connect an API key</b>
+            <span>Build apps right in your browser</span>
           </span>
           ${icon("chevronRight")}
         </a>
@@ -216,12 +196,9 @@ const newAppDialog = (chooseAi = false): SafeHtml => {
       </div>
       <div class="sheet-head">
         <div class="sheet-head-stack">
-          ${headingHtml(
-            "h2",
-            "Build with your agent",
-            sub("Uses your existing subscription, no API key needed."),
-            { cls: "sheet-sub" },
-          )}
+          ${headingHtml("h2", "Build with your agent", sub("Uses your agent, no API key needed."), {
+            cls: "sheet-sub",
+          })}
         </div>
       </div>
       ${promptBody}
@@ -264,7 +241,7 @@ const changeDialog = (app: string): SafeHtml =>
 const yoursDiffers = (counts: SidebarData["counts"]) =>
   counts.yours > 0 && counts.yours < counts.all
 
-/** Apps' filters: every app, the viewer's (when it differs from All), the starters, and (when Studio is enabled) archived drafts. */
+/** Apps' filters: every app, the viewer's (when it differs from All), the starters, archived drafts, and Trash (when non-empty). */
 const chips = (
   tab: Home["tab"],
   mine: boolean,
@@ -272,12 +249,13 @@ const chips = (
   counts: SidebarData["counts"],
   studioEnabled: boolean,
   hasStarters: boolean,
+  showTrash: boolean,
 ): SafeHtml => {
   const showYours = viewer !== null && (mine || yoursDiffers(counts))
 
   return html`<nav class="tabs" aria-label="Apps">
     <a href="/" ${tab === "apps" && !mine ? html` aria-current="page"` : ""}>All</a
-    >${showYours ? html`<a href="/?mine=1" ${tab === "apps" && mine ? html` aria-current="page"` : ""}>Yours</a>` : ""}${hasStarters ? html`<a href="${STARTERS_TAB}" ${tab === "starters" ? html` aria-current="page"` : ""}>Starters</a>` : ""}${studioEnabled && viewer !== null ? html`<a href="${ARCHIVED_TAB}" ${tab === "archived" ? html` aria-current="page"` : ""}>Archived</a>` : ""}
+    >${showYours ? html`<a href="/?mine=1" ${tab === "apps" && mine ? html` aria-current="page"` : ""}>Yours</a>` : ""}${hasStarters ? html`<a href="${STARTERS_TAB}" ${tab === "starters" ? html` aria-current="page"` : ""}>Starters</a>` : ""}${studioEnabled && viewer !== null ? html`<a href="${ARCHIVED_TAB}" ${tab === "archived" ? html` aria-current="page"` : ""}>Archived</a>` : ""}${showTrash ? html`<a href="${TRASH_TAB}" ${tab === "trash" ? html` aria-current="page"` : ""}>Trash</a>` : ""}
   </nav>`
 }
 
@@ -302,13 +280,14 @@ export const homePage = ({
   studioEnabled = false,
   aiConnected = false,
   archived = [],
+  trash = [],
   band,
   sidebar,
   pluginBanners = [],
 }: Home) => {
   const { cards, total, q, sort, category, categories } = gallery
   const email = viewer?.email ?? null
-  const hasCategories = categories.length > 0
+  const hasCategories = category !== null
 
   const data = {
     viewer: email,
@@ -316,6 +295,7 @@ export const homePage = ({
     q,
     sort,
     category,
+    filter: gallery.filter,
     categoryLabels: Object.fromEntries(categories.map((c) => [c.id, categoryLabel(c.id)])),
     total,
     next: gallery.next,
@@ -325,6 +305,7 @@ export const homePage = ({
     origin: workspaceOrigin,
     mcp,
     changing,
+    collection: gallery.collection,
   }
 
   const showYoursRail = viewer !== null && (mine || yoursDiffers(sidebar.counts))
@@ -369,6 +350,17 @@ export const homePage = ({
                 >`
               : ""
           }
+          ${
+            viewer !== null && (trash.length > 0 || tab === "trash")
+              ? html`<a
+                  class="rail-btn"
+                  href="${TRASH_TAB}"
+                  aria-current="${tab === "trash" ? "page" : "false"}"
+                  >${icon("trash")}<span class="t">Trash</span
+                  ><span class="n">${trash.length}</span></a
+                >`
+              : ""
+          }
         </div>
         <div class="rail-sec">
           <div class="rail-head"><span>Categories</span></div>
@@ -389,13 +381,31 @@ export const homePage = ({
       </aside>`
 
   const showArchivedTab = studioEnabled && tab === "archived"
+  const showTrashTab = viewer !== null && tab === "trash"
+  const showTrashNav = viewer !== null && (trash.length > 0 || tab === "trash")
   const archivedSlots = showArchivedTab ? platformPlugins.internalUiSlots("home-archived-tab") : []
-  const empty = tab === "apps" && total === 0 && q === "" && !mine && category === null
+
+  const current = gallery.collections?.list.find((c) => c.id === gallery.collection)
+
+  const empty =
+    !gallery.collection &&
+    !gallery.directory &&
+    tab === "apps" &&
+    total === 0 &&
+    gallery.filter === null &&
+    q === "" &&
+    !mine &&
+    category === null
 
   const connectAgentBtn =
     viewer === null
       ? ""
-      : html`<button type="button" class="btn btn-secondary btn-connect" data-open="connect">
+      : html`<button
+          type="button"
+          class="btn btn-secondary btn-connect"
+          data-open="connect"
+          aria-label="Connect agent"
+        >
           ${icon("bot")}<span class="long">Connect agent</span><span class="short">Connect</span>
         </button>`
 
@@ -417,9 +427,11 @@ export const homePage = ({
     viewer === null
       ? ""
       : canBuildInBrowser
-        ? html`<a class="btn btn-primary btn-new" href="/build">${icon("plus")}New app</a>`
+        ? html`<a class="btn btn-primary btn-new" href="/build"
+            >${icon("plus")}<span class="long">New app</span><span class="short">New</span></a
+          >`
         : html`<button type="button" class="btn btn-primary btn-new" data-open="new-app">
-            ${icon("plus")}New app
+            ${icon("plus")}<span class="long">New app</span><span class="short">New</span>
           </button>`
 
   const newAppCompactBtn =
@@ -506,6 +518,17 @@ export const homePage = ({
                   >`
                 : ""
             }
+            ${
+              showTrashNav
+                ? html`<a
+                    class="menu-item${tab === "trash" ? " is-active" : ""}"
+                    role="menuitem"
+                    href="${TRASH_TAB}"
+                    >${icon("trash")}<span class="sp">Trash</span
+                    ><span class="ct">${trash.length}</span></a
+                  >`
+                : ""
+            }
             <div class="menu-sep" role="separator"></div>
             <div class="scope-lbl">Categories</div>
             ${categories.map((c) => {
@@ -529,42 +552,11 @@ export const homePage = ({
 
   const openStarter = tab === "starters" ? starters.find((s) => s.name === starter) : undefined
 
-  // Up to the shelf the server sends (6), but at most half the workspace's apps, so All apps keeps the other half.
-  const newestCards =
-    !mine && sidebar.counts.all > 5
-      ? gallery.newest.slice(0, Math.floor(sidebar.counts.all / 2))
-      : []
+  const canSort = total > 1
+  const showSectionTitle = category !== null
+  const showSectionHead = showSectionTitle || canSort
+  const sectionHeading = category ? categoryLabel(category) : "All apps"
 
-  const newestNames = new Set(newestCards.map((a) => a.name))
-  const recentCandidates = mine ? [] : gallery.jump.filter((j) => !newestNames.has(j.card.name))
-  const recentItems = recentCandidates.length >= 4 ? recentCandidates : []
-  const hasSpotlight = !mine && (newestCards.length > 0 || recentItems.length > 0)
-  const showSpotlight = hasSpotlight && q === "" && category === null
-
-  const spotlightNames = new Set([...newestNames, ...recentItems.map((j) => j.card.name)])
-
-  const hiddenSpotlight =
-    showSpotlight && spotlightNames.size > 0 && sidebar.counts.all > spotlightNames.size
-      ? spotlightNames
-      : undefined
-
-  const allShownInSpotlight =
-    showSpotlight &&
-    spotlightNames.size > 0 &&
-    cards.every((app) => spotlightNames.has(app.name)) &&
-    gallery.next === null
-
-  const sectionHeading =
-    category !== null ? categoryLabel(category) : mine ? "Your apps" : "All apps"
-
-  const visibleInGrid =
-    hiddenSpotlight === undefined
-      ? cards.length
-      : cards.filter((app) => !hiddenSpotlight.has(app.name)).length
-
-  const canSort = visibleInGrid > 1 || gallery.next !== null
-  const showSectionTitle = showSpotlight || category !== null
-  const showSectionHead = !allShownInSpotlight && (showSectionTitle || canSort)
   const sortLabel = SORTS.find(([value]) => value === sort)?.[1] ?? "Most used"
 
   const sortControl = html`<div class="sort-wrap" id="sort-wrap" ${canSort ? "" : html` hidden`}>
@@ -588,69 +580,119 @@ export const homePage = ({
       hidden
     >
       ${SORTS.map(
-        ([value, label]) => html`<button
-          type="button"
-          class="menu-item${value === sort ? " is-active" : ""}"
-          role="menuitemradio"
-          aria-checked="${value === sort ? "true" : "false"}"
-          data-sort-pick="${value}"
-        >
-          <span class="sort-lbl">${label}</span>${icon("check", "icon ck")}
-        </button>`,
+        ([value, label]) =>
+          html`<button
+            type="button"
+            class="menu-item${value === sort ? " is-active" : ""}"
+            role="menuitemradio"
+            aria-checked="${value === sort ? "true" : "false"}"
+            data-sort-pick="${value}"
+          >
+            <span class="sort-lbl">${label}</span>${icon("check", "icon ck")}
+          </button>`,
       )}
     </div>
   </div>`
 
-  const spotlight = !hasSpotlight
-    ? ""
-    : html`<div id="spotlight" ${showSpotlight ? "" : html` hidden`}>
-        ${
-          newestCards.length > 0
-            ? html`<section class="r12-group" id="newest" ${showSpotlight ? "" : html` hidden`}>
-                <div class="sh r12-always"><h2>New</h2></div>
-                <div class="grid">${newestCards.map((app) => card(app, workspaceOrigin))}</div>
-              </section>`
-            : ""
-        }
-        ${
-          recentItems.length > 0
-            ? html`<section class="r12-group" id="jump" ${showSpotlight ? "" : html` hidden`}>
-                <div class="sh r12-always"><h2>Recently visited</h2></div>
-                <div class="grid">
-                  ${recentItems.map(({ card: app }) => card(app, workspaceOrigin))}
-                </div>
-              </section>`
-            : ""
-        }
-      </div>`
+  const filters = [
+    ["", "All"],
+    ...(viewer
+      ? ([
+          ["new", "New"],
+          ["pinned", "Starred"],
+          ["recent", "Recent"],
+        ] as const)
+      : []),
+    ["name", "A–Z"],
+    ...gallery.availableDevices.map((t) => [t, formats[t].title, formats[t].glyph] as const),
+  ] as const
 
-  const body =
-    tab === "starters"
-      ? html`${asksNotice(asks)}
-          <div class="head">
+  const active = mine ? "mine" : (gallery.filter ?? (sort === "name" ? "name" : ""))
+  const filterLabel = mine ? "Yours" : filters.find(([id]) => id === active)?.[1]
+
+  const filterMenu = html`<div class="library-filter">
+    <button
+      type="button"
+      id="scope-btn"
+      class="btn ${gallery.collections ? "btn-ghost" : "btn-secondary"}"
+      aria-expanded="false"
+      aria-controls="scope-menu"
+      aria-label="${active ? `Filter: ${filterLabel}` : "Filter"}"
+      ${active ? html`data-active` : ""}
+    >
+      ${icon("sliders")}<span>${active ? filterLabel : "Filter"}</span>
+    </button>
+    <div id="scope-menu" class="menu overlay scope-menu" hidden>
+      ${gallery.collections ? html`<button class="menu-item library-mobile" id="library-select">Select</button>` : ""}
+      ${filters.map(([id, label, glyph]) => {
+        const params = new URLSearchParams()
+
+        if (q) params.set("q", q)
+
+        if (id) params.set(id === "name" ? "sort" : "filter", id)
+
+        return html`${
+            id === gallery.availableDevices[0] && id
+              ? html`<div class="menu-sep"></div>
+                  <div class="device-filter-label">Available as</div>`
+              : ""
+          }<a
+            class="menu-item"
+            data-library-filter
+            href="${params.size ? "/?" + params.toString() : "/"}"
+            ${id === active ? html`aria-current="page"` : ""}
+            >${glyph ? icon(glyph) : ""}<span class="sp">${label}</span
+            >${id === active ? icon("check") : ""}</a
+          >`
+      })}
+      ${
+        showYoursRail || starters.length > 0 || (studioEnabled && viewer !== null)
+          ? html`<div class="library-links">
+              ${showYoursRail ? html`<a class="menu-item" href="/?mine=1">Yours</a>` : ""}
+              ${starters.length ? html`<a class="menu-item" href="${STARTERS_TAB}">Starters</a>` : ""}
+              ${studioEnabled && viewer ? html`<a class="menu-item" href="${ARCHIVED_TAB}">Archived</a>` : ""}
+            </div>`
+          : ""
+      }
+    </div>
+  </div>`
+
+  const library = gallery.collection
+    ? collectionHeading(current, gallery.fromDirectory)
+    : gallery.collections === null
+      ? html`<div class="library-head">
+          <h1>Apps</h1>
+          ${headActions}${filterMenu}
+        </div>`
+      : html`<div class="library-head library-title">
             <h1>Apps</h1>
-            <span class="grow"></span>
             ${headActions}
           </div>
-          <div class="apps-bar">
-            ${chips(tab, mine, viewer, sidebar.counts, studioEnabled, starters.length > 0)}
-            <div class="apps-tools">
-              <label class="find search"
-                >${icon("search")}<input
-                  class="input"
-                  id="sq"
-                  placeholder="Search starters"
-                  autocomplete="off"
-                  aria-label="Search starters"
-              /></label>
+          ${collectionShelf(gallery.collections)}
+          <div class="library-head co-bar">
+            <div class="co-tabs">
+              <a href="/" ${gallery.filter !== "pinned" ? html`aria-current="page"` : ""}
+                >All apps</a
+              >
+              <a
+                href="/?filter=pinned"
+                ${gallery.filter === "pinned" ? html`aria-current="page"` : ""}
+                >Starred</a
+              >
+              <a class="library-mobile" href="/?collections=1">Collections</a>
             </div>
-          </div>
-          ${
-            openStarter === undefined
-              ? startersTab(starters)
-              : starterDetail(openStarter, starters, workspace, workspaceOrigin, email)
-          }`
-      : showArchivedTab
+            ${filterMenu}
+            <span class="co-vdiv" aria-hidden="true"></span>
+            <button class="btn btn-ghost" id="co-select">
+              ${icon("squareCheck")}<span>Select</span>
+            </button>
+          </div>`
+
+  const body = gallery.directory
+    ? collectionDirectory(gallery.collections?.list ?? [])
+    : gallery.collection && !current?.apps.length
+      ? library
+      : tab === "starters"
         ? html`${asksNotice(asks)}
             <div class="head">
               <h1>Apps</h1>
@@ -658,146 +700,167 @@ export const homePage = ({
               ${headActions}
             </div>
             <div class="apps-bar">
-              ${chips(tab, mine, viewer, sidebar.counts, studioEnabled, starters.length > 0)}
+              ${chips(tab, mine, viewer, sidebar.counts, studioEnabled, starters.length > 0, showTrashNav)}
               <div class="apps-tools">
                 <label class="find search"
                   >${icon("search")}<input
                     class="input"
                     id="sq"
-                    placeholder="Search archived"
+                    placeholder="Search starters"
                     autocomplete="off"
-                    aria-label="Search archived drafts"
+                    aria-label="Search starters"
                 /></label>
               </div>
             </div>
-            ${rawHtml(archivedSlots.map((slot) => slot.render(archived)).join(""))}`
-        : empty
+            ${
+              openStarter === undefined
+                ? startersTab(starters)
+                : starterDetail(openStarter, starters, workspace, workspaceOrigin, email)
+            }`
+        : showTrashTab
           ? html`${asksNotice(asks)}
               <div class="head">
-                <h1>Apps</h1>
-                ${studioEnabled ? html`<span class="grow"></span>${newAppBtn}` : ""}
-              </div>
-              ${
-                studioEnabled && viewer !== null
-                  ? html`<div class="apps-bar">
-                      ${chips(tab, mine, viewer, sidebar.counts, studioEnabled, starters.length > 0)}
-                    </div>`
-                  : ""
-              }
-              ${start(workspaceOrigin, starters.length > 0)}`
-          : html`${asksNotice(asks)}
-              <div class="head${hasCategories ? " apps-head" : ""}">
                 <h1>Apps</h1>
                 <span class="grow"></span>
                 ${headActions}
               </div>
-              ${
-                hasCategories
-                  ? html`${mobileScopeBar}
-                      <div class="page-split apps-split full-index">
-                        ${categoryRail}
-                        <div class="apps-main">
-                          ${spotlight}
-                          <div
-                            class="sh all-head${category !== null ? " sh-desk" : ""}"
-                            id="section-head"
-                            ${showSectionHead ? "" : html` hidden`}
-                          >
-                            <h2 id="section-title" ${showSectionTitle ? "" : html` hidden`}>
-                              ${sectionHeading}
-                            </h2>
-                            ${sortControl}
-                          </div>
-                          <div class="grid" id="grid" ${allShownInSpotlight ? html` hidden` : ""}>
-                            ${galleryCards(cards, workspaceOrigin, hiddenSpotlight)}
-                          </div>
-                          <button
-                            type="button"
-                            class="btn btn-secondary more"
-                            id="more"
-                            ${gallery.next === null ? html` hidden` : ""}
-                          >
-                            Show more
-                          </button>
-                          <div class="empty boxed compact none" id="none" hidden>
-                            <div class="none-q">
-                              <b>No apps match</b>
-                              <button class="btn btn-secondary" id="clear-none">
-                                Clear filter
-                              </button>
-                            </div>
-                            <div class="none-mine">
-                              <b>No apps of yours yet</b>
-                              <p>Ask an agent to build one.</p>
-                              ${viewer === null ? "" : html`<button type="button" class="btn btn-primary" data-open="connect">Connect an agent</button>`}
-                            </div>
-                          </div>
-                          ${
-                            mine || starters.length === 0
-                              ? ""
-                              : html`<section
-                                  class="starters-rail"
-                                  ${q !== "" || category !== null ? html` hidden` : ""}
-                                >
-                                  <div class="sh">
-                                    <h2>Starter apps</h2>
-                                    <a href="${STARTERS_TAB}">See all ${starters.length}</a>
-                                  </div>
-                                  <div class="rail">${starters.map(starterTile)}</div>
-                                  ${STARTER_ERROR}
-                                </section>`
-                          }
-                        </div>
+              <div class="apps-bar">
+                ${chips(tab, mine, viewer, sidebar.counts, studioEnabled, starters.length > 0, showTrashNav)}
+                <div class="apps-tools">
+                  <label class="find search"
+                    >${icon("search")}<input
+                      class="input"
+                      id="sq"
+                      placeholder="Search Trash"
+                      autocomplete="off"
+                      aria-label="Search Trash"
+                  /></label>
+                </div>
+              </div>
+              ${trashTab(trash)}`
+          : showArchivedTab
+            ? html`${asksNotice(asks)}
+                <div class="head">
+                  <h1>Apps</h1>
+                  <span class="grow"></span>
+                  ${headActions}
+                </div>
+                <div class="apps-bar">
+                  ${chips(tab, mine, viewer, sidebar.counts, studioEnabled, starters.length > 0, showTrashNav)}
+                  <div class="apps-tools">
+                    <label class="find search"
+                      >${icon("search")}<input
+                        class="input"
+                        id="sq"
+                        placeholder="Search archived"
+                        autocomplete="off"
+                        aria-label="Search archived drafts"
+                    /></label>
+                  </div>
+                </div>
+                ${rawHtml(archivedSlots.map((slot) => slot.render(archived)).join(""))}`
+            : empty
+              ? html`${asksNotice(asks)}
+                  <div class="head">
+                    <h1>Apps</h1>
+                    ${studioEnabled ? html`<span class="grow"></span>${newAppBtn}` : ""}
+                  </div>
+                  ${
+                    (studioEnabled && viewer !== null) || showTrashNav
+                      ? html`<div class="apps-bar">
+                          ${chips(tab, mine, viewer, sidebar.counts, studioEnabled, starters.length > 0, showTrashNav)}
+                        </div>`
+                      : ""
+                  }
+                  ${gallery.collections ? collectionShelf(gallery.collections) : ""}
+                  ${start(workspaceOrigin, starters.length > 0)}`
+              : html`${asksNotice(asks)}
+                ${
+                  hasCategories
+                    ? html`<div class="head apps-head">
+                        <h1>Apps</h1>
+                        <span class="grow"></span>${headActions}
                       </div>`
-                  : html`<div class="apps-bar">
-                        ${chips(tab, mine, viewer, sidebar.counts, studioEnabled, starters.length > 0)}
-                      </div>
-                      ${spotlight}
-                      <div
-                        class="sh all-head"
-                        id="section-head"
-                        ${showSectionHead ? "" : html` hidden`}
-                      >
-                        <h2 id="section-title" ${showSectionTitle ? "" : html` hidden`}>
-                          ${sectionHeading}
-                        </h2>
-                        ${sortControl}
-                      </div>
-                      <div class="grid" id="grid" ${allShownInSpotlight ? html` hidden` : ""}>
-                        ${galleryCards(cards, workspaceOrigin, hiddenSpotlight)}
-                      </div>
-                      <button
-                        type="button"
-                        class="btn btn-secondary more"
-                        id="more"
-                        ${gallery.next === null ? html` hidden` : ""}
-                      >
-                        Show more
-                      </button>
-                      <div class="empty boxed compact none" id="none" hidden>
-                        <div class="none-q">
-                          <b>No apps match</b>
-                          <button class="btn btn-secondary" id="clear-none">Clear search</button>
-                        </div>
-                        <div class="none-mine">
-                          <b>No apps of yours yet</b>
-                          <p>Ask an agent to build one.</p>
-                          ${viewer === null ? "" : html`<button type="button" class="btn btn-primary" data-open="connect">Connect an agent</button>`}
-                        </div>
-                      </div>
-                      ${
-                        mine || starters.length === 0
-                          ? ""
-                          : html`<section class="starters-rail" ${q !== "" ? html` hidden` : ""}>
-                              <div class="sh">
-                                <h2>Starter apps</h2>
-                                <a href="${STARTERS_TAB}">See all ${starters.length}</a>
+                    : library
+                }
+                ${
+                  hasCategories
+                    ? html`${mobileScopeBar}
+                        <div class="page-split apps-split full-index">
+                          ${categoryRail}
+                          <div class="apps-main">
+                            <div
+                              class="sh all-head${category !== null ? " sh-desk" : ""}"
+                              id="section-head"
+                              ${showSectionHead ? "" : html` hidden`}
+                            >
+                              <h2 id="section-title" ${showSectionTitle ? "" : html` hidden`}>
+                                ${sectionHeading}
+                              </h2>
+                              ${sortControl}
+                            </div>
+                            <div class="grid" id="grid">
+                              ${galleryCards(cards, workspaceOrigin)}
+                            </div>
+                            <button
+                              type="button"
+                              class="btn btn-secondary more"
+                              id="more"
+                              ${gallery.next === null ? html` hidden` : ""}
+                            >
+                              Show more
+                            </button>
+                            <div class="empty boxed compact none" id="none" hidden>
+                              <div class="none-q">
+                                <b>No apps match</b>
+                                <button class="btn btn-secondary" id="clear-none">
+                                  Clear filter
+                                </button>
                               </div>
-                              <div class="rail">${starters.map(starterTile)}</div>
-                              ${STARTER_ERROR}
-                            </section>`
-                      }`
-              }`
+                              <div class="none-mine">
+                                <b>No apps of yours yet</b>
+                                <p>Ask an agent to build one.</p>
+                                ${viewer === null ? "" : html`<button type="button" class="btn btn-primary" data-open="connect">Connect an agent</button>`}
+                              </div>
+                            </div>
+                            ${
+                              mine || starters.length === 0
+                                ? ""
+                                : html`<section
+                                    class="starters-rail"
+                                    ${q !== "" || category !== null ? html` hidden` : ""}
+                                  >
+                                    <div class="sh">
+                                      <h2>Starter apps</h2>
+                                      <a href="${STARTERS_TAB}">See all ${starters.length}</a>
+                                    </div>
+                                    <div class="rail">${starters.map(starterTile)}</div>
+                                    ${STARTER_ERROR}
+                                  </section>`
+                            }
+                          </div>
+                        </div>`
+                    : html`<div class="grid" id="grid">${galleryCards(cards, workspaceOrigin)}</div>
+                        <button
+                          type="button"
+                          class="btn btn-secondary more"
+                          id="more"
+                          ${gallery.next === null ? html` hidden` : ""}
+                        >
+                          Show more
+                        </button>
+                        <div class="empty boxed compact none" id="none" hidden>
+                          <div class="none-q">
+                            <b>No apps match</b>
+                            ${gallery.filter ? html`<a href="/" class="btn btn-secondary">Show all apps</a>` : html`<button class="btn btn-secondary" id="clear-none">Clear search</button>`}
+                          </div>
+                          <div class="none-mine">
+                            <b>No apps of yours yet</b>
+                            <p>Ask an agent to build one.</p>
+                            ${viewer === null ? "" : html`<button type="button" class="btn btn-primary" data-open="connect">Connect an agent</button>`}
+                          </div>
+                        </div> `
+                }`
 
   const dialogs = html`${CONFIRM_DELETE}${viewer !== null && (needsNewAppChoice || (!studioEnabled && !empty)) ? newAppDialog(needsNewAppChoice) : ""}${changing === null ? "" : changeDialog(changing)}${viewer === null && !empty ? "" : agentConnectDialog(workspaceOrigin, mcp)}`
 
@@ -811,70 +874,80 @@ export const homePage = ({
 
   const studioDockHtml = studioDockParts.length === 0 ? undefined : studioDockParts.join("")
 
-  return renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        ${switcherPreconnect(switcher)}
-        <script>
-          ${rawHtml(tabSwitch())}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <title>Apps · ${workspace} · OpenBelt</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        ${rawHtml(PWA_HEAD)}
-        <style data-page-style>
-          ${rawHtml(MAIN_CSS)}${rawHtml(AGENT_MARK_CSS)}${rawHtml(AGENT_CONNECT_CSS)}${rawHtml(STYLE)}${rawHtml(STORE_CSS)}${rawHtml(archivedSlots.map((slot) => slot.css).join(""))}
-        </style>
-      </head>
-      <body>
-        ${workspaceShell(
-          {
-            workspace,
-            switcher,
-            workspaces,
-            icon: wsIcon,
-            viewer,
-            signOut,
-            band,
-            admin,
-            here: "apps",
-            studioDock: studioDockHtml === undefined ? undefined : rawHtml(studioDockHtml),
-            sidebar: {
-              ...sidebar,
-              form,
-              counts: {
-                all:
-                  tab === "apps" && !mine && q === "" && category === null
-                    ? total
-                    : sidebar.counts.all,
-                yours:
-                  tab === "apps" && mine && q === "" && category === null
-                    ? total
-                    : sidebar.counts.yours,
-                starters: starters.length,
+  return renderHtml(
+    html`<!doctype html>
+      <html lang="en" data-theme="system">
+        <head>
+          <script>
+            ${rawHtml(THEME_SCRIPT)}
+          </script>
+          ${switcherPreconnect(switcher)}
+          <script>
+            ${rawHtml(tabSwitch())}
+          </script>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <title>Apps · ${workspace} · OpenBelt</title>
+          <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+          ${rawHtml(PWA_HEAD)}
+          <style data-page-style>
+            ${rawHtml(MAIN_CSS)}${rawHtml(AGENT_MARK_CSS)}${rawHtml(AGENT_CONNECT_CSS)}${rawHtml(STYLE)}${rawHtml(LAUNCH_CSS)}${form && !band ? rawHtml(COLLECTION_CSS) : ""}${rawHtml(STORE_CSS)}${showTrashTab ? rawHtml(TRASH_CSS) : ""}${rawHtml(archivedSlots.map((slot) => slot.css).join(""))}
+          </style>
+        </head>
+        <body>
+          ${workspaceShell(
+            {
+              workspace,
+              switcher,
+              workspaces,
+              icon: wsIcon,
+              viewer,
+              signOut,
+              band,
+              admin,
+              here: "apps",
+              studioDock: studioDockHtml === undefined ? undefined : rawHtml(studioDockHtml),
+              sidebar: {
+                ...sidebar,
+                form,
+                counts: {
+                  all:
+                    tab === "apps" && !mine && q === "" && category === null
+                      ? total
+                      : sidebar.counts.all,
+                  yours:
+                    tab === "apps" && mine && q === "" && category === null
+                      ? total
+                      : sidebar.counts.yours,
+                  starters: starters.length,
+                },
               },
             },
-          },
-          html`<main class="page ${tab}">${pluginBannersNotice(pluginBanners)}${body}</main>`,
-        )}
-        ${dialogs}
-        <script type="application/json" id="data">
-          ${rawHtml(JSON.stringify(data).replaceAll("<", "\\u003c"))}
-        </script>
-        <script>
-          ${rawHtml(SCRIPT)}
-        </script>
-        ${
-          archivedSlots.length > 0
-            ? html`<script>
-                ${rawHtml(archivedSlots.map((slot) => slot.script).join("\n"))}
-              </script>`
-            : ""
-        }
-      </body>
-    </html>`)
+            html`<main class="page ${tab}">${pluginBannersNotice(pluginBanners)}${body}</main>`,
+          )}
+          ${dialogs}
+          <script type="application/json" id="data">
+            ${rawHtml(JSON.stringify(data).replaceAll("<", "\\u003c"))}
+          </script>
+          <script>
+            ${rawHtml(SCRIPT)}
+          </script>
+          ${form && !band ? collectionScript(form) : ""}
+          ${
+            showTrashTab
+              ? html`<script>
+                  ${rawHtml(TRASH_SCRIPT)}
+                </script>`
+              : ""
+          }
+          ${
+            archivedSlots.length > 0
+              ? html`<script>
+                  ${rawHtml(archivedSlots.map((slot) => slot.script).join("\n"))}
+                </script>`
+              : ""
+          }
+        </body>
+      </html>`,
+  )
 }

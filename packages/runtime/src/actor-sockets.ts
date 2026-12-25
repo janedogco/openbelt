@@ -91,11 +91,7 @@ export const attachHere = (
     // a context already stopping: its pages close with it
   }
 
-  socket.connect({
-    send: (data) => page.send(data),
-    close: (code, reason) => page.close(code, reason),
-    ...(page.bufferedAmount === undefined ? {} : { bufferedAmount: page.bufferedAmount }),
-  })
+  socket.connect(page)
 
   return {
     message: (data) => {
@@ -115,5 +111,6 @@ export const attachHere = (
       instance.ephemeralHandler?.onClose?.(socket)
       void socketClose(instance, socket, code, reason).catch(() => undefined)
     },
+    drain: () => socket.drain(),
   }
 }

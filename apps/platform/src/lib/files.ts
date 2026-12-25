@@ -17,6 +17,20 @@ const KB = 1024
 
 const MB = 1024 * KB
 
+export const EXTERNAL_BLOB_KEY_HEADER = "x-openbelt-external-blob"
+
+export const EXTERNAL_BLOB_HASH_HEADER = "x-openbelt-external-hash"
+
+export const EXTERNAL_BLOB_SIZE_HEADER = "x-openbelt-external-size"
+
+export const SHA256_HEX = /^[0-9a-f]{64}$/
+
+export const externalBlobKey = (workspaceId: string, appId: string, hash: string) =>
+  `blobs/${workspaceId}/${appId}/${hash}`
+
+export const stagedBlobKey = (workspaceId: string, hash: string) =>
+  `blobs/${workspaceId}/_staged/${hash}`
+
 /** "1.2 MB": a size as a person reads it. */
 export const sizeOf = (bytes: number) => {
   if (bytes < KB) return `${bytes} B`

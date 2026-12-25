@@ -1,5 +1,5 @@
 {
-  "objects": ["AgentDO", "ApexDO", "AppDO", "McpDO", "WorkspaceDO"],
+  "objects": ["AgentDO", "ApexDO", "AppDO", "AssetDO", "AutomationDO", "McpDO", "WorkspaceDO"],
   "tables": [
     "__jobs",
     "__kv",
@@ -14,6 +14,8 @@
     "app_asks",
     "app_auto_update",
     "app_cache",
+    "app_collection_items",
+    "app_collections",
     "app_consents",
     "app_indexed",
     "app_opens",
@@ -21,6 +23,8 @@
     "app_users",
     "app_words",
     "apps",
+    "asset_cleanup",
+    "asset_owners",
     "avatars",
     "blobs",
     "browser_workspaces",
@@ -40,12 +44,13 @@
     "connection_tools",
     "connections",
     "data_usage",
-    "device_installs",
-    "devices",
+    "deleted_apps",
+    "device_apps",
     "directory",
     "docs_*",
     "environment_apps",
     "environments",
+    "external_blobs",
     "feedback",
     "feedback_images",
     "file_holds",
@@ -93,8 +98,8 @@
     "shot",
     "signin_clients",
     "stripe_events",
-    "studio_mcp_leases",
     "studio_sessions",
+    "studio_staged_images",
     "tool_calls",
     "trial_starts",
     "upload_links",
@@ -185,6 +190,18 @@
     {
       "name": "login_google_others",
       "why": "became login_oidc_others (oidc.ts), for any provider. Rows lived 10 minutes; ApexDO drops the table on start"
+    },
+    {
+      "name": "device_installs",
+      "why": "The native desktop client and local Studio runner were retired."
+    },
+    {
+      "name": "devices",
+      "why": "The native desktop client and local Studio runner were retired."
+    },
+    {
+      "name": "studio_mcp_leases",
+      "why": "The native desktop client and local Studio runner were retired."
     }
   ]
 }

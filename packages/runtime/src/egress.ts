@@ -15,6 +15,30 @@ import { connect, isIP } from "node:net"
 import type { Duplex } from "node:stream"
 import { say } from "./observe.ts"
 
+const V4_OCTET = /^(?:0|[1-9]\d{0,2})$/
+
+const parseV4 = (ip: string): readonly [number, number, number, number] | null => {
+  const raw = ip.split(".")
+
+  if (raw.length !== 4) return null
+
+  const parts: Array<number> = []
+
+  for (const part of raw) {
+    if (!V4_OCTET.test(part)) return null
+
+    const n = Number(part)
+
+    if (n > 255) return null
+
+    parts.push(n)
+  }
+
+  const [a = 0, b = 0, c = 0, d = 0] = parts
+
+  return [a, b, c, d]
+}
+
 const privateV4Parts = (a: number, b: number, c: number) =>
   a === 0 ||
   a === 10 ||
@@ -24,17 +48,15 @@ const privateV4Parts = (a: number, b: number, c: number) =>
   (a === 169 && b === 254) ||
   (a === 172 && b >= 16 && b <= 31) ||
   (a === 192 && b === 168) ||
-  (a === 192 && b === 0 && c === 0) ||
-  (a === 198 && (b === 18 || b === 19))
+  (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+  (a === 192 && b === 88 && c === 99) ||
+  (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+  (a === 203 && b === 0 && c === 113)
 
 const privateV4 = (ip: string) => {
-  const parts = ip.split(".").map(Number)
+  const parts = parseV4(ip)
 
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true
-
-  const [a = 0, b = 0, c = 0] = parts
-
-  return privateV4Parts(a, b, c)
+  return parts === null ? true : privateV4Parts(parts[0], parts[1], parts[2])
 }
 
 const parseV6Side = (side: string): Array<number> | null => {
@@ -49,11 +71,11 @@ const parseV6Side = (side: string): Array<number> | null => {
     if (part.includes(".")) {
       if (i !== raw.length - 1) return null
 
-      const v4 = part.split(".").map(Number)
+      const v4 = parseV4(part)
 
-      if (v4.length !== 4 || v4.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null
+      if (v4 === null) return null
 
-      out.push(((v4[0] ?? 0) << 8) | (v4[1] ?? 0), ((v4[2] ?? 0) << 8) | (v4[3] ?? 0))
+      out.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3])
     } else {
       if (!/^[0-9a-f]{1,4}$/.test(part)) return null
 
@@ -121,6 +143,9 @@ const privateV6 = (ip: string) => {
 
   // 6to4 (2002::/16): carries an embedded IPv4 address in h1..h2
   if (h0 === 0x2002) return privateV4Parts(h1 >> 8, h1 & 0xff, h2 >> 8)
+
+  // Documentation (3fff::/20, RFC 9637)
+  if (h0 === 0x3fff && h1 <= 0x0fff) return true
 
   // Unique local (fc00::/7), link-local (fe80::/10), deprecated fec0::/10, multicast (ff00::/8)
   return (

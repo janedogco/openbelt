@@ -420,6 +420,352 @@ impl Session {
         }
         Ok(Posted::Answer(parsed))
     }
+
+    /// Pre-upload large non-control deploy files as raw binary blobs to `/_deploy/<app>/blobs/<sha256>`
+    /// so `deploy_app` carries compact `{ path, blob }` references instead of base64 JSON.
+    /// Gracefully no-ops if the server does not support `/_deploy/<app>/have` (404).
+    pub fn preupload_deploy_blobs(
+        &mut self,
+        app: &str,
+        files: &mut [Value],
+    ) -> Result<(), Failure> {
+        use base64::Engine;
+        use sha2::{Digest, Sha256};
+        use std::collections::{HashMap, HashSet};
+
+        const DEFAULT_SPILL_BYTES: usize = 64 * 1024;
+        const INLINE_PAYLOAD_CAP: usize = 16 * 1024 * 1024;
+
+        let mut candidates: Vec<(usize, String, String, Vec<u8>)> = Vec::new();
+        let mut total_inline_bytes: usize = 0;
+
+        for (idx, file) in files.iter().enumerate() {
+            let Some(path) = file["path"].as_str() else {
+                continue;
+            };
+            if is_inline_control_path(path) {
+                continue;
+            }
+            let bytes = if let Some(text) = file["content"].as_str() {
+                text.as_bytes().to_vec()
+            } else if let Some(b64) = file["base64"].as_str() {
+                match base64::engine::general_purpose::STANDARD.decode(b64) {
+                    Ok(b) => b,
+                    Err(_) => continue,
+                }
+            } else {
+                continue;
+            };
+            if bytes.len() >= DEFAULT_SPILL_BYTES {
+                let hash = sha256_hex(&Sha256::digest(&bytes));
+                candidates.push((idx, path.to_string(), hash, bytes));
+            } else {
+                total_inline_bytes += bytes.len();
+            }
+        }
+
+        // If many small non-control files would exceed the safe inline JSON payload cap, spill the largest ones too.
+        if total_inline_bytes > INLINE_PAYLOAD_CAP {
+            let mut smalls: Vec<(usize, String, Vec<u8>)> = Vec::new();
+            for (idx, file) in files.iter().enumerate() {
+                let Some(path) = file["path"].as_str() else {
+                    continue;
+                };
+                if is_inline_control_path(path) {
+                    continue;
+                }
+                let bytes = if let Some(text) = file["content"].as_str() {
+                    text.as_bytes().to_vec()
+                } else if let Some(b64) = file["base64"].as_str() {
+                    match base64::engine::general_purpose::STANDARD.decode(b64) {
+                        Ok(b) => b,
+                        Err(_) => continue,
+                    }
+                } else {
+                    continue;
+                };
+                if bytes.len() < DEFAULT_SPILL_BYTES {
+                    smalls.push((idx, path.to_string(), bytes));
+                }
+            }
+            smalls.sort_by_key(|a| std::cmp::Reverse(a.2.len()));
+            for (idx, path, bytes) in smalls {
+                if total_inline_bytes <= INLINE_PAYLOAD_CAP {
+                    break;
+                }
+                total_inline_bytes = total_inline_bytes.saturating_sub(bytes.len());
+                let hash = sha256_hex(&Sha256::digest(&bytes));
+                candidates.push((idx, path, hash, bytes));
+            }
+        }
+
+        if candidates.is_empty() {
+            return Ok(());
+        }
+
+        let mut unique_hashes: Vec<String> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut bytes_by_hash: HashMap<String, Vec<u8>> = HashMap::new();
+        for (_, _, hash, bytes) in &candidates {
+            if seen.insert(hash.clone()) {
+                unique_hashes.push(hash.clone());
+                bytes_by_hash.insert(hash.clone(), bytes.clone());
+            }
+        }
+
+        let have_url = format!("{}/_deploy/{app}/have", self.credentials.url);
+        let mut missing: Vec<String> = Vec::new();
+        for chunk in unique_hashes.chunks(5000) {
+            let Some(have) = self.deploy_post_json(&have_url, &json!({ "hashes": chunk }))? else {
+                return Ok(());
+            };
+            missing.extend(
+                have["missing"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_string)),
+            );
+        }
+
+        if missing.len() <= 1 {
+            for hash in missing {
+                let Some(bytes) = bytes_by_hash.get(&hash) else {
+                    continue;
+                };
+                let put_url = format!("{}/_deploy/{app}/blobs/{hash}", self.credentials.url);
+                self.deploy_put_bytes(&put_url, bytes)?;
+            }
+        } else {
+            let mut retry_sequential: Vec<String> = Vec::new();
+            let base_url = self.credentials.url.as_str();
+            let bearer = self.credentials.bearer().to_string();
+            let agent = self.agent.clone();
+            let next_idx = std::sync::atomic::AtomicUsize::new(0);
+            let workers = missing.len().min(8);
+
+            let results: Vec<Result<Vec<String>, Failure>> = std::thread::scope(|s| {
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| {
+                        let agent = agent.clone();
+                        let bearer = bearer.as_str();
+                        let missing = &missing;
+                        let bytes_by_hash = &bytes_by_hash;
+                        let next_idx = &next_idx;
+                        s.spawn(move || {
+                            let mut unauthorized = Vec::new();
+                            loop {
+                                let idx =
+                                    next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(hash) = missing.get(idx) else {
+                                    break;
+                                };
+                                let Some(bytes) = bytes_by_hash.get(hash) else {
+                                    continue;
+                                };
+                                let put_url = format!("{base_url}/_deploy/{app}/blobs/{hash}");
+                                match deploy_put_bytes_raw(
+                                    &agent, base_url, bearer, &put_url, bytes,
+                                )? {
+                                    DeployPosted::Answer(_) => {}
+                                    DeployPosted::Unauthorized => unauthorized.push(hash.clone()),
+                                    DeployPosted::Missing => {
+                                        return Err(Failure::Error(format!(
+                                            "{put_url} answered 404"
+                                        )));
+                                    }
+                                }
+                            }
+                            Ok(unauthorized)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join().unwrap_or_else(|_| {
+                            Err(Failure::Error("upload worker panicked".into()))
+                        })
+                    })
+                    .collect()
+            });
+
+            for res in results {
+                retry_sequential.extend(res?);
+            }
+
+            for hash in retry_sequential {
+                let Some(bytes) = bytes_by_hash.get(&hash) else {
+                    continue;
+                };
+                let put_url = format!("{}/_deploy/{app}/blobs/{hash}", self.credentials.url);
+                self.deploy_put_bytes(&put_url, bytes)?;
+            }
+        }
+
+        for (idx, path, hash, _) in candidates {
+            files[idx] = json!({ "path": path, "blob": hash });
+        }
+
+        Ok(())
+    }
+
+    fn deploy_post_json(&mut self, url: &str, body: &Value) -> Result<Option<Value>, Failure> {
+        match self.deploy_post_json_once(url, body)? {
+            DeployPosted::Missing => Ok(None),
+            DeployPosted::Answer(v) => Ok(Some(v)),
+            DeployPosted::Unauthorized if self.credentials.can_refresh() => {
+                let first = auth::refresh(&mut self.credentials).map_err(Failure::SignedOut)?;
+                match self.deploy_post_json_once(url, body)? {
+                    DeployPosted::Unauthorized if first == auth::Refreshed::Reloaded => {
+                        auth::refresh(&mut self.credentials).map_err(Failure::SignedOut)?;
+                        match self.deploy_post_json_once(url, body)? {
+                            DeployPosted::Unauthorized => Err(signed_out(&self.credentials)),
+                            DeployPosted::Missing => Ok(None),
+                            DeployPosted::Answer(v) => Ok(Some(v)),
+                        }
+                    }
+                    DeployPosted::Unauthorized => Err(signed_out(&self.credentials)),
+                    DeployPosted::Missing => Ok(None),
+                    DeployPosted::Answer(v) => Ok(Some(v)),
+                }
+            }
+            DeployPosted::Unauthorized => Err(signed_out(&self.credentials)),
+        }
+    }
+
+    fn deploy_post_json_once(&self, url: &str, body: &Value) -> Result<DeployPosted, Failure> {
+        auth::validate_auth_url(url).map_err(Failure::Error)?;
+        let mut res = self
+            .agent
+            .post(url)
+            .header("content-type", "application/json")
+            .header(
+                "authorization",
+                &format!("Bearer {}", self.credentials.bearer()),
+            )
+            .send_json(body)
+            .map_err(|e| Failure::Error(format!("can't reach {}: {e}", self.credentials.url)))?;
+        auth::check_no_redirect(url, &res).map_err(Failure::Error)?;
+        let status = res.status().as_u16();
+        if status == 401 {
+            return Ok(DeployPosted::Unauthorized);
+        }
+        if status == 404 {
+            let _ = res.body_mut().read_to_vec();
+            return Ok(DeployPosted::Missing);
+        }
+        let text = res
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| Failure::Error(e.to_string()))?;
+        let parsed = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| Value::String(text));
+        if status >= 400 {
+            let msg = parsed["error"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{url} answered {status}"));
+            return Err(Failure::Error(msg));
+        }
+        Ok(DeployPosted::Answer(parsed))
+    }
+
+    fn deploy_put_bytes(&mut self, url: &str, bytes: &[u8]) -> Result<(), Failure> {
+        match self.deploy_put_bytes_once(url, bytes)? {
+            DeployPosted::Answer(_) => Ok(()),
+            DeployPosted::Missing => Err(Failure::Error(format!("{url} answered 404"))),
+            DeployPosted::Unauthorized if self.credentials.can_refresh() => {
+                let first = auth::refresh(&mut self.credentials).map_err(Failure::SignedOut)?;
+                match self.deploy_put_bytes_once(url, bytes)? {
+                    DeployPosted::Unauthorized if first == auth::Refreshed::Reloaded => {
+                        auth::refresh(&mut self.credentials).map_err(Failure::SignedOut)?;
+                        match self.deploy_put_bytes_once(url, bytes)? {
+                            DeployPosted::Answer(_) => Ok(()),
+                            DeployPosted::Unauthorized => Err(signed_out(&self.credentials)),
+                            DeployPosted::Missing => {
+                                Err(Failure::Error(format!("{url} answered 404")))
+                            }
+                        }
+                    }
+                    DeployPosted::Answer(_) => Ok(()),
+                    DeployPosted::Unauthorized => Err(signed_out(&self.credentials)),
+                    DeployPosted::Missing => Err(Failure::Error(format!("{url} answered 404"))),
+                }
+            }
+            DeployPosted::Unauthorized => Err(signed_out(&self.credentials)),
+        }
+    }
+
+    fn deploy_put_bytes_once(&self, url: &str, bytes: &[u8]) -> Result<DeployPosted, Failure> {
+        deploy_put_bytes_raw(
+            &self.agent,
+            &self.credentials.url,
+            self.credentials.bearer(),
+            url,
+            bytes,
+        )
+    }
+}
+
+fn deploy_put_bytes_raw(
+    agent: &ureq::Agent,
+    base_url: &str,
+    bearer: &str,
+    url: &str,
+    bytes: &[u8],
+) -> Result<DeployPosted, Failure> {
+    auth::validate_auth_url(url).map_err(Failure::Error)?;
+    let mut res = agent
+        .put(url)
+        .header("content-type", "application/octet-stream")
+        .header("authorization", &format!("Bearer {bearer}"))
+        .send(bytes)
+        .map_err(|e| Failure::Error(format!("can't reach {base_url}: {e}")))?;
+    auth::check_no_redirect(url, &res).map_err(Failure::Error)?;
+    let status = res.status().as_u16();
+    if status == 401 {
+        return Ok(DeployPosted::Unauthorized);
+    }
+    let text = res
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| Failure::Error(e.to_string()))?;
+    let parsed = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| Value::String(text));
+    if status >= 400 {
+        let msg = parsed["error"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{url} answered {status}"));
+        return Err(Failure::Error(msg));
+    }
+    Ok(DeployPosted::Answer(parsed))
+}
+
+enum DeployPosted {
+    Answer(Value),
+    Missing,
+    Unauthorized,
+}
+
+fn is_inline_control_path(path: &str) -> bool {
+    if path == "openbelt.json" || path == "manifest.webmanifest" {
+        return true;
+    }
+    if path.starts_with("functions/") || path.starts_with("skills/") {
+        return true;
+    }
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".html") || lower.ends_with(".htm")
+}
+
+fn sha256_hex(digest: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(digest.len() * 2);
+    for &b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 enum Posted {

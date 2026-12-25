@@ -146,7 +146,7 @@ export const personHref = (email: string) => `/admin/people/${encodeURIComponent
 
 /** Personal pages in Settings' left rail: shown to every signed-in member. */
 export const PERSONAL_PAGES: ReadonlyArray<{
-  readonly place: Extract<Place, "you" | "connections" | "agents" | "devices" | "appearance">
+  readonly place: Extract<Place, "you" | "connections" | "agents" | "appearance" | "devices">
   readonly name: string
   readonly href: string
   readonly glyph: IconName
@@ -159,7 +159,7 @@ export const PERSONAL_PAGES: ReadonlyArray<{
 ]
 
 export type WorkspaceNavPage = {
-  readonly place: Exclude<Place, "apps" | "build" | "you" | "devices" | "appearance" | null>
+  readonly place: Exclude<Place, "apps" | "build" | "you" | "appearance" | "devices" | null>
   readonly name: string
   readonly href: string
   readonly glyph: IconName

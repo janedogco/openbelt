@@ -643,50 +643,15 @@ fn is_doc(d: &Value) -> bool {
         .is_some_and(|o| o.contains_key("data") && o.keys().all(|k| k == "data" || k == "id"))
 }
 
-const SKIP: &[&str] = &["node_modules", ".git", ".DS_Store"];
-
-fn walk(dir: &Path, base: &Path, out: &mut Vec<Value>) -> Result<(), Error> {
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .map_err(|e| usage(format!("can't read {}: {e}", dir.display())))?
-        .flatten()
-        .collect();
-    entries.sort_by_key(|e| e.file_name());
-    for e in entries {
-        let name = e.file_name().to_string_lossy().to_string();
-        if SKIP.contains(&name.as_str()) || name.starts_with('.') {
-            continue;
-        }
-        let p = e.path();
-        if p.is_dir() {
-            walk(&p, base, out)?;
-            continue;
-        }
-        let rel = p
-            .strip_prefix(base)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        let bytes = fs::read(&p).map_err(|e| usage(format!("can't read {}: {e}", p.display())))?;
-        out.push(match String::from_utf8(bytes) {
-            Ok(text) if !text.contains('\0') => json!({ "path": rel, "content": text }),
-            Ok(text) => json!({ "path": rel, "base64": b64(text.as_bytes()) }),
-            Err(e) => json!({ "path": rel, "base64": b64(e.as_bytes()) }),
-        });
-    }
-    Ok(())
-}
-
-fn b64(b: &[u8]) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD.encode(b)
-}
-
 /// `app deploy [dir]`: every file in the folder (not dotfiles or node_modules), as the app named
 /// by --app or the folder.
 fn deploy(session: &mut Session, cmd: &Command, p: &Parsed) -> Result<Value, Error> {
     let dir = Path::new(p.pos.first().map(String::as_str).unwrap_or("."));
     if p.pos.len() > 1 {
         return Err(usage(format!("openbelt {}: one folder", cmd.usage)));
+    }
+    if let Some(result) = crate::checkout::deploy_if_bound(session, dir, !p.flags.is_empty()) {
+        return result;
     }
     let dir = dir
         .canonicalize()
@@ -698,7 +663,7 @@ fn deploy(session: &mut Session, cmd: &Command, p: &Parsed) -> Result<Value, Err
         )));
     }
     let mut files = vec![];
-    walk(&dir, &dir, &mut files)?;
+    crate::checkout::walk(false, &dir, &dir, &mut files)?;
     if files.is_empty() {
         return Err(usage(format!("{} has no files to deploy", dir.display())));
     }
@@ -710,6 +675,7 @@ fn deploy(session: &mut Session, cmd: &Command, p: &Parsed) -> Result<Value, Err
             .map(|n| n.to_string_lossy().to_lowercase())
             .unwrap_or_default(),
     };
+    session.preupload_deploy_blobs(&app, &mut files)?;
     input.insert("app".into(), Value::String(app));
     input.insert("files".into(), Value::Array(files));
     Ok(session.call("deploy_app", Value::Object(input))?)
@@ -721,7 +687,13 @@ fn pull(session: &mut Session, p: &Parsed) -> Result<(), Error> {
         .pos
         .first()
         .ok_or_else(|| usage("openbelt app pull <app> [dir]"))?;
+    if let Some(result) =
+        crate::checkout::pull_if_bound(session, app, p.pos.len() != 1 || !p.flags.is_empty())
+    {
+        return result;
+    }
     let dir = Path::new(p.pos.get(1).unwrap_or(app)).to_path_buf();
+    crate::checkout::check_pull_destination(&dir)?;
     let mut input = p.flags.clone();
     input.insert("app".into(), json!(app));
     let r = session.call("app_files", Value::Object(input.clone()))?;
@@ -814,6 +786,15 @@ pub fn help_all(cmds: &[Command]) {
 }
 
 pub const SETUP: &[(&str, &str)] = &[
+    (
+        "init [dir] [--mode preview|manual|live]",
+        "Bind a local folder to this workspace",
+    ),
+    ("watch [--once]", "Deploy changed checkouts in apps/"),
+    (
+        "app status | app publish <slug> | app detach <slug>",
+        "Inspect, promote or move aside a local checkout",
+    ),
     (
         "install [workspace url]",
         "Sign in, and set OpenBelt up in your agents",

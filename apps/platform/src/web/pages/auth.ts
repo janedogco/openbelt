@@ -45,28 +45,30 @@ export const refusedPage = (
       ? html``
       : html`<p class="actions"><a class="btn btn-primary" href="${go.href}">${go.text}</a></p>`
 
-  return renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="same-origin" />
-        <title>${title} · OpenBelt</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        <style>
-          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(OUTCOME)}
-        </style>
-      </head>
-      <body>
-        <main class="alone outcome">
-          <div class="mark neutral">${CROSS}</div>
-          ${headingHtml("h1", title, sub(message), { cls: "lead" })}${action}${support(trace, detail)}${FOOT_LOGO}
-        </main>
-      </body>
-    </html>`)
+  return renderHtml(
+    html`<!doctype html>
+      <html lang="en" data-theme="system">
+        <head>
+          <script>
+            ${rawHtml(THEME_SCRIPT)}
+          </script>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <meta name="referrer" content="same-origin" />
+          <title>${title} · OpenBelt</title>
+          <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+          <style>
+            ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(OUTCOME)}
+          </style>
+        </head>
+        <body>
+          <main class="alone outcome">
+            <div class="mark neutral">${CROSS}</div>
+            ${headingHtml("h1", title, sub(message), { cls: "lead" })}${action}${support(trace, detail)}${FOOT_LOGO}
+          </main>
+        </body>
+      </html>`,
+  )
 }
 
 /** Where a flow ends, done or not, and the person goes back to whatever sent them (a terminal, an agent): a mark, one line, nothing to do here. */
@@ -77,28 +79,30 @@ export const outcomePage = (o: {
   /** Where to go from here, as a button under the message. */
   readonly action?: { readonly label: string; readonly href: string }
 }) =>
-  renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="same-origin" />
-        <title>${o.title} · OpenBelt</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        <style>
-          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(OUTCOME)}
-        </style>
-      </head>
-      <body>
-        <main class="alone outcome">
-          <div class="mark${o.ok ? "" : " failed"}">${o.ok ? icon("check", "") : CROSS}</div>
-          ${headingHtml("h1", o.title, sub(o.message), { cls: "lead" })}${o.action === undefined ? "" : html`<div class="actions"><a class="btn btn-primary" href="${o.action.href}">${o.action.label}</a></div>`}${FOOT_LOGO}
-        </main>
-      </body>
-    </html>`)
+  renderHtml(
+    html`<!doctype html>
+      <html lang="en" data-theme="system">
+        <head>
+          <script>
+            ${rawHtml(THEME_SCRIPT)}
+          </script>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <meta name="referrer" content="same-origin" />
+          <title>${o.title} · OpenBelt</title>
+          <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+          <style>
+            ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(OUTCOME)}
+          </style>
+        </head>
+        <body>
+          <main class="alone outcome">
+            <div class="mark${o.ok ? "" : " failed"}">${o.ok ? icon("check", "") : CROSS}</div>
+            ${headingHtml("h1", o.title, sub(o.message), { cls: "lead" })}${o.action === undefined ? "" : html`<div class="actions"><a class="btn btn-primary" href="${o.action.href}">${o.action.label}</a></div>`}${FOOT_LOGO}
+          </main>
+        </body>
+      </html>`,
+  )
 
 /** The consent page's head, its three choices and the sheet Custom opens (dials.ts holds the two lists and the picker). */
 const ACCESS_CSS = `${AGENT_MARK_CSS}
@@ -114,7 +118,7 @@ const ACCESS_CSS = `${AGENT_MARK_CSS}
 .alone .seg.access > button:active { transform: scale(0.97); }
 @media (max-width: 820px) { .alone .seg.access > button { height: 44px; } }
 .access-sheet { text-align: left; }
-.access-sheet h2 { margin: 0 0 var(--openbelt-space-lg); font: var(--openbelt-type-h5); letter-spacing: var(--openbelt-tracking-h5); outline: none; }
+.access-sheet h2 { margin: 0 0 var(--openbelt-space-lg); font: var(--openbelt-type-h5); letter-spacing: var(--openbelt-tracking-h5); }
 .access-sheet footer { display: flex; justify-content: flex-end; margin-top: var(--openbelt-space-md); }
 .access-sheet footer .btn:active { transform: translateY(1px); }
 @media (max-width: 820px) { .access-sheet footer .btn { width: 100%; justify-content: center; height: 40px; } }
@@ -131,71 +135,75 @@ export const consentPage = (c: Consent) => {
     ([k, v]) => html`<input type="hidden" name="${k}" value="${v}" />`,
   )
 
-  return renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="same-origin" />
-        <title>Sign in an agent · OpenBelt</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        <style>
-          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CONSENT)}${rawHtml(DIALS_CSS)}${rawHtml(ACCESS_CSS)}
-        </style>
-      </head>
-      <body>
-        <main class="alone" id="consent">
-          ${pairHtml(agentMarkHtml(c.client.name, icon("bot")), nameTile(c.workspace), "arrowRight")}${headingHtml("h1", `${c.client.name} wants to access ${c.workspace}`, sub(`Signed in as ${c.person.email}`), { cls: "lead" })}
-          <form method="post" action="/_oauth/authorize">
-            ${hidden}
-            <div class="seg access" role="group" aria-label="Access">
-              <button type="button" data-preset="full" aria-pressed="false">Full access</button
-              ><button type="button" data-preset="read" aria-pressed="false">Read only</button
-              ><button type="button" data-preset="custom" aria-pressed="false">Custom</button>
-            </div>
-            <dialog class="sheet overlay access-sheet" id="access" aria-labelledby="access-title">
-              <h2 id="access-title" tabindex="-1" autofocus>Access for ${c.client.name}</h2>
-              ${dialsHtml(c.chosen, c.counts)}
-              <footer><button class="btn btn-primary" type="button" data-done>Done</button></footer>
-            </dialog>
-            <div class="choose pair">
-              <button class="btn btn-secondary" type="submit" name="decision" value="deny">
-                Cancel</button
-              ><button
-                class="btn btn-primary"
-                type="submit"
-                name="decision"
-                value="allow"
-                data-allow
-              >
-                Allow
-              </button>
-            </div>
-          </form>
-          ${c.appOpen === true ? html`<p class="small">Includes opening your apps in a browser view.</p>` : ""}
-          ${c.userCode !== null ? html`<p class="small">Allow it only if your terminal shows <code>${c.userCode}</code></p>` : isLoopback(c.redirectHost) || c.redirectHost === DEVICE_HOST ? "" : html`<p class="small">It returns to <code>${c.redirectHost}</code></p>`}${FOOT_LOGO}
-        </main>
-        <script>
-          ${rawHtml(DIALS_SCRIPT)}
-          ${rawHtml(ACCESS_SCRIPT)}
-          document.querySelector("#consent form").addEventListener("submit", (e) => {
-            const b = e.submitter
-            for (const x of e.currentTarget.querySelectorAll(".choose .btn")) x.disabled = true
-            const kept = Object.assign(document.createElement("input"), {
-              type: "hidden",
-              name: "decision",
-              value: b.value,
+  return renderHtml(
+    html`<!doctype html>
+      <html lang="en" data-theme="system">
+        <head>
+          <script>
+            ${rawHtml(THEME_SCRIPT)}
+          </script>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <meta name="referrer" content="same-origin" />
+          <title>Sign in an agent · OpenBelt</title>
+          <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+          <style>
+            ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CONSENT)}${rawHtml(DIALS_CSS)}${rawHtml(ACCESS_CSS)}
+          </style>
+        </head>
+        <body>
+          <main class="alone" id="consent">
+            ${pairHtml(agentMarkHtml(c.client.name, icon("bot")), nameTile(c.workspace), "arrowRight")}${headingHtml("h1", `${c.client.name} wants to access ${c.workspace}`, sub(`Signed in as ${c.person.email}`), { cls: "lead" })}
+            <form method="post" action="/_oauth/authorize">
+              ${hidden}
+              <div class="seg access" role="group" aria-label="Access">
+                <button type="button" data-preset="full" aria-pressed="false">Full access</button
+                ><button type="button" data-preset="read" aria-pressed="false">Read only</button
+                ><button type="button" data-preset="custom" aria-pressed="false">Custom</button>
+              </div>
+              <dialog class="sheet overlay access-sheet" id="access" aria-labelledby="access-title">
+                <h2 id="access-title" tabindex="-1" autofocus>Access for ${c.client.name}</h2>
+                ${dialsHtml(c.chosen, c.counts)}
+                <footer>
+                  <button class="btn btn-primary" type="button" data-done>Done</button>
+                </footer>
+              </dialog>
+              <div class="choose pair">
+                <button class="btn btn-secondary" type="submit" name="decision" value="deny">
+                  Cancel</button
+                ><button
+                  class="btn btn-primary"
+                  type="submit"
+                  name="decision"
+                  value="allow"
+                  data-allow
+                >
+                  Allow
+                </button>
+              </div>
+            </form>
+            ${c.appOpen === true ? html`<p class="small">Includes opening your apps in a browser view.</p>` : ""}
+            ${c.userCode !== null ? html`<p class="small">Allow it only if your terminal shows <code>${c.userCode}</code></p>` : isLoopback(c.redirectHost) || c.redirectHost === DEVICE_HOST ? "" : html`<p class="small">It returns to <code>${c.redirectHost}</code></p>`}${FOOT_LOGO}
+          </main>
+          <script>
+            ${rawHtml(DIALS_SCRIPT)}
+            ${rawHtml(ACCESS_SCRIPT)}
+            document.querySelector("#consent form").addEventListener("submit", (e) => {
+              const b = e.submitter
+              for (const x of e.currentTarget.querySelectorAll(".choose .btn")) x.disabled = true
+              const kept = Object.assign(document.createElement("input"), {
+                type: "hidden",
+                name: "decision",
+                value: b.value,
+              })
+              e.currentTarget.append(kept)
+              b.setAttribute("aria-busy", "true")
+              b.textContent = b.value === "allow" ? "Allowing" : "Canceling"
             })
-            e.currentTarget.append(kept)
-            b.setAttribute("aria-busy", "true")
-            b.textContent = b.value === "allow" ? "Allowing" : "Canceling"
-          })
-        </script>
-      </body>
-    </html>`)
+          </script>
+        </body>
+      </html>`,
+  )
 }
 
 const SIGN_IN = `
@@ -538,58 +546,60 @@ export const signInPage = (v: SignInView, footerNotes: ReadonlyArray<SignInFoote
           })}
         </div>`
 
-  return renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="same-origin" />
-        <meta name="robots" content="noindex, nofollow" />
-        <title>
-          ${v.workspace === "OpenBelt" ? "Sign in · OpenBelt" : `Sign in · ${v.workspace} · OpenBelt`}
-        </title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        <link rel="alternate" type="text/markdown" href="/auth.md" title="For AI agents" />
-        <style>
-          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(SIGN_IN)}
-            .signin-plugin-notes {
-            margin-top: 12px;
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
-            text-align: center;
-          }
-          .signin-plugin-note {
-            margin: 0;
-            font-size: 0.8125rem;
-            color: var(--openbelt-color-muted);
-          }
-          .signin-plugin-note a {
-            color: inherit;
-            text-decoration: underline;
-          }
-        </style>
-      </head>
-      <body>
-        <div class="signin-split">
-          <aside class="signin-art" aria-hidden="true">
-            <div class="signin-ferro"><canvas id="signin-ferro"></canvas></div>
-          </aside>
-          <div class="signin-pane">
-            <main class="alone" id="signin">
-              ${headMark}${signInBody(v)}${FOOT_LOGO}${notesHtml}
-            </main>
+  return renderHtml(
+    html`<!doctype html>
+      <html lang="en" data-theme="system">
+        <head>
+          <script>
+            ${rawHtml(THEME_SCRIPT)}
+          </script>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <meta name="referrer" content="same-origin" />
+          <meta name="robots" content="noindex, nofollow" />
+          <title>
+            ${v.workspace === "OpenBelt" ? "Sign in · OpenBelt" : `Sign in · ${v.workspace} · OpenBelt`}
+          </title>
+          <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+          <link rel="alternate" type="text/markdown" href="/auth.md" title="For AI agents" />
+          <style>
+            ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(SIGN_IN)}
+              .signin-plugin-notes {
+              margin-top: 12px;
+              display: flex;
+              flex-direction: column;
+              gap: 6px;
+              text-align: center;
+            }
+            .signin-plugin-note {
+              margin: 0;
+              font-size: 0.8125rem;
+              color: var(--openbelt-color-muted);
+            }
+            .signin-plugin-note a {
+              color: inherit;
+              text-decoration: underline;
+            }
+          </style>
+        </head>
+        <body>
+          <div class="signin-split">
+            <aside class="signin-art" aria-hidden="true">
+              <div class="signin-ferro"><canvas id="signin-ferro"></canvas></div>
+            </aside>
+            <div class="signin-pane">
+              <main class="alone" id="signin">
+                ${headMark}${signInBody(v)}${FOOT_LOGO}${notesHtml}
+              </main>
+            </div>
           </div>
-        </div>
-        <script>
-          ${rawHtml(SIGN_IN_SCRIPT)}
-        </script>
-        <script>
-          ${rawHtml(ferroScriptSource)}
-        </script>
-      </body>
-    </html>`)
+          <script>
+            ${rawHtml(SIGN_IN_SCRIPT)}
+          </script>
+          <script>
+            ${rawHtml(ferroScriptSource)}
+          </script>
+        </body>
+      </html>`,
+  )
 }

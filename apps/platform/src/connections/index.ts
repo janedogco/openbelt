@@ -124,6 +124,17 @@ export const openConnections = Effect.fn("Connections.open")(function* (
   if (appColumn?.n === 0)
     yield* sql.exec("ALTER TABLE connection_calls ADD COLUMN app TEXT NOT NULL DEFAULT ''")
 
+  yield* sql.exec("CREATE INDEX IF NOT EXISTS connection_calls_at ON connection_calls (at)")
+  yield* sql.exec(
+    "CREATE INDEX IF NOT EXISTS connection_calls_connection ON connection_calls (connection, id DESC)",
+  )
+  yield* sql.exec(
+    "CREATE INDEX IF NOT EXISTS connection_calls_person ON connection_calls (person, id DESC)",
+  )
+  yield* sql.exec(
+    "CREATE INDEX IF NOT EXISTS connection_calls_app ON connection_calls (app, id DESC)",
+  )
+
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS app_consents (
     person TEXT NOT NULL, app TEXT NOT NULL, connection TEXT NOT NULL, tools TEXT NOT NULL,
     granted TEXT NOT NULL, PRIMARY KEY (person, app, connection))`)

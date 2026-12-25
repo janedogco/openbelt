@@ -113,7 +113,7 @@ fn rename_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Resu
 /// A file only you can read: it holds a token or a device code. Written atomically (0600 temp file,
 /// fsync, rename, dir fsync) so parallel processes or crashes never leave a half-written or
 /// world-readable file.
-fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_private(path: &std::path::Path, text: &str) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or_else(|| format!("invalid path {}", path.display()))?;

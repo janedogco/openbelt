@@ -5,6 +5,7 @@
 mod agents;
 mod auth;
 mod bridge;
+mod checkout;
 mod commands;
 mod mcp;
 mod output;
@@ -225,6 +226,9 @@ fn server_command(args: &[String]) -> Result<(), Error> {
         Err(_) if is_help => return offline_help(&url, args),
         Err(e) => return Err(e.into()),
     };
+    if let Some(result) = checkout::command(&mut s, args) {
+        return result;
+    }
     let cmds = match commands::load(&mut s) {
         Ok(c) => c,
         Err(_) if is_help => return offline_help(&url, args),

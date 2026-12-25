@@ -451,6 +451,111 @@ export type PromiseStorage = {
 }
 
 // ---------------------------------------------------------------------------
+// Workspace data & app file handles (MCP tool context)
+// ---------------------------------------------------------------------------
+
+export type PluginListDocsInput = {
+  readonly app: string
+  readonly collection: string
+  readonly preview?: string | undefined
+  readonly limit?: number | undefined
+  readonly cursor?: string | undefined
+  readonly where?: Readonly<Record<string, Json>> | undefined
+  readonly orderBy?: string | ReadonlyArray<string> | undefined
+  readonly search?: string | undefined
+}
+
+export type PluginDoc = {
+  readonly id: string
+  readonly data: Json
+  readonly seq: number
+  readonly author: string
+  readonly created: string
+  readonly updated: string
+  readonly updatedBy: string
+}
+
+export type PluginDocPage = {
+  readonly docs: ReadonlyArray<PluginDoc>
+  readonly cursor: string | null
+}
+
+export type PluginAddDocEntry = {
+  readonly id?: string | undefined
+  readonly data: Json
+}
+
+export type PluginAddDocsInput = {
+  readonly app: string
+  readonly collection: string
+  readonly docs: ReadonlyArray<PluginAddDocEntry>
+  readonly preview?: string | undefined
+  readonly as?: string | undefined
+}
+
+export type PluginAddedDocs = {
+  readonly written: number
+  readonly docs: ReadonlyArray<{ readonly id: string; readonly seq: number }>
+}
+
+export type PluginReadAppFilesInput = {
+  readonly app: string
+  readonly paths?: ReadonlyArray<string> | undefined
+  readonly preview?: string | undefined
+  readonly version?: string | undefined
+}
+
+export type PluginAppFileContent = {
+  readonly path: string
+  readonly size: number
+  readonly content?: string | undefined
+  readonly base64?: string | undefined
+  readonly omitted?: string | undefined
+}
+
+export type PluginReadAppFilesResult = {
+  readonly app: string
+  readonly version: string
+  readonly files: ReadonlyArray<PluginAppFileContent>
+}
+
+export type PluginDeployFilesInput = {
+  readonly app: string
+  readonly files: ReadonlyArray<AppFile>
+  readonly preview?: string | undefined
+  readonly keepOthers?: boolean | undefined
+  readonly baseVersion?: string | undefined
+  readonly description?: string | undefined
+}
+
+export type PluginDeployFilesResult = {
+  readonly app: string
+  readonly version: string
+  readonly url: string
+  readonly previewUrl?: string | undefined
+  readonly env?: string | undefined
+  readonly changed: ReadonlyArray<string>
+}
+
+export type PluginWorkspaceAccess = {
+  readonly listDocs: (input: PluginListDocsInput) => Effect.Effect<PluginDocPage, Refused>
+  readonly addDocs: (input: PluginAddDocsInput) => Effect.Effect<PluginAddedDocs, Refused>
+  readonly readAppFiles: (
+    input: PluginReadAppFilesInput,
+  ) => Effect.Effect<PluginReadAppFilesResult, Refused>
+  readonly deployFiles: (
+    input: PluginDeployFilesInput,
+  ) => Effect.Effect<PluginDeployFilesResult, Refused>
+}
+
+export type PromiseWorkspaceAccess = {
+  readonly listDocs: (input: PluginListDocsInput) => Promise<PluginDocPage>
+  readonly addDocs: (input: PluginAddDocsInput) => Promise<PluginAddedDocs>
+  readonly readAppFiles: (input: PluginReadAppFilesInput) => Promise<PluginReadAppFilesResult>
+  readonly deployFiles: (input: PluginDeployFilesInput) => Promise<PluginDeployFilesResult>
+}
+
+// ---------------------------------------------------------------------------
 // Telemetry & Audit sinks
 // ---------------------------------------------------------------------------
 
@@ -557,6 +662,8 @@ export type PluginFileStore = {
   /** Opens `key` with its metadata and byte stream in one call, or `null` when missing. */
   readonly open: (key: string) => Promise<PluginFileStoreOpened | null>
   readonly remove: (key: string) => Promise<void>
+  /** Copies an existing object from `fromKey` to `toKey` inside the store (optional: runtime falls back to open + put). */
+  readonly copy?: ((fromKey: string, toKey: string) => Promise<void>) | undefined
   /** Removes unfinished uploads older than `ms` milliseconds and returns how many were removed. */
   readonly sweep: (ms: number) => Promise<number>
   /**

@@ -4,20 +4,25 @@
     window.openbeltFrame = new AbortController()
 
     const signal = window.openbeltFrame.signal
-    const frame = document.querySelector("iframe")
+    const launcher = document.querySelector("dialog.launcher")
+    const frame = (launcher ?? document).querySelector("iframe")
+    const controller = window.openbeltFrame
+    launcher?.addEventListener("close", () => controller.abort(), { once: true })
 
     if (!frame) return
 
     const origin = frame.dataset.origin || new URL(frame.dataset.src ?? "", location.href).origin
-    const base = "/a/" + (location.pathname.split("/")[2] ?? "")
+    const app = location.pathname.split("/")[2] ?? ""
     const named = document.title
+
+    const launchPath =
+      launcher && location.pathname.startsWith("/_apps/")
+        ? location.pathname + location.search
+        : null
 
     // The frame's own focus() alone leaves the keys with this page in Chrome: its window's (one of the few calls another origin's window takes) moves them in.
     const focus = () => {
-      if (
-        !document.querySelector(".sharepop:not([hidden])") &&
-        (document.activeElement === document.body || document.activeElement === frame)
-      ) {
+      if (document.activeElement === document.body || document.activeElement === frame) {
         frame.focus()
         frame.contentWindow?.focus()
       }
@@ -54,9 +59,16 @@
       { signal },
     )
 
-    const fallbackReveal = setTimeout(reveal, 800)
+    if (!launcher) {
+      const fallbackReveal = setTimeout(reveal, 800)
 
-    signal.addEventListener("abort", () => clearTimeout(fallbackReveal))
+      signal.addEventListener("abort", () => clearTimeout(fallbackReveal))
+    } else if (!launcher.hasAttribute("data-from")) {
+      // A direct link can finish loading its iframe before the host script runs.
+      if (document.readyState === "complete") reveal()
+      else addEventListener("load", reveal, { once: true, signal })
+    }
+
     addEventListener(
       "openbelt:theme",
       (e) => {
@@ -186,19 +198,30 @@
 
         if (frame.parentElement?.dataset.previewing) return
 
+        if (e.data?.openbelt === "paint") {
+          reveal()
+
+          return
+        }
+
         const page = e.data && e.data.openbelt === "page" ? e.data : null
 
         if (page === null) return
 
-        frame.dataset.obLoaded = "1"
-        reveal()
+        if (!launcher?.querySelector(".launch-splash")) {
+          frame.dataset.obLoaded = "1"
+          reveal()
+        }
 
-        if (typeof page.title === "string")
+        if (!launchPath && typeof page.title === "string")
           document.title = page.title.trim().slice(0, 200) || named
 
         const at = page.at
 
         if (typeof at !== "string" || !at.startsWith("/") || at.startsWith("//")) return
+
+        // The live preview can report its first page after Studio has opened.
+        const base = (location.pathname.startsWith("/d/") ? "/d/" : "/a/") + app
 
         const to = new URL(
           base + (at.startsWith("/?") || at.startsWith("/#") || at === "/" ? at.slice(1) : at),
@@ -212,7 +235,7 @@
           return
         }
 
-        const next = to.pathname + to.search + to.hash
+        const next = at === "/" && launchPath ? launchPath : to.pathname + to.search + to.hash
 
         if (next !== location.pathname + location.search + location.hash) {
           history.replaceState(history.state, "", next)

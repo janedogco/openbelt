@@ -1,3 +1,4 @@
+import deviceAppsSource from "@openbelt/client/device-apps.browser.js" with { type: "text" }
 import { renderClient } from "@openbelt/client/inline"
 import homeAvatarSource from "@openbelt/client/home-avatar.browser.js" with { type: "text" }
 import homeMainSource from "@openbelt/client/home-main.browser.js" with { type: "text" }
@@ -5,9 +6,8 @@ import homeTabSwitchSource from "@openbelt/client/home-tab-switch.browser.js" wi
 import homeTopSource from "@openbelt/client/home-top.browser.js" with { type: "text" }
 import { tintStyle } from "../../lib/colors.ts"
 import { platformPlugins } from "../../plugins/kernel/index.ts"
-import { OPT_FRAME_CSS } from "../ui/frame-css.ts"
 import { html, rawHtml, renderHtml, type SafeHtml } from "../ui/html.ts"
-import { PALETTE_ICONS, paletteJs, type PaletteApp } from "../ui/palette.ts"
+import { PALETTE_ICONS, paletteJs } from "../ui/palette.ts"
 import { icon, LOGO_WORDMARK } from "./icons.ts"
 import { initials, initialsOf, PERSONAL_PAGES, workspacePages } from "./labels.ts"
 import type { Home, Place, Top, WorkspaceChoice } from "./types.ts"
@@ -211,7 +211,7 @@ const workspaceGroup = (ws: {
 
 /**
  * The account menu on the right of the top bar: who they are, Workspaces, Settings, Theme, Send feedback,
- * Install / Refresh (injected into data-menu-end by install.ts and pwa.ts), and Sign out. As a page (`page = true`),
+ * Refresh (injected into data-menu-end by pwa.ts), and Sign out. As a page (`page = true`),
  * the signed-out view renders inline on /settings with the Theme switcher.
  */
 export const personMenu = (
@@ -330,9 +330,8 @@ const PALETTE_BUTTON: SafeHtml = html`<button
   ${icon("search")}
 </button>`
 
-/** ⌘K's script for a page: OpenBelt's own (null) or an app's frame. */
-const paletteScript = (app: PaletteApp | null) =>
-  paletteJs(app, Object.fromEntries(PALETTE_ICONS.map((name) => [name, renderHtml(icon(name))])))
+const paletteScript = () =>
+  paletteJs(Object.fromEntries(PALETTE_ICONS.map((name) => [name, renderHtml(icon(name))])))
 
 /** Two-tone workspace shell wrapping any OpenBelt workspace page: tinted top bar + rounded inset canvas. */
 export const workspaceShell = (
@@ -342,10 +341,8 @@ export const workspaceShell = (
     readonly here: Place
     readonly activeApp?: string | null | undefined
     readonly mobileHeader?: boolean | undefined
-    readonly paletteApp?: PaletteApp | null | undefined
     readonly shellClass?: string | undefined
     readonly canvasHeader?: SafeHtml | undefined
-    readonly aside?: SafeHtml | undefined
     readonly studio?: boolean | undefined
   },
   content: SafeHtml,
@@ -362,7 +359,6 @@ export const workspaceShell = (
     top.here === "you" ||
     top.here === "connections" ||
     top.here === "agents" ||
-    top.here === "devices" ||
     top.here === "appearance" ||
     top.here === "people" ||
     top.here === "requests" ||
@@ -373,15 +369,14 @@ export const workspaceShell = (
   const shellCls = top.shellClass ? `ob-shell ${top.shellClass}` : "ob-shell"
 
   const settingsButton =
-    top.viewer === null
+    settingsCurrent || top.viewer === null
       ? ""
       : html`<a
           href="/settings"
-          class="btn btn-ghost btn-square ob-bar-gear${settingsCurrent ? " is-on" : ""}"
+          class="btn btn-ghost btn-square ob-bar-gear"
           id="settings-button"
           aria-label="Settings"
           title="Settings"
-          ${settingsCurrent ? html` aria-current="page"` : ""}
           >${icon("settings")}${requests > 0 || needs > 0 ? html`<span class="gear-badge" aria-hidden="true"></span>` : ""}</a
         >`
 
@@ -418,7 +413,7 @@ export const workspaceShell = (
         <div class="ob-bar-in">
           <div class="ob-bar-left">${brandLink}</div>
           <div class="ob-bar-right">
-            ${PALETTE_BUTTON}${settingsButton}
+            ${settingsCurrent ? "" : PALETTE_BUTTON}${settingsButton}
             <div class="you acct-wrap">
               <button
                 type="button"
@@ -442,16 +437,19 @@ export const workspaceShell = (
       </aside>`
     : ""
 
+  // The in-progress dock leads back to Studio, so Studio and Build, where you already are, leave it out.
+  const dock = top.studio === true || top.here === "build" ? "" : (top.studioDock ?? "")
+
   return html`<div class="${shellCls}" id="ob-shell" data-sb-form="${form ?? ""}">
       ${topBar}${studioPane}${feedbackPop}
       <div class="ob-canvas-wrap">
         ${top.canvasHeader ?? ""}
         <div class="ob-canvas">${bandHtml}${content}</div>
       </div>
-      ${top.aside ?? ""} ${top.studioDock ?? ""}
+      ${dock}
     </div>
     <script>
-      ${rawHtml(paletteScript(top.paletteApp ?? null))}
+      ${rawHtml(paletteScript())}
     </script>`
 }
 
@@ -459,13 +457,13 @@ const TOP_SCRIPT = renderClient(homeTopSource, {
   __ICON_X__: JSON.stringify(renderHtml(icon("x"))),
   __ICON_CIRCLE_CHECK__: JSON.stringify(renderHtml(icon("circleCheck", "toast-icon"))),
   __ICON_ALERT__: JSON.stringify(renderHtml(icon("alert", "toast-icon"))),
+  __ICON_TRASH__: JSON.stringify(renderHtml(icon("trash", "toast-icon"))),
 })
 
 const SETTINGS_SUB_EXACT = [
   "/admin/groups",
   "/admin/sync",
   "/admin/connections/add",
-  "/admin/connections/import",
   "/admin/connections/address",
 ] as const
 
@@ -488,7 +486,7 @@ let cachedTabSwitchRevision = -1
 /**
  * Apps tabs, Settings pages, App info, and framed apps (/a/<app>) switch without a full page reload: visible in-page tabs
  * and sidebar links warm in the background and on hover/focus/press, and app cards preconnect on hover and open the optimistic
- * app shell immediately while hydrating full frame chrome in place.
+ * launcher immediately while its information loads.
  */
 export const tabSwitch = (): string => {
   const rev = platformPlugins.revision()
@@ -496,7 +494,6 @@ export const tabSwitch = (): string => {
   if (cachedTabSwitch === undefined || cachedTabSwitchRevision !== rev) {
     cachedTabSwitchRevision = rev
     cachedTabSwitch = renderClient(homeTabSwitchSource, {
-      __OPT_FRAME_CSS__: JSON.stringify(OPT_FRAME_CSS),
       __SETTINGS_EXACT__: JSON.stringify(tabSwitchSettings()),
     })
   }
@@ -539,4 +536,4 @@ export const switcherPreconnect = (switcher: string): SafeHtml =>
  * Every page script's start: the page's life, which a tab switch (TAB_SWITCH) ends before the next tab's scripts run, and \`on\`,
  * which listens on the document or the window for that life only.
  */
-export const MAIN_SCRIPT = [homeMainSource, TOP_SCRIPT].join("\n")
+export const MAIN_SCRIPT = [homeMainSource, TOP_SCRIPT, deviceAppsSource].join("\n")

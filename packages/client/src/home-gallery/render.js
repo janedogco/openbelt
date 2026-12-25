@@ -1,5 +1,7 @@
 /**
  * @typedef {{
+ *   readonly filter?: string | null
+ *   readonly collection?: string | null
  *   readonly viewer?: string | null
  *   readonly form?: string | null
  *   readonly q?: string
@@ -148,6 +150,10 @@ export const createGallery = (data, state, grid, life) => {
             if (life?.aborted) return undefined
 
             if (r.ok) {
+              const backgrounds = r.headers.get("x-openbelt-backgrounds")
+
+              if (backgrounds) el.closest(".app")?.setAttribute("data-backgrounds", backgrounds)
+
               el.innerHTML = __SHOT_HTML__
                 .replaceAll("APP", waitApp)
                 .replaceAll("NOW", String(Date.now()))
@@ -167,6 +173,59 @@ export const createGallery = (data, state, grid, life) => {
     }
   }
 
+  /** Shortest-column masonry sizing for the editorial 4-column library grid. */
+  const pack = () => {
+    if (!grid || !grid.matches(".library-head + #grid")) return
+
+    const cards = [...grid.querySelectorAll(":scope > .app.pictured")].filter(
+      /** @returns {el is HTMLElement} */ (el) => el instanceof HTMLElement,
+    )
+
+    if (cards.length === 0) {
+      grid.classList.remove("mosaic-packed")
+
+      return
+    }
+
+    const gapY = matchMedia("(max-width: 740px)").matches ? 18 : 20
+    const unit = 4
+
+    grid.classList.add("mosaic-packed")
+
+    const spans = cards.map((card) => Math.max(1, Math.ceil((card.offsetHeight + gapY) / unit)))
+
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i]
+
+      if (card) card.style.gridRowEnd = `span ${spans[i] ?? 1}`
+    }
+  }
+
+  if (grid && typeof ResizeObserver !== "undefined") {
+    let lastWidth = grid.clientWidth
+
+    const ro = new ResizeObserver(() => {
+      if (!grid) return
+
+      const width = grid.clientWidth
+
+      if (width > 0 && width !== lastWidth) {
+        lastWidth = width
+        pack()
+      }
+    })
+
+    ro.observe(grid)
+    life?.addEventListener("abort", () => ro.disconnect(), { once: true })
+  }
+
+  if (grid && typeof MutationObserver !== "undefined") {
+    const mo = new MutationObserver(() => pack())
+
+    mo.observe(grid, { childList: true })
+    life?.addEventListener("abort", () => mo.disconnect(), { once: true })
+  }
+
   /**
    * @param {string | null} [category]
    * @param {string} [sort]
@@ -174,6 +233,10 @@ export const createGallery = (data, state, grid, life) => {
    */
   const paramsFor = (category = state.category, sort = state.sort, q = state.q) => {
     const p = new URLSearchParams()
+
+    if (data.collection) p.set("collection", data.collection)
+
+    if (data.filter) p.set("filter", data.filter)
 
     if (data.mine) p.set("mine", "1")
 
@@ -255,19 +318,14 @@ export const createGallery = (data, state, grid, life) => {
 
     if (clearEl) clearEl.hidden = !searched
 
-    const spotlight = document.getElementById("spotlight")
+    for (const link of document.querySelectorAll("[data-library-filter]")) {
+      if (!(link instanceof HTMLAnchorElement)) continue
+      const url = new URL(link.href)
 
-    const showSpotlight = Boolean(spotlight) && !data.mine && !searched && !categorized
-
-    if (spotlight) spotlight.hidden = !showSpotlight
-
-    const newest = document.getElementById("newest")
-
-    if (newest) newest.hidden = !showSpotlight
-
-    const jump = document.getElementById("jump")
-
-    if (jump) jump.hidden = !showSpotlight
+      if (searched) url.searchParams.set("q", state.q)
+      else url.searchParams.delete("q")
+      link.href = url.href
+    }
 
     const sectionHead = document.getElementById("section-head")
     const sectionTitle = document.getElementById("section-title")
@@ -313,41 +371,17 @@ export const createGallery = (data, state, grid, life) => {
       }
     }
 
-    const spotlightApps = new Set(
-      [...(spotlight?.querySelectorAll(".app[data-app]") ?? [])].map(
-        (el) => /** @type {HTMLElement} */ (el).dataset.app ?? "",
-      ),
-    )
-
-    const dedup = showSpotlight && spotlightApps.size > 0 && state.total > spotlightApps.size
-    let visibleInGrid = 0
-
-    for (const el of grid.children) {
-      if (el instanceof HTMLElement) {
-        const hide = dedup && spotlightApps.has(el.dataset.app ?? "")
-
-        el.hidden = hide
-
-        if (!hide) visibleInGrid++
-      }
-    }
-
-    const allShownInSpotlight =
-      showSpotlight && spotlightApps.size > 0 && visibleInGrid === 0 && state.next === null
-
-    grid.hidden = allShownInSpotlight
-
-    const canSort = visibleInGrid > 1 || state.next !== null
+    const canSort = state.total > 1
     const sortWrap = document.getElementById("sort-wrap")
 
     if (sortWrap) sortWrap.hidden = !canSort
 
-    const showSectionTitle = showSpotlight || categorized
+    const showSectionTitle = categorized
 
     if (sectionTitle) sectionTitle.hidden = !showSectionTitle
 
     if (sectionHead) {
-      sectionHead.hidden = allShownInSpotlight || (!showSectionTitle && !canSort)
+      sectionHead.hidden = !showSectionTitle && !canSort
       sectionHead.classList.toggle("sh-desk", categorized)
     }
 
@@ -395,7 +429,15 @@ export const createGallery = (data, state, grid, life) => {
         if (mine !== asking || !grid) return undefined
 
         // No apps left (the last one deleted) and no filter: the empty boxed (how to start, the starters) is the server's to draw.
-        if (page.total === 0 && !state.q && !state.category) {
+        if (
+          page.total === 0 &&
+          !state.q &&
+          !state.category &&
+          !data.filter &&
+          !data.mine &&
+          !data.collection
+        ) {
+          window.openbeltPersistUndo?.()
           location.reload()
 
           return undefined
@@ -411,12 +453,15 @@ export const createGallery = (data, state, grid, life) => {
         if (from) grid.append(got.content)
         else grid.replaceChildren(got.content)
 
+        pack()
+
         state.total = page.total
         state.next = page.next
 
         const shown = asked().toString()
 
-        history.replaceState(history.state, "", shown ? "?" + shown : location.pathname)
+        if (!document.querySelector("dialog.launcher"))
+          history.replaceState(history.state, "", shown ? "?" + shown : location.pathname)
         busy(false)
         render()
 
@@ -459,5 +504,5 @@ export const createGallery = (data, state, grid, life) => {
     if (q) q.value = ""
   }
 
-  return { dated, marked, waits, render, load, changed, copied, reset, warm, clearCache }
+  return { dated, marked, waits, render, pack, load, changed, copied, reset, warm, clearCache }
 }

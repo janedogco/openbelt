@@ -241,6 +241,8 @@ var connection = (base) => {
     listeners: new Map,
     queries: new Map,
     presenceRooms: new Map,
+    binaryRooms: new Map,
+    binary: false,
     broadcastRooms: new Map,
     pendingSends: [],
     state: { kind: "parked" },
@@ -253,7 +255,7 @@ var connection = (base) => {
     hiddenMs: null
   };
   connections.set(base, conn);
-  const connect = (carriedReplay) => {
+  const connect = () => {
     if (conn.state.kind === "replaying" || conn.state.kind === "live" || conn.state.kind === "reloading")
       return;
     if (conn.state.kind === "backoff")
@@ -261,7 +263,8 @@ var connection = (base) => {
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
     const since = conn.seq === null ? "?batch=1" : "?batch=1&since=" + conn.seq;
     const socket = new WebSocket(scheme + "//" + location.host + base + "/_ws" + since);
-    conn.state = { kind: "replaying", socket, replayed: carriedReplay ?? new Set };
+    socket.binaryType = "arraybuffer";
+    conn.state = { kind: "replaying", socket };
     let heard = Date.now();
     const beat = setInterval(() => {
       if (socket.readyState !== WebSocket.OPEN)
@@ -279,6 +282,13 @@ var connection = (base) => {
       heard = Date.now();
       if (event.data === "pong")
         return;
+      if (event.data instanceof ArrayBuffer) {
+        if (event.data.byteLength >= 6) {
+          const frame = new DataView(event.data);
+          conn.binaryRooms.get(frame.getUint16(2, true))?.receive(frame);
+        }
+        return;
+      }
       const data = JSON.parse(String(event.data));
       for (const message of data.type === "batch" ? data.messages : [data])
         handle(message);
@@ -305,10 +315,13 @@ var connection = (base) => {
             name: query.name,
             input: query.input
           }));
+        conn.binary = message.binary === true;
+        for (const entry of conn.binaryRooms.values())
+          entry.join();
         for (const [room, entry] of conn.presenceRooms) {
           entry.selfId = null;
           entry.peers.clear();
-          socket.send(JSON.stringify({ type: "presence_join", room, state: entry.state }));
+          socket.send(JSON.stringify({ type: "presence_join", compact: true, room, state: entry.state }));
         }
         for (const room of conn.broadcastRooms.keys()) {
           socket.send(JSON.stringify({ type: "broadcast_join", room }));
@@ -318,51 +331,51 @@ var connection = (base) => {
       }
       if (message.type === "query")
         conn.queries.get(String(message.sub))?.on(message);
-      if (message.type === "presence_sync") {
-        const room = String(message.room ?? "");
-        const entry = conn.presenceRooms.get(room);
-        if (entry) {
+      if (message.type === "presence_sync" || message.type === "presence_diff") {
+        const entry = conn.presenceRooms.get(String(message.room ?? ""));
+        if (!entry)
+          return;
+        const sync = message.type === "presence_sync";
+        if (sync) {
           entry.selfId = typeof message.self === "string" ? message.self : null;
           entry.peers.clear();
-          if (Array.isArray(message.peers)) {
-            for (const peer of message.peers) {
-              if (peer && typeof peer.id === "string") {
-                entry.peers.set(peer.id, {
-                  id: peer.id,
-                  email: typeof peer.email === "string" ? peer.email : null,
-                  name: typeof peer.name === "string" ? peer.name : null,
-                  state: peer.state ?? null
-                });
-              }
-            }
-          }
-          notifyPresence(entry);
+          entry.ids.clear();
         }
-      }
-      if (message.type === "presence_diff") {
-        const room = String(message.room ?? "");
-        const entry = conn.presenceRooms.get(room);
-        if (entry) {
-          if (Array.isArray(message.upserts)) {
-            for (const peer of message.upserts) {
-              if (peer && typeof peer.id === "string") {
-                entry.peers.set(peer.id, {
-                  id: peer.id,
-                  email: typeof peer.email === "string" ? peer.email : null,
-                  name: typeof peer.name === "string" ? peer.name : null,
-                  state: peer.state ?? null
-                });
-              }
-            }
+        const peers = sync ? message.peers : message.upserts;
+        if (Array.isArray(peers)) {
+          for (const peer of peers) {
+            if (!peer || typeof peer.id !== "string")
+              continue;
+            if (typeof peer.sid === "number")
+              entry.ids.set(peer.sid, peer.id);
+            entry.peers.set(peer.id, {
+              sid: peer.sid,
+              id: peer.id,
+              email: typeof peer.email === "string" ? peer.email : null,
+              name: typeof peer.name === "string" ? peer.name : null,
+              state: peer.id === entry.selfId ? entry.state : peer.state ?? null
+            });
           }
-          if (Array.isArray(message.leaves)) {
-            for (const id of message.leaves) {
-              if (typeof id === "string")
-                entry.peers.delete(id);
-            }
-          }
-          notifyPresence(entry);
         }
+        if (Array.isArray(message.u)) {
+          for (const [sid, state] of message.u) {
+            const id = entry.ids.get(sid);
+            if (id === undefined || id === entry.selfId)
+              continue;
+            const peer = entry.peers.get(id);
+            if (peer)
+              entry.peers.set(id, { ...peer, state });
+          }
+        }
+        if (Array.isArray(message.leaves)) {
+          for (const id of message.leaves) {
+            const sid = entry.peers.get(id)?.sid;
+            if (sid !== undefined)
+              entry.ids.delete(sid);
+            entry.peers.delete(id);
+          }
+        }
+        notifyPresence(entry);
       }
       if (message.type === "broadcast") {
         const room = String(message.room ?? "");
@@ -392,6 +405,10 @@ var connection = (base) => {
         });
         let handled = false;
         if (room !== null) {
+          if (message.binary === true) {
+            conn.binaryRooms.get(Number(room))?.error(err);
+            return;
+          }
           const pRoom = conn.presenceRooms.get(room);
           if (pRoom && pRoom.errors.size > 0) {
             handled = true;
@@ -413,13 +430,7 @@ var connection = (base) => {
       if (message.type === "change") {
         const doc = message.doc;
         const op = String(message.op);
-        if (conn.state.kind === "replaying") {
-          if (conn.state.replayed.has(doc.seq))
-            return;
-          conn.state.replayed.add(doc.seq);
-        } else {
-          conn.seq = Math.max(conn.seq ?? 0, doc.seq);
-        }
+        conn.seq = Math.max(conn.seq ?? 0, doc.seq);
         for (const listener of conn.listeners.get(doc.collection) ?? []) {
           listener({ op, doc });
         }
@@ -429,22 +440,19 @@ var connection = (base) => {
       clearInterval(beat);
       if (!isCurrent())
         return;
-      const carried = conn.state.kind === "replaying" ? conn.state.replayed : undefined;
       if (event.code === 4403) {
         conn.state = { kind: "reloading" };
         location.reload();
         return;
       }
-      const timer = setTimeout(() => connect(carried), 1000);
-      conn.state = carried === undefined ? { kind: "backoff", timer } : { kind: "backoff", timer, replayed: carried };
+      conn.state = { kind: "backoff", timer: setTimeout(connect, 1000) };
     };
   };
   const park = () => {
     const prev = conn.state;
     if (prev.kind === "parked" || prev.kind === "reloading")
       return;
-    const replayed = prev.kind === "replaying" ? prev.replayed : prev.kind === "backoff" ? prev.replayed : undefined;
-    conn.state = replayed === undefined ? { kind: "parked" } : { kind: "parked", replayed };
+    conn.state = { kind: "parked" };
     if (prev.kind === "backoff")
       clearTimeout(prev.timer);
     else
@@ -459,7 +467,7 @@ var connection = (base) => {
       return;
     }
     if (conn.state.kind === "parked")
-      connect(conn.state.replayed);
+      connect();
   });
   connect();
   return conn;
@@ -574,11 +582,11 @@ var request = async (base, path, init = {}) => {
   } catch (cause) {
     const errCause = cause;
     if (errCause && errCause.name === "AbortError") {
-      const error2 = new Error(label + " was cancelled (its signal aborted) (trace none)");
-      error2.status = 0;
-      error2.code = "aborted";
-      error2.trace = null;
-      throw error2;
+      const error = new Error(label + " was cancelled (its signal aborted) (trace none)");
+      error.status = 0;
+      error.code = "aborted";
+      error.trace = null;
+      throw error;
     }
     const error = new Error("couldn't reach OpenBelt: " + (errCause?.message ?? String(cause)) + " (trace none)");
     error.status = 0;
@@ -604,7 +612,10 @@ var request = async (base, path, init = {}) => {
     const message = body && body.error || response.status + " " + response.statusText;
     const rule = response.status === 403 && body && body.rule;
     const hint = body && body.hint ? " (" + body.hint + ")" : "";
-    const error = new Error(message + hint + " (trace " + trace + ")");
+    const full = message + hint + " (trace " + trace + ")";
+    const error = new Error(body && body.visitor || full);
+    if (body && body.visitor)
+      error.detail = full;
     error.status = response.status;
     error.code = body && body.code || null;
     error.trace = trace;
@@ -1271,166 +1282,21 @@ var ai = {
         };
       }
       if (ev.type === "error" && "code" in ev) {
-        const err2 = new Error(ev.message);
-        err2.code = ev.code;
-        err2.fix = ev.fix;
-        err2.url = ev.url;
-        err2.retryable = ev.retryable;
-        err2.partialText = ev.partialText;
-        err2.sources = ev.sources;
-        err2.messages = ev.messages;
-        throw err2;
+        const err = new Error(ev.message);
+        err.code = ev.code;
+        err.fix = ev.fix;
+        err.url = ev.url;
+        err.retryable = ev.retryable;
+        err.partialText = ev.partialText;
+        err.sources = ev.sources;
+        err.messages = ev.messages;
+        throw err;
       }
     }
     const err = new Error("AI stream ended without a terminal event");
     err.code = "stream_interrupted";
     err.retryable = true;
     throw err;
-  }
-};
-
-// packages/client/src/sdk/desktop.js
-var desktopBridge = () => globalThis.openbeltDesktop ?? null;
-var browserUnavailable = () => Promise.resolve({ ok: false, error: "BROWSER_MODE" });
-var desktop = {
-  get available() {
-    return desktopBridge() !== null;
-  },
-  async capabilities() {
-    const bridge = desktopBridge();
-    return bridge ? await bridge.capabilities() : [];
-  },
-  setClickThrough(enabled) {
-    const bridge = desktopBridge();
-    return bridge ? bridge.setClickThrough(enabled) : browserUnavailable();
-  },
-  setAlwaysOnTop(enabled) {
-    const bridge = desktopBridge();
-    return bridge ? bridge.setAlwaysOnTop(enabled) : browserUnavailable();
-  },
-  setBounds(bounds) {
-    const bridge = desktopBridge();
-    return bridge ? bridge.setBounds(bounds) : browserUnavailable();
-  },
-  setTray(options) {
-    const bridge = desktopBridge();
-    return bridge ? bridge.setTray(options) : browserUnavailable();
-  },
-  setBadge(value) {
-    const bridge = desktopBridge();
-    return bridge && typeof bridge.setBadge === "function" ? bridge.setBadge(value) : browserUnavailable();
-  },
-  popover: {
-    show() {
-      const bridge = desktopBridge();
-      return bridge && bridge.popover && typeof bridge.popover.show === "function" ? bridge.popover.show() : browserUnavailable();
-    },
-    hide() {
-      const bridge = desktopBridge();
-      return bridge && bridge.popover && typeof bridge.popover.hide === "function" ? bridge.popover.hide() : browserUnavailable();
-    },
-    resize(size) {
-      const bridge = desktopBridge();
-      return bridge && bridge.popover && typeof bridge.popover.resize === "function" ? bridge.popover.resize(size) : browserUnavailable();
-    }
-  },
-  openWindow(path) {
-    const bridge = desktopBridge();
-    return bridge && typeof bridge.openWindow === "function" ? bridge.openWindow(path) : browserUnavailable();
-  },
-  onTrayAction(handler) {
-    const bridge = desktopBridge();
-    return bridge && typeof bridge.onTrayAction === "function" ? bridge.onTrayAction(handler) : () => {};
-  },
-  onShortcut(accelerator, handler) {
-    const bridge = desktopBridge();
-    return bridge && typeof bridge.onShortcut === "function" ? bridge.onShortcut(accelerator, handler) : () => {};
-  },
-  notify(options) {
-    const bridge = desktopBridge();
-    return bridge ? bridge.notify(options) : browserUnavailable();
-  },
-  onNotifyAction(handler) {
-    const bridge = desktopBridge();
-    return bridge && typeof bridge.onNotifyAction === "function" ? bridge.onNotifyAction(handler) : () => {};
-  },
-  capture: {
-    sources(options) {
-      const bridge = desktopBridge();
-      return bridge && bridge.capture && typeof bridge.capture.sources === "function" ? bridge.capture.sources(options) : browserUnavailable();
-    },
-    screen(options) {
-      const bridge = desktopBridge();
-      return bridge && bridge.capture && typeof bridge.capture.screen === "function" ? bridge.capture.screen(options) : browserUnavailable();
-    },
-    region(options) {
-      const bridge = desktopBridge();
-      return bridge && bridge.capture && typeof bridge.capture.region === "function" ? bridge.capture.region(options) : browserUnavailable();
-    },
-    pickRegion(options) {
-      const bridge = desktopBridge();
-      return bridge && bridge.capture && typeof bridge.capture.pickRegion === "function" ? bridge.capture.pickRegion(options) : browserUnavailable();
-    },
-    showRecordingFrame(options) {
-      const bridge = desktopBridge();
-      return bridge && bridge.capture && typeof bridge.capture.showRecordingFrame === "function" ? bridge.capture.showRecordingFrame(options) : browserUnavailable();
-    },
-    hideRecordingFrame() {
-      const bridge = desktopBridge();
-      return bridge && bridge.capture && typeof bridge.capture.hideRecordingFrame === "function" ? bridge.capture.hideRecordingFrame() : browserUnavailable();
-    },
-    onRecordingFrameAction(handler) {
-      const bridge = desktopBridge();
-      return bridge && bridge.capture && typeof bridge.capture.onRecordingFrameAction === "function" ? bridge.capture.onRecordingFrameAction(handler) : () => {};
-    },
-    prepareStream(options) {
-      const bridge = desktopBridge();
-      return bridge && bridge.capture && typeof bridge.capture.prepareStream === "function" ? bridge.capture.prepareStream(options) : browserUnavailable();
-    }
-  },
-  clipboard: {
-    read(options) {
-      const bridge = desktopBridge();
-      return bridge && bridge.clipboard && typeof bridge.clipboard.read === "function" ? bridge.clipboard.read(options) : browserUnavailable();
-    },
-    write(payload) {
-      const bridge = desktopBridge();
-      return bridge && bridge.clipboard && typeof bridge.clipboard.write === "function" ? bridge.clipboard.write(payload) : browserUnavailable();
-    },
-    writeFile(payload) {
-      const bridge = desktopBridge();
-      return bridge && bridge.clipboard && typeof bridge.clipboard.writeFile === "function" ? bridge.clipboard.writeFile(payload) : browserUnavailable();
-    }
-  },
-  startDrag(payload) {
-    const bridge = desktopBridge();
-    return bridge && typeof bridge.startDrag === "function" ? bridge.startDrag(payload) : browserUnavailable();
-  },
-  getDisplay() {
-    const bridge = desktopBridge();
-    return bridge && typeof bridge.getDisplay === "function" ? bridge.getDisplay() : browserUnavailable();
-  },
-  show(options) {
-    const bridge = desktopBridge();
-    return bridge && typeof bridge.show === "function" ? bridge.show(options) : browserUnavailable();
-  },
-  hide(options) {
-    const bridge = desktopBridge();
-    return bridge && typeof bridge.hide === "function" ? bridge.hide(options) : browserUnavailable();
-  },
-  system: {
-    state(options) {
-      const bridge = desktopBridge();
-      return bridge && bridge.system && typeof bridge.system.state === "function" ? bridge.system.state(options) : browserUnavailable();
-    },
-    onEvent(handler) {
-      const bridge = desktopBridge();
-      return bridge && bridge.system && typeof bridge.system.onEvent === "function" ? bridge.system.onEvent(handler) : () => {};
-    }
-  },
-  requestPermissions() {
-    const bridge = desktopBridge();
-    return bridge ? bridge.requestPermissions() : browserUnavailable();
   }
 };
 
@@ -1606,8 +1472,95 @@ var files = {
   }
 };
 
+// packages/client/src/sdk/binary.js
+var nextToken = 0;
+var binary = (room, onUpdate, options = {}) => {
+  const width = options.bytes ?? 16;
+  if (!Number.isInteger(room) || room < 0 || room > 65535)
+    throw new RangeError("invalid binary room");
+  if (!Number.isInteger(width) || width < 1 || width > 256)
+    throw new RangeError("invalid record size");
+  const conn = connection(previewPath);
+  if (conn.binaryRooms.has(room))
+    throw new Error("already joined this binary room");
+  const token = ++nextToken & 65535;
+  let self = null;
+  let latest;
+  let left = false;
+  const send = (op, payload) => {
+    if (conn.state.kind !== "live" || conn.state.socket.readyState !== 1)
+      return;
+    const data = new Uint8Array(4 + (payload?.length ?? 0));
+    data[0] = 1;
+    data[1] = op;
+    new DataView(data.buffer).setUint16(2, room, true);
+    if (payload)
+      data.set(payload, 4);
+    conn.state.socket.send(data);
+  };
+  const channel = {
+    error: options.onError ?? ((error) => console.error(error)),
+    join() {
+      self = null;
+      if (!conn.binary) {
+        channel.error(new Error("binary realtime is unavailable on this server"));
+        return;
+      }
+      const join = new DataView(new ArrayBuffer(4));
+      join.setUint16(0, width, true);
+      join.setUint16(2, token, true);
+      send(1, new Uint8Array(join.buffer));
+    },
+    receive(frame) {
+      const op = frame.getUint8(1);
+      const value = frame.getUint16(4, true);
+      if (op === 4 && frame.byteLength === 8 && frame.getUint16(6, true) === token) {
+        self = value;
+        if (latest)
+          send(2, latest);
+        options.onReset?.();
+      } else if (self !== null && op === 6)
+        options.onLeave?.(value);
+      else if (self !== null && op === 3 && frame.byteLength === 8 + value * (width + 2)) {
+        for (let i = 8;i < frame.byteLength; i += width + 2) {
+          if (left)
+            return;
+          onUpdate(frame.getUint16(i, true), new Uint8Array(frame.buffer, i + 2, width));
+        }
+      }
+    }
+  };
+  conn.binaryRooms.set(room, channel);
+  if (conn.state.kind === "live")
+    channel.join();
+  return {
+    get self() {
+      return self;
+    },
+    update(data) {
+      if (left)
+        return;
+      if (!(data instanceof Uint8Array) || data.length !== width)
+        throw new RangeError("wrong binary record size");
+      latest = new Uint8Array(data);
+      if (self !== null)
+        send(2, latest);
+    },
+    leave() {
+      if (left)
+        return;
+      left = true;
+      self = null;
+      conn.binaryRooms.delete(room);
+      if (conn.binary)
+        send(5);
+    }
+  };
+};
+
 // packages/client/src/sdk/realtime.js
 var realtime = {
+  binary,
   presence(room, initialState, onChange, options = {}) {
     const conn = connection(previewPath);
     const name = room;
@@ -1619,6 +1572,7 @@ var realtime = {
         state: initialState ?? null,
         selfId: null,
         peers: new Map,
+        ids: new Map,
         listeners: new Set,
         errors: new Set
       };
@@ -1633,7 +1587,7 @@ var realtime = {
       entry.errors.add(options.onError);
     const liveSocket = () => conn.state.kind === "live" && conn.state.socket.readyState === 1 ? conn.state.socket : null;
     if (isNew) {
-      liveSocket()?.send(JSON.stringify({ type: "presence_join", room: name, state: entry.state }));
+      liveSocket()?.send(JSON.stringify({ type: "presence_join", compact: true, room: name, state: entry.state }));
     } else {
       liveSocket()?.send(JSON.stringify({ type: "presence_set", room: name, state: entry.state }));
       if (entry.selfId !== null) {
@@ -1849,15 +1803,61 @@ var appUrl = (name, path = "") => {
   return origin + (name === own || inEnv.has(name) ? previewPath : "") + "/" + page;
 };
 initWebMcp();
+// apps/platform/src/plugins/builtin/browser/webgpu/client.js
+async function device2() {
+  const adapter = await navigator.gpu?.requestAdapter();
+  return adapter ? adapter.requestDevice() : null;
+}
+async function run(name, compute, fn = "gpu") {
+  const job = await db.fn(fn, { op: "read" });
+  if (job?.error)
+    throw new Error(job.error);
+  if (!job || job.name !== name)
+    return false;
+  const result = await compute(job.input);
+  const receipt = await db.fn(fn, { op: "report", id: job.id, result });
+  if (receipt?.error)
+    throw new Error(receipt.error);
+  return receipt?.id === job.id;
+}
+var gpu = { device: device2, run };
+// apps/platform/src/plugins/builtin/browser/webrtc/client.js
+async function send(pc, peer, id, fn = "signal") {
+  await pc.setLocalDescription();
+  const until = Date.now() + 1e4;
+  while (pc.iceGatheringState !== "complete") {
+    if (pc.signalingState === "closed" || Date.now() >= until)
+      throw new Error("ICE gathering stopped. Reconnect and check your ICE servers.");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const local = pc.localDescription;
+  if (!local)
+    throw new Error("Missing local description. Start a new connection.");
+  const reply = await db.fn(fn, { op: "send", peer, id, type: local.type, sdp: local.sdp });
+  if (!reply?.sent)
+    throw new Error(reply?.error ?? "Could not send WebRTC description.");
+}
+async function receive(pc, peer, id, fn = "signal") {
+  const type = pc.signalingState === "have-local-offer" ? "answer" : "offer";
+  const reply = await db.fn(fn, { op: "get", peer, id, type });
+  if (reply === null)
+    return false;
+  if (reply.error)
+    throw new Error(reply.error);
+  await pc.setRemoteDescription(reply);
+  return true;
+}
+var rtc = { send, receive };
 export {
   ai,
   appUrl,
   db,
-  desktop,
   device,
   env,
   files,
+  gpu,
   realtime,
+  rtc,
   theme,
   tools
 };

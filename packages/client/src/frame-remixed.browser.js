@@ -1,8 +1,15 @@
 {
   const init = () => {
+    const host = document.querySelector("dialog.launcher") ?? document.body
+
     const at = new URL(location.href)
 
-    if (!at.searchParams.has("_ob_remixed")) return
+    const result = at.searchParams.get("_ob_studio")
+    const saved = result === "saved"
+    const discarded = result === "discarded"
+
+    if (!saved && !discarded && !at.searchParams.has("_ob_remixed")) return
+    at.searchParams.delete("_ob_studio")
 
     const needs = (at.searchParams.get("_ob_remixed") ?? "")
       .split(",")
@@ -12,7 +19,7 @@
     history.replaceState(history.state, "", at.pathname + at.search + at.hash)
 
     const app = decodeURIComponent(location.pathname.split("/")[2] || "")
-    const toast = document.createElement("aside")
+    const toast = document.createElement("div")
 
     const close = () => toast.remove()
 
@@ -20,8 +27,11 @@
       toast.className = "toast toast-status toast-success"
       toast.setAttribute("role", "status")
       toast.innerHTML =
-        __ICON_CIRCLE_CHECK__ + '<span class="toast-title">Your remix is ready</span>'
-      document.body.append(toast)
+        __ICON_CIRCLE_CHECK__ +
+        '<span class="toast-title">' +
+        (saved ? "Saved" : discarded ? "Draft discarded" : "Your remix is ready") +
+        "</span>"
+      host.append(toast)
       setTimeout(close, 4000)
 
       return
@@ -46,7 +56,7 @@
     }
 
     toast.querySelector(".btn-ghost")?.addEventListener("click", close)
-    document.body.append(toast)
+    host.append(toast)
   }
 
   init()

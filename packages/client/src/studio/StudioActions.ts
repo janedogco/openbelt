@@ -1,7 +1,8 @@
 // Studio HTTP action endpoints and live WebSocket stream controller.
-// Single path: every Studio turn (cloud Pi Durable or local Desktop runner) flows through AgentDO.
 import type { LoadDraftOptions, PreviewHost } from "./preview.ts"
 import type {
+  OptimisticMessage,
+  StagedImage,
   StudioActivity,
   StudioBootConfig,
   StudioPayload,
@@ -12,9 +13,9 @@ import type {
 
 type StudioActionDeps = {
   readonly config: StudioBootConfig
-  readonly isOpen: () => boolean
   readonly isWorking: () => boolean
   readonly prompt: () => string
+  readonly stagedImages: () => ReadonlyArray<StagedImage>
   readonly sending: () => boolean
   readonly stopping: () => boolean
   readonly saving: () => boolean
@@ -31,7 +32,8 @@ type StudioActionDeps = {
   readonly setConnectUrl: (next: string) => void
   readonly setLoaded: (next: boolean) => void
   readonly setPrompt: (next: string) => void
-  readonly setOptimisticMsg: (next: string | null) => void
+  readonly setStagedImages: (next: ReadonlyArray<StagedImage>) => void
+  readonly setOptimisticMsg: (next: OptimisticMessage | null) => void
   readonly setSending: (next: boolean) => void
   readonly setStopping: (next: boolean) => void
   readonly setSaving: (next: boolean) => void
@@ -40,7 +42,6 @@ type StudioActionDeps = {
   readonly setDiscardConfirm: (next: boolean) => void
   readonly setDiscarding: (next: boolean) => void
   readonly setRestoring: (next: boolean) => void
-  readonly setWidthMode: (next: "desktop" | "phone") => void
   readonly previewTarget: () => "draft" | "live"
   readonly setPreviewTarget: (next: "draft" | "live") => void
   readonly setErrorText: (next: string | null) => void
@@ -52,42 +53,20 @@ type StudioActionDeps = {
     version: string | null,
     options?: LoadDraftOptions,
   ) => void
-  readonly syncIframeToLive: (forceReload?: boolean) => void
-  readonly onClose: () => void
+  readonly onClose: (result?: "saved" | "discarded") => void
   readonly showToast: (msg: string, icon?: StudioToast["icon"]) => void
   readonly focusInput: () => void
-}
-
-type DesktopStudioControl = {
-  readonly status?: () => Promise<unknown>
-  readonly setProvider?: (provider: "claude" | "codex" | "auto") => Promise<unknown>
-  readonly probe?: () => Promise<unknown>
-  readonly runs?: () => Promise<unknown>
-}
-
-const getDesktopControl = (): DesktopStudioControl | null => {
-  const g = globalThis as unknown as {
-    readonly openbeltDesktop?: { readonly studio?: DesktopStudioControl }
-  }
-
-  return g.openbeltDesktop?.studio ?? null
 }
 
 export const createStudioActions = (deps: StudioActionDeps) => {
   const appPath = `/_studio/${encodeURIComponent(deps.config.app)}`
   let hasAppliedPayload = false
-  let runnerPollTimer: ReturnType<typeof setTimeout> | undefined
-  let runnerPollAttempts = 0
 
   const publishDebugHandle = () => {
     const g = globalThis as unknown as {
       __openbeltStudioDebug?: {
         readonly app: string
         readonly debug: () => Promise<unknown>
-        readonly runner: () => Promise<unknown>
-        readonly setProvider: (next: "claude" | "codex" | "auto") => Promise<unknown>
-        readonly runs: () => Promise<unknown>
-        readonly probe: () => Promise<unknown>
       }
     }
 
@@ -98,56 +77,10 @@ export const createStudioActions = (deps: StudioActionDeps) => {
 
         return res.json()
       },
-      runner: async () => {
-        const res = await fetch("/_studio/runner", { headers: { accept: "application/json" } })
-
-        return res.json()
-      },
-      setProvider: async (next) => {
-        const ctl = getDesktopControl()
-
-        return ctl?.setProvider !== undefined
-          ? await ctl.setProvider(next)
-          : { ok: false, error: "NO_DESKTOP_BRIDGE" }
-      },
-      runs: async () => {
-        const ctl = getDesktopControl()
-
-        return ctl?.runs !== undefined
-          ? await ctl.runs()
-          : { ok: false, error: "NO_DESKTOP_BRIDGE" }
-      },
-      probe: async () => {
-        const ctl = getDesktopControl()
-
-        return ctl?.probe !== undefined
-          ? await ctl.probe()
-          : { ok: false, error: "NO_DESKTOP_BRIDGE" }
-      },
     }
   }
 
   publishDebugHandle()
-
-  const pollRunnerBriefly = () => {
-    if (runnerPollTimer !== undefined || runnerPollAttempts >= 6) return
-    runnerPollAttempts += 1
-    runnerPollTimer = setTimeout(() => {
-      runnerPollTimer = undefined
-      void fetch("/_studio/runner", { headers: { accept: "application/json" } })
-        .then((res) => (res.ok ? (res.json() as Promise<{ readonly connected?: boolean }>) : null))
-        .then((data) => {
-          if (data?.connected === true) {
-            deps.setAiConnected(true)
-          } else {
-            pollRunnerBriefly()
-          }
-
-          return undefined
-        })
-        .catch(() => undefined)
-    }, 600)
-  }
 
   const applyPayload = (data: StudioPayload) => {
     const isUpdate = hasAppliedPayload
@@ -162,10 +95,7 @@ export const createStudioActions = (deps: StudioActionDeps) => {
     deps.setConnectUrl(data.connectUrl)
     deps.setLoaded(true)
 
-    if (!data.aiConnected) pollRunnerBriefly()
-
     if (
-      deps.isOpen() &&
       deps.previewTarget() === "draft" &&
       data.draftUrl !== null &&
       (data.hasDraft || (data.liveVersion === null && data.view.draftVersion !== null))
@@ -225,7 +155,10 @@ export const createStudioActions = (deps: StudioActionDeps) => {
           } else if (msg.type === "activity") {
             deps.setActivity(msg.activity)
           } else if (msg.type === "view") {
+            const finished = deps.isWorking() && msg.view.state === "idle"
             deps.setView(msg.view)
+
+            if (finished) void fetchState()
             deps.setOptimisticMsg(null)
 
             if (msg.view.state === "idle") deps.setActivity(null)
@@ -234,7 +167,6 @@ export const createStudioActions = (deps: StudioActionDeps) => {
               deps.setAiConnected(false)
 
               if (msg.view.connectUrl !== null) deps.setConnectUrl(msg.view.connectUrl)
-              pollRunnerBriefly()
             }
           }
         } catch {
@@ -254,32 +186,52 @@ export const createStudioActions = (deps: StudioActionDeps) => {
     return () => {
       closed = true
       clearTimeout(retryTimer)
-      clearTimeout(runnerPollTimer)
       ws?.close()
     }
   }
 
   const sendMessage = async () => {
     const text = deps.prompt().trim()
+    const images = deps.stagedImages()
+    const pending = images.some((img) => img.status === "encoding" || img.status === "uploading")
 
-    if (text === "" || deps.sending()) return
+    if (pending || deps.sending()) return
+
+    const readyImages = images.filter(
+      (img): img is StagedImage & { readonly uploadedId: string } =>
+        img.status === "ready" && img.uploadedId !== undefined,
+    )
+
+    if (text === "" && readyImages.length === 0) return
 
     deps.setErrorText(null)
     deps.setSending(true)
     deps.setPreviewTarget("draft")
-    deps.setOptimisticMsg(text)
+    deps.setOptimisticMsg({
+      text,
+      images: readyImages.map((img) => ({ id: img.id, url: img.url, name: img.name })),
+    })
     deps.setPrompt("")
+    deps.setStagedImages([])
+
+    let succeeded = false
 
     try {
+      const payload: Record<string, unknown> = {
+        text,
+        requestId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        busy: deps.isWorking() ? "steer" : "queue",
+        form: deps.config.form,
+      }
+
+      if (readyImages.length > 0) {
+        payload.imageIds = readyImages.map((img) => img.uploadedId)
+      }
+
       const res = await fetch(`${appPath}/say`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          text,
-          requestId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          busy: deps.isWorking() ? "steer" : "queue",
-          form: deps.config.form,
-        }),
+        body: JSON.stringify(payload),
       })
 
       const data = (await res.json()) as {
@@ -295,6 +247,8 @@ export const createStudioActions = (deps: StudioActionDeps) => {
 
       if (!res.ok || data.ok === false) {
         deps.setOptimisticMsg(null)
+        deps.setPrompt(text)
+        deps.setStagedImages(images)
 
         if (data.code === "needs_token") {
           deps.setAiConnected(false)
@@ -304,13 +258,20 @@ export const createStudioActions = (deps: StudioActionDeps) => {
 
         deps.setErrorText(data.message ?? data.error ?? "Couldn't send message.")
       } else {
+        succeeded = true
         deps.setOptimisticMsg(null)
         deps.setIsArchived(false)
       }
     } catch {
       deps.setOptimisticMsg(null)
+      deps.setPrompt(text)
+      deps.setStagedImages(images)
       deps.setErrorText("Network error sending message.")
     } finally {
+      if (succeeded) {
+        for (const img of images) URL.revokeObjectURL(img.url)
+      }
+
       deps.setSending(false)
       deps.focusInput()
     }
@@ -361,16 +322,7 @@ export const createStudioActions = (deps: StudioActionDeps) => {
         return
       }
 
-      deps.setArchiveConfirm(false)
-      deps.setDiscardConfirm(false)
-      deps.setIsArchived(false)
-      deps.setLiveVersion(data.version ?? null)
-      deps.setHasDraft(false)
-      deps.setPreviewTarget("draft")
-      deps.setWidthMode("desktop")
-      deps.syncIframeToLive(true)
-      deps.onClose()
-      deps.showToast("Saved")
+      deps.onClose("saved")
     } catch {
       deps.setErrorText("Network error saving draft.")
     } finally {
@@ -435,28 +387,7 @@ export const createStudioActions = (deps: StudioActionDeps) => {
         return
       }
 
-      deps.setDiscardConfirm(false)
-      deps.setHasDraft(false)
-      deps.setDraftUrl(null)
-      deps.setOptimisticMsg(null)
-      deps.setActivity(null)
-      deps.patchView((prev) => ({
-        ...prev,
-        state: "idle",
-        step: null,
-        runningTool: null,
-        startedAt: null,
-        text: "",
-        queued: [],
-        items: [],
-        draftVersion: null,
-        ended: null,
-      }))
-      deps.setPreviewTarget("draft")
-      deps.setWidthMode("desktop")
-      deps.syncIframeToLive()
-      deps.onClose()
-      deps.showToast("Draft discarded", "trash")
+      deps.onClose("discarded")
     } catch {
       deps.setDiscardConfirm(false)
       deps.setErrorText("Network error discarding draft.")

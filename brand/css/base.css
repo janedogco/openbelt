@@ -96,9 +96,21 @@ button {
   cursor: pointer;
 }
 
-:focus-visible {
-  outline: 2px solid var(--openbelt-color-primary);
+:root {
+  --openbelt-focus-ring: 2px solid var(--openbelt-color-primary);
+}
+
+:root[data-focus="pointer"] {
+  --openbelt-focus-ring: none;
+}
+
+:where(:focus-visible) {
+  outline: var(--openbelt-focus-ring);
   outline-offset: 2px;
+}
+
+:where([tabindex="-1"]:focus, dialog:focus) {
+  outline: none;
 }
 
 ::selection {

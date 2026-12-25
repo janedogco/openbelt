@@ -2,17 +2,12 @@ import { cappedBody, CUT_OFF } from "../objects/app/index.ts"
 import { htmlOf, json, sameHost, WORKSPACE_PAGE } from "../lib/http.ts"
 import {
   actionPath,
-  CredentialOwner,
   emailOf,
   isAdminAction,
-  type ManagementAnswer,
   SettingsAction,
   type Viewer,
   type Workspace,
 } from "@openbelt/model"
-import { connectionLabel } from "../connections/labels.ts"
-import { providerAt, providerById } from "../connections/providers.ts"
-import { connectUrl } from "../connections/signins/context.ts"
 import { clientDocument } from "../connections/signins/oauth-client.ts"
 import type { AiGatewayHandle } from "../plugins/contracts/index.ts"
 import { platformPlugins } from "../plugins/kernel/index.ts"
@@ -58,68 +53,6 @@ const decodeAction = Schema.decodeUnknownOption(SettingsAction)
 
 /** A settings change sent from somewhere other than this workspace's own pages (another origin, or a script without its headers). */
 const NOT_FROM_HERE = "This change didn't come from one of this workspace's pages."
-
-const ImportBatchBody = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      form: Schema.String,
-      credential: Schema.Literals(["person", "workspace", "none"]),
-      everyone: Schema.Literals(["read", "all", "none"]),
-      servers: Schema.Array(
-        Schema.Struct({
-          name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(30)),
-          url: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500)),
-        }),
-      ).check(Schema.isMinLength(1), Schema.isMaxLength(25)),
-    }),
-  ),
-)
-
-const ImportTokenBody = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      form: Schema.String,
-      connection: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(30)),
-      whose: Schema.Literals(["me", "workspace"]),
-      token: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8192)),
-    }),
-  ),
-)
-
-const ImportedBody = Schema.decodeUnknownOption(
-  Schema.Struct({
-    connection: Schema.Struct({
-      name: Schema.String,
-      credential: CredentialOwner,
-      signIn: Schema.Union([
-        Schema.Literal("token"),
-        Schema.Struct({ oauth: Schema.Struct({ issuer: Schema.String }) }),
-      ]),
-      status: Schema.Struct({ needsApp: Schema.Boolean }),
-    }),
-  }),
-)
-
-const ErrorBody = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.String }))
-
-const errorFromBody = (body: ManagementAnswer["body"], fallback: string) => {
-  const decoded = ErrorBody(body)
-
-  return Option.isSome(decoded) && decoded.value.error.trim() !== ""
-    ? decoded.value.error
-    : fallback
-}
-
-const importJsonOriginOk = (req: HttpServerRequest, origin: string) => {
-  const from = req.headers["origin"]
-  const secFetch = req.headers["sec-fetch-site"]
-
-  return (
-    from !== undefined &&
-    sameHost(from, origin) &&
-    (secFetch === undefined || secFetch === "same-origin")
-  )
-}
 
 const decodeSection = Schema.decodeUnknownOption(Section)
 
@@ -664,15 +597,27 @@ export const openGatewaySettings = (ctx: GatewayContext, aiGateway: AiGatewayHan
     if ((path === "/settings" || path === "/settings/") && request.method === "GET")
       return withFlash(yield* settingsHome(workspace, url, trace, flash))
 
-    if (path === "/settings/devices" && request.method === "GET")
-      return withFlash(yield* ws.settingsDevices(workspace, url, trace, flash))
-
-    if (path === "/settings/appearance" && request.method === "GET")
+    if (
+      (path === "/settings/devices" || path === "/settings/appearance") &&
+      request.method === "GET"
+    )
       return withFlash(yield* ws.settingsAppearance(workspace, url, trace, flash))
 
     const mine = /^\/settings\/(.+)$/.exec(path)?.[1]
 
     if (request.method === "GET") {
+      const personal = platformPlugins
+        .settingsSlots()
+        .find((s) => !s.adminOnly && s.nav.slug === mine)
+
+      if (personal) {
+        const refusal = yield* admit(workspace, yield* pageWhoOf(workspace, url), false, trace)
+
+        if (refusal !== undefined) return refusal
+
+        return withFlash(yield* ws.renderSettingsSlot(personal, workspace, url, trace, flash))
+      }
+
       const rendered = yield* tryPluginSettingsGet(ctx, mine, false, workspace, url, trace, flash)
 
       if (rendered !== undefined) return withFlash(rendered)
@@ -740,215 +685,6 @@ export const openGatewaySettings = (ctx: GatewayContext, aiGateway: AiGatewayHan
         : HttpServerResponse.jsonUnsafe(found, { headers: { "cache-control": "no-store" } })
     }
 
-    if (below === "connections/import" && request.method === "POST") {
-      if (!importJsonOriginOk(request, url.origin))
-        return json({ ok: false, error: NOT_FROM_HERE, trace }, 403)
-
-      const { viewer } = yield* viewerOf(false, url.host)
-
-      if (viewer === null) return json({ ok: false, error: "Sign in first.", trace }, 401)
-
-      const raw = yield* cappedBody(request, 64_000)
-
-      if (raw.kind !== "read")
-        return json({ ok: false, error: "Request body was too big or cut off.", trace }, 400)
-
-      const parsed = ImportBatchBody(new TextDecoder().decode(raw.bytes))
-
-      if (Option.isNone(parsed))
-        return json(
-          { ok: false, error: "Choose at least one valid MCP server to import.", trace },
-          400,
-        )
-
-      if (parsed.value.form !== (yield* session.formToken(viewer.email, url.host)))
-        return json(
-          { ok: false, error: "This page is out of date. Reload it and try again.", trace },
-          403,
-        )
-
-      const results = yield* Effect.forEach(parsed.value.servers, (server) => {
-        const matched = providerAt({ url: server.url })
-        const provider = matched === undefined ? undefined : providerById(matched)
-
-        const added =
-          provider !== undefined && provider.api === undefined
-            ? ctx.runOperation(
-                workspace,
-                viewer,
-                "connection_add",
-                {
-                  provider: provider.id,
-                  name: server.name,
-                  credential: provider.signIn === "none" ? "none" : parsed.value.credential,
-                  everyone: parsed.value.everyone,
-                },
-                trace,
-                workspaceOrigin,
-              )
-            : ctx.runOperation(
-                workspace,
-                viewer,
-                "connection_mcp_add",
-                {
-                  name: server.name,
-                  url: server.url,
-                  credential: parsed.value.credential,
-                  everyone: parsed.value.everyone,
-                },
-                trace,
-                workspaceOrigin,
-              )
-
-        return added.pipe(
-          Effect.map((answer) => {
-            if (answer.status !== 200)
-              return {
-                ok: false as const,
-                inputName: server.name,
-                error: errorFromBody(answer.body, "Could not add this connection."),
-              }
-
-            const decoded = ImportedBody(answer.body)
-
-            if (Option.isNone(decoded))
-              return {
-                ok: false as const,
-                inputName: server.name,
-                error: "Connection was added, but its status could not be read.",
-              }
-
-            const conn = decoded.value.connection
-
-            const signInKind: "oauth" | "token" | "none" =
-              conn.credential === "none"
-                ? "none"
-                : conn.signIn !== "token" || provider?.signIn === "oauth"
-                  ? "oauth"
-                  : "token"
-
-            return {
-              ok: true as const,
-              inputName: server.name,
-              name: conn.name,
-              label: provider?.name ?? connectionLabel(conn.name),
-              provider: provider?.id ?? null,
-              credential: conn.credential,
-              signInKind,
-              needsApp: conn.status.needsApp,
-              connectUrl: connectUrl(
-                "",
-                conn.name,
-                conn.credential === "workspace" ? "workspace" : "mine",
-              ),
-              detailUrl: `/connections/${encodeURIComponent(conn.name)}`,
-            }
-          }),
-          Effect.catchTag("Refused", (cause) =>
-            Effect.succeed({ ok: false as const, inputName: server.name, error: cause.message }),
-          ),
-        )
-      })
-
-      return HttpServerResponse.jsonUnsafe(
-        { ok: true, results },
-        { headers: { "cache-control": "no-store" } },
-      )
-    }
-
-    if (below === "connections/import/token" && request.method === "POST") {
-      if (!importJsonOriginOk(request, url.origin))
-        return json({ ok: false, error: NOT_FROM_HERE, trace }, 403)
-
-      const { viewer } = yield* viewerOf(false, url.host)
-
-      if (viewer === null) return json({ ok: false, error: "Sign in first.", trace }, 401)
-
-      const raw = yield* cappedBody(request, 16_000)
-
-      if (raw.kind !== "read")
-        return json({ ok: false, error: "Request body was too big or cut off.", trace }, 400)
-
-      const parsed = ImportTokenBody(new TextDecoder().decode(raw.bytes))
-
-      if (Option.isNone(parsed))
-        return json({ ok: false, error: "Paste a token to save.", trace }, 400)
-
-      if (parsed.value.form !== (yield* session.formToken(viewer.email, url.host)))
-        return json(
-          { ok: false, error: "This page is out of date. Reload it and try again.", trace },
-          403,
-        )
-
-      const trimmed = parsed.value.token.trim()
-
-      if (trimmed === "") return json({ ok: false, error: "Paste a token to save.", trace }, 400)
-
-      const saved = yield* ctx
-        .runOperation(
-          workspace,
-          viewer,
-          parsed.value.whose === "workspace"
-            ? "connection_workspace_token_set"
-            : "connection_token_set",
-          { connection: parsed.value.connection, token: trimmed },
-          trace,
-          workspaceOrigin,
-        )
-        .pipe(
-          Effect.map((answer) =>
-            answer.status === 200
-              ? { ok: true as const }
-              : {
-                  ok: false as const,
-                  error: errorFromBody(answer.body, "Could not save token."),
-                },
-          ),
-          Effect.catchTag("Refused", (cause) =>
-            Effect.succeed({ ok: false as const, error: cause.message }),
-          ),
-        )
-
-      return HttpServerResponse.jsonUnsafe(saved, {
-        status: saved.ok ? 200 : 400,
-        headers: { "cache-control": "no-store" },
-      })
-    }
-
-    if (below === "connections/import/status" && request.method === "GET") {
-      const { viewer } = yield* viewerOf(false, url.host)
-
-      if (viewer === null) return json({ ok: false, error: "Sign in first.", trace }, 401)
-
-      const shown = yield* workspaces
-        .getByName(workspace.id)
-        .account(workspace.name, viewer, null, workspaceOrigin)
-
-      if (shown.kind !== "page")
-        return json({ ok: false, error: "Not a member of this workspace.", trace }, 403)
-
-      const wanted = new Set(
-        (url.searchParams.get("names") ?? "")
-          .split(",")
-          .map((s) => s.trim())
-          .filter((s) => s !== ""),
-      )
-
-      const connected = Object.fromEntries(
-        shown.page.connections
-          .filter((c) => wanted.size === 0 || wanted.has(c.connection))
-          .map((c) => [
-            c.connection,
-            c.credential === "none" || c.yourToken === "set" || c.workspaceToken === "set",
-          ]),
-      )
-
-      return HttpServerResponse.jsonUnsafe(
-        { ok: true, connected },
-        { headers: { "cache-control": "no-store" } },
-      )
-    }
-
     if (below !== undefined && request.method === "POST")
       return yield* settingsPost(workspace, workspaceOrigin, url, below, true, trace)
 
@@ -960,7 +696,9 @@ export const openGatewaySettings = (ctx: GatewayContext, aiGateway: AiGatewayHan
     const slot =
       below === undefined
         ? undefined
-        : platformPlugins.settingsSlots().find((candidate) => candidate.nav.slug === below)
+        : platformPlugins
+            .settingsSlots()
+            .find((candidate) => candidate.adminOnly && candidate.nav.slug === below)
 
     if (slot !== undefined && request.method === "GET")
       return withFlash(yield* ws.renderSettingsSlot(slot, workspace, url, trace, flash))

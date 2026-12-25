@@ -13,12 +13,6 @@ declare const __CONNECTION_LABELS__: Record<string, string>
 
 declare const __OPENBELT_WORDMARK__: string
 
-declare const __OPENBELT_TILE__: string
-
-declare const __INSTALL_GUIDE_CSS__: string
-
-declare const __INSTALL_GUIDE_PATHS__: Record<string, string>
-
 declare const __TOAST_CSS__: string
 
 declare const __PWA_BELL__: string
@@ -35,8 +29,6 @@ declare const __OPENBELT_THEME_DATA__: {
   readonly theme: "light" | "dark" | "system" | null
   readonly form: string | null
 } | null
-
-declare const __PALETTE_APP__: OpenBeltPaletteApp | null
 
 declare const __PALETTE_ICONS__: Record<string, string>
 
@@ -74,6 +66,8 @@ declare const __ICON_CIRCLE_CHECK__: string
 
 declare const __ICON_ALERT__: string
 
+declare const __ICON_TRASH__: string
+
 declare const __ICON_KEY__: string
 
 declare const __GROUP_ICON_WORDS__: Record<string, string>
@@ -83,8 +77,6 @@ declare const __GROUP_ICON_DEFAULT__: string
 declare const __DEVICE_ICONS__: Record<string, string>
 
 declare const __SHOT_HTML__: string
-
-declare const __OPT_FRAME_CSS__: string
 
 declare const __SETTINGS_EXACT__: ReadonlyArray<string>
 
@@ -136,7 +128,6 @@ interface OpenBeltNotifyHandle {
 interface OpenBeltPaletteApp {
   readonly name: string
   readonly title?: string | null
-  readonly panel: boolean
   readonly manage: boolean
 }
 
@@ -166,12 +157,6 @@ interface OpenBeltNavigation {
       readonly url?: string
     }
   }
-}
-
-interface OpenBeltBeforeInstallPromptEvent {
-  preventDefault(): void
-  prompt(): Promise<void>
-  readonly userChoice: Promise<{ readonly outcome: "accepted" | "dismissed" }>
 }
 
 interface OpenBeltServiceWorkerClient {
@@ -250,19 +235,47 @@ interface Window {
   openbeltFrame?: AbortController
   openbeltPop?: boolean
   openbeltNav?: (href: string, fromEl?: object | null) => boolean
+  openbeltLaunch?: (options: {
+    readonly key: string
+    readonly slug: string
+    readonly appOrigin: string | null
+    readonly href: string
+    readonly push: boolean
+    readonly fromEl: Element | null
+    readonly cached: string | null
+    readonly isCurrent: () => boolean
+    readonly markShown: () => void
+    readonly dropCache: () => void
+    readonly load: () => Promise<string>
+  }) => void
   openbeltPinned?: () => Set<string>
   openbeltRefreshSidebar?: () => Promise<void>
+  openbeltToast?: (
+    text: string,
+    tone?: "success" | "error" | "trash",
+    options?: {
+      readonly action?: { readonly label: string; readonly onClick: () => void }
+      readonly durationMs?: number
+      readonly onExpire?: () => void
+    },
+  ) => void
+  openbeltFlashToast?: (text: string, tone?: "success" | "error" | "trash") => void
+  openbeltPersistUndo?: () => void
+  openbeltDeleteApp?: (options: {
+    readonly name: string
+    readonly form: string
+    readonly onUndo?: (result?: { readonly restored?: string; readonly renamed?: boolean }) => void
+    readonly onCommitted?: (result?: { readonly id?: string; readonly deleted?: string }) => void
+    readonly onFailed?: (message: string) => void
+  }) => void
   openbeltTogglePin?: (name: string, pinned: boolean, trigger?: object) => Promise<boolean>
   openbeltStudio?: {
-    readonly open: () => void
-    readonly close: () => void
-    readonly toggle: () => void
     readonly destroy: () => void
   }
   openbeltStudioMount?: () => void
   __openbeltStudioLoad?: Promise<void> | null
   dialsSet?: (root: object | null, level: string, apps: string | ReadonlyArray<string>) => void
-  card?: { readonly color: string; readonly source: string }
+  card?: { readonly color: string; readonly source: string; readonly backgrounds: string | null }
   readonly navigation?: OpenBeltNavigation
 }
 
@@ -270,7 +283,6 @@ interface Navigator {
   readonly standalone?: boolean
   readonly modelContext?: OpenBeltModelContext
   readonly connection?: OpenBeltNetworkConnection
-  install?: (options: { readonly manifest: string; readonly manifestId: string }) => Promise<void>
 }
 
 interface Document {

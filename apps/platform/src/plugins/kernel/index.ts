@@ -94,6 +94,10 @@ export const bootPlatformProfile = (
 ): Promise<string | undefined> =>
   runPluginEffect(
     Effect.gen(function* () {
+      const configured = loadConfiguredMap()
+
+      registry.setConfigs(configured.configs, configured.error)
+
       const disabled = options?.disabled ?? configuredDirectives().disabled
 
       const checks = yield* registry

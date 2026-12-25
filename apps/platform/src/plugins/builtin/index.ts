@@ -1,29 +1,33 @@
 import type { ProfilePluginEntry } from "../kernel/host.ts"
-import { aiPlugin } from "./ai/index.ts"
-import { aiClassifierPlugin } from "./ai-classifier/index.ts"
-import { aiProvidersPlugin } from "./ai-providers/index.ts"
-import { authDesktopPlugin } from "./auth-desktop/index.ts"
-import { authFrontDoorPlugin } from "./auth-front-door/index.ts"
-import { authHeadlessPlugin } from "./auth-headless/index.ts"
-import { authOAuthDevicesPlugin } from "./auth-oauth-devices/index.ts"
-import { authOidcPlugin } from "./auth-oidc/index.ts"
-import { catalogSourcesPlugin } from "./catalog-sources/index.ts"
-import { cdnCloudflarePlugin } from "./cdn-cloudflare/index.ts"
-import { checkPlugin } from "./check/index.ts"
-import { connProtocolsPlugin } from "./conn-protocols/index.ts"
-import { connectionsPlugin } from "./connections/index.ts"
-import { downloadsPlugin } from "./downloads/index.ts"
-import { filesLocalPlugin } from "./files-local/index.ts"
-import { filesS3Plugin } from "./files-s3/index.ts"
-import { mailCloudflarePlugin } from "./mail-cloudflare/index.ts"
-import { mailLogPlugin } from "./mail-log/index.ts"
-import { ownerSchedulesPlugin } from "./owner-schedules/index.ts"
-import { pushWebpushPlugin } from "./push-webpush/index.ts"
-import { remixPlugin } from "./remix/index.ts"
-import { scimPlugin } from "./scim/index.ts"
-import { skillsPlugin } from "./skills/index.ts"
-import { startersCatalogPlugin } from "./starters-catalog/index.ts"
-import { studioPlugin } from "./studio/index.ts"
+import { aiPlugin } from "./server/ai/index.ts"
+import { aiClassifierPlugin } from "./server/ai-classifier/index.ts"
+import { aiProvidersPlugin } from "./server/ai-providers/index.ts"
+import { authFrontDoorPlugin } from "./server/auth-front-door/index.ts"
+import { authHeadlessPlugin } from "./server/auth-headless/index.ts"
+import { authOAuthDevicesPlugin } from "./server/auth-oauth-devices/index.ts"
+import { authOidcPlugin } from "./server/auth-oidc/index.ts"
+import { automationsPlugin } from "./server/automations/index.ts"
+import { catalogSourcesPlugin } from "./server/catalog-sources/index.ts"
+import { cdnCloudflarePlugin } from "./server/cdn-cloudflare/index.ts"
+import { checkPlugin } from "./server/check/index.ts"
+import { connProtocolsPlugin } from "./server/conn-protocols/index.ts"
+import { connectionsPlugin } from "./server/connections/index.ts"
+import { downloadsPlugin } from "./server/downloads/index.ts"
+import { duckdbPlugin } from "./server/duckdb/index.ts"
+import { filesLocalPlugin } from "./server/files-local/index.ts"
+import { filesS3Plugin } from "./server/files-s3/index.ts"
+import { mailCloudflarePlugin } from "./server/mail-cloudflare/index.ts"
+import { mailLogPlugin } from "./server/mail-log/index.ts"
+import { ownerSchedulesPlugin } from "./server/owner-schedules/index.ts"
+import { pushWebpushPlugin } from "./server/push-webpush/index.ts"
+import { remixPlugin } from "./server/remix/index.ts"
+import { scimPlugin } from "./server/scim/index.ts"
+import { skillsPlugin } from "./server/skills/index.ts"
+import { startersCatalogPlugin } from "./server/starters-catalog/index.ts"
+import { studioPlugin } from "./server/studio/index.ts"
+import { wasmPlugin } from "./server/wasm/index.ts"
+import { webgpuPlugin } from "./browser/webgpu/index.ts"
+import { webrtcPlugin } from "./browser/webrtc/index.ts"
 
 export const builtinPlugins: ReadonlyArray<ProfilePluginEntry> = [
   { source: "builtin", plugin: mailCloudflarePlugin },
@@ -35,15 +39,16 @@ export const builtinPlugins: ReadonlyArray<ProfilePluginEntry> = [
   { source: "builtin", plugin: authFrontDoorPlugin },
   { source: "builtin", plugin: authOidcPlugin },
   { source: "builtin", plugin: authOAuthDevicesPlugin },
-  { source: "builtin", plugin: authDesktopPlugin },
   { source: "builtin", plugin: authHeadlessPlugin },
   { source: "builtin", plugin: startersCatalogPlugin },
+  { source: "builtin", plugin: automationsPlugin },
   { source: "builtin", plugin: catalogSourcesPlugin },
   { source: "builtin", plugin: connProtocolsPlugin },
   { source: "builtin", plugin: connectionsPlugin },
   { source: "builtin", plugin: cdnCloudflarePlugin },
   { source: "builtin", plugin: checkPlugin },
   { source: "builtin", plugin: downloadsPlugin },
+  { source: "builtin", plugin: duckdbPlugin },
   { source: "builtin", plugin: filesLocalPlugin },
   { source: "builtin", plugin: filesS3Plugin },
   { source: "builtin", plugin: ownerSchedulesPlugin },
@@ -51,4 +56,7 @@ export const builtinPlugins: ReadonlyArray<ProfilePluginEntry> = [
   { source: "builtin", plugin: scimPlugin },
   { source: "builtin", plugin: skillsPlugin },
   { source: "builtin", plugin: studioPlugin },
+  { source: "builtin", plugin: wasmPlugin },
+  { source: "builtin", plugin: webgpuPlugin },
+  { source: "builtin", plugin: webrtcPlugin },
 ]

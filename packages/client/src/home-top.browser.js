@@ -1,8 +1,8 @@
 {
-  const youBtn = document.getElementById("you-button")
-  const youMenu = document.getElementById("you-menu")
-
-  const dropdowns = [{ button: youBtn, menu: youMenu }].filter(
+  const dropdowns = [
+    { button: document.getElementById("you-button"), menu: document.getElementById("you-menu") },
+    { button: document.getElementById("co-more"), menu: document.getElementById("co-menu") },
+  ].filter(
     /** @returns {d is { button: HTMLElement; menu: HTMLElement }} */
     (d) => d.button instanceof HTMLElement && d.menu instanceof HTMLElement,
   )
@@ -341,26 +341,115 @@
     }
   })
 
+  /** @type {{ finish: () => void } | null} */
+  let activeToast = null
+
   /**
    * @param {string} text
-   * @param {"success" | "error"} [tone]
+   * @param {"success" | "error" | "trash"} [tone]
+   * @param {{
+   *   readonly action?: { readonly label: string; readonly onClick: () => void }
+   *   readonly durationMs?: number
+   *   readonly onExpire?: () => void
+   * }} [options]
    */
-  const statusToast = (text, tone = "success") => {
+  const statusToast = (text, tone = "success", options) => {
+    if (activeToast) {
+      const prev = activeToast
+
+      activeToast = null
+      prev.finish()
+    }
+
     for (const prev of document.querySelectorAll(".toast.toast-status:not(.pwa-notice)")) {
       prev.remove()
     }
 
     const t = document.createElement("aside")
     const isErr = tone === "error"
+    const isTrash = tone === "trash"
 
-    t.className = "toast toast-status " + (isErr ? "toast-error" : "toast-success")
+    t.className = "toast toast-status" + (isErr ? " toast-error" : isTrash ? "" : " toast-success")
     t.setAttribute("role", isErr ? "alert" : "status")
     t.innerHTML =
-      (isErr ? __ICON_ALERT__ : __ICON_CIRCLE_CHECK__) + '<span class="toast-title"></span>'
+      (isErr ? __ICON_ALERT__ : isTrash ? __ICON_TRASH__ : __ICON_CIRCLE_CHECK__) +
+      '<span class="toast-title"></span>'
 
     const label = t.querySelector(".toast-title")
 
     if (label) label.textContent = text
+
+    const duration = options?.durationMs ?? (isErr ? 5000 : options?.action ? 6000 : 3500)
+    let remaining = duration
+    let startedAt = Date.now()
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let timer = null
+    let settled = false
+
+    const finish = () => {
+      if (settled) return
+
+      settled = true
+
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+
+      if (activeToast?.finish === finish) activeToast = null
+
+      t.remove()
+      options?.onExpire?.()
+    }
+
+    const startTimer = () => {
+      if (settled || timer !== null) return
+
+      startedAt = Date.now()
+      timer = setTimeout(finish, Math.max(0, remaining))
+    }
+
+    const pauseTimer = () => {
+      if (settled || timer === null) return
+
+      clearTimeout(timer)
+      timer = null
+      remaining = Math.max(0, remaining - (Date.now() - startedAt))
+    }
+
+    if (options?.action) {
+      const action = options.action
+      const actions = document.createElement("div")
+
+      actions.className = "toast-actions"
+
+      const btn = document.createElement("button")
+
+      btn.type = "button"
+      btn.className = "btn btn-ghost"
+      btn.textContent = action.label
+      btn.addEventListener("click", () => {
+        if (settled) return
+
+        settled = true
+
+        if (timer !== null) {
+          clearTimeout(timer)
+          timer = null
+        }
+
+        if (activeToast?.finish === finish) activeToast = null
+
+        t.remove()
+        action.onClick()
+      })
+      actions.append(btn)
+      t.append(actions)
+      t.addEventListener("pointerenter", pauseTimer)
+      t.addEventListener("pointerleave", startTimer)
+      t.addEventListener("focusin", pauseTimer)
+      t.addEventListener("focusout", startTimer)
+    }
 
     if (isErr) {
       const closeBtn = document.createElement("button")
@@ -369,13 +458,205 @@
       closeBtn.className = "toast-close"
       closeBtn.setAttribute("aria-label", "Dismiss")
       closeBtn.innerHTML = __ICON_X__
-      closeBtn.addEventListener("click", () => t.remove())
+      closeBtn.addEventListener("click", finish)
       t.append(closeBtn)
     }
 
+    activeToast = { finish }
     document.body.append(t)
-    setTimeout(() => t.remove(), isErr ? 5000 : 3500)
+    startTimer()
   }
+
+  window.openbeltToast = statusToast
+
+  window.openbeltFlashToast = (text, tone = "success") => {
+    try {
+      sessionStorage.setItem("openbelt:toast", JSON.stringify({ text, tone }))
+    } catch {}
+  }
+
+  /** @type {{ id: string; name: string; form: string } | null} */
+  let activeUndo = null
+
+  window.openbeltPersistUndo = () => {
+    if (!activeUndo) return
+
+    try {
+      sessionStorage.setItem("openbelt:undo-delete", JSON.stringify(activeUndo))
+    } catch {}
+  }
+
+  /**
+   * Soft-delete an app on the server right away (kept in Trash for 30 days) and show an Undo toast
+   * backed by POST /_trash/restore.
+   * @param {{
+   *   readonly name: string
+   *   readonly form: string
+   *   readonly onUndo?: (result?: { readonly restored?: string; readonly renamed?: boolean }) => void
+   *   readonly onCommitted?: (result?: { readonly id?: string; readonly deleted?: string }) => void
+   *   readonly onFailed?: (message: string) => void
+   * }} options
+   */
+  const deleteAppWithUndo = (options) => {
+    const { name, form } = options
+    const escaped = CSS.escape(name)
+
+    /** @type {Array<{ el: HTMLElement; wasHidden: boolean }>} */
+    const sidebarLinks = []
+
+    for (const el of document.querySelectorAll('a[data-app="' + escaped + '"]')) {
+      if (el instanceof HTMLElement && !el.closest("#grid, #spotlight")) {
+        sidebarLinks.push({ el, wasHidden: Boolean(el.hidden) })
+        el.hidden = true
+      }
+    }
+
+    const restoreSidebar = () => {
+      for (const item of sidebarLinks) item.el.hidden = item.wasHidden
+    }
+
+    let failed = false
+    let undone = false
+
+    const deleting = fetch("/a/" + encodeURIComponent(name) + "/_delete", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ form }),
+    }).then(async (response) => {
+      const said = await response.json().catch(() => ({}))
+
+      if (!response.ok || said.ok === false)
+        throw new Error(said.error || "Couldn't delete " + name + ". Try again.")
+
+      return /** @type {{ id?: string; deleted?: string }} */ (said)
+    })
+
+    const undo = () => {
+      if (undone || failed) return
+
+      undone = true
+      activeUndo = null
+
+      deleting
+        .then(async (deleted) => {
+          const response = await fetch("/_trash/restore", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ form, id: deleted.id ?? name }),
+          })
+
+          const said = await response.json().catch(() => ({}))
+
+          if (!response.ok || said.ok === false)
+            throw new Error(said.error || "Couldn't restore " + name + ". Try again.")
+
+          restoreSidebar()
+          window.openbeltRefreshSidebar?.().catch(() => {})
+          options.onUndo?.(said)
+
+          if (said.renamed && said.restored) statusToast("Restored as " + said.restored, "success")
+
+          return undefined
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err)
+
+          statusToast(msg, "error")
+        })
+    }
+
+    activeUndo = { id: name, name, form }
+    statusToast("App deleted", "trash", {
+      durationMs: 6000,
+      action: { label: "Undo", onClick: undo },
+      onExpire: () => {
+        if (activeUndo?.name === name) activeUndo = null
+      },
+    })
+
+    deleting.then(
+      (deleted) => {
+        if (undone) return undefined
+
+        if (activeUndo?.name === name) activeUndo = { id: deleted.id ?? name, name, form }
+
+        window.openbeltRefreshSidebar?.().catch(() => {})
+        options.onCommitted?.(deleted)
+
+        return undefined
+      },
+      (err) => {
+        failed = true
+
+        if (activeUndo?.name === name) activeUndo = null
+
+        restoreSidebar()
+
+        const msg = err instanceof Error ? err.message : String(err)
+
+        options.onFailed?.(msg)
+        statusToast(msg, "error")
+      },
+    )
+  }
+
+  window.openbeltDeleteApp = deleteAppWithUndo
+
+  try {
+    const undoSaved = sessionStorage.getItem("openbelt:undo-delete")
+
+    if (undoSaved) {
+      sessionStorage.removeItem("openbelt:undo-delete")
+
+      const item = JSON.parse(undoSaved)
+
+      if (item && typeof item.id === "string" && typeof item.form === "string") {
+        statusToast("App deleted", "trash", {
+          durationMs: 6000,
+          action: {
+            label: "Undo",
+            onClick: () => {
+              fetch("/_trash/restore", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ form: item.form, id: item.id }),
+              })
+                .then(async (response) => {
+                  const said = await response.json().catch(() => ({}))
+
+                  if (!response.ok || said.ok === false)
+                    throw new Error(said.error || "Couldn't restore app. Try again.")
+
+                  location.reload()
+
+                  return undefined
+                })
+                .catch((err) => {
+                  statusToast(err instanceof Error ? err.message : String(err), "error")
+                })
+            },
+          },
+        })
+      }
+    }
+  } catch {}
+
+  try {
+    const flash = sessionStorage.getItem("openbelt:toast")
+
+    if (flash) {
+      sessionStorage.removeItem("openbelt:toast")
+
+      const saved = JSON.parse(flash)
+
+      if (saved && typeof saved.text === "string") {
+        statusToast(
+          saved.text,
+          saved.tone === "error" || saved.tone === "trash" ? saved.tone : "success",
+        )
+      }
+    }
+  } catch {}
 
   const fbBtn = document.getElementById("fb-open")
   const fbPop = document.getElementById("fb-pop")

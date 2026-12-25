@@ -1,3 +1,4 @@
+import { launchPath } from "@openbelt/model/hosts"
 import * as Match from "effect/Match"
 import * as Option from "effect/Option"
 import * as Predicate from "effect/Predicate"
@@ -682,7 +683,7 @@ export const eventsFeed = (data: EventsData, options: EventsFeedOptions): SafeHt
                       }
                       <a
                         class="event-open-app"
-                        href="/a/${encodeURIComponent(event.app)}"
+                        href="${launchPath(event.app)}"
                         title="Open ${event.app}"
                         aria-label="Open ${event.app}"
                         >${icon("externalLink")}</a

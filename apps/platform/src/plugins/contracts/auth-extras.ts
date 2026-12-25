@@ -42,52 +42,6 @@ export const NOOP_OAUTH_DEVICES_GATEWAY_FEATURE: OAuthDevicesGatewayFeature = {
   routeDevice: () => Effect.succeed(undefined),
 }
 
-export type DesktopAuthGatewayDeps = {
-  readonly signIn: AuthSignInMode
-  readonly formToken: (email: string, host: string) => Effect.Effect<string>
-  readonly sealPersonSession: (session: PersonSessionPayload) => Effect.Effect<string>
-  readonly viewerOf: (
-    inPreview: boolean,
-    onHost: string,
-  ) => Effect.Effect<
-    { readonly viewer: Viewer | null; readonly session: string | null },
-    never,
-    HttpServerRequest
-  >
-  readonly baseOf: (hostname: string) => string
-}
-
-export type DesktopAuthGatewayHandle = {
-  readonly routePreAuth: (
-    workspace: Workspace,
-    workspaceOrigin: string,
-    url: URL,
-    path: string,
-    trace: string,
-  ) => Effect.Effect<HttpServerResponse.HttpServerResponse | undefined, never, HttpServerRequest>
-  readonly routePostAuth: (
-    workspace: Workspace,
-    workspaceOrigin: string,
-    url: URL,
-    path: string,
-    trace: string,
-  ) => Effect.Effect<HttpServerResponse.HttpServerResponse | undefined, never, HttpServerRequest>
-}
-
-export type DesktopAuthGatewayFeature = {
-  readonly enabled: boolean
-  readonly openGateway: (deps: DesktopAuthGatewayDeps) => Effect.Effect<DesktopAuthGatewayHandle>
-}
-
-export const NOOP_DESKTOP_AUTH_GATEWAY_FEATURE: DesktopAuthGatewayFeature = {
-  enabled: false,
-  openGateway: () =>
-    Effect.succeed({
-      routePreAuth: () => Effect.succeed(undefined),
-      routePostAuth: () => Effect.succeed(undefined),
-    }),
-}
-
 export type HeadlessGatewayDeps = {
   readonly signIn: AuthSignInMode
   readonly studioEnabled: (workspaceName: string) => boolean

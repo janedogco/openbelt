@@ -17,7 +17,6 @@ import {
   NOOP_BILLING_FEATURE,
   NOOP_CHECKER_FEATURE,
   NOOP_CONNECTIONS_FEATURE,
-  NOOP_DESKTOP_AUTH_GATEWAY_FEATURE,
   NOOP_DOWNLOADS_FEATURE,
   NOOP_FEEDBACK_FEATURE,
   NOOP_FUNNEL,
@@ -40,7 +39,6 @@ import {
   type ConnectionProtocolAdapter,
   type ConnectionsFeature,
   type ContentClassifierPlugin,
-  type DesktopAuthGatewayFeature,
   type DownloadsFeature,
   type FeedbackFeature,
   type FrontDoorPlugin,
@@ -60,6 +58,7 @@ import {
   type StarterCatalogPlugin,
   type StudioFeature,
   type TrialsFeature,
+  type DataObserver,
   type WorkspaceObjectModule,
   type WwwFeature,
 } from "../contracts/index.ts"
@@ -198,6 +197,7 @@ export type Activation = {
   readonly operations: Array<AnyOperationSpec>
   readonly mcpToolPacks: Array<McpToolPack>
   readonly checkers: Array<CheckerFeature>
+  readonly dataObservers: Array<DataObserver>
   readonly workspaceModules: Array<WorkspaceObjectModule>
   readonly apexModules: Array<ApexObjectModule>
   readonly billings: Array<BillingFeature>
@@ -216,7 +216,6 @@ export type Activation = {
   readonly ownerSchedulesList: Array<OwnerSchedulesFeature>
   readonly remixList: Array<RemixFeature>
   readonly oauthDevicesList: Array<OAuthDevicesGatewayFeature>
-  readonly desktopAuthList: Array<DesktopAuthGatewayFeature>
   readonly headlessList: Array<HeadlessGatewayFeature>
 }
 
@@ -249,6 +248,7 @@ export type PublishedSnapshot = {
   readonly operations: ReadonlyArray<AnyOperationSpec>
   readonly mcpToolPacks: ReadonlyArray<McpToolPack>
   readonly checker: CheckerFeature
+  readonly dataObservers: ReadonlyArray<DataObserver>
   readonly workspaceModules: ReadonlyArray<WorkspaceObjectModule>
   readonly apexModules: ReadonlyArray<ApexObjectModule>
   readonly apexQuota: ApexQuota
@@ -266,7 +266,6 @@ export type PublishedSnapshot = {
   readonly ownerSchedules: OwnerSchedulesFeature
   readonly remix: RemixFeature
   readonly oauthDevices: OAuthDevicesGatewayFeature
-  readonly desktopAuth: DesktopAuthGatewayFeature
   readonly headless: HeadlessGatewayFeature
 }
 
@@ -334,6 +333,7 @@ export const emptySnapshot = (): PublishedSnapshot => ({
   bootChecks: [],
   operations: [],
   mcpToolPacks: [],
+  dataObservers: [],
   workspaceModules: [],
   apexModules: [],
   apexQuota: NOOP_APEX_QUOTA,
@@ -352,7 +352,6 @@ export const emptySnapshot = (): PublishedSnapshot => ({
   ownerSchedules: NOOP_OWNER_SCHEDULES_FEATURE,
   remix: NOOP_REMIX_FEATURE,
   oauthDevices: NOOP_OAUTH_DEVICES_GATEWAY_FEATURE,
-  desktopAuth: NOOP_DESKTOP_AUTH_GATEWAY_FEATURE,
   headless: NOOP_HEADLESS_GATEWAY_FEATURE,
 })
 
@@ -384,6 +383,7 @@ export const emptyActivation = (generation: AnyGeneration, scope: Scope.Closeabl
   operations: [],
   mcpToolPacks: [],
   checkers: [],
+  dataObservers: [],
   workspaceModules: [],
   apexModules: [],
   billings: [],
@@ -402,7 +402,6 @@ export const emptyActivation = (generation: AnyGeneration, scope: Scope.Closeabl
   ownerSchedulesList: [],
   remixList: [],
   oauthDevicesList: [],
-  desktopAuthList: [],
   headlessList: [],
 })
 
@@ -421,7 +420,6 @@ export const validateBootActivations = (
     billing: 0,
     checker: 0,
     connections: 0,
-    desktopAuth: 0,
     downloads: 0,
     funnel: 0,
     headless: 0,
@@ -489,7 +487,6 @@ export const validateBootActivations = (
     singletons.billing += act.billings.length
     singletons.checker += act.checkers.length
     singletons.connections += act.connectionsList.length
-    singletons.desktopAuth += act.desktopAuthList.length
     singletons.downloads += act.downloadsList.length
     singletons.funnel += act.funnels.length
     singletons.headless += act.headlessList.length

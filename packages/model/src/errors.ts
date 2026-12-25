@@ -35,6 +35,8 @@ export class Denied extends Schema.TaggedError<Denied>()("Denied", {
   message: Schema.String,
   hint: Schema.String,
   rule: Schema.String,
+  /** On the public host: what the page tells the visitor instead. */
+  visitor: Schema.optional(Schema.String),
 }) {}
 
 export type ErrorCode =

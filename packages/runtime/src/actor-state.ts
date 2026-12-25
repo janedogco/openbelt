@@ -17,7 +17,7 @@ import { objectFileId, objectHash } from "./object-id.ts"
 import type { Envelope, ObjectMembers } from "./object.ts"
 import { observed, SPAN_HEADER, underParent } from "./observe.ts"
 import { loader, WorkerLoader } from "./sandbox.ts"
-import type { Socket } from "./socket.ts"
+import type { Socket, Wire } from "./socket.ts"
 import { commit, drained, type RawDb, whenCommitted } from "./sql.ts"
 import { DurableObjectState, type EphemeralWebSocketHandler, type ObjectState } from "./state.ts"
 import { HOLDING_TURN, HoldingTurn } from "./storage.ts"
@@ -37,16 +37,13 @@ export type ActorContext = {
 }
 
 /** A page's end of a socket, as a bridge in this process holds it (serve.ts, the internal server). */
-export type PageEnd = {
-  readonly send: (data: string | ArrayBuffer) => void
-  readonly close: (code: number, reason: string) => void
-  readonly bufferedAmount?: () => number
-}
+export type PageEnd = Wire
 
 /** What the page's messages and its close go to, once bridged here. */
 export type LocalPeer = {
   readonly message: (data: string | ArrayBuffer) => void
   readonly close: (code: number, reason: string) => void
+  readonly drain?: () => void
 }
 
 export type Instance = {
@@ -71,8 +68,22 @@ export type Instance = {
   readonly pages: Set<{ readonly page: PageEnd; readonly ended: () => void }>
 }
 
-/** An object's fence: shut when its instance is retired with events under way (`gone` resolves then), or once it is asleep. */
-export type Fence = { open: boolean; readonly gone: PromiseWithResolvers<void> }
+/** An object's fence: shut when its instance is retired with events under way (`onGone` notifies waiters then), or once it is asleep. */
+export type Fence = { open: boolean; readonly onGone: Set<() => void> }
+
+export const makeFence = (): Fence => ({ open: true, onGone: new Set() })
+
+export const closeFence = (fence: Fence) => {
+  fence.open = false
+
+  if (fence.onGone.size === 0) return
+
+  const waiters = [...fence.onGone]
+
+  fence.onGone.clear()
+
+  for (const wake of waiters) wake()
+}
 
 export type LocalObject = {
   readonly cls: string
@@ -275,11 +286,45 @@ export const durable = async (c: ActorContext, holdingTurn = true) => {
 
   if (fence === undefined) return await saved
 
+  if (!fence.open) {
+    saved.catch(() => undefined)
+
+    throw new ObjectRestarted(c.actorId, true)
+  }
+
   // The object restarted while this waited for its writes to commit: they were in the transaction the restart rolled back.
-  const first = await Promise.race([
-    saved.then(() => "saved" as const),
-    fence.gone.promise.then(() => "gone" as const),
-  ])
+  const first = await new Promise<"saved" | "gone">((resolve, reject) => {
+    let settled = false
+
+    const onGone = () => {
+      if (settled) return
+
+      settled = true
+      resolve("gone")
+    }
+
+    fence.onGone.add(onGone)
+    void saved.then(
+      () => {
+        fence.onGone.delete(onGone)
+
+        if (!settled) {
+          settled = true
+          resolve("saved")
+        }
+
+        return undefined
+      },
+      (error) => {
+        fence.onGone.delete(onGone)
+
+        if (!settled) {
+          settled = true
+          reject(error)
+        }
+      },
+    )
+  })
 
   if (first === "gone") {
     saved.catch(() => undefined)
@@ -303,7 +348,38 @@ export const outputGate = (c: ActorContext): Promise<boolean> | undefined => {
 
   if (fence === undefined) return committed
 
-  return Promise.race([committed, fence.gone.promise.then(() => false)])
+  return new Promise<boolean>((resolve, reject) => {
+    let settled = false
+
+    const onGone = () => {
+      if (settled) return
+
+      settled = true
+      resolve(false)
+    }
+
+    fence.onGone.add(onGone)
+    void committed.then(
+      (ok) => {
+        fence.onGone.delete(onGone)
+
+        if (!settled) {
+          settled = true
+          resolve(ok)
+        }
+
+        return undefined
+      },
+      (error) => {
+        fence.onGone.delete(onGone)
+
+        if (!settled) {
+          settled = true
+          reject(error)
+        }
+      },
+    )
+  })
 }
 
 /** Book the object's one wake-up for its earliest job (or none), then make the booking durable before anyone is told it is. */

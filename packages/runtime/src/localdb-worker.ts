@@ -252,11 +252,39 @@ const bindable = (v: unknown) =>
 // SAFETY: every value bindable gives back is one bun:sqlite binds (string, number, bigint, boolean, null, Uint8Array).
 const bindings = (values: ReadonlyArray<unknown>) => values.map(bindable) as Array<never>
 
+const DEFAULT_MMAP_MB = 64
+
+const MAX_MMAP_MB = 2048
+
+const mmapBytes = () => {
+  const raw = process.env["OPENBELT_LOCAL_DB_MMAP_MB"]?.trim()
+
+  if (raw === undefined || raw === "") return DEFAULT_MMAP_MB * 1024 * 1024
+
+  if (!/^\d+$/.test(raw))
+    throw new Error(
+      `the setting OPENBELT_LOCAL_DB_MMAP_MB=${process.env["OPENBELT_LOCAL_DB_MMAP_MB"] ?? ""} isn't one OpenBelt can use: a whole number of megabytes (0 to disable)`,
+    )
+
+  const value = Number(raw)
+
+  if (!Number.isSafeInteger(value) || value < 0)
+    throw new Error(
+      `the setting OPENBELT_LOCAL_DB_MMAP_MB=${process.env["OPENBELT_LOCAL_DB_MMAP_MB"] ?? ""} isn't one OpenBelt can use: a whole number of megabytes (0 to disable)`,
+    )
+
+  return Math.min(value, MAX_MMAP_MB) * 1024 * 1024
+}
+
+const MMAP_BYTES = mmapBytes()
+
 const setUp = (db: Database, message: Open) => {
   db.exec(`PRAGMA busy_timeout = ${message.waitMs}`)
   db.exec("PRAGMA locking_mode = EXCLUSIVE")
   db.exec("PRAGMA journal_mode = WAL")
   db.exec(`PRAGMA synchronous = ${message.sync === "FULL" ? "FULL" : "NORMAL"}`)
+  db.exec(`PRAGMA mmap_size = ${MMAP_BYTES}`)
+  db.exec("PRAGMA temp_store = MEMORY")
   // Checkpoints are this thread's, never SQLite's own: a backup copies each file's database and its WAL, which only hold together if
   // no checkpoint rewrites the database between the two copies (checkpointAll, under the snapshot lock).
   db.exec("PRAGMA wal_autocheckpoint = 0")

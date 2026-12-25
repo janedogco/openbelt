@@ -28,7 +28,8 @@ One gateway serves every workspace and app across two host patterns:
 | --------------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `<workspace>.openbelt.app`        | `/`                                    | Workspace home: your apps and starter templates (`/?tab=starters`).                       |
 | `<workspace>.openbelt.app`        | `/mcp`                                 | MCP endpoint for agents (`search`, `call`, `deploy_app`, `check_app`).                    |
-| `<workspace>.openbelt.app`        | `/a/<app>/<path>`                      | App rendered inside the workspace frame (the URL people open).                            |
+| `<workspace>.openbelt.app`        | `/_apps/<app>?run=1`                   | Live app with details. Apps, deploy results and shared links open here.                   |
+| `<workspace>.openbelt.app`        | `/a/<app>/<path>`                      | Expanded frame and links to specific pages.                                               |
 | `<workspace>.openbelt.app`        | `/connections`, `/agents`, `/settings` | Personal connections, signed-in agents, and workspace settings.                           |
 | `<workspace>.openbelt.app`        | `/admin/...`                           | Admin pages for people, groups, activity, and workspace connections.                      |
 | `<app>--<workspace>.openbelt.app` | `/...`                                 | The app's isolated origin: static files, `/sdk.js`, data (`/_db`), and realtime (`/_ws`). |
@@ -51,8 +52,8 @@ Each app runs in its own Durable Object backed by SQLite, keeping its files, ver
 ### Building apps
 
 - **[Apps](./apps.md)**: Deploying static web apps, preview environments, openbelt.json configuration, public apps, remixes, and agent skills.
-- **[SDK](./sdk.md)**: The /sdk.js browser module for documents, aggregates, files people upload (files.put, a url for `<img>`), functions, connections, theme, device, and desktop APIs.
-- **[Functions](./functions.md)**: Server-side JavaScript functions for atomic transactions, live queries, secrets, external APIs, webhooks, schedules, triggers, long jobs, and Stripe payments.
+- **[SDK](./sdk.md)**: The /sdk.js browser module for documents, aggregates, files people upload (files.put, a url for `<img>`), functions, connections, theme and device APIs.
+- **[Functions](./functions.md)**: Functions for DuckDB SQL, WASI commands, atomic transactions, live queries, secrets, external APIs, webhooks, schedules, triggers, long jobs, and Stripe payments.
 - **[AI](./ai.md)**: Built-in AI inference (ai.stream, ai.run, ai.status, ctx.ai) for streaming text, structured JSON, vision and PDFs, web search, and app function tools.
 - **[Access rules](./rules.md)**: Declarative openbelt.json rules enforced by the platform on every collection read, create, update, and delete.
 - **[Users & auth](./viewers.md)**: How apps identify signed-in users with db.me(), auth modes (email code, OIDC, Tailscale), multi-user testing, and app installation.

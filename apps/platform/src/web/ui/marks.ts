@@ -313,7 +313,7 @@ export const MARK_CSS = `
 .mark-edit .edit { position: absolute; inset: 0; display: grid; place-items: center; border-radius: inherit; background: rgb(0 0 0 / 0.55); color: #fff; opacity: 0; pointer-events: none; transition: opacity var(--openbelt-duration) var(--openbelt-ease); }
 .mark-edit .edit .icon { width: 14px; height: 14px; }
 .mark-edit:hover .edit, .mark-edit:focus-within .edit { opacity: 1; }
-.mark-edit:focus-within { outline: 2px solid var(--openbelt-color-primary); outline-offset: 2px; }
+.mark-edit:focus-within { outline: var(--openbelt-focus-ring); outline-offset: 2px; }
 .mark-wrap { position: relative; display: inline-grid; }
 .mark-wrap .reset { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; display: grid; place-items: center; padding: 0; border: 1px solid var(--openbelt-color-border-strong); border-radius: var(--openbelt-radius-full); corner-shape: round; background: var(--openbelt-color-surface); color: var(--openbelt-color-muted); cursor: pointer; opacity: 0; transition: opacity var(--openbelt-duration) var(--openbelt-ease); }
 .mark-wrap .reset .icon { width: 10px; height: 10px; }

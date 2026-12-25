@@ -7,31 +7,7 @@
   const input = /** @type {HTMLTextAreaElement | null} */ (document.getElementById("build-prompt"))
   const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById("build-go"))
   const err = document.getElementById("build-error")
-  const connectCard = /** @type {HTMLElement | null} */ (document.querySelector(".st-connect-card"))
   const form = btn?.dataset.form || ""
-
-  // If the Connect AI card rendered before Desktop's runner handshake completed, re-check briefly.
-  if (connectCard) {
-    let attempts = 0
-
-    const checkRunner = () => {
-      attempts += 1
-      fetch("/_studio/runner", { headers: { accept: "application/json" } })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data?.connected === true) {
-            connectCard.hidden = true
-          } else if (attempts < 6) {
-            setTimeout(checkRunner, 600)
-          }
-
-          return undefined
-        })
-        .catch(() => {})
-    }
-
-    setTimeout(checkRunner, 400)
-  }
 
   if (input && btn) {
     let busy = false
@@ -116,10 +92,21 @@
       }
 
       try {
+        const choice = document.querySelector(".providers[data-job=studio-draft]")
+
+        const selection =
+          choice instanceof HTMLElement && choice.dataset.account
+            ? {
+                account: choice.dataset.account,
+                model: choice.dataset.model,
+                provider: choice.dataset.provider,
+              }
+            : undefined
+
         const res = await fetch("/_studio/build", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ prompt, form }),
+          body: JSON.stringify({ prompt, form, selection }),
         })
 
         const data = await res.json().catch(() => ({}))

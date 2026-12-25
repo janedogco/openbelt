@@ -30,6 +30,7 @@ import {
   matchKey,
   PUBLIC_RULE,
   publicDenial,
+  VISITORS_CANT,
   queryReadPushdown,
   UNREADABLE,
   unreadableDenial,
@@ -100,6 +101,7 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
   ) {
     const { live } = deps.access()
     const limits = Runtime.dataLimits
+    const appCap = base.appLimits.data().bytes
     const now = Date.now()
     const free = yield* Effect.promise(Runtime.dataDiskFree)
 
@@ -107,7 +109,7 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
       reported.bytes >= 0 &&
       now - reported.at < QUOTA_CACHE_MS &&
       (free === undefined || free >= limits.floor) &&
-      (limits.app === 0 || reported.bytes + QUOTA_HEADROOM < limits.app) &&
+      (appCap === 0 || reported.bytes + QUOTA_HEADROOM < appCap) &&
       (limits.workspace === 0 || reported.workspace + QUOTA_HEADROOM < limits.workspace)
     ) {
       return undefined
@@ -126,7 +128,7 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
     const before = yield* used
 
     const compacted =
-      (limits.app > 0 && before >= limits.app) ||
+      (appCap > 0 && before >= appCap) ||
       (limits.workspace > 0 && reported.workspace >= limits.workspace)
         ? yield* Effect.map(
             Effect.forEach([live, ...opened.values()], (d) => d.compact()),
@@ -159,10 +161,10 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
             why: "disk",
             message: `the server's disk has ${sizeOf(free)} free, and writes stop ${sizeOf(limits.floor)} before it fills (OPENBELT_DATA_DISK_FLOOR_MB). Nothing was written; deleting still works. Ask whoever runs OpenBelt to free space.`,
           }
-        : limits.app > 0 && bytes >= limits.app
+        : appCap > 0 && bytes >= appCap
           ? {
               why: "app",
-              message: `"${name()}" holds ${sizeOf(bytes)} of data, the most an app may (${sizeOf(limits.app)}, OPENBELT_DATA_APP_MB). Nothing was written: delete documents it no longer needs (deleting always works), or keep less per document.`,
+              message: `"${name()}" holds ${sizeOf(bytes)} of data, the most an app may (${sizeOf(appCap)}, OPENBELT_DATA_APP_MB). Nothing was written: delete documents it no longer needs (deleting always works), or keep less per document.`,
             }
           : limits.workspace > 0 && reported.workspace >= limits.workspace
             ? {
@@ -189,6 +191,7 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
     Effect.fnUntraced(function* (addedBytes?: number) {
       const { live } = deps.access()
       const limits = Runtime.dataLimits
+      const appCap = base.appLimits.data().bytes
       const free = yield* Effect.promise(Runtime.dataDiskFree)
 
       if (addedBytes !== undefined && reported.bytes >= 0) {
@@ -201,7 +204,7 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
           Date.now() - reported.at < QUOTA_CACHE_MS &&
           free !== undefined &&
           free >= limits.floor &&
-          (limits.app === 0 || projected < limits.app) &&
+          (appCap === 0 || projected < appCap) &&
           (limits.workspace === 0 || projectedWorkspace < limits.workspace)
         ) {
           untrackedBytes += delta
@@ -222,7 +225,7 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
       let bytes = yield* used
 
       if (
-        (limits.app > 0 && bytes > limits.app) ||
+        (appCap > 0 && bytes > appCap) ||
         (limits.workspace > 0 && reported.workspace + bytes - reported.bytes > limits.workspace)
       ) {
         yield* Effect.forEach([live, ...opened.values()], (data) => data.compact())
@@ -235,7 +238,7 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
       if (free === undefined || free < limits.floor)
         message =
           "the server cannot reserve disk space (OPENBELT_DATA_DISK_FLOOR_MB). Ask the operator to check disk space."
-      else if (limits.app > 0 && bytes > limits.app)
+      else if (appCap > 0 && bytes > appCap)
         message = `"${name()}" would hold ${sizeOf(bytes)}, over its data cap (OPENBELT_DATA_APP_MB). Nothing was written; use a smaller batch or delete documents.`
       else if (workspace !== undefined) {
         const now = Date.now()
@@ -667,6 +670,7 @@ export const openDataOps = (base: AppBase, deps: DataOpsDeps) => {
           : denial.rule === PUBLIC_RULE
             ? `as ${who}: openbelt.json "public".collections lists what anyone may do in each collection; nothing else is reachable from the public host, whatever the rules say`
             : `as ${who}: openbelt.json "rules" decide who may ${op} in ${collection} (app_info shows the whole rule). Hiding a button is not security; this rule is. If this person should be allowed, change the rule.`,
+      visitor: actor.rules === "public" ? VISITORS_CANT[op] : undefined,
     })
   })
 

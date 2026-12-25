@@ -491,6 +491,33 @@ export const openMcpSession = (deps: McpSessionDeps) => {
       return rewritten === started.body ? started : HttpServerResponse.setBody(started, rewritten)
     }
 
+    if (
+      isInitializedNotification(body) &&
+      claimed !== undefined &&
+      acceptsMcpPost(request.method, request.headers, session.protocol)
+    ) {
+      return yield* Resumed.$match(yield* resume(request, claimed), {
+        Lost: ({ reason, unknown }) =>
+          Effect.logWarning(
+            `MCP session ${claimed} can't be resumed: ${reason}; ${unknown ? "the gateway looks for it where it lived before people, else the client starts a new session" : "told the client to start a new session"}`,
+          ).pipe(
+            Effect.as(
+              unknown
+                ? HttpServerResponse.setHeader(
+                    lostSession(body, claimed, reason, trace),
+                    UNKNOWN_SESSION,
+                    "1",
+                  )
+                : lostSession(body, claimed, reason, trace),
+            ),
+          ),
+        Resumed: () =>
+          Effect.succeed(
+            HttpServerResponse.empty({ status: 202, headers: { [SESSION]: claimed } }),
+          ),
+      })
+    }
+
     // /mcp/directory lists curated discrete first-party tools; /mcp lists search and call; openbelt-cli gets every tool (admin tools gated by role).
     if (listing) {
       let surface: "directory" | "agent" | "cli:admin" | "cli:member" = "agent"

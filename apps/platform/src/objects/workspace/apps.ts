@@ -1,5 +1,4 @@
 import * as Runtime from "@openbelt/runtime"
-import { objectFileId } from "@openbelt/runtime/object-id"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Redacted from "effect/Redacted"
@@ -9,22 +8,14 @@ import {
   classifierAvailable,
   classifyApp as runClassifier,
 } from "../../lib/ai-classifier.ts"
-import { standingOf } from "../../auth/door.ts"
+import { deviceSql } from "./directory-model.ts"
 import type { DirectoryEntry, Listed, PageAsk } from "./directory.ts"
 import { type AgentApps, Refused, type StoredView, type Viewer } from "@openbelt/model"
-import type { RemixedFrom } from "../app/remix.ts"
 import { personRate } from "../../lib/rate.ts"
 import type { Needs } from "../../lib/words.ts"
 import { openWorkspaceAppsPush } from "./apps-push.ts"
 import { openWorkspaceAppsUsage } from "./apps-usage.ts"
-import {
-  APPS,
-  EVERYONE,
-  FILL_EVERY_MS,
-  JUMP_BACK_IN,
-  type Row,
-  type WorkspaceBase,
-} from "./context.ts"
+import { APPS, EVERYONE, FILL_EVERY_MS, type Row, type WorkspaceBase } from "./context.ts"
 
 export type WorkspaceAppsDeps = {
   readonly scheduleFill: (waitMs: number) => Effect.Effect<void, never, Runtime.HoldingTurn>
@@ -33,7 +24,6 @@ export type WorkspaceAppsDeps = {
     appName: string,
     appId: string,
   ) => Effect.Effect<void, never, Runtime.HoldingTurn>
-  readonly remixedOf: () => Readonly<Record<string, RemixedFrom>>
   readonly startersHere: (
     viewer: string | null,
   ) => Effect.Effect<
@@ -48,9 +38,6 @@ export type WorkspaceAppsDeps = {
     never,
     Runtime.HoldingTurn
   >
-  readonly onAppDelete?:
-    | ((appName: string, appId: string) => Effect.Effect<void, never, Runtime.HoldingTurn>)
-    | undefined
   readonly onAppUpdated?:
     | ((appName: string, appId: string) => Effect.Effect<void, never, Runtime.HoldingTurn>)
     | undefined
@@ -63,7 +50,6 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
   const {
     state,
     sql,
-    kv,
     appDOs,
     config,
     appDirectory,
@@ -200,11 +186,13 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
     id: string,
     owner: string,
     viewer: string | null = null,
+    suggest = false,
   ) {
     const person = yield* people.find(owner).pipe(Effect.orElseSucceed(() => null))
     const entry = yield* appDirectory.listed(id)
 
     return {
+      related: suggest && entry ? yield* appDirectory.related(entry, yield* seenFor(viewer)) : [],
       ownerName: person?.name ?? null,
       color: entry?.color ?? null,
       entry: entry ?? null,
@@ -244,104 +232,6 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
     }
 
     return found
-  })
-
-  /**
-   * Delete an app, asked by its owner or a workspace admin: first everything the workspace keeps about it (so it 404s at
-   * once and a new app can take the name with nothing left over), then the app's own storage (its files, data, pages, jobs).
-   * Activity logs (connection and tool calls) stay, as the workspace's history.
-   */
-  const deleteApp = Effect.fn("WorkspaceDO.deleteApp")(function* (
-    name: string,
-    viewer: Viewer,
-    trace: string,
-  ) {
-    const found = yield* standable(name)
-    const admitted = yield* people.admit(viewer)
-    const person = admitted.kind === "member" ? admitted.person : null
-
-    if (found === null || person === null)
-      return yield* new Refused({ message: `there's no app "${name}"` })
-
-    const access = standingOf(person, found.owned)
-
-    if (access !== "manage" && person.role !== "admin") {
-      if (access === "none") return yield* new Refused({ message: `there's no app "${name}"` })
-
-      return yield* new Refused({
-        message: `only the owner of "${name}" (${found.record.owner}) or a workspace admin may delete it`,
-      })
-    }
-
-    const id = found.record.id
-
-    // A remix that is deleted is no remix of its source any more: the source stops counting it, wherever it is.
-    const { [id]: from, ...stillRemixes } = deps.remixedOf()
-
-    if (from !== undefined) {
-      kv.put("remixed", stillRemixes)
-      yield* Effect.ignore(appDOs.getByName(from.id).remixesGone([id]))
-    }
-
-    const envs = yield* (yield* sql.exec<{ env: string }>(
-      "SELECT env FROM environment_apps WHERE app_id = ?",
-      id,
-    )).toArray()
-
-    yield* state.storage.transaction(
-      Effect.gen(function* () {
-        yield* sql.exec("DELETE FROM apps WHERE id = ?", id)
-        yield* sql.exec("DELETE FROM file_usage WHERE app_id = ?", id)
-        yield* sql.exec("DELETE FROM file_holds WHERE app_id = ?", id)
-        yield* sql.exec("DELETE FROM data_usage WHERE app_id = ?", id)
-        yield* sql.exec("DELETE FROM environment_apps WHERE app_id = ?", id)
-        yield* sql.exec("DELETE FROM visits WHERE app = ?", id)
-        yield* sql.exec("DELETE FROM app_consents WHERE app = ?", id)
-        yield* sql.exec("DELETE FROM owner_schedule_grants WHERE app_id = ?", id)
-        yield* sql.exec("DELETE FROM app_asks WHERE app = ?", id)
-        yield* sql.exec("DELETE FROM app_auto_update WHERE app_id = ?", id)
-        yield* sql.exec("DELETE FROM app_pins WHERE app_id = ?", id)
-        yield* sql.exec("DELETE FROM directory WHERE app_id = ?", id)
-
-        if (deps.onAppDelete !== undefined) yield* deps.onAppDelete(name, id)
-        state.storage.kv.delete(`email-rate:app:${id}`)
-        yield* sql.exec("DELETE FROM mcp_event_subscriptions WHERE app_id = ?", id)
-
-        // A preview environment with no app left in it goes too, as an expired one does.
-        for (const { env } of envs) {
-          const [left] = yield* (yield* sql.exec<{ n: number }>(
-            "SELECT COUNT(*) AS n FROM environment_apps WHERE env = ?",
-            env,
-          )).toArray()
-
-          if ((left?.n ?? 0) === 0) {
-            yield* sql.exec("DELETE FROM environments WHERE name = ?", env)
-            state.storage.kv.delete(`preview-live:${env}`)
-          }
-        }
-
-        // The apps allowed to frame others are kept by name: a new app with this name doesn't inherit it.
-        const embed = people.embedding()
-
-        if (embed.includes(name))
-          state.storage.kv.put("embed", JSON.stringify(embed.filter((n) => n !== name)))
-      }),
-    )
-
-    yield* appDirectory.reindex(id)
-
-    // The record goes first, so nothing routes to the app while it empties its storage: no page, data or function call
-    // reaches it, and a second delete is told there's no such app.
-    yield* appDOs.getByName(id).destroy(trace)
-
-    // Out of memory too, so nothing it cached outlives it; its next wake (if any) finds an empty file.
-    yield* Runtime.away(Effect.promise(() => Runtime.sleepActor(objectFileId("AppDO", id))))
-
-    yield* Effect.logInfo(`app ${name} (${id}) deleted by ${viewer.email}`).pipe(
-      Effect.annotateLogs({ trace }),
-    )
-
-    return { name, id }
   })
 
   const route = Effect.fn("WorkspaceDO.route")(function* (
@@ -429,21 +319,33 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
   const appsSeenBy = Effect.fn("WorkspaceDO.appsSeenBy")(function* (
     viewer: string | null,
     callerApp?: string,
+    widgets = false,
   ) {
     const seen = yield* seenFor(viewer)
 
-    const listed = yield* (
-      callerApp === undefined
-        ? yield* sql.exec<Row & { title: string | null }>(
-            `SELECT a.name, d.title, a.id, a.owner, a.created, a.description FROM apps a LEFT JOIN directory d ON d.app_id = a.id WHERE ${seen.where} ORDER BY a.name`,
-            ...seen.bindings,
-          )
-        : yield* sql.exec<Row & { title: string | null }>(
-            `SELECT a.name, d.title, a.id, a.owner, a.created, a.description FROM apps a LEFT JOIN directory d ON d.app_id = a.id WHERE (${seen.where}) AND (a.view != 'private' OR a.name = ?) ORDER BY a.name`,
-            ...seen.bindings,
-            callerApp,
-          )
-    ).toArray()
+    const includeWidgets = widgets && viewer !== null && callerApp === undefined
+
+    const projection = includeWidgets
+      ? `, CASE WHEN ${deviceSql.widget} THEN
+          CASE WHEN EXISTS (SELECT 1 FROM device_apps p WHERE p.app_id=a.id AND p.person=? AND p.target='widget')
+          THEN 'installed' ELSE 'available' END END AS widget`
+      : ""
+
+    const restriction = callerApp === undefined ? "" : "AND (a.view != 'private' OR a.name = ?)"
+
+    const listed = yield* (yield* sql.exec<
+      Row & {
+        title: string | null
+        widget?: "installed" | "available" | null
+      }
+    >(
+      `SELECT a.name, d.title, a.id, a.owner, a.created, a.description ${projection}
+       FROM apps a LEFT JOIN directory d ON d.app_id=a.id
+       WHERE (${seen.where}) ${restriction} ORDER BY a.name`,
+      ...(includeWidgets ? [viewer] : []),
+      ...seen.bindings,
+      ...(callerApp === undefined ? [] : [callerApp]),
+    )).toArray()
 
     if (callerApp === undefined) return listed
 
@@ -493,9 +395,17 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
 
     const admin = viewer !== null && (yield* people.standing(viewer)).admin
 
-    const jump = viewer === null ? [] : yield* appDirectory.openedBy(viewer, JUMP_BACK_IN, seen)
+    const unopened =
+      viewer === null
+        ? []
+        : yield* appDirectory.unopened(
+            viewer,
+            page.apps.map((item) => item.id),
+          )
 
     const allApps =
+      asked.collection === undefined &&
+      asked.filter === undefined &&
       asked.q === "" &&
       asked.owner === undefined &&
       asked.category === undefined &&
@@ -505,9 +415,10 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
         : undefined
 
     const newest =
-      asked.owner !== undefined
+      asked.collection !== undefined || asked.owner !== undefined
         ? []
-        : asked.q === "" &&
+        : asked.filter === undefined &&
+            asked.q === "" &&
             asked.category === undefined &&
             asked.sort === "created" &&
             asked.offset === 0
@@ -527,6 +438,7 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
 
     return {
       ...page,
+      availableDevices: viewer === null ? [] : yield* appDirectory.availableDevices(seen),
       categories,
       admin,
       /** Where the viewer's picture is shown from (the top bar), with the page's one call. */
@@ -534,9 +446,7 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
       icon: yield* people.iconOf(),
       asks: admin ? yield* joinAsks.pending() : [],
       requests: admin ? yield* connections.askCount(yield* people.active(EVERYONE)) : 0,
-      jump,
-      // Apps' New strip: the newest apps made.
-      newest,
+      unopened,
       // The starters added here, for the Apps page's Starters tab and rail: in this call, not one more.
       starters: viewer === null ? {} : yield* deps.startersHere(viewer),
       taken: viewer === null ? {} : yield* deps.startersTaken(viewer),
@@ -736,13 +646,20 @@ export const openWorkspaceApps = (base: WorkspaceBase, deps: WorkspaceAppsDeps) 
     fill,
     panelAbout,
     setView,
-    deleteApp,
     route,
     apps,
     appsSeenBy,
     list,
     gallery,
     sidebar,
+    deviceApps: Effect.fn("WorkspaceDO.deviceApps")(function* (viewer: string) {
+      const seen = yield* seenFor(viewer)
+
+      return {
+        apps: yield* appDirectory.deviceList(viewer, seen),
+        available: yield* appDirectory.availableDevices(seen),
+      }
+    }),
     pinApp,
     classifyApp,
     classifierEnabled,

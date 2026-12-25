@@ -78,7 +78,7 @@ const bookMcpBody = (who: string, bytes: number) => {
 
 /** The operator's view of the running platform (gateway.observe). */
 export const OBSERVE_ROUTE =
-  /^\/_ops\/(logs|trace|metrics|turns(\/release)?|inflight|actors(\/sleep)?|journal(\/capture|\/bundles\/[\w.-]+)?|catalog\/refresh|plugins(\/reload)?)$/
+  /^\/_ops\/(logs|trace|metrics|turns(\/release)?|inflight|actors(\/sleep)?|journal(\/capture|\/bundles\/[\w.-]+)?|catalog\/refresh|plugins(\/reload)?|clock(\/advance)?)$/
 
 /** POST /_ops/journal/capture: which objects (actor ids or `cls/name`), a trace id, or a time range (ms since the epoch). */
 const CaptureAsk = Schema.fromJsonString(
@@ -88,6 +88,13 @@ const CaptureAsk = Schema.fromJsonString(
     from: Schema.optionalKey(Schema.Number),
     to: Schema.optionalKey(Schema.Number),
     why: Schema.optionalKey(Schema.String),
+  }),
+)
+
+const ClockAdvanceAsk = Schema.fromJsonString(
+  Schema.Struct({
+    ms: Schema.optionalKey(Schema.Finite),
+    toNextWake: Schema.optionalKey(Schema.Boolean),
   }),
 )
 
@@ -135,7 +142,54 @@ export const openGatewayOps = (ctx: GatewayContext) => {
     if (token === undefined)
       return (yield* anonymousRate) ?? signInFirst(workspace.name, url.origin, trace, mcpPath)
 
-    const check = yield* workspaces.getByName(workspace.id).checkToken(token)
+    const bodiless = request.method === "GET" || request.method === "HEAD"
+    const length = Number(request.headers["content-length"] ?? Number.NaN)
+    const fastSmallBody = bodiless || (Number.isFinite(length) && length >= 0 && length <= 65_536)
+
+    let preReadBody: string | undefined
+    let preReadBytes = 0
+
+    if (fastSmallBody && !bodiless) {
+      if (mcpBodies.all + length > MCP_BODIES_BYTES) {
+        return HttpServerResponse.jsonUnsafe(
+          {
+            error: `this server is reading as many MCP requests as it holds at once (${sizeOf(MCP_BODIES_BYTES)} in all): try again in a few seconds`,
+            code: "busy",
+            trace,
+          },
+          { status: 503, headers: { "retry-after": "5", "x-openbelt-busy": "1" } },
+        )
+      }
+
+      const capped = yield* cappedBody(request, 65_536)
+
+      if (capped.kind === "over")
+        return json(
+          {
+            error: `an MCP request is at most ${MAX_MCP_BODY / 1024 / 1024} MB: deploy large files in several calls`,
+            code: "invalid",
+            trace,
+          },
+          413,
+        )
+
+      preReadBytes = capped.kind === "read" ? capped.bytes.length : 0
+      preReadBody = capped.kind === "read" ? new TextDecoder().decode(capped.bytes) : ""
+    } else if (bodiless) {
+      preReadBody = ""
+    }
+
+    const fused =
+      preReadBody !== undefined
+        ? yield* workspaces
+            .getByName(workspace.id)
+            .checkMcpToken(token, mcpRequestIsWrite(request.method, preReadBody))
+        : undefined
+
+    const check =
+      fused !== undefined
+        ? fused.check
+        : yield* workspaces.getByName(workspace.id).checkToken(token)
 
     if (check.kind !== "valid") {
       const rate = yield* anonymousRate
@@ -183,14 +237,17 @@ export const openGatewayOps = (ctx: GatewayContext) => {
       }),
     )
 
-    const bodiless = request.method === "GET" || request.method === "HEAD"
-    const length = Number(request.headers["content-length"] ?? Number.NaN)
-
     // Booked before a byte is read: what it says it carries, the most one may when it doesn't say (then what it carried), none
     // past the cap (refused unread below).
     const booking = bookMcpBody(
       check.person.email,
-      bodiless || length > MAX_MCP_BODY ? 0 : Number.isFinite(length) ? length : MAX_MCP_BODY,
+      preReadBody !== undefined
+        ? preReadBytes
+        : bodiless || length > MAX_MCP_BODY
+          ? 0
+          : Number.isFinite(length)
+            ? length
+            : MAX_MCP_BODY,
     )
 
     if (booking === undefined) {
@@ -209,25 +266,34 @@ export const openGatewayOps = (ctx: GatewayContext) => {
     }
 
     return yield* Effect.gen(function* () {
-      const capped = yield* cappedBody(request, MAX_MCP_BODY)
+      let body: string
 
-      if (capped.kind === "over")
-        return json(
-          {
-            error: `an MCP request is at most ${MAX_MCP_BODY / 1024 / 1024} MB: deploy large files in several calls`,
-            code: "invalid",
-            trace,
-          },
-          413,
-        )
+      if (preReadBody !== undefined) {
+        body = preReadBody
+      } else {
+        const capped = yield* cappedBody(request, MAX_MCP_BODY)
 
-      if (capped.kind === "read") booking.settle(capped.bytes.length)
+        if (capped.kind === "over")
+          return json(
+            {
+              error: `an MCP request is at most ${MAX_MCP_BODY / 1024 / 1024} MB: deploy large files in several calls`,
+              code: "invalid",
+              trace,
+            },
+            413,
+          )
 
-      const body = capped.kind === "read" ? new TextDecoder().decode(capped.bytes) : ""
+        if (capped.kind === "read") booking.settle(capped.bytes.length)
 
-      const over = yield* workspaces
-        .getByName(workspace.id)
-        .requestLimit(check.person.id, mcpRequestIsWrite(request.method, body))
+        body = capped.kind === "read" ? new TextDecoder().decode(capped.bytes) : ""
+      }
+
+      const over =
+        fused !== undefined
+          ? fused.over
+          : yield* workspaces
+              .getByName(workspace.id)
+              .requestLimit(check.person.id, mcpRequestIsWrite(request.method, body))
 
       if (over !== null) return yield* refusedOverLimit("person", over, url.pathname, trace)
 
@@ -509,6 +575,36 @@ export const openGatewayOps = (ctx: GatewayContext) => {
         configError: platformPlugins.configError(),
         plugins: platformPlugins.list(),
       })
+    }
+
+    if (path === "/_ops/clock" && request.method === "GET") {
+      if (!Runtime.virtualClockEnabled())
+        return json({ error: "virtual clock is disabled", code: "missing", trace }, 404)
+
+      return HttpServerResponse.jsonUnsafe(yield* Effect.promise(Runtime.machineClock))
+    }
+
+    if (path === "/_ops/clock/advance" && request.method === "POST") {
+      if (!Runtime.virtualClockEnabled())
+        return json({ error: "virtual clock is disabled", code: "missing", trace }, 404)
+
+      const text = yield* request.text.pipe(Effect.orElseSucceed(() => "{}"))
+      const ask = Schema.decodeUnknownOption(ClockAdvanceAsk)(text === "" ? "{}" : text)
+
+      if (Option.isNone(ask) || (ask.value.ms !== undefined && ask.value.ms < 0))
+        return json(
+          {
+            error:
+              'POST /_ops/clock/advance takes JSON: {"ms": number >= 0, "toNextWake": boolean}',
+            code: "invalid",
+            trace,
+          },
+          400,
+        )
+
+      return HttpServerResponse.jsonUnsafe(
+        yield* Effect.promise(() => Runtime.machineAdvanceClock(ask.value)),
+      )
     }
 
     if (path === "/_ops/plugins/reload" && request.method === "POST") {

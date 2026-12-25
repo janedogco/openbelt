@@ -47,7 +47,7 @@ const WORKSPACE_PICK = `
 .alone .workspaces .tag { flex: none; padding: var(--openbelt-space-2xs) var(--openbelt-space-xs); border: 0.5px solid var(--openbelt-color-border-strong); border-radius: var(--openbelt-radius-full); corner-shape: round; background: var(--openbelt-color-subtle); color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); line-height: 1; }
 .alone .workspaces .tag.strong { border-color: var(--openbelt-color-primary); background: var(--openbelt-color-primary); color: var(--openbelt-color-on-primary); }
 .alone .workspaces label.pick input[type="radio"] { position: absolute; opacity: 0; pointer-events: none; }
-.alone .workspaces label.pick:has(input:focus-visible) { outline: 2px solid var(--openbelt-color-primary); outline-offset: -2px; }
+.alone .workspaces label.pick:has(input:focus-visible) { outline: var(--openbelt-focus-ring); outline-offset: -2px; }
 .alone .workspaces label.pick:not(:has(input:checked)) > .icon, .alone .workspaces label.pick:not(:has(input:checked)) .input { display: none; }
 .alone .workspaces label.pick .input { flex-basis: 100%; }
 .alone .workspaces .input, .alone .name-workspace .input { width: 100%; height: 44px; }
@@ -60,7 +60,7 @@ const WORKSPACE_PICK = `
 .alone .workspaces label.create-link { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 4px 2px; border: 0; background: none; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); cursor: pointer; transition: color 120ms ease; }
 .alone .workspaces label.create-link:hover { color: var(--openbelt-color-primary); }
 .alone .workspaces label.create-link input[type="radio"] { position: absolute; opacity: 0; pointer-events: none; }
-.alone .workspaces label.create-link:has(input:focus-visible) { outline: 2px solid var(--openbelt-color-primary); outline-offset: 2px; border-radius: var(--openbelt-radius-sm); }
+.alone .workspaces label.create-link:has(input:focus-visible) { outline: var(--openbelt-focus-ring); outline-offset: 2px; border-radius: var(--openbelt-radius-sm); }
 .alone .workspaces label.create-link > .plus-ic { display: inline-flex; width: 14px; height: 14px; flex: none; }
 .alone .workspaces label.create-link > .plus-ic .icon { width: 14px; height: 14px; }
 .alone .workspaces label.create-link > .check-ic, .alone .workspaces label.create-link > .input { display: none; }
@@ -143,110 +143,117 @@ export const workspacePickPage = (c: WorkspacePick) => {
     />`
 
   const wrap = (inner: SafeHtml): string =>
-    renderHtml(html`<!doctype html>
-      <html lang="en" data-theme="system">
-        <head>
-          <script>
-            ${rawHtml(THEME_SCRIPT)}
-          </script>
-          <meta charset="utf-8" />
-          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-          <meta name="referrer" content="same-origin" />
-          <title>
-            ${c.asking.kind === "agent" ? "Connect an agent" : "Your workspace"} · OpenBelt
-          </title>
-          <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-          <style>
-            ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CONSENT)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(WORKSPACE_PICK)}
-          </style>
-        </head>
-        <body>
-          <main class="alone" id="consent">
-            ${c.asking.kind === "agent" ? pairHtml(agentMarkHtml(c.asking.client.name, icon("bot")), OB_TILE, "arrowLeftRight") : ""}${inner}${FOOT_LOGO}
-          </main>
-          ${
-            c.asking.kind === "browser"
-              ? html`<div
-                    class="workspace-opening"
-                    hidden
-                    role="status"
-                    aria-label="Opening workspace"
-                  >
-                    <div class="workspace-opening-mark">${rawHtml(slotSvg)}</div>
-                    <div
-                      class="workspace-opening-progress"
-                      role="progressbar"
+    renderHtml(
+      html`<!doctype html>
+        <html lang="en" data-theme="system">
+          <head>
+            <script>
+              ${rawHtml(THEME_SCRIPT)}
+            </script>
+            <meta charset="utf-8" />
+            <meta
+              name="viewport"
+              content="width=device-width, initial-scale=1, viewport-fit=cover"
+            />
+            <meta name="referrer" content="same-origin" />
+            <title>
+              ${c.asking.kind === "agent" ? "Connect an agent" : "Your workspace"} · OpenBelt
+            </title>
+            <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+            <style>
+              ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CONSENT)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(WORKSPACE_PICK)}
+            </style>
+          </head>
+          <body>
+            <main class="alone" id="consent">
+              ${c.asking.kind === "agent" ? pairHtml(agentMarkHtml(c.asking.client.name, icon("bot")), OB_TILE, "arrowLeftRight") : ""}${inner}${FOOT_LOGO}
+            </main>
+            ${
+              c.asking.kind === "browser"
+                ? html`<div
+                      class="workspace-opening"
+                      hidden
+                      role="status"
                       aria-label="Opening workspace"
-                    ></div>
-                  </div>
-                  <script>
-                    const opening = document.querySelector(".workspace-opening")
-                    const forms = document.querySelectorAll("main form")
-                    for (const pick of forms)
-                      pick.addEventListener("submit", (event) => {
-                        event.preventDefault()
-                        if (!opening.hidden) return
-                        const row = event.submitter
-                        const origin = row?.dataset.workspaceOrigin
-                        opening.hidden = false
-                        for (const form of forms) form.inert = true
-                        requestAnimationFrame(() =>
-                          requestAnimationFrame(() => {
-                            if (origin) {
-                              location.assign(
-                                origin + "/?open=" + encodeURIComponent(pick.elements.form.value),
-                              )
-                              return
-                            }
-                            if (row?.name === "choice") {
-                              const chosen =
-                                pick.querySelector("input[data-chosen]") ??
-                                pick.appendChild(
-                                  Object.assign(document.createElement("input"), {
-                                    type: "hidden",
-                                    name: "choice",
-                                  }),
+                    >
+                      <div class="workspace-opening-mark">${rawHtml(slotSvg)}</div>
+                      <div
+                        class="workspace-opening-progress"
+                        role="progressbar"
+                        aria-label="Opening workspace"
+                      ></div>
+                    </div>
+                    <script>
+                      const opening = document.querySelector(".workspace-opening")
+                      const forms = document.querySelectorAll("main form")
+                      for (const pick of forms)
+                        pick.addEventListener("submit", (event) => {
+                          event.preventDefault()
+                          if (!opening.hidden) return
+                          const row = event.submitter
+                          const origin = row?.dataset.workspaceOrigin
+                          opening.hidden = false
+                          for (const form of forms) form.inert = true
+                          requestAnimationFrame(() =>
+                            requestAnimationFrame(() => {
+                              if (origin) {
+                                location.assign(
+                                  origin + "/?open=" + encodeURIComponent(pick.elements.form.value),
                                 )
-                              chosen.dataset.chosen = ""
-                              chosen.value = row.value
-                            }
-                            pick.submit()
-                          }),
-                        )
+                                return
+                              }
+                              if (row?.name === "choice") {
+                                const chosen =
+                                  pick.querySelector("input[data-chosen]") ??
+                                  pick.appendChild(
+                                    Object.assign(document.createElement("input"), {
+                                      type: "hidden",
+                                      name: "choice",
+                                    }),
+                                  )
+                                chosen.dataset.chosen = ""
+                                chosen.value = row.value
+                              }
+                              pick.submit()
+                            }),
+                          )
+                        })
+                      addEventListener("pageshow", () => {
+                        opening.hidden = true
+                        for (const form of forms) form.inert = false
                       })
-                    addEventListener("pageshow", () => {
-                      opening.hidden = true
-                      for (const form of forms) form.inert = false
-                    })
+                      document
+                        .querySelector("details.create-workspace")
+                        ?.addEventListener("toggle", (event) => {
+                          if (event.target.open) document.getElementById("workspace-name").focus()
+                        })
+                    </script>`
+                : html`<script>
                     document
-                      .querySelector("details.create-workspace")
-                      ?.addEventListener("toggle", (event) => {
-                        if (event.target.open) document.getElementById("workspace-name").focus()
-                      })
+                      .querySelector("input[name=choice][value=create]")
+                      ?.addEventListener("change", () =>
+                        document.getElementById("workspace-name")?.focus(),
+                      )
                   </script>`
-              : html`<script>
-                  document
-                    .querySelector("input[name=choice][value=create]")
-                    ?.addEventListener("change", () =>
-                      document.getElementById("workspace-name")?.focus(),
-                    )
-                </script>`
-          }
-        </body>
-      </html>`)
+            }
+          </body>
+        </html>`,
+    )
 
   // Nothing to pick from, in the browser: only the new workspace's name.
   if (c.asking.kind === "browser" && c.workspaces.length === 0 && c.colleagues.length === 0)
-    return wrap(html`${headingHtml("h1", "Name your workspace", null)} ${problem}
-      <form method="post" action="${action}" class="name-workspace">
-        ${hidden}<input type="hidden" name="choice" value="create" /><label
-          class="visually-hidden"
-          for="workspace-name"
-          >Workspace name</label
-        >${nameInput("workspace-name")}<button class="btn btn-primary" type="submit">
-          Continue
-        </button>
-      </form> `)
+    return wrap(
+      html`${headingHtml("h1", "Name your workspace", null)} ${problem}
+        <form method="post" action="${action}" class="name-workspace">
+          ${hidden}<input type="hidden" name="choice" value="create" /><label
+            class="visually-hidden"
+            for="workspace-name"
+            >Workspace name</label
+          >${nameInput("workspace-name")}<button class="btn btn-primary" type="submit">
+            Continue
+          </button>
+        </form> `,
+    )
 
   const currentId = c.asking.kind === "browser" ? c.asking.current : null
   const current = c.workspaces.find((o) => o.workspace.id === currentId)
@@ -364,12 +371,14 @@ export const workspacePickPage = (c: WorkspacePick) => {
             </details>
           </div>`
 
-    return wrap(html`${headingHtml("h1", "Choose workspace", null, { cls: "lead" })} ${problem}
-      <form method="post" action="${action}">
-        ${hidden}
-        <div class="workspaces">${lists(button)}</div>
-      </form>
-      ${createBlock} `)
+    return wrap(
+      html`${headingHtml("h1", "Choose workspace", null, { cls: "lead" })} ${problem}
+        <form method="post" action="${action}">
+          ${hidden}
+          <div class="workspaces">${lists(button)}</div>
+        </form>
+        ${createBlock} `,
+    )
   }
 
   // An agent's consent: a row only selects (a check shows which); Continue grants it.
@@ -418,18 +427,21 @@ export const workspacePickPage = (c: WorkspacePick) => {
   else if (!isLoopback(redirectHost) && redirectHost !== DEVICE_HOST)
     where.push(html`Sends you back to <code>${redirectHost}</code>`)
 
-  return wrap(html`${clientHead("Connect", client.name, where.length === 0 ? null : joinHtml(where, ". "))}
-    ${problem}
-    <form method="post" action="${action}">
-      ${hidden}
-      <div class="workspaces">${options}</div>
-      <div class="choose quiet">
-        <button class="btn btn-primary" type="submit" name="decision" value="allow">Continue</button
-        ><button class="btn btn-ghost" type="submit" name="decision" value="deny" formnovalidate>
-          Cancel
-        </button>
-      </div>
-    </form> `)
+  return wrap(
+    html`${clientHead("Connect", client.name, where.length === 0 ? null : joinHtml(where, ". "))}
+      ${problem}
+      <form method="post" action="${action}">
+        ${hidden}
+        <div class="workspaces">${options}</div>
+        <div class="choose quiet">
+          <button class="btn btn-primary" type="submit" name="decision" value="allow">
+            Continue</button
+          ><button class="btn btn-ghost" type="submit" name="decision" value="deny" formnovalidate>
+            Cancel
+          </button>
+        </div>
+      </form> `,
+  )
 }
 
 /** Create a workspace page (/start/new): picks Pro ($29/mo) when the person already holds their free Personal workspace. */
@@ -464,49 +476,51 @@ export const createWorkspacePage = (c: {
           <p class="plan-pick-desc">Up to 25 people, unlimited apps and 10 GB.<br />${freeNote}</p>
         </div>`
 
-  return renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="same-origin" />
-        <title>Create a workspace · OpenBelt</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        <style>
-          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(WORKSPACE_PICK)}${rawHtml(CREATE_WORKSPACE_CSS)}
-        </style>
-      </head>
-      <body>
-        <main class="alone" id="create">
-          ${headingHtml("h1", "Create a workspace", null)}${problem}
-          <form method="post" action="/start/new" class="ws-create-form">
-            <input type="hidden" name="form" value="${c.formToken}" />
-            <label class="ws-slug-wrap"
-              ><span class="ws-slug-label">Name</span
-              ><input
-                class="input"
-                id="workspace-name"
-                name="name"
-                value="${c.name}"
-                placeholder="my-team"
-                pattern="[a-z0-9][a-z0-9\\-]{0,39}"
-                autocomplete="off"
-                required
-                autofocus
-            /></label>
-            ${plan}
-            <button class="btn btn-primary" type="submit">
-              ${paid ? "Continue to Checkout · $29/mo" : "Create workspace"}
-            </button>
-            <a class="btn btn-ghost" href="${c.backHref}">Back</a>
-          </form>
-          ${FOOT_LOGO}
-        </main>
-      </body>
-    </html>`)
+  return renderHtml(
+    html`<!doctype html>
+      <html lang="en" data-theme="system">
+        <head>
+          <script>
+            ${rawHtml(THEME_SCRIPT)}
+          </script>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <meta name="referrer" content="same-origin" />
+          <title>Create a workspace · OpenBelt</title>
+          <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+          <style>
+            ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(WORKSPACE_PICK)}${rawHtml(CREATE_WORKSPACE_CSS)}
+          </style>
+        </head>
+        <body>
+          <main class="alone" id="create">
+            ${headingHtml("h1", "Create a workspace", null)}${problem}
+            <form method="post" action="/start/new" class="ws-create-form">
+              <input type="hidden" name="form" value="${c.formToken}" />
+              <label class="ws-slug-wrap"
+                ><span class="ws-slug-label">Name</span
+                ><input
+                  class="input"
+                  id="workspace-name"
+                  name="name"
+                  value="${c.name}"
+                  placeholder="my-team"
+                  pattern="[a-z0-9][a-z0-9\\-]{0,39}"
+                  autocomplete="off"
+                  required
+                  autofocus
+              /></label>
+              ${plan}
+              <button class="btn btn-primary" type="submit">
+                ${paid ? "Continue to Checkout · $29/mo" : "Create workspace"}
+              </button>
+              <a class="btn btn-ghost" href="${c.backHref}">Back</a>
+            </form>
+            ${FOOT_LOGO}
+          </main>
+        </body>
+      </html>`,
+  )
 }
 
 /** A trial workspace's claim link, opened signed in on the base host (trials.ts): one button makes it theirs. */
@@ -515,32 +529,34 @@ export const claimPage = (c: {
   readonly email: string
   readonly formToken: string
 }) =>
-  renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <title>Claim ${c.workspace} · OpenBelt</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        <style>
-          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CONSENT)}
-        </style>
-      </head>
-      <body>
-        <main class="alone" id="consent">
-          ${headingHtml("h1", `Claim ${c.workspace}`, sub(`Signed in as ${c.email}. You'll be its admin.`), { cls: "lead" })}
-          <form method="post" class="choose">
-            <input type="hidden" name="form" value="${c.formToken}" /><button
-              class="btn btn-primary"
-              type="submit"
-            >
-              Claim it
-            </button>
-          </form>
-          ${FOOT_LOGO}
-        </main>
-      </body>
-    </html>`)
+  renderHtml(
+    html`<!doctype html>
+      <html lang="en" data-theme="system">
+        <head>
+          <script>
+            ${rawHtml(THEME_SCRIPT)}
+          </script>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <title>Claim ${c.workspace} · OpenBelt</title>
+          <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+          <style>
+            ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(ALONE)}${rawHtml(CONSENT)}
+          </style>
+        </head>
+        <body>
+          <main class="alone" id="consent">
+            ${headingHtml("h1", `Claim ${c.workspace}`, sub(`Signed in as ${c.email}. You'll be its admin.`), { cls: "lead" })}
+            <form method="post" class="choose">
+              <input type="hidden" name="form" value="${c.formToken}" /><button
+                class="btn btn-primary"
+                type="submit"
+              >
+                Claim it
+              </button>
+            </form>
+            ${FOOT_LOGO}
+          </main>
+        </body>
+      </html>`,
+  )

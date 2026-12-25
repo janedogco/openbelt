@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema"
 import { RuleSet } from "./config.ts"
 
+export const deviceTargets = ["widget", "mac", "menubar"] as const
+
+export const DeviceTarget = Schema.Literals(deviceTargets)
+
+export type DeviceTarget = typeof DeviceTarget.Type
+
 export const AppFile = Schema.Struct({
   path: Schema.String.annotate({
     description: 'Path inside the app, e.g. "index.html" or "css/app.css"',
@@ -15,6 +21,10 @@ export const AppFile = Schema.Struct({
   file: Schema.optionalKey(Schema.String).annotate({
     description:
       "Instead of content or base64: the id of one of this app's stored files, whose bytes become this file, with no base64",
+  }),
+  blob: Schema.optionalKey(Schema.String).annotate({
+    description:
+      "Instead of content, base64, or file: the 64-character lowercase SHA-256 hex digest of a deploy blob pre-uploaded to /_deploy/<app>/blobs/<hash>",
   }),
 })
 
@@ -380,6 +390,51 @@ export const AppView = Schema.Literals(["private", "workspace", "public"])
 
 export type AppView = typeof AppView.Type
 
+export const AppLimitSource = Schema.Literals(["default", "override"])
+
+export type AppLimitSource = typeof AppLimitSource.Type
+
+export const AppLimitEntry = Schema.Struct({
+  bytes: Schema.Number,
+  source: AppLimitSource,
+})
+
+export type AppLimitEntry = typeof AppLimitEntry.Type
+
+export const AppLimitsOverride = Schema.Struct({
+  versionsMb: Schema.optionalKey(
+    Schema.NullOr(Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0))),
+  ),
+  maxFileMb: Schema.optionalKey(
+    Schema.NullOr(Schema.Number.check(Schema.isFinite(), Schema.isGreaterThan(0))),
+  ),
+  dataMb: Schema.optionalKey(
+    Schema.NullOr(Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0))),
+  ),
+  inlineMb: Schema.optionalKey(
+    Schema.NullOr(Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0))),
+  ),
+})
+
+export type AppLimitsOverride = typeof AppLimitsOverride.Type
+
+export const AppLimitsView = Schema.Struct({
+  versions: AppLimitEntry,
+  maxFile: AppLimitEntry,
+  data: AppLimitEntry,
+  inline: AppLimitEntry,
+})
+
+export type AppLimitsView = typeof AppLimitsView.Type
+
+export const AppStorageView = Schema.Struct({
+  inlineBytes: Schema.Number,
+  externalBytes: Schema.Number,
+  retainedBytes: Schema.Number,
+})
+
+export type AppStorageView = typeof AppStorageView.Type
+
 export const AppInfo = Schema.Struct({
   app: Schema.String,
   title: Schema.NullOr(Schema.String).annotate({
@@ -406,6 +461,14 @@ export const AppInfo = Schema.Struct({
   deployedAt: Schema.NullOr(Schema.String),
   promotedAt: Schema.NullOr(Schema.String),
   files: Schema.Array(Schema.String),
+  storage: Schema.optionalKey(AppStorageView).annotate({
+    description:
+      "Bytes held by this app's retained deploy versions: inline in SQLite, external in the file store, and their sum",
+  }),
+  limits: Schema.optionalKey(AppLimitsView).annotate({
+    description:
+      "Effective byte caps for this app's deployed versions, single deployed file, SQLite data, and inline SQLite blobs (0 means unlimited where allowed), each marked default or override",
+  }),
   uploads: Schema.optionalKey(
     Schema.Struct({
       count: Schema.Number,

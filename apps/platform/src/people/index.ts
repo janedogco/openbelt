@@ -35,6 +35,7 @@ export const openPeople = Effect.fn("People.open")(function* (
   onTokenRevoked?: (tokenId: string) => Effect.Effect<void, never, HoldingTurn>,
   localAdmin: string | null = null,
   workspaceId?: string,
+  tokenCacheEpoch?: () => number,
 ) {
   const store = yield* openStore({
     storage,
@@ -49,7 +50,7 @@ export const openPeople = Effect.fn("People.open")(function* (
   })
 
   const groups = openGroups(store)
-  const tokens = openTokens(store, onTokenRevoked)
+  const tokens = openTokens(store, onTokenRevoked, tokenCacheEpoch)
   const admission = openAdmission(store, tokens)
   const avatars = openAvatars(store)
   const routes = openRoutes(store, groups, tokens, avatars)

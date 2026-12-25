@@ -1,3 +1,4 @@
+import { deviceSettings } from "../home/devices.ts"
 import baseCss from "../../../../../brand/css/base.css" with { type: "text" }
 import componentsCss from "../../../../../brand/css/components.css" with { type: "text" }
 import logoCss from "../../../../../brand/css/logo.css" with { type: "text" }
@@ -12,11 +13,7 @@ import {
 } from "../../lib/ai-shared.ts"
 import { renderClient } from "@openbelt/client/inline"
 import aiConnectScriptSource from "@openbelt/client/pages-ai-connect.browser.js" with { type: "text" }
-import devicesScriptSource from "@openbelt/client/pages-devices.browser.js" with { type: "text" }
-import { colorOfName } from "../../lib/colors.ts"
-import { DESKTOP_DOWNLOAD_ROUTE, downloadsEnabled } from "../../lib/downloads.ts"
 import { connectionsEnabled } from "../../lib/features.ts"
-import { type Device, type DeviceInstall, DEVICE_ONLINE_MS } from "../../auth/devices.ts"
 import { FAVICON_URL } from "../ui/favicon.ts"
 import { FONTS_CSS } from "../ui/fonts.ts"
 import {
@@ -32,15 +29,12 @@ import {
   type You,
 } from "../home/index.ts"
 import { html, rawHtml, renderHtml, type SafeHtml } from "../ui/html.ts"
-import type { SettingsAction } from "@openbelt/model"
 import { PWA_HEAD } from "../ui/pwa.ts"
 import { THEME_SCRIPT } from "../ui/theme.ts"
 import { frame } from "./layout.ts"
 import {
   agentMarkHtml,
-  ago,
   FOOT_LOGO,
-  form,
   noticeHtml,
   OB_TILE,
   pairHtml,
@@ -48,7 +42,7 @@ import {
   toastHtml,
 } from "./shared.ts"
 import { ALONE, CLIENT_HEAD_CSS, OUTCOME } from "./styles.ts"
-import type { AiConnectView, AiSummary, DevicesData, Notice, SettingsTop } from "./types.ts"
+import type { AiConnectView, AiSummary, Notice, SettingsTop } from "./types.ts"
 
 const YOU_CSS = `
 .you-list .setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--openbelt-space-md); min-height: 56px; }
@@ -56,7 +50,6 @@ const YOU_CSS = `
 .you-list .avatar-wrap .avatar { --size: 40px; font-size: 14px; }
 .you-list .gline { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
 .you-list { margin-top: 0; }
-.you-list:focus { outline: none; }
 .you-list .conn > div { display: grid; gap: 2px; }
 .you-list .theme-cards-row { display: block; padding-top: 14px; padding-bottom: 16px; }
 .theme-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
@@ -149,7 +142,7 @@ const AI_CONNECT_CSS = `${AI_CHIP_CSS}
 .dir-pick button:hover { background: var(--openbelt-color-border); }
 .dir-pick button:active { transform: scale(0.97); }
 .dir-pick button:disabled { opacity: 0.55; cursor: progress; }
-.dir-pick button:focus-visible { outline: 2px solid var(--openbelt-color-primary); outline-offset: 2px; }
+.dir-pick button:focus-visible { outline: var(--openbelt-focus-ring); outline-offset: 2px; }
 .dir-pick button > .icon { position: absolute; top: 14px; right: 12px; width: 16px; height: 16px; color: var(--openbelt-color-muted); opacity: 0; transform: translateX(-4px); transition: opacity var(--openbelt-duration) var(--openbelt-ease), transform var(--openbelt-duration) var(--openbelt-ease); }
 .dir-pick button:hover > .icon, .dir-pick button:focus-visible > .icon { opacity: 1; transform: none; }
 .dir-pick-meta { display: grid; gap: 1px; min-width: 0; }
@@ -342,7 +335,7 @@ const youList = (
           "AI",
           html`<span class="gline"
             ><span class="v">${aiLabel}</span
-            ><a href="/_ai/connect">${aiActive !== null ? "Manage" : "Connect"}</a></span
+            ><a href="/connections?tab=ai">${aiActive !== null ? "Manage" : "Connect"}</a></span
           >`,
           "Provider for Studio and AI apps",
         )
@@ -381,228 +374,32 @@ const youList = (
     }`
 }
 
-const DEVICES_CSS = `
-.you-list.dv-list { display: grid; gap: var(--openbelt-space-md); margin-top: 0; }
-.dv-list .list { margin: 0; }
-.dv-list .setting { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--openbelt-space-md); min-height: 56px; }
-.dv-list .dv-head { background: var(--openbelt-color-subtle); }
-.dv-list .t { display: grid; gap: 2px; min-width: 0; }
-.dv-list .t b { font-weight: 550; overflow-wrap: anywhere; }
-.dv-list .t .small { color: var(--openbelt-color-muted); display: inline-flex; align-items: center; gap: 6px; }
-.dv-ic { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: var(--openbelt-color-neutral); color: var(--openbelt-color-primary); }
-.dv-ic .icon { width: 20px; height: 20px; }
-.dv-list .app-tile { --size: 32px; }
-.dv-dot { width: 7px; height: 7px; border-radius: 50%; corner-shape: round; background: var(--openbelt-color-success); flex: none; }
-.dv-dot.off { background: var(--openbelt-color-border-strong); }
-.dv-act { display: inline-flex; gap: 8px; align-items: center; justify-content: flex-end; }
-.dv-act form { margin: 0; }
-.dv-del { color: var(--openbelt-color-muted); }
-.dv-del:hover, .dv-del:focus-visible { color: var(--openbelt-color-error); background: color-mix(in srgb, var(--openbelt-color-error) 10%, transparent); }
-.dv-foot { margin: var(--openbelt-space-xs) 0 0; }
-.dv-pop { margin: 0; inset: auto; width: 300px; max-width: calc(100vw - 32px); max-height: min(420px, 70vh); overflow: auto; padding: 6px; border: 1px solid var(--openbelt-color-border-strong); border-radius: 12px; background: var(--openbelt-color-surface); color: var(--openbelt-color-primary); box-shadow: 0 12px 32px rgb(0 0 0 / 0.28); }
-.dv-pop:popover-open { display: grid; gap: 2px; }
-.dv-pop .dv-find { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; margin-bottom: 4px; border-radius: 8px; background: var(--openbelt-color-subtle); color: var(--openbelt-color-muted); }
-.dv-pop .dv-find .icon { width: 15px; height: 15px; flex: none; }
-.dv-pop .dv-find input { flex: 1; min-width: 0; border: 0; background: none; color: var(--openbelt-color-primary); font: var(--openbelt-type-body-sm); outline: none; }
-.dv-pop form { margin: 0; }
-.dv-pop .it { display: flex; width: 100%; align-items: center; gap: 10px; padding: 7px 8px; border: 0; border-radius: 8px; background: none; color: inherit; font: var(--openbelt-type-label); text-align: left; cursor: pointer; }
-.dv-pop .it:hover, .dv-pop .it:focus-visible { background: var(--openbelt-color-subtle); outline: none; }
-.dv-pop .it:active { transform: translateY(1px); }
-.dv-pop .it[aria-busy="true"] { opacity: 0.6; pointer-events: none; }
-.dv-pop .it .app-tile { --size: 22px; border-radius: 6px; }
-.dv-pop .it .grow { flex: 1; overflow-wrap: anywhere; }
-.dv-pop .it .small { color: var(--openbelt-color-muted); font-weight: 400; }
-.dv-pop .dv-empty { padding: 7px 8px; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
-@media (max-width: 600px) {
-  .dv-list .setting.dv-head, .dv-list .setting.dv-get { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
-  .dv-list .setting.dv-head .dv-act, .dv-list .setting.dv-get .dv-act { grid-column: 1 / -1; justify-content: flex-start; }
-  .dv-list .setting.dv-head .dv-act { justify-content: space-between; }
-  .dv-list .setting { gap: var(--openbelt-space-sm); }
-}
-`
-
-const PLATFORMS = new Map([
-  ["darwin", "macOS"],
-  ["linux", "Linux"],
-  ["win32", "Windows"],
-])
-
-const macLink = (cls: string) =>
-  html`<a class="btn ${cls}" href="${DESKTOP_DOWNLOAD_ROUTE}"
-    >${icon("download")}Download for Mac</a
-  >`
-
-const devicesList = (data: DevicesData, now = Date.now()): SafeHtml => {
-  const apps = new Map(data.apps.map((a) => [a.name, a]))
-
-  const tile = (name: string): SafeHtml => {
-    const a = apps.get(name)
-
-    return html`<span
-      class="app-tile"
-      style="--tile:${a?.color ?? colorOfName(name)}"
-      aria-hidden="true"
-      >${a?.icon !== null && a?.icon !== undefined ? rawHtml(a.icon) : name.charAt(0)}</span
-    >`
-  }
-
-  const post = (
-    fields: Readonly<Record<string, string>>,
-    action: SettingsAction,
-    inner: SafeHtml,
-  ) => form(action, data.formToken, fields, inner, "")
-
-  const card = (d: Device): SafeHtml => {
-    const online = now - new Date(d.seen).getTime() < DEVICE_ONLINE_MS
-    const os = PLATFORMS.get(d.platform) ?? d.platform
-    const has = new Set(d.installs.map((i) => i.app))
-    const pop = `dv-add-${d.id}`
-    const addable = data.apps.filter((a) => !has.has(a.name))
-
-    const items = addable.map((a) =>
-      post(
-        { device: d.id, app: a.name, want: "1" },
-        "devices/want",
-        html`<button class="it" type="submit" data-name="${a.name.toLowerCase()}">
-          ${tile(a.name)}<span class="grow">${a.name}</span><span class="small">Install</span>
-        </button>`,
-      ),
-    )
-
-    const menu = html`<div class="dv-pop" id="${pop}" popover>
-      ${
-        addable.length > 6
-          ? html`<label class="dv-find"
-              >${icon("search")}<input
-                type="search"
-                placeholder="Find an app"
-                autocomplete="off"
-                aria-label="Find an app"
-            /></label>`
-          : ""
-      }${items.length === 0 ? html`<p class="dv-empty">Every app is on it.</p>` : items}
-    </div>`
-
-    const row = (i: DeviceInstall): SafeHtml => {
-      const installed = i.state === "installed"
-      const said = !i.want ? "Removing…" : installed ? "" : `Approve on ${d.name}`
-
-      const right = !i.want
-        ? html``
-        : post(
-            { device: d.id, app: i.app, want: "0" },
-            "devices/want",
-            html`<button class="btn ${installed ? "btn-secondary" : "btn-ghost"}" type="submit">
-              ${installed ? "Remove" : "Cancel"}
-            </button>`,
-          )
-
-      return html`<div
-        class="setting"
-        ${
-          !i.want || !installed
-            ? html` data-pending="1" data-pending-app="${i.app}"
-              data-pending-want="${i.want ? "1" : "0"}"`
-            : ""
-        }
-      >
-        ${tile(i.app)}
-        <div class="t">
-          <b>${i.app}</b>${said === "" ? "" : html`<span class="small">${said}</span>`}
-        </div>
-        <span class="dv-act">${right}</span>
-      </div>`
-    }
-
-    return html`<div class="list" data-device="${d.id}">
-      <div class="setting dv-head">
-        <span class="dv-ic">${icon(d.platform === "darwin" ? "laptop" : "monitor")}</span>
-        <div class="t">
-          <b>${d.name}</b
-          ><span class="small"
-            ><span class="dv-dot${online ? "" : " off"}"></span>${os} ·
-            ${online ? "Online" : `Last seen ${ago(d.seen, now)}`}</span
-          >
-        </div>
-        <span class="dv-act"
-          ><button
-            class="btn btn-secondary"
-            type="button"
-            popovertarget="${pop}"
-            aria-haspopup="menu"
-          >
-            ${icon("plus")}Add app</button
-          >${menu}${post(
-            { device: d.id },
-            "devices/forget",
-            html`<button
-              class="btn btn-ghost btn-square dv-del"
-              type="submit"
-              aria-label="Remove ${d.name}"
-              title="Remove device"
-            >
-              ${icon("trash")}
-            </button>`,
-          )}</span
-        >
-      </div>
-      ${d.installs.map(row)}
-    </div>`
-  }
-
-  const emptyAction = downloadsEnabled()
-    ? html`<span class="dv-act">${macLink("btn-primary")}</span>`
-    : ""
-
-  const footAction = downloadsEnabled()
-    ? html`<div class="dv-foot">${macLink("btn-secondary")}</div>`
-    : ""
-
-  return html`<section
-    id="devices"
-    class="dv-list you-list"
-    aria-label="Devices"
-    data-form="${data.formToken}"
-  >
-    ${
-      data.devices.length === 0
-        ? html`<div class="list">
-            <div class="setting dv-get">
-              <span class="dv-ic">${icon("laptop")}</span>
-              <div class="t">
-                <b>OpenBelt Desktop</b
-                ><span class="small">Install apps on your Mac (Apple Silicon)</span>
-              </div>
-              ${emptyAction}
-            </div>
-          </div>`
-        : html`${data.devices.map(card)}${footAction}`
-    }
-  </section>`
-}
-
-/** Settings › Devices (/settings/devices): a card per computer, with its apps (Remove, or waiting for approval there) and Add app. */
-export const devicesSettingsPage = (
+export const deviceSettingsPage = (
   workspace: string,
   top: SettingsTop,
   admin: boolean,
-  data: DevicesData,
-  notice: Notice | null = null,
+  ...args: Parameters<typeof deviceSettings>
 ) =>
   frame({
     title: `Devices · ${workspace} · OpenBelt`,
-    css: `${YOU_CSS}${DEVICES_CSS}`,
     top,
     workspace,
     nav: admin ? "admin" : "member",
     here: "devices",
-    body: html`<div class="top">
-        <div class="head">${headingHtml("h1", "Devices")}</div>
-        ${saidHtml(notice, "")}
-      </div>
-      ${devicesList(data)}`,
+    css:
+      YOU_CSS +
+      `
+.device-heading{display:flex;align-items:center;gap:10px;margin:24px 0 12px}
+.device-heading h2{font:var(--openbelt-type-label);font-size:18px}
+.device-heading .btn{margin-left:auto}
+[data-device-list] p,[data-device-count]{color:var(--openbelt-color-muted)}
+[data-device-list] .setting a{color:inherit;font-weight:550;overflow-wrap:anywhere}
+[data-device-list] .list:empty{display:none}
+`,
+    body: html`<div class="top"><div class="head">${headingHtml("h1", "Devices")}</div></div>
+      ${deviceSettings(...args)}`,
     address: "",
-    script: devicesScriptSource,
+    script: "",
   })
 
 /** Settings › Appearance (/settings/appearance): System, Light and Dark theme cards. */
@@ -808,7 +605,7 @@ export const aiConnectPage = (workspace: string, view: AiConnectView) => {
                   >`
                 : ""
             }<a class="btn btn-ghost" href="${changeHref}">Change</a
-            ><button class="btn btn-ghost" type="button" id="disconnect">Disconnect</button>
+            >${isWorkspace ? html`<button class="btn btn-ghost" type="button" id="disconnect">Disconnect</button>` : html`<a class="btn btn-ghost" href="/connections?tab=ai">Manage accounts</a>`}
           </div>
           ${FOOT_LOGO}
         </main>`
@@ -973,27 +770,29 @@ export const aiConnectPage = (workspace: string, view: AiConnectView) => {
     __AI_ERR_ICON__: JSON.stringify(renderHtml(icon("circleX"))),
   })
 
-  return renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="same-origin" />
-        <title>${isWorkspace ? "Workspace AI" : "Connect AI"} · ${workspace} · OpenBelt</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        ${rawHtml(PWA_HEAD)}
-        <style>
-          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(logoCss)}${rawHtml(AGENT_MARK_CSS)}${rawHtml(ALONE)}${rawHtml(OUTCOME)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(AI_CONNECT_CSS)}
-        </style>
-      </head>
-      <body>
-        ${body}
-        <script>
-          ${rawHtml(script)}
-        </script>
-      </body>
-    </html>`)
+  return renderHtml(
+    html`<!doctype html>
+      <html lang="en" data-theme="system">
+        <head>
+          <script>
+            ${rawHtml(THEME_SCRIPT)}
+          </script>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <meta name="referrer" content="same-origin" />
+          <title>${isWorkspace ? "Workspace AI" : "Connect AI"} · ${workspace} · OpenBelt</title>
+          <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+          ${rawHtml(PWA_HEAD)}
+          <style>
+            ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(logoCss)}${rawHtml(AGENT_MARK_CSS)}${rawHtml(ALONE)}${rawHtml(OUTCOME)}${rawHtml(CLIENT_HEAD_CSS)}${rawHtml(AI_CONNECT_CSS)}
+          </style>
+        </head>
+        <body>
+          ${body}
+          <script>
+            ${rawHtml(script)}
+          </script>
+        </body>
+      </html>`,
+  )
 }

@@ -3,7 +3,6 @@ import { headingHtml, icon, sub } from "../home/index.ts"
 import { html } from "../ui/html.ts"
 import { catalogEntries, type Provider, providerById } from "../../connections/providers.ts"
 import { appSteps, clientFields } from "./connection.ts"
-import { connectionsImportPage } from "./connections-import.ts"
 import { groupsPage } from "./groups.ts"
 import { shell } from "./layout.ts"
 import { peoplePage, syncPage } from "./people.ts"
@@ -280,7 +279,6 @@ export const workspaceSettingsPage = (
         status: 200,
       }),
       catalog: () => ({ html: catalogPage(workspace, top, data), status: 200 }),
-      import: () => ({ html: connectionsImportPage(workspace, top, data, formToken), status: 200 }),
       address: () => ({
         html: addressPage(workspace, top, formToken, notice, fields),
         status: 200,

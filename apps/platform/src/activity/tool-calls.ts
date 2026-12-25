@@ -551,6 +551,11 @@ export const openToolCalls = Effect.fn("ToolCalls.open")(function* (
   if (credentialColumn?.n === 0)
     yield* sql.exec("ALTER TABLE tool_calls ADD COLUMN credential TEXT NOT NULL DEFAULT ''")
 
+  yield* sql.exec("CREATE INDEX IF NOT EXISTS tool_calls_at ON tool_calls (at)")
+  yield* sql.exec("CREATE INDEX IF NOT EXISTS tool_calls_credential ON tool_calls (credential, at)")
+  yield* sql.exec("CREATE INDEX IF NOT EXISTS tool_calls_person ON tool_calls (person, id DESC)")
+  yield* sql.exec("CREATE INDEX IF NOT EXISTS tool_calls_app ON tool_calls (app, id DESC)")
+
   const record = Effect.fn("ToolCalls.record")(function* (call: ToolCall) {
     yield* sql.exec(
       `INSERT INTO tool_calls (at, trace, person, client, session, credential, tool, app, args, outcome, ms, error)
@@ -604,24 +609,44 @@ export const openToolCalls = Effect.fn("ToolCalls.open")(function* (
     }
   })
 
-  const list = (filter: ActivityFilter) =>
-    rows<Row>(
+  const list = (filter: ActivityFilter) => {
+    const clauses: Array<string> = []
+    const bindings: Array<string | number | null> = []
+
+    if (filter.person !== undefined) {
+      clauses.push("person = ?")
+      bindings.push(filter.person)
+    }
+
+    if (filter.credential !== undefined) {
+      clauses.push("credential = ?")
+      bindings.push(filter.credential)
+    }
+
+    if (filter.app !== undefined) {
+      clauses.push("app = ?")
+      bindings.push(filter.app)
+    }
+
+    if (filter.tool !== undefined) {
+      clauses.push("tool = ?")
+      bindings.push(filter.tool)
+    }
+
+    if (filter.outcome !== undefined) {
+      clauses.push("outcome = ?")
+      bindings.push(filter.outcome)
+    }
+
+    const where = clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")} `
+
+    return rows<Row>(
       `SELECT at, trace, person, client, session, credential, tool, app, args, outcome, ms, error FROM tool_calls
-       WHERE (? IS NULL OR person = ?) AND (? IS NULL OR credential = ?) AND (? IS NULL OR app = ?)
-         AND (? IS NULL OR tool = ?) AND (? IS NULL OR outcome = ?)
-       ORDER BY id DESC LIMIT ?`,
-      filter.person ?? null,
-      filter.person ?? null,
-      filter.credential ?? null,
-      filter.credential ?? null,
-      filter.app ?? null,
-      filter.app ?? null,
-      filter.tool ?? null,
-      filter.tool ?? null,
-      filter.outcome ?? null,
-      filter.outcome ?? null,
+       ${where}ORDER BY id DESC LIMIT ?`,
+      ...bindings,
       filter.limit,
     )
+  }
 
   return { record, list }
 })

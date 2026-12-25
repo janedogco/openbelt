@@ -1,3 +1,4 @@
+import widgetPreview from "./widget-preview.html" with { type: "text" }
 import type * as Runtime from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import { HttpServerRequest } from "effect/http/HttpServerRequest"
@@ -560,10 +561,34 @@ export const openHttpHandlers = (base: AppBase, deps: HttpHandlersDeps) => {
     const data = yield* dataOf(env)
     const version = target.kind === "env" ? target.version : versions.liveName()
 
-    if (path === "_shot" && target.kind === "live") return yield* shot(query)
+    const callerOrigin = request.headers["x-openbelt-origin"]
+
+    if (path === "_shot" && target.kind === "live") return yield* shot(query, callerOrigin)
 
     if ((path === "_og" || path === "_og.png") && target.kind === "live")
-      return yield* linkPreview(path === "_og.png", query, "workspace")
+      return yield* linkPreview(path === "_og.png", query, "workspace", callerOrigin)
+
+    if (path === "_widget-preview") {
+      const files = version === undefined ? undefined : (yield* versions.get(version))?.files
+      const source = files?.has("widget.json") ? "static" : "query"
+
+      if (source === "query" && !files?.has("functions/widget.js"))
+        return failure(
+          404,
+          "missing",
+          "Add widget.json or functions/widget.js to preview an iPhone widget",
+          trace,
+        )
+
+      return HttpServerResponse.text(widgetPreview.replace("WIDGET_SOURCE", source), {
+        contentType: "text/html; charset=utf-8",
+        headers: {
+          "cache-control": "no-store",
+          "content-security-policy":
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'",
+        },
+      })
+    }
 
     if (path === "_log") {
       return yield* browserLog(env === undefined ? "live" : `preview ${env}`, trace)

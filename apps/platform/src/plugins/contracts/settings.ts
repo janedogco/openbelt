@@ -2,7 +2,7 @@ import type * as Effect from "effect/Effect"
 import type * as HttpServerResponse from "effect/http/HttpServerResponse"
 import type { Json, Plan, Refused, Viewer, Workspace } from "@openbelt/model"
 
-type SettingsSlotGlyph = "creditCard" | "shield" | "settings"
+type SettingsSlotGlyph = "creditCard" | "shield" | "settings" | "workflow"
 
 type SettingsSlotNav = {
   readonly place: `slot:${string}`
@@ -43,6 +43,7 @@ type SettingsFrameSpec = {
   readonly nav: "none" | "member" | "admin"
   readonly here: `slot:${string}`
   readonly bodyHtml: string
+  readonly actionHtml?: string | undefined
   readonly address: string
   readonly script: string
 }

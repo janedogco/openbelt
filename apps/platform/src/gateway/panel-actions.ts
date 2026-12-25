@@ -1,3 +1,4 @@
+import { DeviceTarget } from "../lib/device-apps.ts"
 import { cappedBody } from "../objects/app/index.ts"
 import { AppCategory } from "@openbelt/model/categories"
 import { appUrl } from "@openbelt/model/hosts"
@@ -22,7 +23,28 @@ const historyEnv = (email: string, app: string) =>
 
 const DeleteAsk = Schema.fromJsonString(Schema.Struct({ form: Schema.String }))
 
-const PinAsk = Schema.fromJsonString(Schema.Struct({ form: Schema.String, pinned: Schema.Boolean }))
+const TrashRestoreAsk = Schema.fromJsonString(
+  Schema.Struct({
+    form: Schema.String,
+    id: Schema.String,
+    as: Schema.optionalKey(Schema.String),
+  }),
+)
+
+const TrashPurgeAsk = Schema.fromJsonString(
+  Schema.Struct({
+    form: Schema.String,
+    id: Schema.String,
+  }),
+)
+
+const PinAsk = Schema.fromJsonString(
+  Schema.Struct({
+    form: Schema.String,
+    pinned: Schema.Boolean,
+    target: Schema.optionalKey(DeviceTarget),
+  }),
+)
 
 const ClassifyAsk = Schema.fromJsonString(
   Schema.Struct({
@@ -35,7 +57,7 @@ const ClassifyAsk = Schema.fromJsonString(
 )
 
 export const openGatewayPanelActions = (ctx: GatewayContext) => {
-  const { apps, workspaces, session } = ctx
+  const { apps, workspaces, session, runOperation } = ctx
 
   /**
    * From the panel's History, by the app's owner or a workspace admin: an earlier version run as it is in the viewer's own
@@ -175,14 +197,114 @@ export const openGatewayPanelActions = (ctx: GatewayContext) => {
       .getByName(workspace.id)
       .deleteApp(name, viewer, trace)
       .pipe(
-        Effect.map((deleted) => json({ deleted: deleted.name, trace })),
+        Effect.map((deleted) =>
+          json({ deleted: deleted.name, id: deleted.id, purgeAt: deleted.purgeAt, trace }),
+        ),
         Effect.catchTags({
           Refused: (e) => Effect.succeed(json({ error: e.message, code: "denied", trace }, 403)),
         }),
       )
   })
 
-  /** POST /a/<app>/_pin from the sidebar, card menu, or app frame dropdown: pin or unpin an app in the viewer's sidebar. */
+  /** POST /_trash/restore from the Apps page or Undo toast: restore a soft-deleted app from Trash. */
+  const appRestored = Effect.fn("gateway.appRestored")(function* (
+    workspace: Workspace,
+    url: URL,
+    viewer: Viewer | null,
+    trace: string,
+  ) {
+    const request = yield* HttpServerRequest
+    const crossed = crossOrigin(request.headers, url.origin)
+
+    if (viewer === null || crossed !== undefined || request.headers["origin"] === undefined)
+      return json(
+        {
+          error: `Restore an app from OpenBelt on ${url.host}, signed in.`,
+          code: "denied",
+          trace,
+        },
+        403,
+      )
+
+    const body = yield* cappedBody(request, 1024)
+
+    if (body.kind !== "read")
+      return json({ error: "The request is too large.", code: "invalid", trace }, 400)
+
+    const asked = Schema.decodeUnknownOption(TrashRestoreAsk)(new TextDecoder().decode(body.bytes))
+
+    if (Option.isNone(asked))
+      return json(
+        { error: 'Send {"form": "<token>", "id": "<app id or name>"}.', code: "invalid", trace },
+        400,
+      )
+
+    if (asked.value.form !== (yield* session.formToken(viewer.email, url.host)))
+      return json({ error: "Reload the page and try again.", code: "denied", trace }, 403)
+
+    const answer = yield* runOperation(
+      workspace,
+      viewer,
+      "app_restore",
+      asked.value.as === undefined
+        ? { app: asked.value.id }
+        : { app: asked.value.id, as: asked.value.as },
+      trace,
+      url.origin,
+    )
+
+    return json(answer.body, answer.status)
+  })
+
+  /** POST /_trash/purge from the Trash tab: permanently destroy a soft-deleted app right now. */
+  const appPurged = Effect.fn("gateway.appPurged")(function* (
+    workspace: Workspace,
+    url: URL,
+    viewer: Viewer | null,
+    trace: string,
+  ) {
+    const request = yield* HttpServerRequest
+    const crossed = crossOrigin(request.headers, url.origin)
+
+    if (viewer === null || crossed !== undefined || request.headers["origin"] === undefined)
+      return json(
+        {
+          error: `Permanently delete an app from OpenBelt on ${url.host}, signed in.`,
+          code: "denied",
+          trace,
+        },
+        403,
+      )
+
+    const body = yield* cappedBody(request, 1024)
+
+    if (body.kind !== "read")
+      return json({ error: "The request is too large.", code: "invalid", trace }, 400)
+
+    const asked = Schema.decodeUnknownOption(TrashPurgeAsk)(new TextDecoder().decode(body.bytes))
+
+    if (Option.isNone(asked))
+      return json(
+        { error: 'Send {"form": "<token>", "id": "<app id or name>"}.', code: "invalid", trace },
+        400,
+      )
+
+    if (asked.value.form !== (yield* session.formToken(viewer.email, url.host)))
+      return json({ error: "Reload the page and try again.", code: "denied", trace }, 403)
+
+    const answer = yield* runOperation(
+      workspace,
+      viewer,
+      "app_purge",
+      { app: asked.value.id, confirm: asked.value.id },
+      trace,
+      url.origin,
+    )
+
+    return json(answer.body, answer.status)
+  })
+
+  /** POST /a/<app>/_pin from the launcher to star or unstar an app. */
   const appPinned = Effect.fn("gateway.appPinned")(function* (
     workspace: Workspace,
     url: URL,
@@ -196,7 +318,7 @@ export const openGatewayPanelActions = (ctx: GatewayContext) => {
     if (viewer === null || crossed !== undefined || request.headers["origin"] === undefined)
       return json(
         {
-          error: `Pin an app from OpenBelt on ${url.host}, signed in.`,
+          error: `Star an app from OpenBelt on ${url.host}, signed in.`,
           code: "denied",
           trace,
         },
@@ -222,6 +344,22 @@ export const openGatewayPanelActions = (ctx: GatewayContext) => {
 
     if (asked.value.form !== (yield* session.formToken(viewer.email, url.host)))
       return json({ error: "Reload the page and try again.", code: "denied", trace }, 403)
+
+    if (asked.value.target) {
+      return yield* runOperation(
+        workspace,
+        viewer,
+        "app_device",
+        { app: name, target: asked.value.target, added: asked.value.pinned },
+        trace,
+        url.origin,
+      ).pipe(
+        Effect.map((answer) => json(answer.body, answer.status)),
+        Effect.catchTags({
+          Refused: (e) => Effect.succeed(json({ error: e.message, code: "denied", trace }, 403)),
+        }),
+      )
+    }
 
     return yield* workspaces
       .getByName(workspace.id)
@@ -292,6 +430,8 @@ export const openGatewayPanelActions = (ctx: GatewayContext) => {
   return {
     versionChanged,
     appDeleted,
+    appRestored,
+    appPurged,
     appPinned,
     appClassified,
   }

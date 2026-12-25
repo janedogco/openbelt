@@ -527,6 +527,119 @@ export const publicDenial = (failed: string): Denial => ({
   chain: false,
 })
 
+/** What someone on the public host is told when they may not do something, in the page: the rule and its fix are for whoever builds it. */
+export const VISITORS_CANT = {
+  read: "Visitors can't see this.",
+  create: "Visitors can't add here.",
+  update: "Visitors can't edit this.",
+  delete: "Visitors can't delete this.",
+} satisfies { readonly [op in RuleOp]: string }
+
+/** Whether `node` is who wrote a document, or its id: never null, so never the `me` of someone who isn't signed in. */
+const isNamed = (node: Node) =>
+  node.kind === "id" ||
+  (node.kind === "field" &&
+    (node.of.kind === "doc" || node.of.kind === "newDoc") &&
+    node.name !== "data")
+
+/** What `node` is for someone not signed in, whatever the document: undefined when it depends on the document. */
+const signedOut = (node: Node): Json | undefined => {
+  switch (node.kind) {
+    case "value":
+      return node.value
+    case "me":
+      return null
+    case "signedIn":
+      return false
+    case "groups":
+      return []
+    case "id":
+    case "doc":
+    case "newDoc":
+      return undefined
+    case "field": {
+      const of = signedOut(node.of)
+
+      return of === undefined ? undefined : fieldOf(of, node.name)
+    }
+
+    case "get": {
+      const id = signedOut(node.id)
+
+      // evaluate() looks nothing up for an id that isn't text or a number.
+      return id === undefined || Predicate.isString(id) || Predicate.isNumber(id) ? undefined : null
+    }
+
+    case "not": {
+      const of = signedOut(node.of)
+
+      return of === undefined ? undefined : !truthy(of)
+    }
+  }
+
+  const left = signedOut(node.left)
+  const right = signedOut(node.right)
+  const both = left !== undefined && right !== undefined
+
+  switch (node.kind) {
+    case "&&":
+      if ((left !== undefined && !truthy(left)) || (right !== undefined && !truthy(right)))
+        return false
+
+      return both ? true : undefined
+    case "||":
+      if ((left !== undefined && truthy(left)) || (right !== undefined && truthy(right)))
+        return true
+
+      return both ? false : undefined
+    case "==":
+    case "!=": {
+      const never = (left === null && isNamed(node.right)) || (right === null && isNamed(node.left))
+
+      if (!both && !never) return undefined
+
+      const equal = both && same(left, right)
+
+      return node.kind === "==" ? equal : !equal
+    }
+
+    case "in":
+      return right === undefined
+        ? undefined
+        : Option.match(asList(right), {
+            onNone: () => false,
+            onSome: (items) =>
+              items.length === 0
+                ? false
+                : left === undefined
+                  ? undefined
+                  : items.some((item) => same(left, item)),
+          })
+    case "+":
+      return both ? plus(left, right) : left === null || right === null ? null : undefined
+    default:
+      return left === null || right === null
+        ? false
+        : both
+          ? holdsOrder(node.kind, left, right)
+          : undefined
+  }
+}
+
+/** The ops a collection's rules refuse everyone who isn't signed in, whatever the document: listing them in "public" opens nothing. */
+export const refusedSignedOut = (rules: RuleSet): Array<RuleOp> =>
+  RULE_OPS.filter((op) => {
+    try {
+      const said = signedOut(parse(rules[op], op))
+
+      return said !== undefined && !truthy(said)
+    } catch (error) {
+      if (error instanceof RuleError) return false
+
+      throw error
+    }
+  })
+
 export const deniedBy = (denial: Denial) =>
   denial.chain ? `${denial.rule} (failed: ${denial.failed})` : `${denial.rule}: ${denial.failed}`
 

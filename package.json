@@ -10,21 +10,17 @@
   "scripts": {
     "dev": "bun scripts/dev/dev.ts",
     "build:client": "bun scripts/dev/build-client.ts",
-    "fmt": "oxfmt",
-    "fmt:check": "oxfmt --check",
-    "lint": "oxlint --type-aware",
-    "typecheck": "tsc -b --force",
+    "fmt": "bun fmt --no-script",
+    "fmt:check": "bun fmt --no-script --check",
+    "lint": "bun lint --no-script --type-aware",
+    "typecheck": "bun check --no-script -b --force",
     "arch": "fallow architecture",
     "deadcode": "fallow dead-code --quiet --fail-on-issues",
     "check": "bun scripts/check/index.ts",
     "secrets": "bun scripts/check/secrets.ts",
     "compile": "bun scripts/ops/compile/build.ts",
     "prepare": "bun scripts/check/prepare.ts",
-    "desktop:doctor": "node apps/desktop/src/doctor.cjs",
-    "desktop:timing": "node apps/desktop/src/timing.cjs",
-    "desktop:studio-log": "node apps/desktop/src/studio-log.cjs",
-    "desktop:package:mac": "node apps/desktop/build/package-mac.mjs",
-    "fix": "oxlint --type-aware --fix; oxfmt",
+    "fix": "bun lint --no-script --type-aware --fix; bun fmt --no-script",
     "tailnet": "bun scripts/dev/tailnet/index.ts",
     "data": "bun packages/runtime/src/backups.ts"
   },
@@ -38,21 +34,22 @@
     "@oxlint/plugins": "1.86.0",
     "@solidjs/compiler": "2.0.3",
     "@solidjs/web": "2.0.4",
-    "@types/bun": "1.4.2",
+    "@types/bun": "1.5.0",
     "agent-browser": "0.38.2",
     "effect": "4.0.5",
     "fallow": "3.42.0",
     "lefthook": "2.2.2",
     "lucide-static": "1.59.0",
-    "oxfmt": "0.71.0",
-    "oxlint": "1.86.0",
-    "oxlint-tsgolint": "7.0.2003",
     "playwright-core": "1.65.0",
     "solid-js": "2.0.4",
     "typescript": "7.0.2"
   },
+  "overrides": {
+    "@types/node": "26.6.4",
+    "cross-spawn": "^7.1.1"
+  },
   "engines": {
-    "bun": "1.4.0"
+    "bun": "1.5.0"
   },
   "trustedDependencies": [
     "agent-browser"

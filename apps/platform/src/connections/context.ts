@@ -401,16 +401,30 @@ export const createConnectionsBase = (
     app: string | undefined,
     limit: number,
   ) {
+    const clauses: Array<string> = []
+    const bindings: Array<string | number | null> = []
+
+    if (connection !== undefined) {
+      clauses.push("connection = ?")
+      bindings.push(connection)
+    }
+
+    if (person !== undefined) {
+      clauses.push("person = ?")
+      bindings.push(person)
+    }
+
+    if (app !== undefined) {
+      clauses.push("app = ?")
+      bindings.push(app)
+    }
+
+    const where = clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")} `
+
     return yield* rows<CallRow>(
       `SELECT id, at, trace, person, runs_as, connection, tool, outcome, ms, why, app FROM connection_calls
-       WHERE (? IS NULL OR connection = ?) AND (? IS NULL OR person = ?) AND (? IS NULL OR app = ?)
-       ORDER BY id DESC LIMIT ?`,
-      connection ?? null,
-      connection ?? null,
-      person ?? null,
-      person ?? null,
-      app ?? null,
-      app ?? null,
+       ${where}ORDER BY id DESC LIMIT ?`,
+      ...bindings,
       limit,
     )
   })

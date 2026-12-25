@@ -1,3 +1,4 @@
+import { deviceTargets, type DeviceTarget, type DeviceApp } from "../../lib/device-apps.ts"
 // The workspace's directory of its apps: what the home page and search show of each, kept in the workspace's own storage (WorkspaceDO, beside
 // its `apps` table) so none of them wakes every app. A workspace with 20,000 apps had its home page wake all 20,000 (cards fetched 8 at a
 // time: 76 s for 200 apps, cold) and every search do the same. Each app sends its entry when a version goes live, a picture is taken
@@ -14,6 +15,7 @@ import {
   normalizeTags,
 } from "@openbelt/model/categories"
 import {
+  deviceSql,
   classifyKeyOf,
   classifyKeySql,
   decodeFields,
@@ -71,6 +73,23 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
   if (!columns.some((column) => column.name === "classified_key"))
     yield* sql.exec("ALTER TABLE directory ADD COLUMN classified_key TEXT")
 
+  for (const target of ["widget", "menubar"] as const) {
+    if (!columns.some((column) => column.name === "has_" + target)) {
+      yield* sql.exec(`ALTER TABLE directory ADD COLUMN has_${target} INTEGER NOT NULL DEFAULT 0`)
+
+      yield* sql.exec(
+        `UPDATE directory SET has_${target}=1 WHERE EXISTS (
+        SELECT 1 FROM json_each(fields, '$.functions') f WHERE json_extract(f.value, '$.name')=?
+      )`,
+        target,
+      )
+    }
+
+    yield* sql.exec(
+      `CREATE INDEX IF NOT EXISTS directory_${target} ON directory(app_id) WHERE has_${target}=1 AND updated IS NOT NULL`,
+    )
+  }
+
   yield* sql.exec("CREATE INDEX IF NOT EXISTS directory_updated ON directory (updated)")
   yield* sql.exec("CREATE INDEX IF NOT EXISTS directory_category ON directory (category)")
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS app_words (
@@ -105,6 +124,10 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
   yield* sql.exec("CREATE INDEX IF NOT EXISTS app_opens_app ON app_opens (app_id)")
   // Each open drops the opens older than OPENS_KEPT_DAYS: with this, it reads only those; without, all of them (61 ms at 250,000).
   yield* sql.exec("CREATE INDEX IF NOT EXISTS app_opens_age ON app_opens (last)")
+
+  yield* sql.exec(`CREATE TABLE IF NOT EXISTS device_apps (
+  person TEXT NOT NULL, app_id TEXT NOT NULL, target TEXT NOT NULL,
+  PRIMARY KEY(person,app_id,target)) WITHOUT ROWID`)
 
   // Per-person pinned apps shown at the top of the workspace sidebar, kept in the order pinned.
   yield* sql.exec(`CREATE TABLE IF NOT EXISTS app_pins (
@@ -167,6 +190,7 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
     }
 
     type StoredFields = {
+      backgrounds?: string
       functions: DirectoryEntry["functions"]
       collections: DirectoryEntry["collections"]
       skills: NonNullable<DirectoryEntry["skills"]>
@@ -179,16 +203,19 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
       skills: entry.skills ?? [],
     }
 
+    if (entry.backgrounds) storedFields.backgrounds = entry.backgrounds
+
     if (entry.snippet !== undefined && entry.snippet !== null) storedFields.snippet = entry.snippet
 
     yield* sql.exec(
-      `INSERT INTO directory (app_id, updated, shot, title, color, icon, category, category_source, search_tags, tags_source, classified_key, fields, tools)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO directory (app_id, updated, shot, title, color, icon, category, category_source, search_tags, tags_source, classified_key, fields, tools, has_widget, has_menubar)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (app_id) DO UPDATE SET updated = excluded.updated, shot = excluded.shot,
          title = excluded.title, color = excluded.color, icon = excluded.icon,
          category = excluded.category, category_source = excluded.category_source,
          search_tags = excluded.search_tags, tags_source = excluded.tags_source,
          classified_key = excluded.classified_key,
+         has_widget=excluded.has_widget, has_menubar=excluded.has_menubar,
          fields = excluded.fields, tools = excluded.tools`,
       appId,
       entry.updated,
@@ -203,6 +230,8 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
       nextClassifiedKey,
       JSON.stringify(storedFields),
       JSON.stringify(entry.tools),
+      entry.widgetFile || entry.functions.some((f) => f.name === "widget") ? 1 : 0,
+      entry.menuFile || entry.functions.some((f) => f.name === "menubar") ? 1 : 0,
     )
     yield* reindex(appId)
   })
@@ -326,27 +355,89 @@ export const openDirectory = Effect.fn("Directory.open")(function* (storage: Dur
       )
     }),
 
-    /** The `limit` apps `person` opened last, newest first, each with when: the home page's Jump back in. */
-    openedBy: Effect.fn("Directory.openedBy")(function* (
+    unopened: Effect.fn("Directory.unopened")(function* (
       person: string,
-      limit: number,
-      seen: Seen,
+      ids: ReadonlyArray<string>,
     ) {
-      const found = yield* (yield* sql.exec<Row & { opened: string }>(
-        `SELECT a.name, d.title, a.id, a.owner, a.created, a.description, d.updated, d.shot, d.color, d.icon,
-          d.category, d.category_source, d.search_tags, d.tags_source, d.fields,
-          (SELECT COUNT(*) FROM app_opens o2 WHERE o2.app_id = a.id) AS people, o.last AS opened
-         FROM app_opens o JOIN apps a ON a.id = o.app_id LEFT JOIN directory d ON d.app_id = a.id
-         WHERE o.person = ? AND o.last >= ? AND ${seen.where} ORDER BY o.last DESC LIMIT ?`,
+      const found = yield* (yield* sql.exec<{ id: string }>(
+        `SELECT value AS id FROM json_each(?) WHERE NOT EXISTS
+          (SELECT 1 FROM app_opens o WHERE o.person = ? AND o.app_id = value)`,
+        JSON.stringify(ids),
         person,
-        new Date(Date.now() - OPENS_KEPT_DAYS * 86_400_000).toISOString(),
-        ...seen.bindings,
-        limit,
       )).toArray()
 
-      return found.map((row) => ({ app: listedOf(row), opened: row.opened }))
+      return found.map((row) => row.id)
     }),
 
+    related: Effect.fn("Directory.related")(function* (app: Listed, seen: Seen) {
+      const found = yield* (yield* sql.exec<Row>(
+        `${LISTED} WHERE ${seen.where} AND a.id <> ? AND d.updated IS NOT NULL
+          ORDER BY COALESCE(d.category = ?, 0) DESC,
+            (SELECT COUNT(*) FROM json_each(d.search_tags) WHERE value IN (SELECT value FROM json_each(?))) DESC,
+            d.shot IS NOT NULL DESC, d.updated DESC, a.name LIMIT 4`,
+        ...seen.bindings,
+        app.id,
+        app.category,
+        JSON.stringify(app.tags),
+      )).toArray()
+
+      return found.map(listedOf)
+    }),
+
+    availableDevices: Effect.fnUntraced(function* (seen: Seen) {
+      const found: DeviceTarget[] = []
+
+      for (const t of deviceTargets) {
+        const [hit] = yield* (yield* sql.exec<{ ok: number }>(
+          `SELECT 1 AS ok FROM apps a JOIN directory d ON a.id=d.app_id WHERE ${seen.where} AND (${deviceSql[t]}) LIMIT 1`,
+          ...seen.bindings,
+        )).toArray()
+
+        if (hit) found.push(t)
+      }
+
+      return found
+    }),
+    deviceChoices: Effect.fnUntraced(function* (person: string, appId: string) {
+      const [row] = yield* (yield* sql.exec<{ widget: number; mac: number; menubar: number }>(
+        `SELECT (${deviceSql.widget}) widget, (${deviceSql.mac}) mac, (${deviceSql.menubar}) menubar FROM directory d WHERE d.app_id=?`,
+        appId,
+      )).toArray()
+
+      if (!row) return []
+
+      const saved = yield* (yield* sql.exec<{ target: string }>(
+        "SELECT target FROM device_apps WHERE person=? AND app_id=?",
+        person,
+        appId,
+      )).toArray()
+
+      return deviceTargets
+        .filter((t) => row[t])
+        .map((target) => ({ target, added: saved.some((s) => s.target === target) }))
+    }),
+    deviceList: Effect.fnUntraced(function* (person: string, seen: Seen) {
+      return yield* (yield* sql.exec<DeviceApp>(
+        `SELECT a.name,d.title,p.target FROM device_apps p JOIN apps a ON a.id=p.app_id JOIN directory d ON d.app_id=a.id WHERE p.person=? AND ${seen.where} AND (${deviceTargets.map((t) => `(p.target='${t}' AND (${deviceSql[t]}))`).join(" OR ")}) ORDER BY lower(coalesce(d.title,a.name))`,
+        person,
+        ...seen.bindings,
+      )).toArray()
+    }),
+    setDevice: Effect.fnUntraced(function* (
+      person: string,
+      appId: string,
+      target: DeviceTarget,
+      added: boolean,
+    ) {
+      yield* sql.exec(
+        added
+          ? "INSERT OR IGNORE INTO device_apps(person,app_id,target) VALUES(?,?,?)"
+          : "DELETE FROM device_apps WHERE person=? AND app_id=? AND target=?",
+        person,
+        appId,
+        target,
+      )
+    }),
     /** Pin or unpin an app in `person`'s sidebar; pinning again keeps its existing position. */
     pin: Effect.fn("Directory.pin")(function* (
       person: string,

@@ -207,32 +207,34 @@ sign in with your email, and the workspace is yours." They become its admin, you
 export const plainNotFound = (path: string, status: 404 | 410 = 404): string => {
   const heading = status === 410 ? "Page removed" : "Page not found"
 
-  return renderHtml(html`<!doctype html>
-    <html lang="en">
-      <head>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <meta name="color-scheme" content="dark light" />
-        <meta name="robots" content="noindex, nofollow" />
-        <title>${heading} · OpenBelt</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        <style>
-          body {
-            font-family: system-ui, sans-serif;
-            margin: 4rem auto;
-            max-width: 32rem;
-            padding: 0 1.25rem;
-            line-height: 1.5;
-          }
-          a {
-            color: inherit;
-          }
-        </style>
-      </head>
-      <body>
-        <p>${status} · <code>${path}</code></p>
-        <h1>${heading}</h1>
-        <nav><a href="/start">Start</a> · <a href="/auth.md">For AI agents</a></nav>
-      </body>
-    </html>`)
+  return renderHtml(
+    html`<!doctype html>
+      <html lang="en">
+        <head>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1" />
+          <meta name="color-scheme" content="dark light" />
+          <meta name="robots" content="noindex, nofollow" />
+          <title>${heading} · OpenBelt</title>
+          <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+          <style>
+            body {
+              font-family: system-ui, sans-serif;
+              margin: 4rem auto;
+              max-width: 32rem;
+              padding: 0 1.25rem;
+              line-height: 1.5;
+            }
+            a {
+              color: inherit;
+            }
+          </style>
+        </head>
+        <body>
+          <p>${status} · <code>${path}</code></p>
+          <h1>${heading}</h1>
+          <nav><a href="/start">Start</a> · <a href="/auth.md">For AI agents</a></nav>
+        </body>
+      </html>`,
+  )
 }

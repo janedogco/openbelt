@@ -1,5 +1,4 @@
 {
-  "$schema": "./node_modules/oxfmt/configuration_schema.json",
   "printWidth": 100,
   "semi": false,
   "ignorePatterns": [
@@ -13,8 +12,6 @@
     // Third-party libraries a starter ships as published (minified), never edited here.
     "apps/platform/starters/*/vendor/**",
     // The kit a starter is built on (OpenBelt's brand files and the shared components), copied in whole, never edited here.
-    "apps/platform/starters/*/kit/**",
-    // Bundled Three.js module for the OpenBelt Desktop first-run intro (minified upstream bundle).
-    "apps/desktop/intro/vendor/**"
+    "apps/platform/starters/*/kit/**"
   ]
 }

@@ -40,7 +40,7 @@ export const DIRECTORY_TOOLS: ReadonlySet<string> = new Set([
 
 /** Server instructions shown to clients connected to /mcp/directory. */
 export const DIRECTORY_INSTRUCTIONS =
-  'OpenBelt builds and runs small web and desktop apps for a workspace (pages, data, functions and native desktop capabilities). Read docs({ page: "apps" }) and docs({ page: "sdk" }) (or docs({ page: "desktop" }) for floating windows and menu-bar apps) before deploying an app, use a preview environment for browser writes, and run check_app to verify the result. Never ask for credentials in chat.'
+  'OpenBelt builds and runs small web apps for a workspace (pages, data, functions and connections). Read docs({ page: "apps" }) and docs({ page: "sdk" }) before deploying an app, use a preview environment for browser writes, and run check_app to verify the result. Never ask for credentials in chat.'
 
 /** The client whose tools/list has every tool: the openbelt CLI makes a command of each (cli/src/mcp.rs, CLIENT). */
 export const LISTS_EVERY_TOOL = "openbelt-cli"
@@ -222,7 +222,7 @@ const CALL_FUNCTION_DIRECTORY_DESCRIPTION =
   'Run an app\'s function as you (use app_info to see an app\'s functions and input schemas). input is the JSON its signature takes; input that doesn\'t fit its schema is refused before it runs. The result is what it returns, with console lines, run id and attempts, and a note naming input keys it never read. key makes a retry safe (replayed: true). inputs: [...] starts one run per input at the same moment, to test contention. as: "schedule" | "webhook" | "data" | "later" runs it as that trigger would (caller null), to prove one without waiting. preview: "<env>" runs the version there, on its data.'
 
 const DOCS_DIRECTORY_DESCRIPTION =
-  "How to build, test, and deploy small web apps in your OpenBelt workspace, a page at a time. With no arguments, the index: each page with a line on what it covers and its sections. page returns one page; page and section one section of it. Read apps and sdk before your first deploy; functions covers sandboxed server functions, schedules, and background jobs; debugging covers browser checks and logs."
+  'How to build, test, and deploy small web apps in your OpenBelt workspace, a page at a time. For an iPhone widget, use page "widgets". With no arguments, the index: each page with a line on what it covers and its sections. page returns one page; page and section one section of it. Read apps and sdk before your first deploy; functions covers sandboxed server functions, schedules, and background jobs; debugging covers browser checks and logs.'
 
 const DIRECTORY_COPY_REPLACEMENTS: ReadonlyArray<readonly [string, string]> = [
   [" To find an app for a job, search({ query }) instead.", ""],

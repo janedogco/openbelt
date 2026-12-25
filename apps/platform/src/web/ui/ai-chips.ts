@@ -44,8 +44,7 @@ const PROVIDER_SVGS: Partial<Record<AiProviderId, string>> = {
 
 const AI_SPARKLE_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z"/></svg>`
 
-export const aiProviderSvg = (id: AiProviderId): SafeHtml =>
-  rawHtml(PROVIDER_SVGS[id] ?? CUSTOM_SVG)
+const aiProviderSvg = (id: AiProviderId): SafeHtml => rawHtml(PROVIDER_SVGS[id] ?? CUSTOM_SVG)
 
 export const aiChipHtml = (id: AiProviderId, size: "" | "sm" | "lg" = ""): SafeHtml =>
   html`<span
@@ -54,7 +53,7 @@ export const aiChipHtml = (id: AiProviderId, size: "" | "sm" | "lg" = ""): SafeH
     >${aiProviderSvg(id)}</span
   >`
 
-export const STACK_PROVIDERS: ReadonlyArray<AiProviderId> = [
+const STACK_PROVIDERS: ReadonlyArray<AiProviderId> = [
   "openrouter",
   "opencode",
   "openai",

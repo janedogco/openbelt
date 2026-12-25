@@ -36,7 +36,6 @@ export const openGatewayPlugins = Effect.fn("gateway.openPlugins")(function* (ct
     studioEnabled,
     publicHost,
     session,
-    baseOf,
     names,
     workspaceExists,
     viewerOf,
@@ -53,14 +52,6 @@ export const openGatewayPlugins = Effect.fn("gateway.openPlugins")(function* (ct
   const connectionsRoutes = platformPlugins.connections().openGateway({
     viewerOf,
     refererEnv,
-  })
-
-  const desktopRoutes = yield* platformPlugins.desktopAuth().openGateway({
-    signIn,
-    formToken: (email, onHost) => session.formToken(email, onHost),
-    sealPersonSession: (s) => session.seal({ kind: "person", ...s }),
-    viewerOf,
-    baseOf,
   })
 
   const headlessRoutes = yield* platformPlugins.headless().openGateway({
@@ -99,7 +90,6 @@ export const openGatewayPlugins = Effect.fn("gateway.openPlugins")(function* (ct
   return {
     aiGateway,
     connectionsRoutes,
-    desktopRoutes,
     headlessRoutes,
     ownerScheduleRoutes,
     remixRoutes,

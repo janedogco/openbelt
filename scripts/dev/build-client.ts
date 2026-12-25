@@ -58,8 +58,12 @@ export const CLIENT_BUNDLES: ReadonlyArray<ClientBundleSpec> = [
     minify: true,
     solid: true,
   },
-  browserBundle("sdk", "esm"),
+  browserBundle("sdk", "esm", { entry: "apps/platform/src/plugins/builtin/browser/sdk.js" }),
   browserBundle("frame-panel", "iife"),
+  browserBundle("app-collections", "iife", {
+    entry: "packages/client/src/app-collections/index.ts",
+    minify: true,
+  }),
   browserBundle("home-gallery", "iife"),
   browserBundle("palette", "iife"),
 ]

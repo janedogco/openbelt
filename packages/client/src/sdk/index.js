@@ -1,8 +1,7 @@
-// OpenBelt SDK: import { db, files, ai, env, appUrl, theme, tools, device, desktop, realtime } from "/sdk.js"
+// OpenBelt SDK: import { db, files, ai, env, appUrl, theme, tools, device, realtime } from "/sdk.js"
 import { ai } from "./ai.js"
 import { connection } from "./connection.js"
 import { db } from "./db.js"
-import { desktop } from "./desktop.js"
 import { device } from "./device.js"
 import { appSeparator, env, own, previewPath, theme, workspaceHost } from "./env.js"
 import { files } from "./files.js"
@@ -42,4 +41,4 @@ export const appUrl = (name, path = "") => {
 
 initWebMcp()
 
-export { ai, db, desktop, device, env, files, realtime, theme, tools }
+export { ai, db, device, env, files, realtime, theme, tools }

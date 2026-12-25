@@ -1,5 +1,5 @@
 // Route-level 404 gates for settings/admin paths owned by optional built-in plugins
-// (scim, connections, auth-desktop) when those plugins are disabled via OPENBELT_PLUGINS.
+// (scim, connections) when those plugins are disabled via OPENBELT_PLUGINS.
 import { platformPlugins } from "../plugins/kernel/index.ts"
 
 const CONNECTION_OWN_ACTIONS: ReadonlySet<string> = new Set([
@@ -68,16 +68,6 @@ export const isDisabledSettingsRoute = (path: string, method: string): boolean =
         (method === "POST" && CONNECTION_ADMIN_ACTIONS.has(below)))
     )
       return true
-  }
-
-  if (!platformPlugins.desktopAuth().enabled) {
-    if (path === "/settings/devices" && method === "GET") return true
-
-    if (method === "POST") {
-      const mine = /^\/settings\/(.+)$/.exec(path)?.[1]
-
-      if (mine !== undefined && (mine === "devices" || mine.startsWith("devices/"))) return true
-    }
   }
 
   if (!platformPlugins.scim().enabled) {

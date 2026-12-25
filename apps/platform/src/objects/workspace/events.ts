@@ -110,6 +110,10 @@ export const initWorkspaceEventsSchema = Effect.fnUntraced(function* (
   yield* sql.exec(
     "CREATE INDEX IF NOT EXISTS mcp_event_subs_person ON mcp_event_subscriptions (person_id, active)",
   )
+
+  yield* sql.exec(
+    "CREATE INDEX IF NOT EXISTS mcp_event_subs_email ON mcp_event_subscriptions (person_email, active)",
+  )
 })
 
 type SubscribeInput = {

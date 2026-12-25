@@ -1,5 +1,4 @@
 {
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
   // The fence. When an agent keeps making the same mistake, encode it here.
   // Every message says what to do instead.
   "plugins": ["typescript", "unicorn", "oxc", "import", "promise", "node"],
@@ -34,9 +33,7 @@
     "scripts/ops/replay/diff.ts",
     "scripts/ops/replay/hooks.ts",
     "scripts/ops/replay/mutate.ts",
-    "scripts/ops/replay/record.ts",
-    // Bundled Three.js module for the OpenBelt Desktop first-run intro (minified upstream bundle).
-    "apps/desktop/intro/vendor/**"
+    "scripts/ops/replay/record.ts"
   ],
   "rules": {
     // Bun 1.4 S3 multipart uploads of a Bun.file body hang on some sizes (nightly backups and the journal uploader).
@@ -158,7 +155,7 @@
         "no-restricted-globals": "off",
         "no-restricted-properties": "off",
         "no-console": "off",
-        "eslint/no-await-in-loop": "off",
+        "no-await-in-loop": "off",
         "anti-slop/no-unknown-parameters": "off",
         "anti-slop/no-unknown-returns": "off",
         "anti-slop/no-unknown-type-aliases": "off",
@@ -192,8 +189,8 @@
         "no-restricted-globals": "off",
         "no-restricted-properties": "off",
         "no-console": "off",
-        "eslint/no-await-in-loop": "off",
-        "eslint/no-underscore-dangle": "off",
+        "no-await-in-loop": "off",
+        "no-underscore-dangle": "off",
         "unicorn/consistent-function-scoping": "off",
         "typescript/no-unsafe-type-assertion": "off",
         "typescript/no-base-to-string": "off",
@@ -210,36 +207,10 @@
       }
     },
     {
-      "files": [
-        "scripts/**",
-        "deploy/uptime/**",
-        "apps/desktop/build/**",
-        "apps/desktop/verify/**",
-        "apps/www/dev.ts"
-      ],
+      "files": ["scripts/**", "deploy/uptime/**", "apps/www/dev.ts"],
       "rules": {
         "no-console": "off",
-        "eslint/no-await-in-loop": "off"
-      }
-    },
-    {
-      "files": ["apps/desktop/verify/**"],
-      "rules": {
-        "anti-slop-effect/prefer-effect-match": "off"
-      }
-    },
-    {
-      // Electron desktop host (CommonJS runtime shell): validates plain JS IPC and JSON inputs at the OS boundary.
-      "files": ["apps/desktop/**"],
-      "rules": {
-        "anti-slop/no-runtime-typeof": "off"
-      }
-    },
-    {
-      // Browser Three.js scene for the first-run intro: exposes __ready/__seek/__stats/__bench dev hooks.
-      "files": ["apps/desktop/intro/**"],
-      "rules": {
-        "eslint/no-underscore-dangle": "off"
+        "no-await-in-loop": "off"
       }
     }
   ]

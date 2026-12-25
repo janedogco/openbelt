@@ -1,36 +1,37 @@
+import { launchPath, launchUrl } from "@openbelt/model/hosts"
 import { html, joinHtml, rawHtml, renderHtml, type SafeHtml } from "../ui/html.ts"
 import { appPath, appTitleOf } from "@openbelt/model"
 import { appIconSvg } from "@openbelt/model/app-icons"
-import { colorOfName } from "../../lib/colors.ts"
+import { GALLERY_SHOT_FORMAT, galleryTileOf } from "../../lib/app-cards.ts"
+import { colorOfName, hueOf } from "../../lib/colors.ts"
 import type { Listed } from "../../objects/workspace/directory.ts"
 import { pictures } from "./icons.ts"
 import type { Card, SidebarData, SidebarItem } from "./types.ts"
 
-/** The card's top: a soft sheen of the app's colour, its icon (or first letter), and its picture peeking in. */
 const panel = (app: Card): SafeHtml => {
-  const caption = !app.entered
-    ? ""
-    : app.updated === null
-      ? "Only in preview environments"
-      : app.coming
-        ? "Taking a picture"
-        : ""
+  if (app.shot !== null) {
+    // Older thumbnails have immutable URLs. Including the shot format busts pre-mosaic caches once and triggers re-capture.
+    const query = app.backgrounds ? "v=" : "beforeBackgrounds="
 
-  const picture =
-    app.shot === null
-      ? html`<div class="picture" ${app.coming ? html` data-wait="${app.name}"` : ""}>
-          <div class="wait">${caption === "" ? "" : html`<span>${caption}</span>`}</div>
-        </div>`
-      : html`<div class="picture">
-          ${pictures(`${appPath(app.name)}_shot?v=${encodeURIComponent(app.shot)}`)}
-        </div>`
+    const shot = pictures(
+      `${appPath(app.name)}_shot?${query}${encodeURIComponent(app.shot)}&f=${GALLERY_SHOT_FORMAT}`,
+    )
 
-  const label = appTitleOf(app.name, app.title)
+    return html`<div class="panel">
+      <div class="picture">${shot}</div>
+    </div>`
+  }
+
+  const orientation = Math.floor(hueOf(app.name) / 30)
+  const mark = app.icon === null ? appTitleOf(app.name, app.title).charAt(0) : rawHtml(app.icon)
 
   return html`<div class="panel">
-    <span class="app-tile glyph" style="--tile:${app.color}" aria-hidden="true"
-      >${app.icon === null ? label.charAt(0) : rawHtml(app.icon)}</span
-    >${picture}
+    <div class="picture" ${app.coming ? html` data-wait="${app.name}"` : ""}>
+      <div class="wait" style="--flip:${orientation % 2 ? -1 : 1} ${orientation % 4 < 2 ? 1 : -1}">
+        <span aria-hidden="true">${mark}</span>
+        ${app.entered && app.updated === null ? html`<small>Only in preview environments</small>` : ""}
+      </div>
+    </div>
   </div>`
 }
 
@@ -49,41 +50,38 @@ export const appTile = (app: Card, size: number): SafeHtml =>
   >`
 
 /**
- * An app as a card: clicking its preview opens the app directly; clicking the title row underneath opens
- * the app's info page (/_apps/<name>).
+ * An app as a card: clicking either its preview or title opens
+ * the live app with its details.
  */
-export const card = (
-  app: Card,
-  origin: string,
-  { hidden }: { hidden?: boolean } = {},
-): SafeHtml => {
+const card = (app: Card, origin: string): SafeHtml => {
   const label = appTitleOf(app.name, app.title)
+  const tile = galleryTileOf(app.name)
 
   return html`<div
     class="app pictured"
     data-app="${app.name}"
     data-title="${label}"
+    data-tile="${tile.kind}"
+    data-backgrounds="${app.backgrounds ?? ""}"
     data-about="${app.description}"
-    style="--app:${app.color}"
-    ${hidden === true ? html` hidden` : ""}
+    style="--app:${app.color};--tile-ar:${tile.aspectRatio}"
   >
-    <a class="cover" href="${`${origin}/a/${app.name}`}" aria-label="Open ${label}"
+    <a class="cover" href="${launchUrl(origin, app.name)}" aria-label="Open ${label}"
       >${panel(app)}</a
     >
-    <a class="line" href="/_apps/${encodeURIComponent(app.name)}">
-      <span class="name"><span>${label}</span></span>
+    <a class="line" href="${launchPath(app.name)}">
+      <span class="name"
+        ><span>${label}</span
+        >${app.unopened ? html`<i class="unopened" aria-label="New" title="New"></i>` : ""}</span
+      >
     </a>
   </div>`
 }
 
 /** Cards in a row: the grid's, and the shelf's. */
-export const galleryCards = (
-  cards: ReadonlyArray<Card>,
-  origin: string,
-  hidden?: ReadonlySet<string>,
-): SafeHtml =>
+export const galleryCards = (cards: ReadonlyArray<Card>, origin: string): SafeHtml =>
   joinHtml(
-    cards.map((app) => card(app, origin, { hidden: hidden?.has(app.name) === true })),
+    cards.map((app) => card(app, origin)),
     "\n",
   )
 

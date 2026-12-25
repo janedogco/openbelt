@@ -1,3 +1,4 @@
+import { widgetWarnings } from "../../lib/widget.ts"
 import { unreadNote } from "@openbelt/model/contracts"
 import { FUNCTION_LIMITS } from "../app/functions.ts"
 import {
@@ -76,6 +77,7 @@ export const CallFunction = Tool.make("call_function", {
     app: Schema.String,
     function: Schema.String,
     version: Schema.String.annotate({ description: "The version whose function ran" }),
+    warnings: Schema.optionalKey(Schema.Array(Schema.String)),
     result: Schema.Json.annotate({ description: "What the function returned" }),
     run: Schema.String.annotate({ description: "The run's id: function_runs shows its record" }),
     attempts: Schema.Number.annotate({
@@ -330,7 +332,12 @@ export const openRuntimeToolHandlers = (ctx: McpContext) => {
       })
     }
 
+    const warnings = params.function === "widget" ? widgetWarnings(params.app, ran.result) : []
+
+    const validation = warnings.length === 0 ? {} : { warnings }
+
     const answer = {
+      ...validation,
       app: params.app,
       function: params.function,
       version: ran.version,
@@ -417,7 +424,19 @@ export const openRuntimeToolHandlers = (ctx: McpContext) => {
       ),
     )
 
+    const warnings =
+      params.function === "widget"
+        ? ran.flatMap((r, i) =>
+            r.ok
+              ? widgetWarnings(params.app, r.result).map((message) => `inputs[${i}] ${message}`)
+              : [],
+          )
+        : []
+
+    const validation = warnings.length === 0 ? {} : { warnings }
+
     const answer = {
+      ...validation,
       app: params.app,
       function: params.function,
       version: ran[0]?.version ?? "",

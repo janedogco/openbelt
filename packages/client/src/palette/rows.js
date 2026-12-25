@@ -35,9 +35,9 @@ const commands = (state, app) => {
     const panel = (id, title, glyph, words) =>
       list.push({ ...here, kind: "panel", id, title, glyph, words })
 
-    if (app.panel) panel("about", "About", "info", "details owner description")
+    panel("about", "About", "info", "details owner description")
 
-    if (app.panel && app.manage) {
+    if (app.manage) {
       panel("stats", "Stats", "activity", "usage people opens analytics")
       panel("history", "History", "history", "versions deploys rollback live")
       panel("data", "Data", "database", "collections documents docs")
@@ -163,7 +163,7 @@ export const buildRows = (state, app, typos) => {
           kind: "app",
           app: a,
           title: a.title || a.name,
-          href: "/a/" + encodeURIComponent(a.name),
+          href: a.href,
           ...(a.title ? { words: a.name } : {}),
         })
     }

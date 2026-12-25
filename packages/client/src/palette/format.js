@@ -1,6 +1,7 @@
 /**
  * @typedef {{
  *   readonly name: string
+ *   readonly href: string
  *   readonly title?: string | null
  *   readonly color: string
  *   readonly icon?: string

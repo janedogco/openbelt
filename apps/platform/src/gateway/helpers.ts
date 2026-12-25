@@ -148,7 +148,7 @@ export const outsideFrame = (url: URL) => {
 }
 
 export const NO_FRONT_DOOR_NEEDED =
-  /^\/(mcp(\/directory)?|_api\/v1\/.*|auth\.md|_ops\/.*|scim\/v2(\/.*)?|_tls\/ask|_health|_fonts\/(inter|inter-tight|jetbrains-mono)\.woff2|favicon\.(ico|svg)|apple-touch-icon(-precomposed)?\.png|\.well-known\/oauth-(protected-resource(\/mcp(\/directory)?)?|authorization-server)|_oauth\/(token|register|revoke|device_authorization|clients\/[^/]+\.json))$/
+  /^\/(mcp(\/directory)?|_api\/v1\/.*|_deploy\/.*|auth\.md|_ops\/.*|scim\/v2(\/.*)?|_tls\/ask|_health|_fonts\/(inter|inter-tight|jetbrains-mono)\.woff2|favicon\.(ico|svg)|apple-touch-icon(-precomposed)?\.png|\.well-known\/oauth-(protected-resource(\/mcp(\/directory)?)?|authorization-server)|_oauth\/(token|register|revoke|device_authorization|clients\/[^/]+\.json))$/
 
 export const OPERATOR_ROUTE = /^\/(_ops\/.*|_health|_tls\/ask)$/
 
@@ -275,6 +275,7 @@ export const cardOf = (app: Listed, manage: boolean): Card => ({
   created: app.created,
   updated: app.updated,
   shot: app.shot,
+  backgrounds: app.backgrounds ?? null,
   // Its own colour when it gave one, else its name's: the card's tint.
   color: app.color !== null && /^#[0-9a-f]{6}$/.test(app.color) ? app.color : colorOfName(app.name),
   icon: appIconSvg(app.icon),

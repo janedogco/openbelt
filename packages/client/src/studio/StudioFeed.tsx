@@ -1,14 +1,32 @@
 // Chat feed grouping, lightweight inline Markdown rendering, and live agent progress display.
 import { createMemo, For, Show } from "solid-js"
 import { IconAlert, IconCheck, IconChevron } from "./icons.tsx"
-import type { StudioActivity, StudioItem, StudioView } from "./types.ts"
+import { studioImageUrl } from "./images.ts"
+import type {
+  LightboxImage,
+  OptimisticMessage,
+  StudioActivity,
+  StudioItem,
+  StudioItemImage,
+  StudioView,
+} from "./types.ts"
 
 type StepItem = Extract<StudioItem, { readonly kind: "step" }>
 
 export type FeedBlock =
-  | { readonly kind: "you"; readonly id: string; readonly text: string }
+  | {
+      readonly kind: "you"
+      readonly id: string
+      readonly text: string
+      readonly images?: ReadonlyArray<StudioItemImage>
+    }
   | { readonly kind: "thought"; readonly id: string; readonly text: string }
   | { readonly kind: "agent"; readonly id: string; readonly text: string }
+  | {
+      readonly kind: "matches"
+      readonly id: string
+      readonly matches: NonNullable<StepItem["matches"]>
+    }
   | { readonly kind: "steps"; readonly id: string; readonly steps: ReadonlyArray<StepItem> }
 
 /** Group consecutive tool steps into one collapsible block per turn (matching Round 6). */
@@ -17,6 +35,11 @@ export const groupFeed = (items: ReadonlyArray<StudioItem>): ReadonlyArray<FeedB
 
   for (const item of items) {
     if (item.kind === "step") {
+      if (item.matches?.length) {
+        blocks.push({ kind: "matches", id: item.id, matches: item.matches })
+        continue
+      }
+
       const prev = blocks.at(-1)
 
       if (prev !== undefined && prev.kind === "steps") {
@@ -90,17 +113,19 @@ export const formatElapsed = (secs: number) => {
 }
 
 export function StudioFeed(props: {
+  readonly app: string
   readonly aiConnected: () => boolean
   readonly connectUrl: () => string
   readonly blocks: () => ReadonlyArray<FeedBlock>
   readonly isWorking: () => boolean
-  readonly optimisticMsg: () => string | null
+  readonly optimisticMsg: () => OptimisticMessage | null
   readonly view: () => StudioView
   readonly liveStepLabel: () => string | null
   readonly liveMetaLabel: () => string
   readonly liveHasDrawer: () => boolean
   readonly activity: () => StudioActivity | null
   readonly errorText: () => string | null
+  readonly onInspectSent: (images: ReadonlyArray<LightboxImage>, index: number) => void
   readonly onFeedRef: (el: HTMLDivElement) => void
   readonly onFeedPadRef: (el: HTMLDivElement) => void
 }) {
@@ -126,7 +151,78 @@ export function StudioFeed(props: {
 
       <For each={props.blocks()}>
         {(block) => {
+          if (block.kind === "matches")
+            return (
+              <ul class="st-matches">
+                <For each={block.matches}>
+                  {(app) => (
+                    <li>
+                      <div class="st-thumb" aria-hidden="true">
+                        {(app.title || app.name).slice(0, 1).toUpperCase()}
+                        <Show when={app.shot}>
+                          {(shot) => (
+                            <img
+                              alt=""
+                              src={
+                                "/a/" +
+                                encodeURIComponent(app.name) +
+                                "/_shot?v=" +
+                                encodeURIComponent(shot())
+                              }
+                              onError={(event) => {
+                                event.currentTarget.hidden = true
+                              }}
+                            />
+                          )}
+                        </Show>
+                      </div>
+                      <div>
+                        <strong>{app.title || app.name}</strong>
+                        <Show when={app.description && app.description !== (app.title || app.name)}>
+                          <span>{app.description}</span>
+                        </Show>
+                      </div>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            )
+
           if (block.kind === "you") {
+            const imgs = block.images ?? []
+
+            if (imgs.length > 0) {
+              const lbImages: ReadonlyArray<LightboxImage> = imgs.map((img, i) => ({
+                id: img.id,
+                src: studioImageUrl(props.app, img.id),
+                name: imgs.length === 1 ? "Attached image" : `Attached image ${i + 1}`,
+              }))
+
+              return (
+                <div class="st-turn-me">
+                  <div class="st-sent-thumbs">
+                    <For each={lbImages}>
+                      {(img, idx) => (
+                        <button
+                          type="button"
+                          class="st-sent-tile"
+                          aria-label={`Preview ${img.name}`}
+                          onClick={() => props.onInspectSent(lbImages, idx())}
+                        >
+                          <img src={img.src} alt={img.name} loading="lazy" />
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                  <Show when={block.text.trim() !== ""}>
+                    <div class="st-me">
+                      <span>{block.text}</span>
+                    </div>
+                  </Show>
+                </div>
+              )
+            }
+
             return (
               <div class="st-me">
                 <span>{block.text}</span>
@@ -180,10 +276,48 @@ export function StudioFeed(props: {
         }}
       </For>
 
-      <Show when={props.optimisticMsg() !== null}>
-        <div class="st-me">
-          <span>{props.optimisticMsg()}</span>
-        </div>
+      <Show when={props.optimisticMsg()}>
+        {(msg) => (
+          <Show
+            when={msg().images.length > 0}
+            fallback={
+              <div class="st-me">
+                <span>{msg().text}</span>
+              </div>
+            }
+          >
+            <div class="st-turn-me">
+              <div class="st-sent-thumbs">
+                <For each={msg().images}>
+                  {(img, idx) => (
+                    <button
+                      type="button"
+                      class="st-sent-tile"
+                      aria-label={`Preview ${img.name}`}
+                      onClick={() =>
+                        props.onInspectSent(
+                          msg().images.map((item) => ({
+                            id: item.id,
+                            src: item.url,
+                            name: item.name,
+                          })),
+                          idx(),
+                        )
+                      }
+                    >
+                      <img src={img.url} alt={img.name} />
+                    </button>
+                  )}
+                </For>
+              </div>
+              <Show when={msg().text.trim() !== ""}>
+                <div class="st-me">
+                  <span>{msg().text}</span>
+                </div>
+              </Show>
+            </div>
+          </Show>
+        )}
       </Show>
 
       <Show when={props.isWorking()}>

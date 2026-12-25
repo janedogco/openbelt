@@ -1,7 +1,7 @@
+import { accountScript, accountCss } from "../home/ai-accounts.ts"
 import * as Match from "effect/Match"
 import browseScriptSource from "@openbelt/client/pages-connections-browse.browser.js" with { type: "text" }
 import toolsScriptSource from "@openbelt/client/pages-connections-tools.browser.js" with { type: "text" }
-import { IMPORT_BANNER_SCRIPT } from "./connections-import.ts"
 import type { ConnectionView } from "@openbelt/model"
 import { connectLink } from "../../connections/access.ts"
 import { type Provider, providerById } from "../../connections/providers.ts"
@@ -27,7 +27,7 @@ export const mainShell = (
 ) =>
   frame({
     title: `${title} · ${workspace} · OpenBelt`,
-    css: "",
+    css: path.includes("tab=ai") ? accountCss : "",
     top,
     workspace,
     nav,
@@ -35,7 +35,7 @@ export const mainShell = (
     action,
     body,
     address: `if (location.pathname !== ${JSON.stringify(path.split("?")[0])}) history.replaceState(history.state, "", ${JSON.stringify(path)} + location.hash)`,
-    script: `${FIND_SCRIPT}\n${TOOLS_SCRIPT}\n${BROWSE_SCRIPT}\n${IMPORT_BANNER_SCRIPT}`,
+    script: `${FIND_SCRIPT}\n${TOOLS_SCRIPT}\n${BROWSE_SCRIPT}\n${path.includes("tab=ai") ? accountScript : ""}`,
   })
 
 type Known = { readonly connection: string; readonly provider?: string }

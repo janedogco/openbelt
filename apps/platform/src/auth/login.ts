@@ -688,56 +688,6 @@ export const openLogin = Effect.fn("Login.open")(function* (
         : ({ kind: "signed_in", session: row.session, until: live.expires } satisfies Redeemed)
     }),
 
-    /** A one-time ticket (60 s) letting OpenBelt Desktop on `device` start its own session on `host`. */
-    desktopConnect: Effect.fnUntraced(function* (
-      email: string,
-      host: string,
-      device: string,
-      authenticatedAt?: number,
-    ) {
-      if (device === "" || !(yield* people.mayJoin(email))) return null
-
-      const now = Date.now()
-      const ticket = secret()
-
-      yield* sweep(now)
-      yield* sql.exec(
-        "INSERT INTO login_tickets (hash, kind, email, session, host, attempt, expires, auth_at) VALUES (?, 'link', ?, NULL, ?, ?, ?, ?)",
-        yield* loginKey(ticket),
-        email,
-        host,
-        yield* loginKey(`desktop:${device}`),
-        now + HANDOFF_MS,
-        authenticatedAt ?? 0,
-      )
-
-      return ticket
-    }),
-
-    /** OpenBelt Desktop redeeming a connect ticket for `device` on `host`: starts a 30-day desktop session once. */
-    redeemDesktopConnect: Effect.fnUntraced(function* (
-      ticket: string,
-      host: string,
-      device: string,
-    ) {
-      if (ticket === "" || device === "") return { kind: "gone" } satisfies Redeemed
-
-      const now = Date.now()
-
-      const [row] = yield* rows<{ email: string; auth_at: number | null }>(
-        "DELETE FROM login_tickets WHERE hash = ? AND kind = 'link' AND session IS NULL AND host = ? AND attempt = ? AND expires > ? RETURNING email, auth_at",
-        yield* loginKey(ticket),
-        host,
-        yield* loginKey(`desktop:${device}`),
-        now,
-      )
-
-      if (row === undefined || !(yield* people.mayJoin(row.email)))
-        return { kind: "gone" } satisfies Redeemed
-
-      return yield* startSession(row.email, now, row.auth_at ?? 0)
-    }),
-
     /** Start a short-lived workspace session bound to an OAuth grant parent (redeeming a single-use headless app ticket). */
     startSessionFor: Effect.fnUntraced(function* (email: string, parent: string, ttlMs: number) {
       const now = Date.now()

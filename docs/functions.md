@@ -1,6 +1,6 @@
 ---
 title: Functions
-description: Server-side JavaScript functions for atomic transactions, live queries, secrets, external APIs, webhooks, schedules, triggers, long jobs, and Stripe payments.
+description: Functions for DuckDB SQL, WASI commands, atomic transactions, live queries, secrets, external APIs, webhooks, schedules, triggers, long jobs, and Stripe payments.
 group: Building apps
 order: 3
 ---
@@ -40,8 +40,10 @@ Twenty users RSVPing for the last 8 spots concurrently get exactly 8: every run 
 - `db`: this app's collections (`collection(name)` with `list` including `{ where, orderBy, search, limit, cursor }` for declared indexes and search, `get`, `add`, `set`, `update`, `delete`; `collections()`), targeting preview data in a preview. Errors throw with SDK `status` and `code`. Rules do not guard functions: check `caller` explicitly.
 - `caller`: `{ email, name, groups }` (plus `agent` when invoked by an agent, propagated to writes), set by OpenBelt. `null` when signed out or for background runs. In `check_app`, test people get only groups the checker is allowed to grant ([Users & auth](./viewers.md)).
 - `via`: `"page"`, `"app:<name>"`, `"agent"`, `"http"`, `"schedule"`, `"webhook"`, `"data"`, or `"later"`. Also `env` (preview name or `null`), `app`, `kind`, `run` (`{ id, attempt, key }`), on scheduled runs `schedule` (`{ scheduledFor, lastOkAt, manual }`), and on HTTP routes `path` (the subpath after `/_http/<name>`, `""` when none) and `audience` (`"workspace"` or `"public"`).
+- `ctx.gpuJob(input)` forwards signed-in requests to the built-in [webgpu plugin](./sdk.md#device). Invalid requests return `{ error }`.
 - `call(name, input)`, `later(name, input, options)`, `cache`, `NonRetryableError`, `secrets`, `connections`: see below. Global `fetch` is available for hosts in `openbelt.json` `"network"`.
 - `cache`: app-scoped stale-while-revalidate cache in SQLite (live and each preview keep their own; `preview_reset` clears a preview's). `await cache.get(key, { freshFor, staleFor, scope }, loader)` returns cached JSON while fresh (warm reads do no SQLite writes), serves stale immediately within `staleFor` while refreshing in the background (read-only guarded; failed refreshes keep the stale value), and coalesces concurrent cold misses so one `loader()` runs. `freshFor` and `staleFor` accept ms or `"500ms"`, `"30s"`, `"5m"`, `"1h"`, `"7d"` (up to 30 days). `scope` is `"app"` (default) or `"viewer"` (isolated per signed-in workspace viewer; refused for signed-out/public callers). `await cache.invalidate(keyOrPrefix, { prefix, scope })` removes one key or a prefix (`prefix: true` or trailing `"*"`), returning `{ invalidated }`; `scope` is `"app"`, `"viewer"`, or `"all"`. Queries cannot use `cache`. Max 256 KB per entry, 2 MB total per app (LRU evicted).
+- `ctx.rtcSignal(input)` forwards signed-in requests to the built-in [webrtc plugin](./sdk.md#presence-and-broadcast-realtime). Invalid requests return `{ error }`.
 - `files`: the app's own uploaded files ([Files](./sdk.md#files)), by id or by the object
   `files.put` gave. `await files.read(file)` is `{ id, name, type, size, bytes }` (`bytes` a
   `Uint8Array`, up to 10 MB: a fetch sends it whole). `await files.url(file, { expiresIn })` is
@@ -82,6 +84,24 @@ export default async ({ to, summary }, { email }) =>
 ```
 
 Do not store state or private caller data in module-level variables: sandboxes are shared across an app's functions per environment and evicted at any time.
+
+## DuckDB SQL and WASI commands
+
+- `await ctx.duckdb.query({ sql: "SELECT * FROM sales WHERE amount > ? LIMIT 10", params: [50], sources: { sales: { file: id } } })` returns `{ rows, engine, queryMs, bytes, requests }`. Signed-in live functions can run arbitrary SQL in a fresh in-memory DuckDB. Omit sources for pure SQL. Supply up to eight app file IDs under simple SQL names with optional `format` (default `"parquet"`, also `"csv"` and `"json"`). Check caller access before exposing an entire file. Use up to 64 scalar parameters for one statement, or send a script without parameters for the last result. No external access or persistent writes. Limit results to 2,000 rows and 240,000 bytes. Large integers and fixed-point decimals return as strings. Each call has 7.5 seconds and can read 128 MiB across 512 file ranges.
+
+- `await ctx.wasm.run({ module: "stats", input: [1,2,3] })` runs a server-installed WASI command in a fresh instance and returns its parsed stdout directly. For example, a command that prints `{"total":6}` returns the object `{ total: 6 }`. Signed-in live functions only. Input and stdout default to JSON. For binary stdin pass a base64 string and `binary: true`. For raw stdout use `format: "base64"` or `"text"`. Each call gets 7.5 seconds, 256 KiB of input including metadata and 240,000 bytes of encoded output.
+
+```js
+// functions/revenue.js
+export default async ({ file, country }, ctx) => {
+  const result = await ctx.duckdb.query({
+    sql: "SELECT sum(amount) AS revenue FROM sales WHERE country = ?",
+    params: [country],
+    sources: { sales: { file, format: "csv" } },
+  })
+  return result.rows
+}
+```
 
 ## Transactions and retries
 

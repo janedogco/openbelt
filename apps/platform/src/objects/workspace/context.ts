@@ -22,7 +22,6 @@ import {
   openConnections,
   type PageWho,
 } from "../../connections/index.ts"
-import { openDevices } from "../../auth/devices.ts"
 import { type Listed, openDirectory, type Seen } from "./directory.ts"
 import { reachedBy, reaches, seenBy, standingOf } from "../../auth/door.ts"
 import { openJoinAsks } from "./joins.ts"
@@ -167,9 +166,6 @@ export const READ_ONLY_POSTS: ReadonlySet<string> = new Set([
   "workspace/activity",
 ])
 
-/** How many apps the home page's Jump back in shows: the ones the viewer opened last. */
-export const JUMP_BACK_IN = 6
-
 const SIDEBAR_NEW = 3
 
 /** The pictures a person may have, and the most one may be (a page makes an upload 256 pixels across first). */
@@ -221,6 +217,7 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
   listed: (email: string) => Effect.Effect<void, never, Runtime.HoldingTurn>,
   onPersonRemoved: (person: PersonId) => Effect.Effect<void, never, Runtime.HoldingTurn>,
   onRegrouped: (email: string) => Effect.Effect<void, never, Runtime.HoldingTurn>,
+  peopleEpoch?: () => number,
 ) {
   const { sql, kv } = state.storage
 
@@ -251,7 +248,7 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
   }> = []
 
   for (const mod of config.openedModules) {
-    const p1 = yield* mod.initQuota(state.storage, state.getWebSockets)
+    const p1 = yield* mod.initQuota(state.storage)
 
     if (p1.quota !== undefined) quota = p1.quota
 
@@ -314,7 +311,9 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
 
   const aiSealer = yield* Runtime.sealing(Redacted.value(config.secretsKey))
   const push = yield* openPush(state.storage, aiSealer)
-  const devices = yield* openDevices(state.storage)
+  yield* sql.exec("DROP TABLE IF EXISTS device_installs")
+  yield* sql.exec("DROP TABLE IF EXISTS devices")
+  yield* sql.exec("DROP TABLE IF EXISTS studio_mcp_leases")
 
   const disconnect = Effect.fnUntraced(function* (
     email: string,
@@ -324,9 +323,14 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
   ) {
     if (kind === "removed") {
       yield* push.forget(email)
-      yield* devices.dropPerson(email)
       yield* sql.exec("DELETE FROM app_auto_update WHERE email = ?", email)
+      yield* sql.exec("DELETE FROM device_apps WHERE person = ?", email)
       yield* sql.exec("DELETE FROM app_pins WHERE person = ?", email)
+      yield* sql.exec(
+        "DELETE FROM app_collection_items WHERE collection_id IN (SELECT id FROM app_collections WHERE person = ?)",
+        email,
+      )
+      yield* sql.exec("DELETE FROM app_collections WHERE person = ?", email)
     }
 
     const closed = yield* Runtime.away(
@@ -482,6 +486,7 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
     (tokenId) => (onTokenRevoked === undefined ? Effect.void : onTokenRevoked(tokenId)),
     config.localAdmin,
     state.id.toString(),
+    peopleEpoch,
   )
 
   const login = yield* openLogin(state.storage, people)
@@ -699,6 +704,10 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
       view: found.view,
       access,
       hidden: access === "none" && (viewer !== null || found.view === "private"),
+      devices:
+        person && access !== "none"
+          ? yield* appDirectory.deviceChoices(person.email, found.record.id)
+          : [],
       pinned,
       title: look?.title ?? null,
       color: look?.color ?? null,
@@ -924,7 +933,6 @@ export const createWorkspaceBase = Effect.fnUntraced(function* (
     previewLive,
     aiSealer,
     push,
-    devices,
     hours,
     toolCalls,
     functionRuns,

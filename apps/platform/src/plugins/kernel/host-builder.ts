@@ -836,6 +836,7 @@ export const buildInternalHost = (
           dispose: Effect.forEach(regs, (r) => r.dispose, { discard: true }),
         } satisfies Registration
       })(),
+    registerDataObserver: (mod) => track(activation.dataObservers, mod),
     registerWorkspaceModule: (mod) => track(activation.workspaceModules, mod),
     registerMcpToolPack: (pack) => track(activation.mcpToolPacks, pack),
     registerChecker: (checker) => track(activation.checkers, checker),
@@ -858,7 +859,6 @@ export const buildInternalHost = (
       track(activation.ownerSchedulesList, ownerSchedules),
     registerRemix: (remix) => track(activation.remixList, remix),
     registerOAuthDevices: (oauthDevices) => track(activation.oauthDevicesList, oauthDevices),
-    registerDesktopAuth: (desktopAuth) => track(activation.desktopAuthList, desktopAuth),
     registerHeadless: (headless) => track(activation.headlessList, headless),
   }
 

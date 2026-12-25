@@ -42,7 +42,7 @@ Here is what the agent does over MCP:
 1. Calls `docs` to read OpenBelt's `apps`, `sdk`, and `rules` guides.
 2. Calls `deploy_app` with `index.html` and `openbelt.json` (which defines the `posts` collection and owner-only write rules), then `collection_add` to seed two example posts.
 3. Calls `check_app` to open the app in a real headless browser as two test teammates, checking for JS errors, failed requests, and rule denials.
-4. Returns your live URL (for example `http://acme.localhost:1337/a/standup` locally, or `https://<your workspace host>/a/standup` on a server).
+4. Returns your live URL (for example `http://acme.localhost:1337/_apps/standup?run=1` locally, or `https://<your workspace host>/_apps/standup?run=1` on a server).
 
 Open that URL in two browser tabs. Posting in one tab updates the other without a reload, and every MCP call returns a `trace` id you can inspect with `app_logs` ([Debugging](./debugging.md)).
 

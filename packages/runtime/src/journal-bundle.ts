@@ -66,6 +66,9 @@ const mb = (name: string, fallback: number) => {
 /** The bundles a machine keeps (OPENBELT_JOURNAL_BUNDLES_GB, default 4): the oldest go first. */
 const BUNDLES_BYTES = mb("OPENBELT_JOURNAL_BUNDLES_GB", 4) * 1024 ** 3
 
+/** Already-uploaded bundles kept locally (OPENBELT_JOURNAL_UPLOADED_MB, default 128): remote R2 holds the rest. */
+const UPLOADED_BUNDLES_BYTES = mb("OPENBELT_JOURNAL_UPLOADED_MB", 128) * 1024 ** 2
+
 /** Captures a trigger may take across all processes (a person asking is not counted): 4 per 10 minutes, 1 per reason per 10 minutes, 1 per object per 5 minutes. */
 const AUTO_PER_10_MIN = mb("OPENBELT_JOURNAL_CAPTURES", 4)
 
@@ -308,6 +311,37 @@ const trimBundles = (dir: string) => {
     rmSync(b.path.replace(/\.obb$/, ".upload-refused"), { force: true })
     total -= b.s.size
   }
+}
+
+/** Cap locally retained bundles that already finished uploading, removing oldest first. */
+export const trimUploadedBundles = (dir: string, limitBytes = UPLOADED_BUNDLES_BYTES) => {
+  const bundlesDir = join(dir, "bundles")
+
+  if (!existsSync(bundlesDir)) return 0
+
+  const uploaded = readdirSync(bundlesDir)
+    .filter((n) => n.endsWith(".obb"))
+    .flatMap((n) => {
+      const path = join(bundlesDir, n)
+
+      return existsSync(path.replace(/\.obb$/, ".uploaded")) ? [{ path, s: statSync(path) }] : []
+    })
+    .toSorted((a, b) => a.s.mtimeMs - b.s.mtimeMs)
+
+  let total = uploaded.reduce((sum, b) => sum + b.s.size, 0)
+  let removed = 0
+
+  for (const b of uploaded) {
+    if (total <= limitBytes) break
+
+    rmSync(b.path, { force: true })
+    rmSync(b.path.replace(/\.obb$/, ".uploaded"), { force: true })
+    rmSync(b.path.replace(/\.obb$/, ".upload-refused"), { force: true })
+    total -= b.s.size
+    removed++
+  }
+
+  return removed
 }
 
 /**

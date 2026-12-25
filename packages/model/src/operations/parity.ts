@@ -10,7 +10,6 @@ export type HumanOnlyKind =
   | "browser-owner-consent"
   | "stripe-hosted-page"
   | "browser-push-api"
-  | "local-desktop-loopback"
   | "cli-stdin-secret"
   | "read-only-impersonation"
 
@@ -81,8 +80,6 @@ export const SettingsActionParity = {
   "signins/tool": { via: "mcp", tool: "agent_tool_set" },
   "signins/tools": { via: "mcp", tool: "agent_tools_set" },
   "signins/app": { via: "mcp", tool: "agent_apps_set" },
-  "devices/want": { via: "legacy-gap", trackingId: "parity-devices-want" },
-  "devices/forget": { via: "legacy-gap", trackingId: "parity-devices-forget" },
 
   // AdminAction (workspace admin settings: 100% backed by OPERATIONS)
   "people/invite": { via: "mcp", tool: "people_invite" },
@@ -116,7 +113,7 @@ export const SettingsActionParity = {
 } as const satisfies Record<SettingsAction, ParityEntry<OperationName>>
 
 /** Every mutable field accepted by POST /a/<app>/_panel (gateway/panel.ts PanelChange). */
-export type PanelMutableField = "view" | "public" | "preview" | "live" | "autoUpdate" | "device"
+export type PanelMutableField = "view" | "public" | "preview" | "live" | "autoUpdate"
 
 /**
  * Exhaustive parity contract for every mutable field of PanelChange in gateway/panel.ts.
@@ -128,7 +125,6 @@ export const PanelChangeParity = {
   preview: { via: "mcp", tool: "deploy_app" },
   live: { via: "mcp", tool: "promote_app" },
   autoUpdate: { via: "legacy-gap", trackingId: "parity-panel-auto-update" },
-  device: { via: "legacy-gap", trackingId: "parity-panel-app-device" },
 } as const satisfies Record<PanelMutableField, ParityEntry>
 
 /**
@@ -177,9 +173,9 @@ export const MANAGEMENT_ROUTE_EXEMPTIONS = {
  * Enforced by scripts/check/guard/mcp.ts so no new mutating gateway route can ship unregistered.
  */
 export const GatewayMutatingRoutes = {
-  // plugins/builtin/owner-schedules/routes.ts
+  // plugins/builtin/server/owner-schedules/routes.ts
   "POST /owner-schedules/<app>/<fn>": {
-    file: "plugins/builtin/owner-schedules/routes.ts",
+    file: "plugins/builtin/server/owner-schedules/routes.ts",
     via: "human-only",
     kind: "browser-owner-consent",
     note: "Enabling an owner-authorized personal schedule requires a fresh owner browser session bound to the displayed code digest and epoch; agents may only inspect status or revoke.",
@@ -195,14 +191,14 @@ export const GatewayMutatingRoutes = {
   "DELETE /_files/<id>": { file: "app-host.ts", via: "mcp", tool: "file_delete" },
   "POST /_hook/<fn>": { file: "app-host.ts", via: "mcp", tool: "webhook_test" },
 
-  // plugins/builtin/connections/routes.ts & plugins/builtin/ai/routes-app.ts
+  // plugins/builtin/server/connections/routes.ts & plugins/builtin/server/ai/routes-app.ts
   "POST /_tools/call": {
-    file: "plugins/builtin/connections/routes.ts",
+    file: "plugins/builtin/server/connections/routes.ts",
     via: "mcp",
     tool: "connection_call",
   },
   "POST /_ai/step": {
-    file: "plugins/builtin/ai/routes-app.ts",
+    file: "plugins/builtin/server/ai/routes-app.ts",
     via: "infra",
     kind: "app-runtime",
     note: "In-app AI SDK streaming endpoint called by deployed pages.",
@@ -290,49 +286,17 @@ export const GatewayMutatingRoutes = {
   "POST /start": { file: "base-start.ts", via: "mcp", tool: "workspace_create" },
   "POST /start/new": { file: "base-start.ts", via: "mcp", tool: "workspace_create" },
 
-  // plugins/builtin/auth-desktop/routes.ts
-  "POST /_desktop/connect": {
-    file: "plugins/builtin/auth-desktop/routes.ts",
-    via: "human-only",
-    kind: "local-desktop-loopback",
-    note: "Desktop app pairing code exchange.",
-  },
-  "POST /_desktop/redeem": {
-    file: "plugins/builtin/auth-desktop/routes.ts",
-    via: "human-only",
-    kind: "local-desktop-loopback",
-    note: "Desktop app one-time token redemption.",
-  },
-  "PUT /_desktop/devices/<id>": {
-    file: "plugins/builtin/auth-desktop/routes.ts",
-    via: "human-only",
-    kind: "local-desktop-loopback",
-    note: "Desktop host device registration.",
-  },
-  "POST /_desktop/devices/<id>": {
-    file: "plugins/builtin/auth-desktop/routes.ts",
-    via: "human-only",
-    kind: "local-desktop-loopback",
-    note: "Desktop host install status report.",
-  },
-  "POST /_desktop/studio-runner/ticket": {
-    file: "plugins/builtin/studio/routes.ts",
-    via: "human-only",
-    kind: "local-desktop-loopback",
-    note: "Mints a short-lived WebSocket ticket for OpenBelt Desktop's local Studio runner.",
-  },
-
-  // plugins/builtin/auth-headless/routes.ts
+  // plugins/builtin/server/auth-headless/routes.ts
   "POST /_api/v1/app-ticket": {
-    file: "plugins/builtin/auth-headless/routes.ts",
+    file: "plugins/builtin/server/auth-headless/routes.ts",
     via: "infra",
     kind: "headless-ticket",
     note: "Mints a short-lived iframe ticket for headless API embeds.",
   },
 
-  // gateway/home.ts & plugins/builtin/remix/routes.ts
+  // gateway/home.ts & plugins/builtin/server/remix/routes.ts
   "POST /_starters/<starter>": { file: "home.ts", via: "mcp", tool: "starter_add" },
-  "POST /remix": { file: "plugins/builtin/remix/routes.ts", via: "mcp", tool: "remix_app" },
+  "POST /remix": { file: "plugins/builtin/server/remix/routes.ts", via: "mcp", tool: "remix_app" },
 
   // gateway/index.ts
   "POST /_theme": { file: "index.ts", via: "legacy-gap", trackingId: "parity-theme-set" },
@@ -412,10 +376,40 @@ export const GatewayMutatingRoutes = {
     kind: "operator-ops",
     note: "Operator hot-reload of configured platform plugins.",
   },
+  "POST /_ops/clock/advance": {
+    file: "ops.ts",
+    via: "infra",
+    kind: "operator-ops",
+    note: "Env-gated virtual clock advance for verify/dev (404 unless OPENBELT_VIRTUAL_CLOCK=1).",
+  },
+  "PUT /_ops/apps/<app>/limits": {
+    file: "ops-admin.ts",
+    via: "infra",
+    kind: "operator-ops",
+    note: "Operator per-app storage and file limit overrides.",
+  },
+  "DELETE /_ops/apps/<app>/limits": {
+    file: "ops-admin.ts",
+    via: "infra",
+    kind: "operator-ops",
+    note: "Operator reset of per-app storage and file limit overrides.",
+  },
+  "POST /_deploy/<app>/have": {
+    file: "deploy-blobs.ts",
+    via: "mcp",
+    tool: "deploy_app",
+  },
+  "PUT /_deploy/<app>/blobs/<hash>": {
+    file: "deploy-blobs.ts",
+    via: "mcp",
+    tool: "deploy_app",
+  },
 
   // gateway/panel.ts
   "POST /a/<app>/_panel": { file: "panel.ts", via: "delegated", map: "PanelChangeParity" },
   "POST /a/<app>/_delete": { file: "panel.ts", via: "mcp", tool: "app_delete" },
+  "POST /_trash/restore": { file: "workspace-host.ts", via: "mcp", tool: "app_restore" },
+  "POST /_trash/purge": { file: "workspace-host.ts", via: "mcp", tool: "app_purge" },
   "POST /a/<app>/_pin": { file: "panel.ts", via: "legacy-gap", trackingId: "parity-app-pin" },
   "POST /a/<app>/_classify": {
     file: "panel.ts",
@@ -454,18 +448,6 @@ export const GatewayMutatingRoutes = {
     kind: "read-only-impersonation",
     note: "Exit admin browser View-as mode.",
   },
-  "POST /admin/connections/import": {
-    file: "settings.ts",
-    via: "mcp",
-    tool: "connection_add",
-    also: ["connection_mcp_add"],
-  },
-  "POST /admin/connections/import/token": {
-    file: "settings.ts",
-    via: "mcp",
-    tool: "connection_token_set",
-    also: ["connection_workspace_token_set"],
-  },
 
   // gateway/settings-account.ts
   "POST /connections/<connection>/token": {
@@ -479,33 +461,33 @@ export const GatewayMutatingRoutes = {
     ],
   },
 
-  // plugins/builtin/ai/routes.ts
+  // plugins/builtin/server/ai/routes.ts
   "POST /_ai/connect/openrouter/start": {
-    file: "plugins/builtin/ai/routes.ts",
+    file: "plugins/builtin/server/ai/routes.ts",
     via: "mcp",
     tool: "ai_openrouter_connect",
     also: ["ai_workspace_openrouter_connect"],
   },
   "POST /_ai/connect/start": {
-    file: "plugins/builtin/ai/routes.ts",
+    file: "plugins/builtin/server/ai/routes.ts",
     via: "human-only",
     kind: "oauth-browser-redirect",
     note: "ChatGPT browser sign-in flow start.",
   },
   "POST /_ai/connect/finish": {
-    file: "plugins/builtin/ai/routes.ts",
+    file: "plugins/builtin/server/ai/routes.ts",
     via: "human-only",
     kind: "oauth-browser-redirect",
     note: "ChatGPT browser sign-in callback completion.",
   },
   "POST /_ai/connect/key": {
-    file: "plugins/builtin/ai/routes.ts",
+    file: "plugins/builtin/server/ai/routes.ts",
     via: "mcp",
     tool: "ai_key_set",
     also: ["ai_workspace_key_set"],
   },
   "POST /_ai/connect/disconnect": {
-    file: "plugins/builtin/ai/routes.ts",
+    file: "plugins/builtin/server/ai/routes.ts",
     via: "mcp",
     tool: "ai_disconnect",
     also: ["ai_workspace_disconnect"],
@@ -537,50 +519,56 @@ export const GatewayMutatingRoutes = {
     note: "Browser PushManager subscription status check.",
   },
 
-  // plugins/builtin/studio/routes.ts
+  // plugins/builtin/server/studio/routes.ts
   "POST /_studio/build": {
-    file: "plugins/builtin/studio/routes.ts",
+    file: "plugins/builtin/server/studio/routes.ts",
     via: "mcp",
     tool: "studio_build",
   },
   "POST /_studio/apps/<app>/ws-ticket": {
-    file: "plugins/builtin/studio/routes.ts",
+    file: "plugins/builtin/server/studio/routes.ts",
     via: "infra",
     kind: "headless-ticket",
     note: "Short-lived WebSocket ticket for Studio live stream.",
   },
   "POST /_studio/apps/<app>/say": {
-    file: "plugins/builtin/studio/routes.ts",
+    file: "plugins/builtin/server/studio/routes.ts",
     via: "mcp",
     tool: "studio_say",
   },
+  "POST /_studio/apps/<app>/images": {
+    file: "plugins/builtin/server/studio/routes.ts",
+    via: "infra",
+    kind: "app-runtime",
+    note: "Eager browser upload for Studio composer images before studio_say.",
+  },
   "POST /_studio/apps/<app>/stop": {
-    file: "plugins/builtin/studio/routes.ts",
+    file: "plugins/builtin/server/studio/routes.ts",
     via: "mcp",
     tool: "studio_stop",
   },
   "POST /_studio/apps/<app>/save": {
-    file: "plugins/builtin/studio/routes.ts",
+    file: "plugins/builtin/server/studio/routes.ts",
     via: "mcp",
     tool: "studio_save",
   },
   "POST /_studio/apps/<app>/discard": {
-    file: "plugins/builtin/studio/routes.ts",
+    file: "plugins/builtin/server/studio/routes.ts",
     via: "mcp",
     tool: "studio_discard",
   },
   "POST /_studio/apps/<app>/archive": {
-    file: "plugins/builtin/studio/routes.ts",
+    file: "plugins/builtin/server/studio/routes.ts",
     via: "mcp",
     tool: "studio_archive",
   },
   "POST /_studio/apps/<app>/restore": {
-    file: "plugins/builtin/studio/routes.ts",
+    file: "plugins/builtin/server/studio/routes.ts",
     via: "mcp",
     tool: "studio_restore",
   },
   "POST /_studio/apps/<app>/delete": {
-    file: "plugins/builtin/studio/routes.ts",
+    file: "plugins/builtin/server/studio/routes.ts",
     via: "mcp",
     tool: "studio_delete",
   },
@@ -609,6 +597,12 @@ export const GatewayMutatingRoutes = {
     via: "infra",
     kind: "operator-ops",
     note: "Operator workspace claim token creation.",
+  },
+  "POST /_ops/shots/backfill": {
+    file: "workspace-host.ts",
+    via: "infra",
+    kind: "operator-ops",
+    note: "Operator gallery screenshot backfill for a workspace.",
   },
 } as const satisfies Readonly<Record<string, GatewayRouteParity>>
 

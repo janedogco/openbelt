@@ -1,3 +1,4 @@
+import type { DeviceTarget } from "../../lib/device-apps.ts"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import {
@@ -12,10 +13,17 @@ import { wordsIn } from "../../lib/words.ts"
 
 /** What an app sends the workspace about itself. */
 const DirectoryEntry = Schema.Struct({
+  widgetFile: Schema.optionalKey(Schema.Boolean),
+  menuFile: Schema.optionalKey(Schema.Boolean),
   /** When its live version went live; null while it is only in preview environments. */
   updated: Schema.NullOr(Schema.String),
   /** When its picture for the home page was taken; null while it has none. */
   shot: Schema.NullOr(Schema.String),
+  backgrounds: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.String.pipe(Schema.check(Schema.isPattern(/^#[0-9a-f]{6} #[0-9a-f]{6}$/))),
+    ),
+  ),
   /** Its display name (openbelt.json "title"), or null to show its URL slug; absent from an app on a build before it. */
   title: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** The colour it gave itself (openbelt.json, its theme-color, its picture's): its gallery card's. Null when only its name gives one;
@@ -47,6 +55,7 @@ export type DirectoryEntry = typeof DirectoryEntry.Type
 
 const Fields = Schema.fromJsonString(
   Schema.Struct({
+    backgrounds: DirectoryEntry.fields.backgrounds,
     functions: DirectoryEntry.fields.functions,
     collections: DirectoryEntry.fields.collections,
     skills: DirectoryEntry.fields.skills,
@@ -81,6 +90,7 @@ export type Listed = {
   readonly description: string
   readonly updated: string | null
   readonly shot: string | null
+  readonly backgrounds?: string | null
   /** The colour it gave itself, or null for one from its name (colors.ts). */
   readonly color: string | null
   /** The Lucide icon it named, or null for its first letter. */
@@ -130,6 +140,7 @@ export const listedOf = (row: Row): Listed => ({
   description: row.description,
   updated: row.updated,
   shot: row.shot,
+  backgrounds: row.fields === null ? null : (decodeFields(row.fields).backgrounds ?? null),
   color: row.color,
   icon: row.icon,
   category: row.category !== null && isAppCategory(row.category) ? row.category : null,
@@ -153,8 +164,17 @@ export const ORDER: Record<Sort, string> = {
   people: "people DESC, d.updated IS NULL, d.updated DESC, a.name",
 }
 
+export const deviceSql = {
+  mac: "d.updated IS NOT NULL",
+  widget: "d.updated IS NOT NULL AND d.has_widget = 1",
+  menubar: "d.updated IS NOT NULL AND d.has_menubar = 1",
+} satisfies Record<DeviceTarget, string>
+
 /** A page of the home page's apps: those matching `q` (in a name, description or owner), in `sort` order. */
 export type PageAsk = {
+  readonly collection?: string
+  readonly outsideCollection?: string
+  readonly filter?: "new" | "recent" | "pinned" | DeviceTarget
   readonly q: string
   readonly sort: Sort
   readonly offset: number

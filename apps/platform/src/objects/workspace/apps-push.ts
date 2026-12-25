@@ -1,7 +1,7 @@
 import * as Runtime from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import { sendMail } from "../../lib/mail.ts"
-import { Refused, type Viewer } from "@openbelt/model"
+import { storedApps, type AgentApps, Refused, type Viewer } from "@openbelt/model"
 import type { PushMessage, PushSubscription } from "./push.ts"
 import { checkEmailRate } from "../../lib/rate.ts"
 import { ENVIRONMENTS, type EnvRow, toEnvironment, type WorkspaceBase } from "./context.ts"
@@ -14,7 +14,7 @@ type AppsPushDeps = {
 }
 
 export const openWorkspaceAppsPush = (base: WorkspaceBase, deps: AppsPushDeps) => {
-  const { state, sql, kv, appDOs, config, app, previewLive, push, devices, people, panelOf } = base
+  const { state, sql, kv, appDOs, config, app, previewLive, push, people, panelOf } = base
   const { idleMs } = config
 
   const environment = Effect.fn("WorkspaceDO.environment")(function* (env: string) {
@@ -241,6 +241,7 @@ export const openWorkspaceAppsPush = (base: WorkspaceBase, deps: AppsPushDeps) =
     appId: string,
     by: string,
     note: string | undefined,
+    reach?: AgentApps,
   ) {
     if (previewLive(env) !== null) {
       kv.delete(`preview-live:${env}`)
@@ -260,9 +261,10 @@ export const openWorkspaceAppsPush = (base: WorkspaceBase, deps: AppsPushDeps) =
       note ?? null,
     )
     yield* sql.exec(
-      "INSERT OR IGNORE INTO environment_apps (env, app_id) VALUES (?, ?)",
+      "INSERT INTO environment_apps (env, app_id,reach) VALUES (?, ?,?) ON CONFLICT(env,app_id) DO UPDATE SET reach=excluded.reach",
       env,
       appId,
+      reach === undefined ? null : storedApps(reach),
     )
 
     yield* schedule()
@@ -328,28 +330,6 @@ export const openWorkspaceAppsPush = (base: WorkspaceBase, deps: AppsPushDeps) =
     return enabled
   })
 
-  /** `email`'s computers, each with where app `name` stands on it: what the app panel's Devices page lists. */
-  const appDevices = Effect.fn("WorkspaceDO.appDevices")(function* (email: string, name: string) {
-    return yield* devices.forApp(email, name)
-  })
-
-  /** From app `name`'s panel: `viewer`'s computer `id` should have it, or not. Answers the computers as appDevices does. */
-  const setAppDevice = Effect.fn("WorkspaceDO.setAppDevice")(function* (
-    name: string,
-    viewer: Viewer,
-    id: string,
-    want: boolean,
-  ) {
-    const found = yield* panelOf(name, viewer)
-
-    if (found === null || found.access === "none")
-      return yield* new Refused({ message: `there's no app "${name}"` })
-
-    yield* devices.want(viewer.email, id, name, want)
-
-    return yield* devices.forApp(viewer.email, name)
-  })
-
   return {
     environment,
     touch,
@@ -365,7 +345,5 @@ export const openWorkspaceAppsPush = (base: WorkspaceBase, deps: AppsPushDeps) =
     leaveEnv,
     autoUpdate,
     setAutoUpdate,
-    appDevices,
-    setAppDevice,
   }
 }

@@ -7,7 +7,7 @@ import { renderClient } from "@openbelt/client/inline"
 import viewAsScriptSource from "@openbelt/client/pages-layout-view-as.browser.js" with { type: "text" }
 import { AGENT_MARK_CSS } from "../ui/agents.ts"
 import { AVATAR_CSS, TINT_STYLE_JS } from "../../lib/colors.ts"
-import { connectionsEnabled, desktopAuthEnabled } from "../../lib/features.ts"
+import { connectionsEnabled } from "../../lib/features.ts"
 import {
   AVATAR_SCRIPT,
   headingHtml,
@@ -162,40 +162,42 @@ export const viewAsBand = (as: ViewingAs, formToken: string, back: string): stri
       ${rawHtml(g.glyph)}<span>${g.name}</span>${g === current ? icon("check") : ""}
     </button>`
 
-  return renderHtml(html`${stop(
-      html`<span class="vas-label">Viewing as a new member of</span
-        ><button type="button" class="vas-switch" popovertarget="vas-groups" aria-haspopup="menu">
-          ${rawHtml(current.glyph)}<b class="vas-name">${current.name}</b>${icon("chevron-down")}
-        </button>`,
-    )}
-    <form id="vas-to" method="post" action="/admin/view-as" hidden>
-      <input type="hidden" name="form" value="${formToken}" /><input
-        type="hidden"
-        name="return"
-        value="${back}"
-      />
-    </form>
-    <div class="vas-menu" id="vas-groups" popover role="menu">
-      ${all.length > 8 ? html`<label class="vas-find">${icon("search")}<input class="input" type="search" placeholder="Search groups" autocomplete="off" aria-label="Search groups" /></label>` : ""}
-      <div class="vas-items">${[current, ...all.filter((g) => g !== current)].map(item)}</div>
-    </div>
-    <script>
-      {
-        const menu = document.getElementById("vas-groups")
-        const find = menu.querySelector("input")
-        find?.addEventListener("input", () => {
-          const q = find.value.trim().toLowerCase()
-          for (const b of menu.querySelectorAll("[data-name]"))
-            b.hidden = q !== "" && !b.dataset.name.includes(q)
-        })
-        menu.addEventListener("toggle", (event) => {
-          if (event.newState === "open") find?.focus()
-        })
-        menu.addEventListener("click", (event) =>
-          event.target.closest("[data-name]")?.setAttribute("aria-busy", "true"),
-        )
-      }
-    </script>`)
+  return renderHtml(
+    html`${stop(
+        html`<span class="vas-label">Viewing as a new member of</span
+          ><button type="button" class="vas-switch" popovertarget="vas-groups" aria-haspopup="menu">
+            ${rawHtml(current.glyph)}<b class="vas-name">${current.name}</b>${icon("chevron-down")}
+          </button>`,
+      )}
+      <form id="vas-to" method="post" action="/admin/view-as" hidden>
+        <input type="hidden" name="form" value="${formToken}" /><input
+          type="hidden"
+          name="return"
+          value="${back}"
+        />
+      </form>
+      <div class="vas-menu" id="vas-groups" popover role="menu">
+        ${all.length > 8 ? html`<label class="vas-find">${icon("search")}<input class="input" type="search" placeholder="Search groups" autocomplete="off" aria-label="Search groups" /></label>` : ""}
+        <div class="vas-items">${[current, ...all.filter((g) => g !== current)].map(item)}</div>
+      </div>
+      <script>
+        {
+          const menu = document.getElementById("vas-groups")
+          const find = menu.querySelector("input")
+          find?.addEventListener("input", () => {
+            const q = find.value.trim().toLowerCase()
+            for (const b of menu.querySelectorAll("[data-name]"))
+              b.hidden = q !== "" && !b.dataset.name.includes(q)
+          })
+          menu.addEventListener("toggle", (event) => {
+            if (event.newState === "open") find?.focus()
+          })
+          menu.addEventListener("click", (event) =>
+            event.target.closest("[data-name]")?.setAttribute("aria-busy", "true"),
+          )
+        }
+      </script>`,
+  )
 }
 
 /**
@@ -219,9 +221,7 @@ export const frame = (page: {
   const { counts } = page.top
 
   const personalPages = PERSONAL_PAGES.filter(
-    (p) =>
-      (p.place !== "connections" || connectionsEnabled()) &&
-      (p.place !== "devices" || desktopAuthEnabled()),
+    (p) => p.place !== "connections" || connectionsEnabled(),
   )
 
   const pages = workspacePages(page.top.extraPages)
@@ -251,9 +251,6 @@ export const frame = (page: {
         : Match.value(p.place).pipe(
             Match.when("agents", () =>
               counts.agents === 0 ? html`` : html`<span class="count">${counts.agents}</span>`,
-            ),
-            Match.when("devices", () =>
-              counts.devices === 0 ? html`` : html`<span class="count">${counts.devices}</span>`,
             ),
             Match.orElse(() => html``),
           )
@@ -310,9 +307,6 @@ export const frame = (page: {
           : Match.value(p.place).pipe(
               Match.when("agents", () =>
                 counts.agents === 0 ? html`` : html`<span class="count">${counts.agents}</span>`,
-              ),
-              Match.when("devices", () =>
-                counts.devices === 0 ? html`` : html`<span class="count">${counts.devices}</span>`,
               ),
               Match.orElse(() => html``),
             )
@@ -404,40 +398,42 @@ export const frame = (page: {
       : html`<div class="wsl alone"><main>${page.body}</main></div>`,
   )
 
-  return renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        ${switcherPreconnect(page.top.switcher)}
-        <script>
-          ${rawHtml(tabSwitch())}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="same-origin" />
-        <title>${page.title}</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        ${rawHtml(PWA_HEAD)}
-        <style data-page-style>
-          ${rawHtml(MAIN_CSS)}${rawHtml(AGENT_MARK_CSS)}${rawHtml(STYLE)}${rawHtml(WSL_CSS)}${rawHtml(AGENTS_CSS)}${rawHtml(page.css)}
-        </style>
-      </head>
-      <body>
-        ${content}
-        <script>
-          {
-            ${rawHtml(page.address)}
-            ${rawHtml(MAIN_SCRIPT)}
-            ${rawHtml(PAGE_SCRIPT)}
-            ${rawHtml(AVATAR_SCRIPT)}
-            ${rawHtml(page.script)}
-            ${page.nav === "admin" ? rawHtml(VIEW_AS_SCRIPT) : ""}
-          }
-        </script>
-      </body>
-    </html>`)
+  return renderHtml(
+    html`<!doctype html>
+      <html lang="en" data-theme="system">
+        <head>
+          <script>
+            ${rawHtml(THEME_SCRIPT)}
+          </script>
+          ${switcherPreconnect(page.top.switcher)}
+          <script>
+            ${rawHtml(tabSwitch())}
+          </script>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <meta name="referrer" content="same-origin" />
+          <title>${page.title}</title>
+          <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+          ${rawHtml(PWA_HEAD)}
+          <style data-page-style>
+            ${rawHtml(MAIN_CSS)}${rawHtml(AGENT_MARK_CSS)}${rawHtml(STYLE)}${rawHtml(WSL_CSS)}${rawHtml(AGENTS_CSS)}${rawHtml(page.css)}
+          </style>
+        </head>
+        <body>
+          ${content}
+          <script>
+            {
+              ${rawHtml(page.address)}
+              ${rawHtml(MAIN_SCRIPT)}
+              ${rawHtml(PAGE_SCRIPT)}
+              ${rawHtml(AVATAR_SCRIPT)}
+              ${rawHtml(page.script)}
+              ${page.nav === "admin" ? rawHtml(VIEW_AS_SCRIPT) : ""}
+            }
+          </script>
+        </body>
+      </html>`,
+  )
 }
 
 /** A settings page's address: Agents is anyone's, the rest are under /admin. */
@@ -471,162 +467,164 @@ export const shell = (
 
 /** One decision on a page of its own (an app asking for a connection): no sidebar, the question and its buttons. */
 export const decisionPage = (title: string, body: SafeHtml, path: string, lead: SafeHtml): string =>
-  renderHtml(html`<!doctype html>
-    <html lang="en" data-theme="system">
-      <head>
-        <script>
-          ${rawHtml(THEME_SCRIPT)}
-        </script>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="referrer" content="same-origin" />
-        <title>${title} · OpenBelt</title>
-        <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
-        <style>
-          ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(STYLE)}${rawHtml(ALONE)}
-            main.decide {
-            max-width: 26rem;
-          }
-          main.decide .ask {
-            text-align: center;
-            gap: var(--openbelt-space-sm);
-          }
-          main.decide .appname {
-            white-space: normal;
-            overflow-wrap: anywhere;
-          }
-          main.decide p.for {
-            margin: var(--openbelt-space-2xs) 0 0;
-            color: var(--openbelt-color-muted);
-            overflow-wrap: anywhere;
-            text-align: center;
-          }
-          main.decide .pair .stack {
-            display: flex;
-            align-items: center;
-            gap: var(--openbelt-space-xs);
-          }
-          main.decide .pair .stack > .mark {
-            width: 48px;
-            height: 48px;
-            border-radius: var(--openbelt-tile-radius);
-          }
-          main.decide .pair .stack .more {
-            font: var(--openbelt-type-label);
-            color: var(--openbelt-color-muted);
-          }
-          main.decide .accounts {
-            margin-top: var(--openbelt-space-xs);
-            text-align: left;
-            border: 1px solid var(--openbelt-color-border);
-            border-radius: var(--openbelt-radius-md);
-            background: var(--openbelt-color-surface);
-          }
-          main.decide .acct {
-            display: flex;
-            align-items: flex-start;
-            gap: var(--openbelt-space-sm);
-            padding: var(--openbelt-space-sm) var(--openbelt-space-md);
-          }
-          main.decide .acct + .acct {
-            border-top: 1px solid var(--openbelt-color-border);
-          }
-          main.decide .acct > .mark {
-            flex: none;
-          }
-          main.decide .acct .who {
-            flex: 1;
-            min-width: 0;
-            display: grid;
-            gap: 2px;
-          }
-          main.decide .acct .who b {
-            font-weight: 600;
-          }
-          main.decide .acct summary {
-            list-style: none;
-            display: inline-flex;
-            align-items: center;
-            gap: 2px;
-            width: fit-content;
-            cursor: pointer;
-            color: var(--openbelt-color-muted);
-            font: var(--openbelt-type-body-sm);
-          }
-          main.decide .acct summary::-webkit-details-marker {
-            display: none;
-          }
-          main.decide .acct summary:hover {
-            color: var(--openbelt-color-primary);
-          }
-          main.decide .acct summary .icon {
-            width: 14px;
-            height: 14px;
-            transition: transform var(--openbelt-duration) var(--openbelt-ease);
-          }
-          main.decide .acct details[open] summary .icon {
-            transform: rotate(180deg);
-          }
-          main.decide .asked-tools {
-            margin: var(--openbelt-space-2xs) 0 0;
-            padding: 0;
-            list-style: none;
-            display: grid;
-            gap: 2px;
-            color: var(--openbelt-color-muted);
-            font: var(--openbelt-type-body-sm);
-            overflow-wrap: anywhere;
-          }
-          main.decide .acct .state {
-            flex: none;
-            align-self: center;
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
-            color: var(--openbelt-color-muted);
-            font: var(--openbelt-type-label);
-          }
-          main.decide .acct .state .icon {
-            width: 14px;
-            height: 14px;
-          }
-          main.decide .acct > form,
-          main.decide .acct > .btn {
-            flex: none;
-            align-self: center;
-          }
-          main.decide .ask .when {
-            font: var(--openbelt-type-body-sm);
-            color: var(--openbelt-color-muted);
-          }
-          main.decide .ask .actions {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: var(--openbelt-space-sm);
-            margin-top: var(--openbelt-space-xs);
-          }
-          main.decide .ask .actions .btn {
-            width: 100%;
-            justify-content: center;
-            height: 40px;
-          }
-          main.decide h1 {
-            font: var(--openbelt-type-h4);
-            letter-spacing: var(--openbelt-tracking-h4);
-            justify-content: center;
-            text-align: center;
-            text-wrap: balance;
-          }
-        </style>
-      </head>
-      <body>
-        <main class="alone decide">${lead}${body}${FOOT_LOGO}</main>
-        <script>
-          if (location.pathname + location.search !== ${rawHtml(JSON.stringify(path))})
-            history.replaceState(null, "", ${rawHtml(JSON.stringify(path))})
-        </script>
-      </body>
-    </html>`)
+  renderHtml(
+    html`<!doctype html>
+      <html lang="en" data-theme="system">
+        <head>
+          <script>
+            ${rawHtml(THEME_SCRIPT)}
+          </script>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+          <meta name="referrer" content="same-origin" />
+          <title>${title} · OpenBelt</title>
+          <link rel="icon" href="${FAVICON_URL}" type="image/svg+xml" />
+          <style>
+            ${rawHtml(FONTS_CSS)}${rawHtml(tokensCss)}${rawHtml(baseCss)}${rawHtml(componentsCss)}${rawHtml(AVATAR_CSS)}${rawHtml(logoCss)}${rawHtml(STYLE)}${rawHtml(ALONE)}
+              main.decide {
+              max-width: 26rem;
+            }
+            main.decide .ask {
+              text-align: center;
+              gap: var(--openbelt-space-sm);
+            }
+            main.decide .appname {
+              white-space: normal;
+              overflow-wrap: anywhere;
+            }
+            main.decide p.for {
+              margin: var(--openbelt-space-2xs) 0 0;
+              color: var(--openbelt-color-muted);
+              overflow-wrap: anywhere;
+              text-align: center;
+            }
+            main.decide .pair .stack {
+              display: flex;
+              align-items: center;
+              gap: var(--openbelt-space-xs);
+            }
+            main.decide .pair .stack > .mark {
+              width: 48px;
+              height: 48px;
+              border-radius: var(--openbelt-tile-radius);
+            }
+            main.decide .pair .stack .more {
+              font: var(--openbelt-type-label);
+              color: var(--openbelt-color-muted);
+            }
+            main.decide .accounts {
+              margin-top: var(--openbelt-space-xs);
+              text-align: left;
+              border: 1px solid var(--openbelt-color-border);
+              border-radius: var(--openbelt-radius-md);
+              background: var(--openbelt-color-surface);
+            }
+            main.decide .acct {
+              display: flex;
+              align-items: flex-start;
+              gap: var(--openbelt-space-sm);
+              padding: var(--openbelt-space-sm) var(--openbelt-space-md);
+            }
+            main.decide .acct + .acct {
+              border-top: 1px solid var(--openbelt-color-border);
+            }
+            main.decide .acct > .mark {
+              flex: none;
+            }
+            main.decide .acct .who {
+              flex: 1;
+              min-width: 0;
+              display: grid;
+              gap: 2px;
+            }
+            main.decide .acct .who b {
+              font-weight: 600;
+            }
+            main.decide .acct summary {
+              list-style: none;
+              display: inline-flex;
+              align-items: center;
+              gap: 2px;
+              width: fit-content;
+              cursor: pointer;
+              color: var(--openbelt-color-muted);
+              font: var(--openbelt-type-body-sm);
+            }
+            main.decide .acct summary::-webkit-details-marker {
+              display: none;
+            }
+            main.decide .acct summary:hover {
+              color: var(--openbelt-color-primary);
+            }
+            main.decide .acct summary .icon {
+              width: 14px;
+              height: 14px;
+              transition: transform var(--openbelt-duration) var(--openbelt-ease);
+            }
+            main.decide .acct details[open] summary .icon {
+              transform: rotate(180deg);
+            }
+            main.decide .asked-tools {
+              margin: var(--openbelt-space-2xs) 0 0;
+              padding: 0;
+              list-style: none;
+              display: grid;
+              gap: 2px;
+              color: var(--openbelt-color-muted);
+              font: var(--openbelt-type-body-sm);
+              overflow-wrap: anywhere;
+            }
+            main.decide .acct .state {
+              flex: none;
+              align-self: center;
+              display: inline-flex;
+              align-items: center;
+              gap: 4px;
+              color: var(--openbelt-color-muted);
+              font: var(--openbelt-type-label);
+            }
+            main.decide .acct .state .icon {
+              width: 14px;
+              height: 14px;
+            }
+            main.decide .acct > form,
+            main.decide .acct > .btn {
+              flex: none;
+              align-self: center;
+            }
+            main.decide .ask .when {
+              font: var(--openbelt-type-body-sm);
+              color: var(--openbelt-color-muted);
+            }
+            main.decide .ask .actions {
+              display: grid;
+              grid-template-columns: 1fr 1fr;
+              gap: var(--openbelt-space-sm);
+              margin-top: var(--openbelt-space-xs);
+            }
+            main.decide .ask .actions .btn {
+              width: 100%;
+              justify-content: center;
+              height: 40px;
+            }
+            main.decide h1 {
+              font: var(--openbelt-type-h4);
+              letter-spacing: var(--openbelt-tracking-h4);
+              justify-content: center;
+              text-align: center;
+              text-wrap: balance;
+            }
+          </style>
+        </head>
+        <body>
+          <main class="alone decide">${lead}${body}${FOOT_LOGO}</main>
+          <script>
+            if (location.pathname + location.search !== ${rawHtml(JSON.stringify(path))})
+              history.replaceState(null, "", ${rawHtml(JSON.stringify(path))})
+          </script>
+        </body>
+      </html>`,
+  )
 
 export const deniedPage = (
   workspace: string,

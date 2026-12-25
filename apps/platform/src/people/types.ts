@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { DurableObjectStorage, HoldingTurn } from "@openbelt/runtime"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
@@ -16,10 +17,9 @@ import {
   strayCheck,
 } from "@openbelt/model"
 
-export const hashToken = (token: string) =>
-  Effect.promise(() => crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))).pipe(
-    Effect.map((digest) => new Uint8Array(digest).toHex()),
-  )
+export const hashTokenSync = (token: string) => createHash("sha256").update(token).digest("hex")
+
+export const hashToken = (token: string) => Effect.sync(() => hashTokenSync(token))
 
 export const hex = (bytes: number) => crypto.getRandomValues(new Uint8Array(bytes)).toHex()
 

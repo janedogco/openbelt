@@ -5,7 +5,8 @@ import * as Predicate from "effect/Predicate"
 import * as Schema from "effect/Schema"
 import type { DatasetName, Json } from "@openbelt/model"
 import type { Audience } from "../../lib/public.ts"
-import type * as Runtime from "@openbelt/runtime"
+import * as Runtime from "@openbelt/runtime"
+import { openBinary } from "./realtime-binary.ts"
 
 const REALTIME_LIMITS = {
   workspaceMaxPayloadBytes: 4096,
@@ -16,7 +17,7 @@ const REALTIME_LIMITS = {
   roomBroadcastBurst: 400,
   maxRoomsPerApp: 64,
   maxRoomsPerSocket: 8,
-  maxViewersPerRoom: 200,
+  maxViewersPerRoom: 1000,
   maxRoomNameLen: 128,
   maxEventNameLen: 64,
   coalesceThreshold: 12,
@@ -32,6 +33,7 @@ const LIVE_QUERY_TYPE = /"type"\s*:\s*"(?:watch|watch_aggregate|unwatch)"/
 const RealtimeClientMessage = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("presence_join"),
+    compact: Schema.optionalKey(Schema.Boolean),
     room: Schema.String,
     state: Schema.optionalKey(Schema.Json),
   }),
@@ -79,6 +81,7 @@ type RealtimeViewer = {
 }
 
 type StampedPeer = {
+  readonly sid: number
   readonly id: string
   readonly email: string | null
   readonly name: string | null
@@ -93,24 +96,37 @@ type TokenBucket = {
 type SocketEntry = {
   readonly ws: Runtime.Socket
   readonly viewer: RealtimeViewer
+  readonly binaryRooms: Set<string>
   readonly presenceRooms: Set<string>
   readonly broadcastRooms: Set<string>
+  readonly errors: TokenBucket
   readonly bucket: TokenBucket
 }
 
 type RoomMember = {
   readonly socket: SocketEntry
-  state: Json
+  readonly compact: boolean
+  readonly peer: StampedPeer
+  readonly bytes: number
 }
 
+type Budget = ReturnType<typeof Runtime.realtimeBudget>
+
 type RoomEntry = {
+  readonly flow: ReturnType<Budget["room"]>
   readonly key: string
   readonly room: string
   readonly audience: Audience
   readonly members: Map<string, RoomMember>
   readonly listeners: Set<SocketEntry>
   readonly dirtyUpserts: Map<string, StampedPeer>
-  readonly dirtyLeaves: Set<string>
+  readonly joined: Set<string>
+  readonly compact: ReturnType<typeof Runtime.openTopic>
+  readonly legacy: ReturnType<typeof Runtime.openTopic>
+  nextSid: number
+  legacyCount: number
+  bytes: number
+  timer?: ReturnType<typeof setTimeout> | undefined
   readonly broadcastBucket: TokenBucket
 }
 
@@ -120,7 +136,13 @@ const roomKeyOf = (viewer: RealtimeViewer, room: string) =>
 const validRoomName = (room: string) =>
   room.length > 0 && room.length <= REALTIME_LIMITS.maxRoomNameLen && !room.includes("\0")
 
-const takeToken = (bucket: TokenBucket, ratePerSec: number, burst: number, now: number) => {
+const takeToken = (
+  bucket: TokenBucket,
+  ratePerSec: number,
+  burst: number,
+  now: number,
+  cost = 1,
+) => {
   const elapsedSec = (now - bucket.lastRefillMs) / 1000
 
   if (elapsedSec > 0) {
@@ -128,9 +150,9 @@ const takeToken = (bucket: TokenBucket, ratePerSec: number, burst: number, now: 
     bucket.lastRefillMs = now
   }
 
-  if (bucket.tokens < 1) return false
+  if (bucket.tokens < cost) return false
 
-  bucket.tokens -= 1
+  bucket.tokens -= cost
 
   return true
 }
@@ -148,7 +170,7 @@ const sendError = (
 }
 
 const socketRoomCount = (entry: SocketEntry) => {
-  let count = entry.presenceRooms.size
+  let count = entry.presenceRooms.size + entry.binaryRooms.size
 
   for (const key of entry.broadcastRooms) if (!entry.presenceRooms.has(key)) count += 1
 
@@ -166,41 +188,156 @@ const roomViewerCount = (room: RoomEntry) => {
   return count
 }
 
-export const openRealtime = () => {
+const flushEntry = (entry: RoomEntry, exclude?: Runtime.Socket) => {
+  clearTimeout(entry.timer)
+  entry.timer = undefined
+
+  if (!entry.dirtyUpserts.size || entry.flow.waiting) return
+
+  const peers: StampedPeer[] = []
+  let size = 0
+
+  for (const peer of entry.dirtyUpserts.values()) {
+    peers.push(peer)
+    size += entry.members.get(peer.id)?.bytes ?? 0
+
+    if (size * entry.members.size >= entry.flow.batchBytes) break
+  }
+
+  const base = { type: "presence_diff", room: entry.room }
+  const upserts: StampedPeer[] = []
+  const u: Array<[number, Json]> = []
+
+  for (const peer of peers) {
+    if (entry.joined.has(peer.id)) upserts.push(peer)
+    else u.push([peer.sid, peer.state])
+  }
+
+  const compact = JSON.stringify({ ...base, upserts, u })
+  const legacy = entry.legacyCount ? JSON.stringify({ ...base, upserts: peers, leaves: [] }) : ""
+
+  const bytes =
+    Buffer.byteLength(compact) * (entry.members.size - entry.legacyCount) +
+    Buffer.byteLength(legacy) * entry.legacyCount
+
+  if (!entry.flow.allow(bytes, () => flushEntry(entry))) return
+
+  for (const peer of peers) {
+    entry.joined.delete(peer.id)
+    entry.dirtyUpserts.delete(peer.id)
+  }
+
+  if (entry.dirtyUpserts.size) scheduleFlush(entry, 0)
+
+  if (exclude) {
+    for (const member of entry.members.values()) {
+      if (member.socket.ws !== exclude)
+        Runtime.sendEphemeral(member.socket.ws, member.compact ? compact : legacy)
+    }
+
+    return
+  }
+
+  if (legacy) entry.legacy.publish(legacy)
+  entry.compact.publish(compact)
+}
+
+const scheduleFlush = (entry: RoomEntry, delay: number = REALTIME_LIMITS.coalesceMs) => {
+  if (entry.timer || entry.flow.waiting) return
+  entry.timer = setTimeout(() => flushEntry(entry), delay)
+  entry.timer.unref()
+}
+
+export const openRealtime = (appId: string) => {
+  let budget: Budget
   const sockets = new Map<Runtime.Socket, SocketEntry>()
   const rooms = new Map<string, RoomEntry>()
+  const binary = new Map<string, ReturnType<typeof openBinary>>()
+  const sync = { tokens: 128 * 1024 * 1024, lastRefillMs: performance.now() }
+  const broadcasts = { tokens: 128 * 1024 * 1024, lastRefillMs: performance.now() }
   let publicEnabled = false
-  let flushTimer: ReturnType<typeof setTimeout> | null = null
 
-  const flushEntry = (entry: RoomEntry) => {
-    if (entry.dirtyUpserts.size === 0 && entry.dirtyLeaves.size === 0) return
+  const leaveBinary = (sock: SocketEntry, key: string) => {
+    const channel = binary.get(key)
+    sock.binaryRooms.delete(key)
 
-    const frame = JSON.stringify({
-      type: "presence_diff",
-      room: entry.room,
-      upserts: [...entry.dirtyUpserts.values()],
-      leaves: [...entry.dirtyLeaves.values()],
-    })
+    if (!channel) return
+    channel.leave(sock.ws)
 
-    entry.dirtyUpserts.clear()
-    entry.dirtyLeaves.clear()
+    if (!channel.peers.size) binary.delete(key)
+  }
 
-    for (const member of entry.members.values()) {
-      member.socket.ws.trySend(frame, REALTIME_LIMITS.maxBufferedBytes)
+  const onBinary = (sock: SocketEntry, data: ArrayBuffer) => {
+    const ws = sock.ws
+    const now = performance.now()
+    const view = new DataView(data)
+    const roomId = data.byteLength >= 4 ? view.getUint16(2, true) : -1
+    const room = String(roomId)
+
+    const error = (code: string, message: string) => {
+      if (takeToken(sock.errors, 10, 20, now)) sendError(ws, code, message, { room, binary: true })
     }
-  }
 
-  const flushAll = () => {
-    flushTimer = null
+    if (sock.viewer.audience === "public" && !publicEnabled)
+      return error("public_disabled", "public realtime is disabled")
 
-    for (const entry of rooms.values()) flushEntry(entry)
-  }
+    if (roomId < 0 || view.getUint8(0) !== 1) return error("invalid", "invalid binary frame")
+    const key = roomKeyOf(sock.viewer, room)
+    const channel = binary.get(key)
+    const op = view.getUint8(1)
 
-  const scheduleFlush = () => {
-    if (flushTimer !== null) return
+    if (op === 5 && data.byteLength === 4) return leaveBinary(sock, key)
 
-    flushTimer = setTimeout(flushAll, REALTIME_LIMITS.coalesceMs)
-    flushTimer.unref()
+    if (!takeToken(sock.bucket, REALTIME_LIMITS.ratePerSec, REALTIME_LIMITS.rateBurst, now)) {
+      return error("rate_limited", "realtime connection rate limit exceeded")
+    }
+
+    if (op === 2) {
+      if (!channel?.peers.has(ws))
+        return error("not_joined", "join the binary room before updating")
+
+      if (data.byteLength !== 4 + channel.width) return error("invalid", "wrong binary record size")
+
+      channel.update(ws, new Uint8Array(data, 4))
+
+      return
+    }
+
+    if (op !== 1 || data.byteLength !== 8) return error("invalid", "invalid binary join")
+    const width = view.getUint16(4, true)
+
+    if (!width || width > 256 || (channel && channel.width !== width))
+      return error("invalid", "use the same 1-256 byte record size as the other members")
+
+    if (!channel && rooms.size + binary.size >= REALTIME_LIMITS.maxRoomsPerApp)
+      return error("room_cap", "too many active rooms")
+
+    if (!sock.binaryRooms.has(key) && socketRoomCount(sock) >= REALTIME_LIMITS.maxRoomsPerSocket)
+      return error("socket_room_cap", "too many rooms on this socket")
+    const target = channel ?? openBinary(roomId, width, budget)
+
+    if (
+      !target.peers.has(ws) &&
+      (target.peers.size >= REALTIME_LIMITS.maxViewersPerRoom ||
+        (target.peers.size + 1) * (width + 2) > 65528)
+    )
+      return error("room_full", "binary room reached its viewer or 64 KiB batch limit")
+
+    if (
+      !takeToken(
+        sync,
+        32 * 1024 * 1024,
+        128 * 1024 * 1024,
+        now,
+        8 + target.peers.size * (width + 2),
+      )
+    )
+      return error("rate_limited", "too many simultaneous room snapshots")
+
+    if (!target.join(ws, view.getUint16(6, true)))
+      return error("rate_limited", "wait before retrying the room join")
+    binary.set(key, target)
+    sock.binaryRooms.add(key)
   }
 
   const pruneRoom = (entry: RoomEntry) => {
@@ -216,14 +353,20 @@ export const openRealtime = () => {
       return
     }
 
-    const removed = entry.members.delete(sock.viewer.id)
-
+    const member = entry.members.get(sock.viewer.id)
     sock.presenceRooms.delete(key)
 
-    if (!removed) return
-
+    if (!member) return
+    entry.members.delete(sock.viewer.id)
+    entry.bytes -= member.bytes
     entry.dirtyUpserts.delete(sock.viewer.id)
-    entry.dirtyLeaves.delete(sock.viewer.id)
+
+    if (!entry.dirtyUpserts.size) entry.flow.cancel()
+    entry.joined.delete(sock.viewer.id)
+
+    if (!member.compact) entry.legacyCount--
+    const topic = member.compact ? entry.compact : entry.legacy
+    topic.leave(sock.ws)
 
     if (entry.members.size > 0) {
       const frame = JSON.stringify({
@@ -233,9 +376,12 @@ export const openRealtime = () => {
         leaves: [sock.viewer.id],
       })
 
-      for (const member of entry.members.values()) {
-        member.socket.ws.trySend(frame, REALTIME_LIMITS.maxBufferedBytes)
-      }
+      entry.compact.publish(frame)
+
+      if (entry.legacyCount) entry.legacy.publish(frame)
+    } else {
+      clearTimeout(entry.timer)
+      entry.timer = undefined
     }
 
     pruneRoom(entry)
@@ -257,7 +403,7 @@ export const openRealtime = () => {
 
     if (existing !== undefined) return existing
 
-    if (rooms.size >= REALTIME_LIMITS.maxRoomsPerApp) {
+    if (rooms.size + binary.size >= REALTIME_LIMITS.maxRoomsPerApp) {
       sendError(
         sock.ws,
         "room_cap",
@@ -271,13 +417,19 @@ export const openRealtime = () => {
     const now = performance.now()
 
     const created: RoomEntry = {
+      flow: budget.room(),
       key,
       room,
       audience: sock.viewer.audience,
       members: new Map(),
       listeners: new Set(),
       dirtyUpserts: new Map(),
-      dirtyLeaves: new Set(),
+      joined: new Set(),
+      compact: Runtime.openTopic(),
+      legacy: Runtime.openTopic(),
+      nextSid: 0,
+      legacyCount: 0,
+      bytes: 0,
       broadcastBucket: {
         tokens: REALTIME_LIMITS.roomBroadcastBurst,
         lastRefillMs: now,
@@ -321,11 +473,15 @@ export const openRealtime = () => {
   }
 
   const onMessage = (ws: Runtime.Socket, data: string | ArrayBuffer): boolean => {
-    if (!Predicate.isString(data)) return false
-
     const sock = sockets.get(ws)
 
-    if (sock === undefined) return false
+    if (sock === undefined || ws.closed()) return true
+
+    if (!Predicate.isString(data)) {
+      onBinary(sock, data)
+
+      return true
+    }
 
     if (data.length === 0 || data.charCodeAt(0) !== 123) return false
 
@@ -430,7 +586,8 @@ export const openRealtime = () => {
 
       if (entry === undefined) return true
 
-      const isNewMember = !entry.members.has(sock.viewer.id)
+      const previous = entry.members.get(sock.viewer.id)
+      const isNewMember = previous === undefined
 
       if (isNewMember && !checkJoinCapacity(sock, entry, msg.room)) {
         pruneRoom(entry)
@@ -438,62 +595,82 @@ export const openRealtime = () => {
         return true
       }
 
-      const nextState: Json = msg.state ?? null
+      const compact = previous?.compact ?? (msg.type === "presence_join" && msg.compact === true)
 
-      entry.members.set(sock.viewer.id, { socket: sock, state: nextState })
-      sock.presenceRooms.add(key)
-
-      const stamped: StampedPeer = {
+      const peer: StampedPeer = {
+        sid: previous?.peer.sid ?? ++entry.nextSid,
         id: sock.viewer.id,
         email: sock.viewer.email,
         name: sock.viewer.name,
-        state: nextState,
+        state: msg.state ?? null,
+      }
+
+      const bytes = Buffer.byteLength(JSON.stringify(peer)) + 1
+      const total = entry.bytes + bytes - (previous?.bytes ?? 0)
+
+      if (total > 1024 * 1024) {
+        sendError(ws, "room_memory_cap", "room presence exceeds 1 MiB", { room: msg.room })
+        pruneRoom(entry)
+
+        return true
       }
 
       if (isNewMember) {
-        const peers: Array<StampedPeer> = []
+        if (!takeToken(sync, 32 * 1024 * 1024, 128 * 1024 * 1024, now, total)) {
+          sendError(ws, "rate_limited", "too many simultaneous room snapshots", { room: msg.room })
+          pruneRoom(entry)
 
-        for (const [id, member] of entry.members) {
-          peers.push({
-            id,
-            email: member.socket.viewer.email,
-            name: member.socket.viewer.name,
-            state: member.state,
-          })
+          return true
         }
 
-        ws.trySend(
-          JSON.stringify({
-            type: "presence_sync",
-            room: msg.room,
-            self: sock.viewer.id,
-            peers,
-          }),
-          REALTIME_LIMITS.maxBufferedBytes,
-        )
-      }
+        const peers = Array.from(entry.members.values(), (member) => member.peer)
+        peers.push(peer)
 
-      if (entry.members.size <= REALTIME_LIMITS.coalesceThreshold) {
-        // If the room just shrank from coalesced mode, flush any residual pending diffs first.
-        flushEntry(entry)
-
-        const frame = JSON.stringify({
-          type: "presence_diff",
+        const snapshot = JSON.stringify({
+          type: "presence_sync",
           room: msg.room,
-          upserts: [stamped],
-          leaves: [],
+          self: peer.id,
+          peers,
         })
 
-        for (const [peerId, member] of entry.members) {
-          if (peerId === sock.viewer.id) continue
+        const leave = JSON.stringify({
+          type: "presence_diff",
+          room: msg.room,
+          upserts: [],
+          leaves: [peer.id],
+        })
 
-          member.socket.ws.trySend(frame, REALTIME_LIMITS.maxBufferedBytes)
+        if (
+          !budget.take(Buffer.byteLength(snapshot) + Buffer.byteLength(leave) * entry.members.size)
+        ) {
+          sendError(ws, "rate_limited", "wait before retrying the room join", { room: msg.room })
+          pruneRoom(entry)
+
+          return true
         }
-      } else {
-        entry.dirtyLeaves.delete(sock.viewer.id)
-        entry.dirtyUpserts.set(sock.viewer.id, stamped)
-        scheduleFlush()
+
+        if (!Runtime.sendEphemeral(ws, snapshot)) {
+          pruneRoom(entry)
+
+          return true
+        }
+
+        sock.presenceRooms.add(key)
+
+        if (!compact) entry.legacyCount++
+        const topic = compact ? entry.compact : entry.legacy
+        topic.join(ws)
       }
+
+      entry.bytes = total
+      entry.members.set(peer.id, { socket: sock, compact, peer, bytes })
+
+      if (isNewMember) entry.joined.add(peer.id)
+      entry.dirtyUpserts.set(peer.id, peer)
+
+      if (entry.members.size <= REALTIME_LIMITS.coalesceThreshold)
+        flushEntry(entry, entry.dirtyUpserts.size === 1 ? ws : undefined)
+      else scheduleFlush(entry)
 
       return true
     }
@@ -547,6 +724,17 @@ export const openRealtime = () => {
       payload: msg.payload ?? null,
     })
 
+    const bytes = Buffer.byteLength(frame) * roomViewerCount(entry)
+
+    if (
+      !takeToken(broadcasts, 64 * 1024 * 1024, 128 * 1024 * 1024, now, bytes) ||
+      !budget.take(bytes)
+    ) {
+      sendError(ws, "room_rate_limited", "broadcast byte budget exceeded", { room: msg.room })
+
+      return true
+    }
+
     const delivered = new Set<string>()
 
     for (const [peerId, member] of entry.members) {
@@ -574,13 +762,18 @@ export const openRealtime = () => {
 
     sockets.delete(ws)
 
+    for (const key of sock.binaryRooms) leaveBinary(sock, key)
+
     for (const key of Array.from(sock.presenceRooms)) leavePresence(sock, key)
 
     for (const key of Array.from(sock.broadcastRooms)) leaveBroadcast(sock, key)
   }
 
   return {
-    register: (ws: Runtime.Socket, identity: RealtimeIdentity) => {
+    detach: onClose,
+    register: (ws: Runtime.Socket, workspaceId: string, identity: RealtimeIdentity) => {
+      budget ??= Runtime.realtimeBudget(appId, workspaceId)
+
       const viewer: RealtimeViewer =
         identity.audience === "public"
           ? {
@@ -601,8 +794,10 @@ export const openRealtime = () => {
       sockets.set(ws, {
         ws,
         viewer,
+        binaryRooms: new Set(),
         presenceRooms: new Set(),
         broadcastRooms: new Set(),
+        errors: { tokens: 20, lastRefillMs: performance.now() },
         bucket: {
           tokens: REALTIME_LIMITS.rateBurst,
           lastRefillMs: performance.now(),
@@ -616,15 +811,25 @@ export const openRealtime = () => {
       for (const sock of Array.from(sockets.values())) {
         if (sock.viewer.audience !== "public") continue
 
+        for (const key of sock.binaryRooms) leaveBinary(sock, key)
+
         for (const key of Array.from(sock.presenceRooms)) leavePresence(sock, key)
 
         for (const key of Array.from(sock.broadcastRooms)) leaveBroadcast(sock, key)
       }
     },
     stop: () => {
-      if (flushTimer !== null) {
-        clearTimeout(flushTimer)
-        flushTimer = null
+      for (const channel of binary.values()) channel.stop()
+      binary.clear()
+
+      for (const entry of rooms.values()) {
+        entry.flow.cancel()
+        clearTimeout(entry.timer)
+
+        for (const { socket } of entry.members.values()) {
+          entry.compact.leave(socket.ws)
+          entry.legacy.leave(socket.ws)
+        }
       }
 
       rooms.clear()

@@ -28,14 +28,14 @@ type Part = {
 }
 
 export const openVersionFiles = (
-  store: Pick<VersionStore, "get" | "live" | "body">,
+  store: Pick<VersionStore, "get" | "live" | "body" | "readAny">,
   log: (
     level: LogLine["level"],
     trace: string,
     message: string,
   ) => Effect.Effect<void, never, HoldingTurn>,
 ) => {
-  const { get, live, body } = store
+  const { get, live, body, readAny } = store
 
   const fileDiff = Effect.fnUntraced(function* (
     path: string,
@@ -49,8 +49,8 @@ export const openVersionFiles = (
 
     if (b === undefined) return `--- ${label(before)}\n(deleted in ${after.version})`
 
-    const oldBytes = a === undefined ? new Uint8Array() : yield* body(a.hash)
-    const newBytes = yield* body(b.hash)
+    const oldBytes = a === undefined ? new Uint8Array() : yield* readAny(a.hash)
+    const newBytes = yield* readAny(b.hash)
     const oldText = oldBytes === undefined ? undefined : asText(oldBytes)
     const newText = newBytes === undefined ? undefined : asText(newBytes)
 
@@ -155,7 +155,7 @@ export const openVersionFiles = (
         continue
       }
 
-      const bytes = (yield* body(entry.hash)) ?? new Uint8Array()
+      const bytes = (yield* readAny(entry.hash)) ?? new Uint8Array()
       const text = asText(bytes)
 
       if (part === undefined) {

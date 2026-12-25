@@ -85,12 +85,6 @@ export type StudioGatewayHandle = {
     path: string,
     trace: string,
   ) => Effect.Effect<HttpServerResponse.HttpServerResponse | undefined, Refused, HttpServerRequest>
-  readonly routeDesktopRunner: (
-    workspace: Workspace,
-    url: URL,
-    path: string,
-    trace: string,
-  ) => Effect.Effect<HttpServerResponse.HttpServerResponse | undefined, never, HttpServerRequest>
 }
 
 export type StudioFeature = {
@@ -105,10 +99,6 @@ export type StudioFeature = {
     workspaceId: WorkspaceId,
     viewerEmail: string,
   ) => Effect.Effect<ReadonlyArray<StudioArchivedSession>>
-  readonly runnerConnected: (
-    workspaceId: WorkspaceId,
-    viewerEmail: string,
-  ) => Effect.Effect<boolean>
   readonly openGateway: (deps: StudioGatewayDeps) => Effect.Effect<StudioGatewayHandle>
 }
 
@@ -117,10 +107,8 @@ export const NOOP_STUDIO_FEATURE: StudioFeature = {
   anyEnabled: () => false,
   resolveDraftPreview: () => Effect.succeed(null),
   archivedFor: () => Effect.succeed([]),
-  runnerConnected: () => Effect.succeed(false),
   openGateway: () =>
     Effect.succeed({
       routeStudio: () => Effect.succeed(undefined),
-      routeDesktopRunner: () => Effect.succeed(undefined),
     }),
 }

@@ -89,6 +89,16 @@ curl -X POST http://127.0.0.1:1337/_ops/claims \
 - **App category classifier (`OPENBELT_CLASSIFIER`).** Apps can declare `"category"` and silent search `"tags"` in `openbelt.json`, or owners/admins can pin them on the App page. When omitted, `OPENBELT_CLASSIFIER` (`auto` default, `cloudflare`, `ai`, `clef`, or `off`) classifies apps asynchronously in the background: `cloudflare` calls Cloudflare Workers AI (`@cf/cloudflare/clef` via `OPENBELT_CLASSIFIER_CF_ACCOUNT` and `OPENBELT_CLASSIFIER_CF_TOKEN`), `clef` calls a self-hosted Clef-compatible endpoint (`OPENBELT_CLASSIFIER_URL` and optional `OPENBELT_CLASSIFIER_TOKEN`), and `ai` reuses `OPENBELT_AI_API_KEY` (`OPENBELT_AI_MODEL_FAST`). In `auto` mode, OpenBelt uses whichever of those is configured, or makes no outbound calls when none is set.
 - **Memory limit.** `compose.yaml` sets `mem_limit: ${OPENBELT_MEMORY_LIMIT:-4g}` (6 GB on an 8 GB server). Under memory pressure, the platform sets `oom_score_adj` so the kernel terminates sandbox processes and browsers before platform workers.
 
+### Upgrading from OpenBelt Desktop
+
+This release removes the native host and local Studio runners. Back up the data directory before upgrading. Workspace startup drops desktop device registrations, install requests and local Studio leases.
+
+1. Check live apps, previews and any versions you may roll back to. Remove imports of `desktop` from `/sdk.js`. An unresolved named import stops the whole module from loading, even in a browser.
+2. Move `desktop.crossOriginIsolated: true` to the top level of `openbelt.json`, then remove the `desktop` block. Replace native calls with browser features where available. Test and publish these versions before upgrading. Keep a browser-ready version for rollback.
+3. Add any new MCP connections by URL. Existing connections remain. Configure an AI provider for hosted Studio if you used the local runner.
+
+Browsers that support installation can use the manifest on the app host. Browser installs do not support system-wide shortcuts, tray menus or floating native windows.
+
 ### Zero-downtime upgrades and restarts
 
 Pull the new image and recreate the container while keeping the `openbelt-data` volume intact:
@@ -129,7 +139,7 @@ Install and start the latest compiled server archive in one command:
 curl -fsSL https://openbelt.com/server | sh
 ```
 
-The installer verifies `SHA256SUMS`, unpacks the release under `~/.local/share/openbelt/server`, links `~/.local/bin/openbelt-server` (and `~/.local/bin/openbelt` from the bundled CLI if not already installed), starts the server in the background at `http://acme.localhost:1337` with `OPENBELT_SIGNIN=local` on `127.0.0.1` (automatically picking the next free port if `1337` is busy), and offers to connect local AI agents in the same terminal. Run without a terminal (CI, an agent's shell), it prints `Connect an agent: openbelt install <url>` instead of asking. Pass `--dry-run` to check the download, `--install-only` to install without starting it, `--foreground` to stay attached, or `--no-agents` to skip agent setup (`apps/platform/src/plugins/builtin/downloads/server-install.sh`).
+The installer verifies `SHA256SUMS`, unpacks the release under `~/.local/share/openbelt/server`, links `~/.local/bin/openbelt-server` (and `~/.local/bin/openbelt` from the bundled CLI if not already installed), starts the server in the background at `http://acme.localhost:1337` with `OPENBELT_SIGNIN=local` on `127.0.0.1` (automatically picking the next free port if `1337` is busy), and offers to connect local AI agents in the same terminal. Run without a terminal (CI, an agent's shell), it prints `Connect an agent: openbelt install <url>` instead of asking. Pass `--dry-run` to check the download, `--install-only` to install without starting it, `--foreground` to stay attached, or `--no-agents` to skip agent setup (`apps/platform/src/plugins/builtin/server/downloads/server-install.sh`).
 
 Manage the background server or run it manually in the foreground (for systemd or your own domain):
 
@@ -158,6 +168,113 @@ curl -fsSL https://openbelt.com/server |
 ```
 
 Every release and its tag is on [the releases page](https://github.com/janedogco/openbelt/releases). `OPENBELT_SERVER_DIR` moves the server's files (default `~/.local/share/openbelt/server`) and `OPENBELT_INSTALL_DIR` the `openbelt-server` and `openbelt` links (default `~/.local/bin`). The note on going back under [Zero-downtime upgrades and restarts](#zero-downtime-upgrades-and-restarts) applies here too.
+
+### Automations
+
+Open **Settings → Automations** to search your schedules, inspect the last 30 results per automation, open a published app, pause, resume or retry the latest failed run. Each automation has a SQLite-backed Durable Object. Keep the server running. No separate worker is needed.
+
+Choose **Ask agent** and describe a task, for example "Write me a short language exercise at 8 AM on weekdays." Review the proposed instructions, time zone, model and destination. Reply with changes or type **yes** to save. Drafts expire in 30 minutes. Open an existing personal automation to ask for changes. Drafting and execution use your personal OpenCode Go, OpenAI or ChatGPT connection. A missing or different provider fails the run without falling back to a shared key.
+
+An MCP agent with full access can use `automation_ask` or save a complete schedule directly with `automation_save`. Use the same ID to update it. You can save up to 20 schedules per workspace before connecting a provider. For example:
+
+```json
+{
+  "id": "practice",
+  "name": "Language practice",
+  "instructions": "Write one short French exercise with an answer key.",
+  "at": "08:00",
+  "timeZone": "America/Edmonton",
+  "days": "weekdays",
+  "provider": "opencode",
+  "model": "glm-5.3-flash",
+  "output": "text",
+  "collection": ""
+}
+```
+
+Use `daily`, `weekdays` or a three-letter weekday such as `mon`. Saving or resuming after the scheduled time can run today's task immediately. Choose `output: "text"` for plain text in history or, with a collection, a dated page with clickable HTTPS citations. Choose `output: "app"` and a collection for a complete model-written HTML page with inline scripts and styles. It runs in a sandboxed frame without workspace access. The model can supply the title and link label. The label defaults to Open.
+
+Optional `sources` lists up to five public HTTPS URLs. Every run reads each once without credentials or redirects and sends the first 16,000 characters per source to your model. Responses over 1.5 MB count as unavailable. If all sources fail, the run retries. Use trusted public URLs without secrets. Check the proposed URLs before confirming a draft. Source content can influence model output. Check generated claims and links before relying on them.
+
+Existing personal game and research schedules convert automatically to app and text instructions with the same IDs, collections and history. Update clients that save schedules to send `app` or `text`. In self-hosted rule files replace those old kinds with `kind: "agent"`, instructions, an output and any source URLs before upgrading.
+
+#### Self-hosted server rules
+
+Operators can additionally configure fixed schedules and rules that react to data changes in another app.
+
+1. Choose one workspace and one owner. Run `whoami` as that person over MCP. Use its `workspace`, `workspace_id` and `person.id` below. The server operator can run actions as that person and use their connected plan. Only a trusted operator should be able to edit the file, its directory or the server environment.
+2. Create the destination collections in Apps. Open `/_collections` in the signed-in workspace to find each collection's `id`. For a temperature rule, get each app's `app_id` from `app_files`. The owner must own both apps.
+3. Save the JSON below outside your apps. Replace the example IDs and remove any unused rules. Set `OPENBELT_ROUTINES` to the absolute file path and restart the server. For this example, also set `OPENBELT_ROUTINE_GO` to an OpenCode Go key and connect ChatGPT as the owner. A temperature rule works with `"connections": {}` and AI disabled.
+4. Open **Settings → Automations** to see recent runs and pause or resume a rule. **Run now** (or `automation_run` with the agent ID) queues an extra run of an active scheduled agent. **Run now** opens the live run. To return to it, select **Running** or the active row in **Runs**. The heading follows the current step. **Run details** shows the start time and model, and **Event log** lists step times. Manual runs have their own history entries and apps, and leave the next scheduled run in place. The owner's `automations_list` MCP call with access to all apps shows up to 30 recent results per rule. For entries with `hasTranscript: true`, the owner can pass `{"transcript":{"id":"arcade","updated":123}}` to `automations_list` with the Everything level on all apps, using the rule ID and the entry's actual `updated` value. This returns the prompt including source excerpts, the model's text before formatting and the stop reason when available. Failed calls may have only a prompt. Transcripts expire with their history entries. Reading a saved exchange does not use external connections or require access to them. With full access, the owner can also use `automation_set_paused` with `id` and a boolean `paused`. Edit the file and restart to change the rules. Unset the variable to remove file rules. Use `OPENBELT_PLUGINS=-automations` and restart to disable the plugin.
+
+```json
+{
+  "workspace": "acme",
+  "workspaceId": "acme",
+  "owner": "p_3f9c0a1b2c3d4e5f",
+  "timeZone": "UTC",
+  "connections": {
+    "coding": { "provider": "opencode", "source": "OPENBELT_ROUTINE_GO" },
+    "reading": { "provider": "chatgpt", "source": "personal" }
+  },
+  "routines": [
+    {
+      "id": "arcade",
+      "kind": "agent",
+      "output": "app",
+      "instructions": "Build an original one-button game with a score and restart button.",
+      "at": "07:00",
+      "collection": "games-id",
+      "connection": "coding",
+      "model": "gpt-6-luna"
+    },
+    {
+      "id": "watch",
+      "kind": "agent",
+      "output": "text",
+      "instructions": "Summarize new releases and cite the originals.",
+      "sources": ["https://api.github.com/repos/oven-sh/bun/releases?per_page=3"],
+      "at": "08:00",
+      "collection": "reports-id",
+      "connection": "reading",
+      "model": "gpt-6-luna"
+    },
+    {
+      "id": "heat",
+      "kind": "threshold",
+      "source": "weather",
+      "sourceId": "weather-app-id",
+      "collection": "readings",
+      "document": "outside",
+      "field": "c",
+      "below": 10,
+      "resetAt": 11,
+      "maxAgeSeconds": 120,
+      "target": "switches",
+      "targetId": "switches-app-id",
+      "fn": "setpower",
+      "channel": "heater"
+    }
+  ]
+}
+```
+
+Each ID starts with a lowercase letter followed by up to 20 lowercase letters or digits. Keep IDs stable. They identify the rule's pause state and history. Pausing prevents new runs. Work already in progress may finish.
+
+#### Scheduled agents
+
+The daily rule creates a dated app such as `arcade-2026-12-13`. Its internal writer has access to that app alone and no connection grants. Publication refuses to overwrite an existing app. Normal app visibility applies. A personal collection organizes apps and does not make them private.
+
+- A personal connection requires the owner's current provider to match `chatgpt` or `opencode`. Reconnecting the same provider can change the account used. Other sources name environment variables starting with `OPENBELT_ROUTINE_`. Use `opencode` or `openai` for a provider key, or `local` with an integer `port` for a trusted Responses API at `http://127.0.0.1:<port>/v1`. Check subscription eligibility, limits and overage settings with the provider.
+- On restart the plugin resumes pending work or runs today's due rule. It skips missed days. Each run has up to three attempts and a model deadline of 270 seconds for apps or 180 seconds for text per attempt. An interruption before the draft is stored can repeat inference. After that, the server reuses the draft, verifies the live files and adds the app to the chosen collection. Changing the definition stops retries for the old version. Completed runs leave manual changes alone.
+
+#### Temperature rule
+
+Write a document with `c` (a number), `unit` (`"C"`), `seq` (an increasing nonnegative integer) and `observedAt` (Unix time in milliseconds) to `readings/outside`. Restrict writes to trusted producers. The rule trusts future versions of both apps. Anyone who can write the reading can cause the target function to run as the owner.
+
+A committed live write wakes the rule. Startup and resume also read the latest document. The rule ignores malformed, future, expired or repeated readings. Below 10 °C it requests on. At 11 °C or above it requests off. Between them it keeps the previous setting. Consecutive readings on the same side do not send another command.
+
+The target function receives `{on, seq, channel, key}`. **Set the requested state** and deduplicate external effects by `key`. Delivery can repeat after an interruption. On failure the rule checks the latest reading again after 30 seconds. Overwriting one document can skip intermediate readings. Use this when only the current state matters.
 
 ### From local mode to email sign-in
 
@@ -248,7 +365,12 @@ OPENBELT_FILES=s3://<key>:<secret>@<host>/<bucket>?region=auto
 
 Append `&tls=off` for plain HTTP (such as local MinIO). Each process verifies write, read, and delete access at startup and exits with a clear diagnostic if credentials or bucket settings fail. Bucket files are separate from SQLite backups.
 
-- **Limits and cleanup.** Defaults cap each file at `100 MB` (`OPENBELT_FILES_MAX_MB`), each workspace at `10240 MB` (`OPENBELT_FILES_WORKSPACE_MB`), local disk headroom at `2048 MB` (`OPENBELT_FILES_DISK_FLOOR_MB`), and concurrent streams at `16` per process (`OPENBELT_FILES_IN_FLIGHT`, up to ~32 MB per stream). Apps automatically sweep unreferenced uploads after `24` hours (`OPENBELT_FILES_ORPHAN_HOURS`), and each process cleans abandoned partial uploads at start and every `3600` seconds (`OPENBELT_FILES_SWEEP_SECONDS`): on disk, a partial file idle for 10 minutes; in a bucket, a multipart upload begun a day ago. An upload holds its size of the workspace's room while it runs: a dropped connection gives it back at once, and a process killed mid-upload holds it for 30 seconds at most. Store outages return `502 storage` (never `404`).
+With S3 storage, each workspace tracks ownership of external deploy assets in its own `AssetDO` SQLite file. A remix in that workspace shares immutable bytes, including files deployed before sharing was enabled. Each app still pays its full storage quota. Replacing a file keeps its previous contents available for retained versions. Cross-workspace remixes copy the bytes. User uploads and secrets stay separate.
+
+Back up and restore the namespace and bucket together. Preserve both the original `blobs/` keys and the new `assets/` keys. Older servers cannot resolve shared assets. After the first shared write, roll back only to a build that understands the ownership records or restore a matching pre-upgrade backup. The last owner releases a file after version pruning or app deletion. Physical deletion waits another `OPENBELT_BLOB_GC_HOURS` and retries on storage errors.
+
+- **Workspace uploads.** The default is 10 GiB per workspace. On a hosted server, workspaces explicitly assigned Enterprise get 500 GiB, even with billing off. Turning billing off alone leaves the default at 10 GiB. Setting `OPENBELT_FILES_WORKSPACE_MB` overrides both defaults in MiB. A zero value removes the server cap. Any billing plan limits still apply. Document storage and deployed versions have separate limits.
+- **Limits and cleanup.** Defaults cap each file at `100 MB` (`OPENBELT_FILES_MAX_MB`), local disk headroom at `2048 MB` (`OPENBELT_FILES_DISK_FLOOR_MB`), and concurrent streams at `16` per process (`OPENBELT_FILES_IN_FLIGHT`, up to ~32 MB per stream). Apps automatically sweep unreferenced uploads after `24` hours (`OPENBELT_FILES_ORPHAN_HOURS`), and each process cleans abandoned partial uploads at start and every `3600` seconds (`OPENBELT_FILES_SWEEP_SECONDS`): on disk, a partial file idle for 10 minutes; in a bucket, a multipart upload begun a day ago. An upload holds its size of the workspace's room while it runs: a dropped connection gives it back at once, and a process killed mid-upload holds it for 30 seconds at most. Store outages return `502 storage` (never `404`).
 
 ## Logs, metrics and traces
 
@@ -258,16 +380,17 @@ Every log line written to `stderr` is a single JSON object containing `at`, `lev
 
 The server keeps recent logs (`OPENBELT_KEEP_LOGS`, default `20000`) and spans (`OPENBELT_KEEP_SPANS`, default `50000`) in memory, exposed on the workspace host with `Authorization: Bearer $OPENBELT_ADMIN_TOKEN`:
 
-| Endpoint                     | What it returns                                                                                                                                                                                         |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /_ops/logs`             | Recent JSON log lines (filter by `trace`, `workspace`, `app`, `level`, `since`, `text`, `limit`).                                                                                                       |
-| `GET /_ops/trace?id=<trace>` | Full span tree (including in-flight spans) and matching log lines for one trace id.                                                                                                                     |
-| `GET /_ops/actors`           | Every Durable Object on disk and whether it is `awake` or `asleep`. `POST /_ops/actors/sleep?id=<id>` puts one to sleep.                                                                                |
-| `GET /_ops/turns`            | Active and queued Durable Object turns (useful for diagnosing a stuck object; `POST /_ops/turns/release?id=<id>` breaks glass).                                                                         |
-| `GET /_ops/metrics`          | Prometheus metrics (`openbelt_http_*`, `openbelt_function_*`, `openbelt_mcp_tool_calls_*`, `openbelt_object_commits_total`, `openbelt_sandbox_*`, `openbelt_file_*`, `openbelt_turn_violations_total`). |
-| `POST /_ops/catalog/refresh` | Re-fetches `OPENBELT_CATALOG_URL` immediately using `If-None-Match` and updates the in-memory provider catalog snapshot.                                                                                |
-| `GET /_ops/plugins`          | Lists built-in and local platform plugins, their status (`active`, `fallback`, `failed`), hook counts, routes, MCP tools/prompts, and UI slots ([Platform plugins](./plugins.md)).                      |
-| `POST /_ops/plugins/reload`  | Re-reads configured `OPENBELT_PLUGINS`, reloads changed plugins without dropping live WebSockets or MCP sessions, and broadcasts the reload to all workers under `OPENBELT_PROCESSES > 1`.              |
+| Endpoint                                     | What it returns                                                                                                                                                                                         |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /_ops/logs`                             | Recent JSON log lines (filter by `trace`, `workspace`, `app`, `level`, `since`, `text`, `limit`).                                                                                                       |
+| `GET /_ops/trace?id=<trace>`                 | Full span tree (including in-flight spans) and matching log lines for one trace id.                                                                                                                     |
+| `GET /_ops/actors`                           | Every Durable Object on disk and whether it is `awake` or `asleep`. `POST /_ops/actors/sleep?id=<id>` puts one to sleep.                                                                                |
+| `GET /_ops/turns`                            | Active and queued Durable Object turns (useful for diagnosing a stuck object; `POST /_ops/turns/release?id=<id>` breaks glass).                                                                         |
+| `GET /_ops/metrics`                          | Prometheus metrics (`openbelt_http_*`, `openbelt_function_*`, `openbelt_mcp_tool_calls_*`, `openbelt_object_commits_total`, `openbelt_sandbox_*`, `openbelt_file_*`, `openbelt_turn_violations_total`). |
+| `POST /_ops/catalog/refresh`                 | Re-fetches `OPENBELT_CATALOG_URL` immediately using `If-None-Match` and updates the in-memory provider catalog snapshot.                                                                                |
+| `GET /_ops/plugins`                          | Lists built-in and local platform plugins, their status (`active`, `fallback`, `failed`), hook counts, routes, MCP tools/prompts, and UI slots ([Platform plugins](./plugins.md)).                      |
+| `POST /_ops/plugins/reload`                  | Re-reads configured `OPENBELT_PLUGINS`, reloads changed plugins without dropping live WebSockets or MCP sessions, and broadcasts the reload to all workers under `OPENBELT_PROCESSES > 1`.              |
+| `GET`/`PUT`/`DELETE /_ops/apps/<app>/limits` | Inspects, sets, or clears per-app quota overrides (`versionsMb`, `maxFileMb`, `dataMb`, `inlineMb`; `null` restores one field to default; also available via `bun run ops:limits`).                     |
 
 Set `OPENBELT_DB_TRACE` (`sampled` default: 1 in 16 traces, `all`, or `off`) to include SQLite worker queue and execution timings in traces.
 
@@ -301,15 +424,34 @@ Workspace admins can browse MCP calls and connection calls together in **Setting
 
 ### Storage and public-app caps
 
-| Setting                                 | Default | What it caps                                                                         |
-| --------------------------------------- | ------- | ------------------------------------------------------------------------------------ |
-| `OPENBELT_DATA_APP_MB`                  | `1024`  | One app's SQLite data (`0` disables). Refusals return `507 storage_full`.            |
-| `OPENBELT_DATA_WORKSPACE_MB`            | `10240` | All apps in one workspace combined (`0` disables).                                   |
-| `OPENBELT_DATA_DISK_FLOOR_MB`           | `1024`  | Minimum free disk preserved across all workspaces before writes stop.                |
-| `OPENBELT_VERSIONS_APP_MB`              | `256`   | Retained deploy history per app (protects live, previous live, and active previews). |
-| `OPENBELT_PUBLIC_APP_WRITES_PER_MINUTE` | `6000`  | Public-host writes, function calls, and live queries per app per minute (`429`).     |
-| `OPENBELT_PUBLIC_ADDRESS_SHARE`         | `2`     | Max percent of an app's public write budget one client IP may use.                   |
-| `OPENBELT_PUBLIC_DATA_SHARE`            | `50`    | Max percent of `OPENBELT_DATA_APP_MB` writable from the public host (`507`).         |
+| Setting                                 | Default            | What it caps                                                                                                                                                            |
+| --------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENBELT_DATA_APP_MB`                  | `1024`             | One app's SQLite data (`0` disables). Refusals return `507 storage_full`. Overridable per app (`dataMb`).                                                               |
+| `OPENBELT_DATA_WORKSPACE_MB`            | `10240`            | All apps in one workspace combined (`0` disables).                                                                                                                      |
+| `OPENBELT_DATA_DISK_FLOOR_MB`           | `1024`             | Minimum free disk preserved across all workspaces before writes stop.                                                                                                   |
+| `OPENBELT_VERSIONS_APP_MB`              | `512` (`256` disk) | Retained deploy history per app across inline SQLite and external blobs (protects live, previous live, and active previews). Overridable per app (`versionsMb`).        |
+| `OPENBELT_MAX_FILE_MB`                  | `10`               | Maximum size of a single deployed app file. Overridable per app (`maxFileMb`).                                                                                          |
+| `OPENBELT_BLOB_SPILL_KB`                | `64`               | Size threshold at which non-control deploy files spill from SQLite to `OPENBELT_FILES` (`openbelt.json`, HTML, `functions/`, `skills/`, and web manifests stay inline). |
+| `OPENBELT_BLOB_INLINE_APP_MB`           | `16`               | Per-app cap on inline SQLite blobs before the largest remaining non-control files spill to `OPENBELT_FILES`. Overridable per app (`inlineMb`).                          |
+| `OPENBELT_BLOB_CACHE_MB`                | `4096`             | Local NVMe LRU cache size for external deploy blobs when `OPENBELT_FILES` is remote (`0` disables; skipped on local disk).                                              |
+| `OPENBELT_BLOB_GC_HOURS`                | `24`               | Grace period before unreferenced external deploy blobs are removed from `OPENBELT_FILES` so SQLite backup restores remain valid.                                        |
+| `OPENBELT_PUBLIC_APP_WRITES_PER_MINUTE` | `6000`             | Public-host writes, function calls, and live queries per app per minute (`429`).                                                                                        |
+| `OPENBELT_PUBLIC_ADDRESS_SHARE`         | `2`                | Max percent of an app's public write budget one client IP may use.                                                                                                      |
+| `OPENBELT_PUBLIC_DATA_SHARE`            | `50`               | Max percent of `OPENBELT_DATA_APP_MB` writable from the public host (`507`).                                                                                            |
+
+### Realtime traffic
+
+Use the following settings to leave bandwidth for ordinary requests and other apps. Each is a positive whole number in megabits per second. A higher child limit cannot override its parent.
+
+| Setting                            | Default | Covers                                                      |
+| ---------------------------------- | ------: | ----------------------------------------------------------- |
+| `OPENBELT_REALTIME_MBPS`           |     800 | All realtime rooms across the server's processes            |
+| `OPENBELT_REALTIME_WORKSPACE_MBPS` |     600 | All apps in one workspace                                   |
+| `OPENBELT_REALTIME_APP_MBPS`       |     400 | All rooms in one app, including previews and public viewers |
+
+These rates cover outgoing realtime payloads. Allow extra capacity for WebSocket framing, TLS, control messages, database watches and other network traffic. The defaults assume a 1 Gbps link. Lower them on slower links. For example, sending one 8-byte position plus a 2-byte sender ID from each of 1,000 players to all 1,000 viewers at 10 Hz alone needs about 800 Mbps.
+
+The supervisor divides 80% of each budget among waiting workspaces, then apps, then rooms. A busy room combines pending updates and sends the latest values as capacity becomes available. The remaining 20% handles joins, broadcasts and small updates with up to one second of burst capacity. Each process gets a fixed share of this immediate server and workspace allowance. Joins pay for the snapshot and a future departure. Apps also limit snapshots to 32 MiB/s and broadcasts to 64 MiB/s with burst allowance.
 
 ### Request, sandbox, and browser limits
 

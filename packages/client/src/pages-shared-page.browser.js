@@ -8,8 +8,9 @@
 
     setTimeout(() => {
       form.setAttribute("aria-busy", "true")
-      ;(/** @type {SubmitEvent} */
-        (e).submitter ?? form.querySelector("button:not([type=button]), select[data-save]")
+      ;(
+        /** @type {SubmitEvent} */ (e).submitter ??
+        form.querySelector("button:not([type=button]), select[data-save]")
       )?.setAttribute("aria-busy", "true")
     })
   })

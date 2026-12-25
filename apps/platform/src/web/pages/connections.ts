@@ -12,7 +12,6 @@ import {
   tokenStep,
 } from "./connection-ask.ts"
 import { addAction, addDialog, BROWSE_PAGE, browseGrid } from "./connections-browse.ts"
-import { importSeedHtml } from "./connections-import.ts"
 import {
   aiProviderView,
   consentsList,
@@ -281,8 +280,6 @@ export const connectionsPage = (
         ? html`<div class="imp-empty-acts">
             <a class="btn btn-primary" href="/admin/connections/add"
               >${icon("plus")}Add a connection</a
-            ><a class="btn btn-secondary" href="/admin/connections/import"
-              >${icon("download")}Import from agents</a
             >
           </div>`
         : ""
@@ -291,7 +288,7 @@ export const connectionsPage = (
 
   const lists =
     shown === "ai" && ai !== null
-      ? html`<section id="connections">${aiProviderView(workspace, admin, ai)}</section>`
+      ? html`<section id="connections">${aiProviderView(workspace, admin, ai, formToken)}</section>`
       : shown === "apps"
         ? html`<section id="consents">
             ${consentsList(data, formToken, { ...asking, tab: "apps" })}
@@ -301,11 +298,9 @@ export const connectionsPage = (
           : data.connections.length === 0
             ? emptyConnections
             : tab.kind === "workspace"
-              ? html`<div id="agent-import-banner" hidden></div>
-                  <section id="connections">
-                    ${find}${workspaceList(tab.data, data.connections)}${noMatch("connections")}
-                  </section>
-                  ${importSeedHtml(tab.data, formToken)}`
+              ? html`<section id="connections">
+                  ${find}${workspaceList(tab.data, data.connections)}${noMatch("connections")}
+                </section>`
               : browsing
                 ? html`<section id="connections">
                       ${find}${browseGrid(matching.slice(0, many), data, admin, asking)}${browseFoot}
@@ -372,20 +367,9 @@ export const connectionsPage = (
     (shown === "yours" || shown === "workspace")
 
   const action: SafeHtml | undefined = showAddAction
-    ? shown === "workspace"
-      ? html`<div class="actions">
-          <a class="btn btn-secondary" href="/admin/connections/import"
-            >${icon("download")}<span class="long">Import from agents</span
-            ><span class="short">Import</span></a
-          ><a class="btn btn-primary" href="/admin/connections/add"
-            >${icon("plus")}<span class="long">Add a connection</span
-            ><span class="short">Add</span></a
-          >
-        </div>`
-      : html`<a class="btn btn-primary" href="/admin/connections/add"
-          >${icon("plus")}<span class="long">Add a connection</span
-          ><span class="short">Add</span></a
-        >`
+    ? html`<a class="btn btn-primary" href="/admin/connections/add"
+        >${icon("plus")}<span class="long">Add a connection</span><span class="short">Add</span></a
+      >`
     : undefined
 
   const body =

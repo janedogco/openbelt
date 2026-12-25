@@ -107,95 +107,110 @@
     }
 
     window.openbeltNotify = { state, answer }
-    const frame = document.querySelector("main.stage > .frame")
 
-    const app = location.pathname.startsWith("/a/")
-      ? decodeURIComponent(location.pathname.split("/")[2] || "")
-      : ""
+    const prompt = () => {
+      const host = document.querySelector("dialog.launcher[open]") ?? document.body
+      const frame = host.querySelector("main.stage > .frame, .launch-frame")
+      const app = decodeURIComponent(location.pathname.split("/")[2] || "")
 
-    if (!frame || app === "") return
+      if (!frame || !app || !/^\/(?:a|_apps)\//.test(location.pathname)) return
 
-    state(app)
-      .then((now) => {
-        if (now.state !== "asked" || now.blocked) return undefined
+      state(app)
+        .then((now) => {
+          if (
+            !frame.isConnected ||
+            now.state !== "asked" ||
+            now.blocked ||
+            host.querySelector(".notify-ask")
+          )
+            return undefined
 
-        const ask = document.createElement("aside")
-        const iframe = frame.querySelector("iframe")
-        const appTile = document.querySelector("#name-btn .app-tile")
-        const appName = iframe?.title?.trim() || ""
+          const ask = document.createElement("div")
+          const iframe = frame.querySelector("iframe")
 
-        ask.className = "toast notify-ask"
-        ask.setAttribute("role", "dialog")
-        ask.setAttribute("aria-labelledby", "notify-ask-title")
+          const appTile = host.querySelector(".launch-overview header .app-tile")
 
-        if (appTile && appName) {
-          ask.setAttribute("aria-describedby", "notify-ask-what")
-          ask.innerHTML =
-            '<h2 class="toast-title" id="notify-ask-title"></h2><p class="toast-detail" id="notify-ask-what">' +
-            __PWA_BELL__.replace('class="toast-icon"', 'class="icon"') +
-            '<span>Wants to send you notifications</span></p><div class="toast-actions"><button type="button" class="btn btn-primary allow">Allow</button><button type="button" class="btn btn-ghost later">Not now</button></div>'
-          ask.prepend(appTile.cloneNode(true))
+          const appName = iframe?.title?.trim() || ""
 
-          const heading = ask.querySelector(".toast-title")
+          ask.className = "toast notify-ask"
+          ask.setAttribute("role", "dialog")
+          ask.setAttribute("aria-labelledby", "notify-ask-title")
 
-          if (heading) heading.textContent = appName
-        } else {
-          ask.innerHTML =
-            __PWA_BELL__ +
-            '<h2 class="toast-title" id="notify-ask-title">Get notifications from this app?</h2><div class="toast-actions"><button type="button" class="btn btn-primary allow">Allow</button><button type="button" class="btn btn-ghost later">Not now</button></div>'
-        }
+          if (appTile && appName) {
+            ask.setAttribute("aria-describedby", "notify-ask-what")
+            ask.innerHTML =
+              '<h2 class="toast-title" id="notify-ask-title"></h2><p class="toast-detail" id="notify-ask-what">' +
+              __PWA_BELL__.replace('class="toast-icon"', 'class="icon"') +
+              '<span>Wants to send you notifications</span></p><div class="toast-actions"><button type="button" class="btn btn-primary allow">Allow</button><button type="button" class="btn btn-ghost later">Not now</button></div>'
+            const badge = /** @type {HTMLElement} */ (appTile.cloneNode(true))
 
-        document.body.append(ask)
+            badge.style.removeProperty("--size")
+            ask.prepend(badge)
 
-        const statusTarget =
-          ask.querySelector("#notify-ask-what span") ?? ask.querySelector(".toast-title")
+            const heading = ask.querySelector(".toast-title")
 
-        /**
-         * @param {HTMLButtonElement} button
-         * @param {boolean} on
-         */
-        const pick = async (button, on) => {
-          ask.querySelectorAll("button").forEach((b) => {
-            b.disabled = true
-          })
-          button.setAttribute("aria-busy", "true")
-
-          try {
-            const updated = await answer(app, on)
-
-            if (!on || updated.on) {
-              ask.remove()
-
-              return
-            }
-
-            if (statusTarget)
-              statusTarget.textContent = updated.blocked
-                ? "Notifications are blocked in the browser settings"
-                : "Could not turn on notifications. Try again"
-          } catch {
-            if (statusTarget) statusTarget.textContent = "Could not save. Try again"
+            if (heading) heading.textContent = appName
+          } else {
+            ask.innerHTML =
+              __PWA_BELL__ +
+              '<h2 class="toast-title" id="notify-ask-title">Get notifications from this app?</h2><div class="toast-actions"><button type="button" class="btn btn-primary allow">Allow</button><button type="button" class="btn btn-ghost later">Not now</button></div>'
           }
 
-          button.removeAttribute("aria-busy")
-          ask.querySelectorAll("button").forEach((b) => {
-            b.disabled = false
+          host.append(ask)
+
+          const statusTarget =
+            ask.querySelector("#notify-ask-what span") ?? ask.querySelector(".toast-title")
+
+          /**
+           * @param {HTMLButtonElement} button
+           * @param {boolean} on
+           */
+          const pick = async (button, on) => {
+            ask.querySelectorAll("button").forEach((b) => {
+              b.disabled = true
+            })
+            button.setAttribute("aria-busy", "true")
+
+            try {
+              const updated = await answer(app, on)
+
+              if (!on || updated.on) {
+                ask.remove()
+
+                return
+              }
+
+              if (statusTarget)
+                statusTarget.textContent = updated.blocked
+                  ? "Notifications are blocked in the browser settings"
+                  : "Could not turn on notifications. Try again"
+            } catch {
+              if (statusTarget) statusTarget.textContent = "Could not save. Try again"
+            }
+
+            button.removeAttribute("aria-busy")
+            ask.querySelectorAll("button").forEach((b) => {
+              b.disabled = false
+            })
+          }
+
+          const allow = /** @type {HTMLButtonElement | null} */ (ask.querySelector(".allow"))
+          const later = /** @type {HTMLButtonElement | null} */ (ask.querySelector(".later"))
+
+          allow?.addEventListener("click", () => {
+            pick(allow, true).catch(() => {})
           })
-        }
+          later?.addEventListener("click", () => {
+            pick(later, false).catch(() => {})
+          })
 
-        const allow = /** @type {HTMLButtonElement | null} */ (ask.querySelector(".allow"))
-        const later = /** @type {HTMLButtonElement | null} */ (ask.querySelector(".later"))
-
-        allow?.addEventListener("click", () => {
-          pick(allow, true).catch(() => {})
+          return undefined
         })
-        later?.addEventListener("click", () => {
-          pick(later, false).catch(() => {})
-        })
+        .catch(() => {})
+    }
 
-        return undefined
-      })
-      .catch(() => {})
+    addEventListener("openbelt:launch", prompt)
+    prompt()
   }
 
   init()

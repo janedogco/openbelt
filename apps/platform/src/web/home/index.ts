@@ -35,6 +35,6 @@ export {
   workspaceShell,
 } from "./shell.ts"
 
-export { storePage } from "./store.ts"
+export { launchDialog, storePage } from "./store.ts"
 
 export type { Card, Place, Top, WorkspaceChoice, You } from "./types.ts"

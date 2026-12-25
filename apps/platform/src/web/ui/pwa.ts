@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
-import wordmarkSvg from "../../../../../brand/logo/openbelt.svg" with { type: "text" }
-import tileSvg from "../../../../../brand/logo/tile-ink.svg" with { type: "text" }
 import { renderClient } from "@openbelt/client/inline"
 import paletteSource from "@openbelt/client/palette.bundle.txt" with { type: "text" }
 import pwaNotifySource from "@openbelt/client/pwa-notify.browser.js" with { type: "text" }
@@ -10,8 +8,7 @@ import pwaRefreshSource from "@openbelt/client/pwa-refresh.browser.js" with { ty
 import pwaSwSource from "@openbelt/client/pwa-sw.browser.js" with { type: "text" }
 import pwaToastSource from "@openbelt/client/pwa-toast.browser.js" with { type: "text" }
 import studioBundle from "@openbelt/client/studio.bundle.txt" with { type: "text" }
-import themeSource from "@openbelt/client/theme.browser.js" with { type: "text" }
-import { INSTALL_SCRIPT } from "./install.ts"
+import { THEME_SCRIPT } from "./theme.ts"
 import { FONTS_VERSION, INTER_FONT_URL } from "./fonts.ts"
 import { TIMING_JS } from "../../lib/timing.ts"
 import { TOAST_CSS } from "./toast.ts"
@@ -60,16 +57,7 @@ const PWA_REFRESH_SCRIPT = renderClient(pwaRefreshSource, {
   __PWA_CLOSE__: JSON.stringify(CLOSE),
 })
 
-const SCRIPT = [
-  TOAST_STYLE,
-  renderClient(INSTALL_SCRIPT, {
-    __OPENBELT_WORDMARK__: JSON.stringify(wordmarkSvg),
-    __OPENBELT_TILE__: JSON.stringify(tileSvg.trim()),
-  }),
-  TIMING_JS,
-  PWA_REFRESH_SCRIPT,
-  NOTIFY_SCRIPT,
-].join(";\n")
+const SCRIPT = [TOAST_STYLE, TIMING_JS, PWA_REFRESH_SCRIPT, NOTIFY_SCRIPT].join(";\n")
 
 /** The worker that shows a push (push.ts) and opens its page on a tap. No fetch handler: pages load as they did without it. */
 const SERVICE_WORKER = pwaSwSource
@@ -84,7 +72,7 @@ for (const name of readdirSync(webRoot, { recursive: true, encoding: "utf8" })
   hash.update(name).update(readFileSync(new URL(name, webRoot)))
 }
 
-for (const layer of ["hosted", "builtin"]) {
+for (const layer of ["hosted", "builtin/server", "builtin/browser"]) {
   const layerRoot = new URL(`../../plugins/${layer}/`, import.meta.url)
 
   if (!existsSync(layerRoot)) continue
@@ -116,7 +104,7 @@ hash
   .update(SCRIPT)
   .update(SERVICE_WORKER)
   .update(paletteSource)
-  .update(themeSource)
+  .update(THEME_SCRIPT)
   .update(studioBundle)
 
 // The keys' font (brand/fonts/keys.woff2): JetBrains Mono cut to what a key shows, with the ⌘ ⌥ ⇧ ⌃ the brand's mono subset

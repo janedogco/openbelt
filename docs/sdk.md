@@ -1,13 +1,13 @@
 ---
 title: SDK
-description: The /sdk.js browser module for documents, aggregates, files people upload (files.put, a url for `<img>`), functions, connections, theme, device, and desktop APIs.
+description: The /sdk.js browser module for documents, aggregates, files people upload (files.put, a url for `<img>`), functions, connections, theme and device APIs.
 group: Building apps
 order: 2
 ---
 
 # SDK
 
-Import `/sdk.js` from any page in your app to store live JSON documents, call server functions, invoke workspace connections, and access theme, device, and desktop APIs. It binds to the current app automatically with no keys or setup:
+Import `/sdk.js` from any page in your app to store live JSON documents, call server functions, invoke workspace connections, and access theme and device APIs. It binds to the current app automatically with no keys or setup:
 
 ```html
 <script type="module">
@@ -21,6 +21,29 @@ Import `/sdk.js` from any page in your app to store live JSON documents, call se
   cards.watch((docs, change) => render(docs)) // initial snapshot, then every change live
 </script>
 ```
+
+For immutable writes, include all four permissions in `openbelt.json`. Use the same collection names in the rules, aggregate and page.
+
+<!-- example: immutable-submissions -->
+
+```json
+{
+  "rules": {
+    "entries": { "create": "signedIn", "read": "signedIn", "update": "nobody", "delete": "nobody" },
+    "questions": {
+      "create": "signedIn",
+      "read": "doc.author == me",
+      "update": "nobody",
+      "delete": "nobody"
+    }
+  },
+  "aggregates": { "total": { "collection": "entries", "op": "count" } }
+}
+```
+
+- Create with `await db.collection(name).set(id, data, { ifSeq: 0 })`. After a lost reply, 403 or 409, read `const doc = await db.collection(name).get(id)`. Confirm only if the document exists, `doc.data` matches and `doc.author === (await db.me()).email`.
+- For a shared count, use a fresh `crypto.randomUUID()` per click and reuse it on retry. Show `db.aggregate("total").watch(({ count }) => render(count))`. Counts respect read rules.
+- For a form, get or create the pending ID **inside the submit handler**. Keep it in `sessionStorage` across reloads for that person and action. Clear it after confirmation so the next submission gets a new ID even for identical text.
 
 ## Documents
 
@@ -36,12 +59,30 @@ Keep one mutable document per entity (a card, a vote) and update it in place rat
 | `delete(id, { ifSeq? })`                               | Deletes `id`. 404 if missing.                                                                                                                                                                                                                                                                                                                                                      |
 | `list({ limit?, cursor?, where?, orderBy?, search? })` | Returns `{ docs, cursor }` (`limit` 1-1000, default 100; `cursor` is `null` at end). `where` filters exact values (`{ status: "open" }`) or ranges (`eq`, `gt`, `gte`, `lt`, `lte`) and `orderBy` sorts (`"field"` or `"-field"`, up to 4) using declared `openbelt.json` `indexes`; `search` runs BM25 full-text search across declared `search` fields (read rules still apply). |
 | `watch(listener, { onError? })`                        | Reads all documents (paging automatically), then fires on every change with no gap. Returns a stop function.                                                                                                                                                                                                                                                                       |
-| `subscribe(({ op, doc }) => ...)`                      | Raw realtime feed (`"add"`, `"update"`, `"delete"` where `data` is `null`), replaying missed events on reconnect. Returns a stop function.                                                                                                                                                                                                                                         |
+| `subscribe(({ op, doc }) => ...)`                      | Raw realtime feed (`"add"`, `"update"`, `"delete"` where `data` is `null`), catching up to the latest state per changed document on reconnect. Returns a stop function.                                                                                                                                                                                                            |
 
 - **Document shape:** `{ id, collection, data, author, authorName, updatedBy, agent, created, updated, seq }`. `author` and `authorName` identify the creator, `updatedBy` the last writer ([Users & auth](./viewers.md)), and `agent` the MCP agent if an agent wrote it. `seq` increases on every app write. Edited documents keep their creation order in lists.
 - **Rendering from `watch()`:** always render from `docs`. If a write lands while connecting, `watch()` reloads and invokes the listener again with `change === null`.
 - **Optimistic concurrency (`ifSeq`):** passing `{ ifSeq: doc.seq }` to `set`, `update`, or `delete` fails with 409 (`e.seq` holds the current seq) if the document changed since you read it. `{ ifSeq: 0 }` requires the id not to exist yet (create-only). Rules run before `ifSeq` (403 on rule denial, else 409). Without `ifSeq`, last write wins.
 - **Limits:** max 64 KB per document. Collection names are 1-40 lowercase letters, digits, `_`, and `-`, starting with a letter or digit.
+
+### Guarding active drafts on live updates
+
+Live `watch()` and `db.query().watch()` updates can fire while someone is editing a field, or echo an older revision after a newer write. Track a `dirty` flag while typing, update `savedSeq` (and clear `dirty`) when a save resolves, and skip overwriting the input when the draft is dirty or the incoming `seq` is stale:
+
+```js
+let dirty = false,
+  savedSeq = 0
+input.oninput = () => {
+  dirty = true
+}
+notes.watch((docs) => {
+  const doc = docs.find((d) => d.id === id)
+  if (!doc || dirty || doc.seq <= savedSeq) return
+  savedSeq = doc.seq
+  input.value = doc.data.text
+})
+```
 
 ## Importing documents over MCP
 
@@ -83,7 +124,7 @@ await db.schedules() // [{ function, cron, timezone, next, last: { at, ok, ms, e
 
 - **Permissions:** reads are open inside the workspace. Writes to another app fail with 403 (`not_writable`) unless its `openbelt.json` lists the collection in `writable`, and its `rules` still apply. `db.collections()` lists the current app's collections.
 - **Previews and checks:** in a preview, `db.app(other)` targets `other`'s preview data if `other` is deployed there, else its live data read-only. Link with `appUrl(other, path)`. In `check_app`, `db.app(other)` works only when `other` is in the same preview (else 403 `not_allowed`; [Debugging](./debugging.md#check-your-work)).
-- **Realtime and origin isolation:** `subscribe` and `watch` on another app replay missed events after reconnect; deploys to another app do not reload your page. `db.app("lunch")` routes through `/a/lunch/_db/...` on your app's host so OpenBelt knows which app originated the call. Direct cross-origin requests to another app's host fail with 403 (`cross_origin`).
+- **Realtime and origin isolation:** `subscribe` and `watch` on another app catch up to the latest state per changed document after reconnect; deploys to another app do not reload your page. `db.app("lunch")` routes through `/a/lunch/_db/...` on your app's host so OpenBelt knows which app originated the call. Direct cross-origin requests to another app's host fail with 403 (`cross_origin`).
 - **MCP writes:** `collection_add`, `collection_update`, and `collection_delete` work on any app; coordinate with the owner before modifying someone else's app.
 
 ## Files
@@ -118,7 +159,7 @@ Put content assets (photos, receipts, PDFs) in `files`, and static app chrome (l
 - **`files.put(blob, { name?, onProgress?, signal? })`:** streams a `File` or `Blob`, reports `{ loaded, total }` to `onProgress`, and cancels via `AbortSignal` (`aborted`). Dropped connections fail with `unreachable` (status 0); `busy` retries automatically. Partial/failed uploads keep nothing.
 - **URLs and access:** `url` is `/a/<app>/_files/<id>`, readable by anyone in the workspace from any app host. Only the uploader can delete a file (others get 403 `denied` with `rule: "files.delete"`, not reported as a browser error). Only the app's own pages can upload or delete (403 `not_writable` from other apps).
 - **24-hour garbage collection:** reference the file (`file`, `file.id`, or `file.url`, or use `file.id` as the doc id) in one of the app's documents within 24 hours, or OpenBelt deletes it (logged in `app_logs`). References in other apps do not retain it.
-- **Serving and limits:** supports HTTP Range requests and immutable caching. Images, audio, video, PDF, and plain text display inline; other types (HTML, SVG, scripts, zip) download as attachments (`<img>` still displays SVGs). Default limits: 100 MB per file, 10 GB per workspace (see `uploads.fileLimit` and `uploads.workspaceLimit` in `app_info`). Refusals: `file_too_large` (413), `workspace_storage_full` (507), `busy` (503, auto-retried), and `invalid` (400 on interrupted uploads).
+- **Serving and limits:** supports HTTP Range requests and immutable caching. Images, audio, video, PDF, and plain text display inline; other types (HTML, SVG, scripts, zip) download as attachments (`<img>` still displays SVGs). The defaults are 100 MiB per file and 10 GiB per workspace. Hosted workspaces explicitly assigned Enterprise get 500 GiB by default. Check `uploads.fileLimit` and `uploads.workspaceLimit` in `app_info` for the server limits. A billing plan can also limit combined file and document storage. Refusals: `file_too_large` (413), `workspace_storage_full` (507), `busy` (503, auto-retried), and `invalid` (400 on interrupted uploads).
 - **Functions and logs:** server functions read uploads via `ctx.files.read` and mint temporary public URLs via `ctx.files.url` ([Function context (ctx)](./functions.md#function-context-ctx)). `app_info` summarizes uploads; `app_logs` logs uploads, refusals, and deletes. Preview files clear on `preview_reset` or preview expiry.
 
 ## Aggregates: db.aggregate
@@ -181,10 +222,55 @@ stop()
 ```
 
 - **Server-stamped identity:** OpenBelt stamps `id`, `email`, and `name` from the viewer's session on the workspace host (`self` is `true` for the current tab). On the public host, `email` and `name` are `null` and `id` is an opaque per-connection id.
-- **Isolation and reconnects:** rooms are isolated per app, per dataset (live vs each preview), and between workspace and public hosts. When `/_ws` reconnects or a hidden tab wakes, the SDK automatically rejoins active presence and broadcast rooms with the latest state.
-- **Adaptive coalescing:** rooms with up to 12 viewers fan out presence updates immediately; larger rooms coalesce diffs every 33 ms. Leaves and disconnects evict immediately.
+- **Isolation and reconnects:** rooms are isolated per app, per dataset (live vs each preview), and between workspace and public hosts. When `/_ws` reconnects or a hidden tab wakes, the SDK automatically rejoins active presence, broadcast and binary rooms with the latest state.
+- **Adaptive coalescing:** rooms with up to 12 viewers normally send presence updates immediately. Larger rooms combine changes for 33 ms. Leaves and disconnects evict immediately.
 - **Public host:** off by default. Set `"realtime": true` in `openbelt.json` `"public"` to allow signed-out visitors on the public host (1 KB payload cap).
-- **Limits and errors:** max 4 KB per message on workspace host (1 KB on public host), 20 messages/sec per connection (burst 40), 200 broadcasts/sec per room (burst 400), 64 active rooms/app, 8 rooms/connection, 200 viewers/room, room names 1-128 chars, event names 1-64 chars. Pass `{ onError }` to `realtime.presence` or `realtime.broadcast` to handle realtime error codes (`payload_too_large`, `rate_limited`, `room_rate_limited`, `room_cap`, `socket_room_cap`, `room_full`, `public_disabled`, `invalid`); errors never break `db` watches on the same socket.
+- **Limits and errors:** max 4 KB per message on workspace host (1 KB on public host), 20 messages/sec per connection (burst 40), 200 broadcasts/sec per room (burst 400), 64 active rooms/app, 8 rooms/connection, 1,000 viewers/room, 1 MiB total presence roster per room, room names 1-128 chars, event names 1-64 chars. Pass `{ onError }` to `realtime.presence`, `realtime.binary` or `realtime.broadcast` to handle realtime error codes (`payload_too_large`, `rate_limited`, `room_rate_limited`, `room_cap`, `socket_room_cap`, `room_full`, `room_memory_cap`, `not_joined`, `public_disabled`, `invalid`); errors never break `db` watches on the same socket.
+
+For frequently changing values such as positions, use `realtime.binary`. Each participant sends a fixed-size `Uint8Array`. The callback receives the sender ID and a `Uint8Array` of the same length. The server gives each member a temporary numeric ID and sends the latest records to everyone in the channel, including the sender. Intermediate values can disappear. Use documents for data that must survive a disconnect.
+
+```js
+const positions = new Map()
+const channel = realtime.binary(7, (id, bytes) => positions.set(id, bytes), {
+  bytes: 2,
+  onLeave: (id) => positions.delete(id),
+  onReset: () => positions.clear(),
+  onError: (err) => console.error(err),
+})
+channel.update(new Uint8Array([120, 80]))
+// Call channel.leave() when done.
+```
+
+- Choose a channel number from 0 to 65535 and one record size for everyone (1 to 256 bytes, default 16). Open one handle per channel per page. Binary channels have their own names and share the room and update limits above.
+- Each join or reconnect calls `onReset` before receiving the current records. `channel.self` holds the assigned ID after acknowledgement. IDs can change on reconnect. Updates made while disconnected replace the last value, which the SDK resends on join.
+- Each batch fits in 64 KiB, including an 8-byte header and 2 bytes per member. Up to 1,000 members fit with records of 63 bytes or less. Larger records reduce capacity. The server combines changes for 33 ms in rooms of up to 250 members and 80 ms above that.
+- Rooms share [outbound bandwidth](./running.md#realtime-traffic) with other rooms, apps and workspaces on the same server. When traffic is high, presence and binary updates arrive less often. The server keeps the newest value per sender and resumes faster delivery as traffic falls. A full room can take several batches to update. For smoother motion, interpolate between received positions.
+- Joining a room or sending a broadcast can return `rate_limited` or `room_rate_limited`. Back off before retrying. Slow connections can be closed and rejoin automatically.
+
+### WebRTC peers
+
+For a data channel or live tracks between signed-in users, declare `signal` in `openbelt.json` functions and put `export default (input, ctx) => ctx.rtcSignal(input)` in `functions/signal.js`. The built-in `webrtc` plugin handles signaling. The browsers carry the data.
+
+```js
+import { rtc } from "/sdk.js"
+const pc = new RTCPeerConnection({ iceServers }) // supply your STUN/TURN configuration
+// Both sides use the same fresh crypto.randomUUID() shared in an invitation.
+// peer is the other person's exact workspace email. Call each step in order.
+// 1. Initiator
+const channel = pc.createDataChannel("game")
+await rtc.send(pc, peer, id)
+// 2. Recipient, after accepting the invitation
+pc.ondatachannel = ({ channel }) => listen(channel)
+if (await rtc.receive(pc, peer, id)) await rtc.send(pc, peer, id)
+// 3. Initiator, after the answer is ready
+await rtc.receive(pc, peer, id)
+```
+
+`rtc.send` creates and sets the local description, waits up to ten seconds for ICE gathering and publishes it. It creates an answer after receiving an offer. `rtc.receive` sets the remote description. Let these helpers call `createOffer`, `createAnswer` and the description setters for you.
+
+Use realtime to notify peers of a new invitation or answer. Exchange only the id there. `rtc.receive` returns false while the matching description is unavailable. Both methods take an optional fourth argument for a different function name. Add media tracks before sending and close the connection when done. Direct connections may reveal network addresses to the peer. Use relay-only ICE and short-lived TURN credentials when needed. OpenBelt provides no relay.
+
+Each sender has one latest offer and one latest answer per app and environment. A new send replaces the previous description of that type. Only the addressed account can read it for 60 seconds. The plugin keeps the latest values in workspace storage until overwritten. Use a fresh id for each handshake and check the invitation's sender before accepting. Disable signaling with `OPENBELT_PLUGINS=-webrtc`.
 
 ## Connections: tools.call
 
@@ -254,53 +340,28 @@ const awake = await device.wakeLock() // stays on while visible; call awake.rele
 - **Cleanup and errors:** stop camera/mic tracks when done (`stream.getTracks().forEach((t) => t.stop())`). Rejections use standard DOM error names: `NotAllowedError`, `NotFoundError`, `TimeoutError`, `NotSupportedError`.
 - **Photos without prompts:** a plain `<input type="file" accept="image/*">` offers the camera and photo library on phones with no permission prompt. Upload it with `files.put`.
 
-## Desktop
+### WebGPU compute
 
-Progressive desktop APIs when installed through OpenBelt Desktop (floating windows, click-through overlays, background-alive menu-bar popovers, start at login, global shortcuts, native notifications, capture, and clipboard). In regular browsers or browser PWAs, `desktop.available` is `false` and calls resolve `{ ok: false, error: "BROWSER_MODE" }` without throwing.
+Use `import { gpu } from "/sdk.js"` and `await gpu.device()` to get a browser GPUDevice or null without an adapter. Reuse the device across frames, handle device loss and call `device.destroy()` when done. Provide a CPU fallback. Server functions have no browser GPU.
+
+To accept jobs from your agent, declare `gpu` under `openbelt.json` functions and put `export default (input, ctx) => ctx.gpuJob(input)` in `functions/gpu.js`. The agent uses `call_function` with `{ "op": "submit", "name": "blur", "input": { "radius": 4 } }` and keeps the returned id. Call this from a Run button in the open app. The app provides the consent UI. For a headless check, use `check_app` with `people` and submit from the same test account inside the preview. A signed-out check cannot read a live agent job.
 
 ```js
-import { desktop } from "/sdk.js"
-
-if (desktop.available) {
-  const caps = await desktop.capabilities() // e.g. ["desktop.menubar", "desktop.startAtLogin", ...]
-  await desktop.setAlwaysOnTop(true)
-  await desktop.setClickThrough(false)
-  await desktop.setBounds({ x: 100, y: 100, width: 280, height: 280 })
-  await desktop.setTray({
-    title: "18:42",
-    tooltip: "Focus Timer",
-    dot: "amber", // "green" | "amber" | "red" | "blue" | "purple" | "#rrggbb" | null
-    menu: [{ id: "wave", label: "Wave" }], // menu is for "tray": true apps (ignored by "menuBar")
+import { gpu } from "/sdk.js"
+const device = await gpu.device()
+try {
+  await gpu.run("blur", async ({ radius }) => {
+    if (!Number.isInteger(radius) || radius < 1 || radius > 16) throw new Error("Invalid radius")
+    return device ? blurOnGPU(device, radius) : blurOnCPU(radius)
   })
-  await desktop.setBadge(3) // 0 or "" clears
-  await desktop.popover.show()
-  await desktop.popover.resize({ width: 340, height: 380 })
-  await desktop.openWindow("/")
-  const stopTray = desktop.onTrayAction((actionId) => handleAction(actionId))
-  const stopKey = desktop.onShortcut("Alt+Shift+J", () => toggleMood())
-  const stopNotify = desktop.onNotifyAction((ev) => handleNotify(ev)) // click, action, reply, close
-  await desktop.notify({
-    id: "build-42",
-    title: "Jolly Pet",
-    body: "Build passed",
-    path: "/?focus=build-42",
-    actions: [{ id: "open", label: "Open" }], // macOS action buttons
-    replyPlaceholder: "Reply…", // macOS inline reply
-  })
-  const sys = await desktop.system.state() // { idleSeconds, idleState, onBattery, locked, platform }
-  const stopSys = desktop.system.onEvent((ev) => handlePower(ev)) // suspend, resume, lock, unlock, on-battery, on-ac
-  const shot = await desktop.capture.region()
-  const clip = await desktop.clipboard.read()
-  await desktop.clipboard.write({ text: "Copied from OpenBelt" })
+} finally {
+  device?.destroy()
 }
 ```
 
-- **Permissions and version pinning:** declare capabilities in `openbelt.json` under `"desktop"` (`floating`, `tray`, `menuBar`, `startAtLogin`, `shortcuts`, `notify`, `capture`, `clipboard`, `width`, `height`, `titleBar`). OpenBelt Desktop pins grants to `x-openbelt-version`; after a new deploy, calls return `{ ok: false, error: "VERSION_CHANGED_REPROMPT_REQUIRED", grantedVersion, liveVersion }` until approved via `desktop.requestPermissions()` or **Approve update…**. `desktop.capabilities()` returns granted strings (`"desktop.floating"`, `"desktop.tray"`, `"desktop.menubar"`, `"desktop.startAtLogin"`, `"desktop.shortcut"`, `"desktop.notify"`, `"desktop.capture"`, `"desktop.clipboard"`). Missing/revoked grants return `"CAPABILITY_NOT_GRANTED"`; wrong origins return `"PERMISSION_DENIED"`.
-- **Title bar (macOS):** non-floating windows default to `"titleBar": "default"` (seamless 34px draggable bar matching top page background). Set `"titleBar": "hidden"` for full-bleed traffic lights (`env(titlebar-area-*)` and `-webkit-app-region: drag`).
-- **Menu-bar popover & background page:** `"menuBar": { "path": "/menubar.html", "width": 340, "height": 380, "tooltip": "Focus Timer" }` (mutually exclusive with `"tray": true`) pre-warms `/menubar.html` in a hidden frameless popover that stays alive and unthrottled even when windows close. Put background timers, `db` watches, `desktop.setTray({ title, tooltip, dot })`, and `desktop.onShortcut` in `/menubar.html`, sharing state with `index.html` via `db` or `BroadcastChannel`. Control with `desktop.popover.show()`, `hide()`, `resize({ width, height })` (200-800 x 140-900), and `desktop.openWindow(path?)`.
-- **Floating transparent windows and overlays (`"floating": true`):** OpenBelt Desktop opens a frameless, transparent, shadowless, always-on-top window (visible across macOS spaces and full-screen apps). Set `html, body { background: transparent; }` when `desktop.available` is `true` so the page does not paint an opaque rectangle inside the frameless window, and keep a normal fallback background when `desktop.available` is `false` for browsers. Compact windows (default `260x260`, or explicit `width`/`height` under `800x500`, resizable down to `40x32` with `desktop.setBounds`) drag via CSS `-webkit-app-region: drag` (`no-drag` on buttons/inputs) or move via `desktop.setBounds({ x, y, width, height })` + `desktop.getDisplay()`. Setting `width >= 800` and `height >= 500` creates a full-screen `workArea` overlay: call `await desktop.setClickThrough(true)` on load and toggle `false` on `pointerenter` / `true` on `pointerleave` of interactive elements (mouse move events still forward while click-through is on). `desktop.setAlwaysOnTop(enabled)`, `desktop.setClickThrough(enabled)`, and `desktop.setBounds(...)` require `"floating": true`.
-- **Start at login, tray, badge, shortcuts:** `"startAtLogin": true` restores hidden in the menu bar at login. `"tray": true` enables OS dropdown `menu` (up to 12 `{ id, label }` items) and `onTrayAction`. `setBadge(countOrText)` requires `notify`, `tray`, `menuBar`, or `floating` (pair with `setTray({ dot })` on Linux compositors without a dock). `onShortcut(accelerator, fn)` requires the exact accelerator in `openbelt.json` `"shortcuts"` (else `"SHORTCUT_NOT_DECLARED"`).
-- **Notifications, capture, clipboard, system:** `notify({ id, title, body, silent, urgency, path, actions, replyPlaceholder })` requires `"notify": true` and emits clicks/actions/replies to `onNotifyAction`. `desktop.capture` (`"capture": true`) provides `sources(...)`, `screen(...)`, `region(...)`, `pickRegion(...)` (live transparent region selector returning `{ displayId, sourceId, bounds, scaleFactor }` without screenshotting), `showRecordingFrame({ displayId, bounds, elapsedText })` / `hideRecordingFrame()` / `onRecordingFrameAction(fn)` (capture-excluded dashed border and floating stop bar), and `prepareStream(...)` (15-second pre-selection for `getDisplayMedia`). `desktop.clipboard` (`"clipboard": true`) provides `read({ includeImage })` (works from global shortcuts without focus), `write({ text, html, imageDataUrl })`, and `writeFile({ filename, data })` (writes a binary file up to 128 MB to the OS pasteboard so video/audio/document files paste into native apps). `desktop.startDrag({ filename, data, iconDataUrl })` (`"clipboard"` or `"capture"`) initiates a native OS file drag out of the window. `desktop.getDisplay()` (`"floating"` or `"capture"`) returns `display`, `displays`, `cursor`, and `windowBounds`. `desktop.show({ focus })`, `desktop.hide({ restoreFocus })`, `desktop.system.state({ idleThresholdSeconds })`, and `desktop.system.onEvent(fn)` work with any granted capability (Wayland compositors without idle protocol may report `idleSeconds: 0`). Window bounds persist and clamp to active displays.
+Supply your own blur functions returning small JSON results. Keep shaders in the app. Never execute submitted code. `gpu.run` runs once for a matching pending job, reports the result and returns true on receipt. It returns false for no match or expiry. Pass a custom function name as the third argument. Use a single worker tab and idempotent handlers since concurrent readers may both run the same job.
+
+Read with `{ "op": "read" }` to get null, the pending job or `{ id, result }`. Check the id. Each signed-in user has one latest job per app and environment, shared with their agents. Submitting replaces it. Jobs expire after five minutes and the latest job and result remain in workspace storage until overwritten. Treat browser results as untrusted. Disable the broker with `OPENBELT_PLUGINS=-webgpu`. Local device access works independently.
 
 ## Errors
 
@@ -330,7 +391,8 @@ Failed calls reject with an `Error` having `status`, `code`, and `trace` (messag
 | `busy`, `unavailable`                                                                                                            | 503                   | Concurrency queue full or server restarting (`busy` on `db.fn`, retry after `Retry-After`), or upstream temporarily unavailable.                                                         |
 | `storage_full`                                                                                                                   | 507                   | App, workspace, or server storage cap reached; deletes still work to free room.                                                                                                          |
 | `unsupported_feature`, `quota_exceeded`, `context_too_long`, `refused`, `invalid_output`, `stream_interrupted`, `provider_error` | 400 / 402 / 422 / 502 | AI errors: unsupported capability (400), quota reached (402), prompt too long (400), model refusal (422), schema mismatch (422), dropped stream (502), or upstream provider error (502). |
-| `payload_too_large`, `room_rate_limited`, `room_cap`, `socket_room_cap`, `room_full`, `public_disabled`                          | ws                    | Realtime errors: message over 4 KB (1 KB public), >200 broadcasts/sec in a room, >64 rooms/app, >8 rooms/socket, >200 viewers/room, or public host without `"realtime": true`.           |
+| `payload_too_large`, `room_rate_limited`, `room_cap`, `socket_room_cap`, `room_full`, `public_disabled`                          | ws                    | A realtime message, room or connection exceeded a limit, or public realtime is disabled. See [realtime](#presence-and-broadcast-realtime) for details.                                   |
+| `room_memory_cap`, `not_joined`                                                                                                  | ws                    | The presence roster exceeds 1 MiB or the sender has not joined the binary channel.                                                                                                       |
 | `blocked_content_type`, `response_too_large`, `too_many_headers`, `unsafe_redirect`                                              | 502                   | HTTP route (`/_http/*`) errors: active HTML/script Content-Type blocked, response body >2 MB, >32 response headers, or non-relative `Location` redirect.                                 |
 | `unreachable`, `aborted`                                                                                                         | 0                     | Network failure (`unreachable`), or caller's `AbortSignal` cancelled the request (`aborted`, not logged as browser error).                                                               |
 
@@ -374,9 +436,9 @@ Cursors are opaque; pass them back verbatim. `limit` over 1000 returns 400.
 
 ## Realtime and preview environments
 
-The SDK maintains one WebSocket (`/_ws`) to the app and one to each watched cross-app target. On disconnect, it reconnects within a second and replays missed document changes in order.
+The SDK maintains one WebSocket (`/_ws`) to the app and one to each watched cross-app target. While connected, collection subscriptions receive each visible write in order. A slow socket that fills its buffer closes with code 1013. After a disconnect the SDK retries after one second and resumes from the last sequence it received, even if the previous replay was interrupted. Replay returns each changed document once in sequence order, with its latest value or a deletion. If every transition matters across disconnects, store each event as a separate document.
 
-- **Hot updates vs reload:** when a new version deploys, OpenBelt patches changed stylesheets, `<title>`, `<style>`, and elements with an `id` in place (preserving input, script state, and scroll). Script or structural changes reload the page (give agent-edited text elements an `id` to keep updates seamless). Turning **Auto-update** off in the app side panel holds deploys behind an **Update available** toast with **Later** and **Reload** (forced reloads for revoked access, preview reset, or compaction still apply immediately).
+- **Hot updates vs reload:** when a new version deploys, OpenBelt patches changed stylesheets, `<title>`, `<style>`, and elements with an `id` in place (preserving input, script state, and scroll). Script or structural changes reload the page (give agent-edited text elements an `id` to keep updates seamless). For accounts with automatic updates disabled, deploys wait behind an **Update available** toast with **Later** and **Reload** (forced reloads for revoked access, preview reset, or compaction still apply immediately).
 - **Hidden tabs:** tabs hidden for 5 minutes close their sockets so idle apps sleep, then reconnect and replay when visible again. Background reactions belong in triggers or schedules, not pages.
 - **Previews:** under `/_preview/<env>/`, SDK calls and sockets target preview data automatically:
 

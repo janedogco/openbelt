@@ -175,6 +175,19 @@ export const openFunctionsLaters = (
     const fn = op.fn ?? null
     const limit = Math.min(Math.max(Math.trunc(op.limit ?? 50), 1), 100)
 
+    const clauses = ["env = ?"]
+    const args: Array<string | number> = [laterEnv(env)]
+
+    if (prefix !== "") {
+      clauses.push("substr(key, 1, ?) = ?")
+      args.push(prefix.length, prefix)
+    }
+
+    if (fn !== null) {
+      clauses.push("fn = ?")
+      args.push(fn)
+    }
+
     const rows = yield* (yield* sql.exec<{
       key: string
       fn: string
@@ -188,16 +201,10 @@ export const openFunctionsLaters = (
     }>(
       `SELECT key, fn, at, next_at, attempts, max_retries, backoff, state, last_error
        FROM laters
-       WHERE env = ?
-         AND substr(key, 1, ?) = ?
-         AND (? IS NULL OR fn = ?)
+       WHERE ${clauses.join(" AND ")}
        ORDER BY next_at ASC, at ASC
        LIMIT ?`,
-      laterEnv(env),
-      prefix.length,
-      prefix,
-      fn,
-      fn,
+      ...args,
       limit + cancels.size,
     )).toArray()
 

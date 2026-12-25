@@ -8,13 +8,14 @@ import * as HttpBody from "effect/http/HttpBody"
 import * as HttpServerRequest from "effect/http/HttpServerRequest"
 import * as HttpServerResponse from "effect/http/HttpServerResponse"
 import * as Option from "effect/Option"
+import * as Schema from "effect/Schema"
 import type * as Tracer from "effect/Tracer"
 import type { Host, LocalPeer } from "./actor.ts"
 import { internalHeaders } from "./internal-key.ts"
 import { answerIncident } from "./journal-window.ts"
 import { recordOpen, recordRequest } from "./metrics.ts"
 import { linkTrace, observed, RequestSpan, say, serverTiming } from "./observe.ts"
-import { UPGRADE } from "./socket.ts"
+import { ORDERED_BUFFER_LIMIT, UPGRADE } from "./socket.ts"
 import type { WorkerEntry } from "./worker.ts"
 
 type Bridge = {
@@ -44,6 +45,8 @@ type BridgeState =
   | {
       readonly t: "remote"
       readonly upstream: Upstream
+      readonly drain: () => void
+      readonly clear: () => void
     }
   | {
       readonly t: "closed"
@@ -61,6 +64,46 @@ export type ServeOptions = {
   readonly hostname?: string
   readonly host: Host
   readonly worker: WorkerEntry
+}
+
+const REMOTE_COALESCE_HIGH_WATER = 64 * 1024
+
+const REMOTE_COALESCE_MAX_BYTES = 512 * 1024
+
+const REMOTE_COALESCE_DRAIN_MS = 100
+
+const QUERY_SUB_PREFIX = /^\{"type":"query","sub":"([^"\\]+)"/
+
+const CoalesceMessage = Schema.Struct({
+  type: Schema.Literal("query"),
+  sub: Schema.String,
+})
+
+const BatchFrame = Schema.Struct({
+  type: Schema.Literal("batch"),
+  messages: Schema.Array(Schema.Unknown),
+})
+
+const decodeCoalesceMessage = Schema.decodeUnknownOption(CoalesceMessage)
+
+const decodeCoalesceJson = Schema.decodeUnknownOption(Schema.fromJsonString(CoalesceMessage))
+
+const decodeBatchJson = Schema.decodeUnknownOption(Schema.fromJsonString(BatchFrame))
+
+const coalesceKeyOfMessage = (msg: typeof CoalesceMessage.Type): string => `q:${msg.sub}`
+
+const coalesceKeyOf = (raw: string): string | undefined => {
+  if (raw.startsWith('{"type":"query"')) {
+    const match = QUERY_SUB_PREFIX.exec(raw)
+
+    if (match?.[1] !== undefined) return `q:${match[1]}`
+  } else {
+    return undefined
+  }
+
+  const decoded = decodeCoalesceJson(raw)
+
+  return Option.isSome(decoded) ? coalesceKeyOfMessage(decoded.value) : undefined
 }
 
 const closeCode = (code: number | undefined) =>
@@ -234,7 +277,7 @@ const spanOf = new WeakMap<Response, Tracer.Span>()
 /** Serve `worker` on a port; resolves with a way to stop. */
 export const serve = (options: ServeOptions) => {
   const answered = Effect.fnUntraced(function* (request: Request, address: string | undefined) {
-    const span = yield* Effect.orDie(Effect.currentSpan)
+    const span = Option.getOrUndefined(yield* Effect.option(Effect.currentSpan))
 
     const web = yield* options.worker.fetch.pipe(
       Effect.provideService(
@@ -248,7 +291,10 @@ export const serve = (options: ServeOptions) => {
           const context = yield* Effect.context()
 
           // Which server trace each file a page fetched ran in, for the page's own timing report (timing.ts).
-          const timed = HttpServerResponse.setHeader(response, "server-timing", serverTiming(span))
+          const timed =
+            span === undefined
+              ? response
+              : HttpServerResponse.setHeader(response, "server-timing", serverTiming(span))
 
           const sent = HttpServerResponse.toWeb(negotiated(request, timed), {
             withoutBody: request.method === "HEAD",
@@ -258,7 +304,7 @@ export const serve = (options: ServeOptions) => {
           const openbelt = sent.headers.get("x-openbelt-trace")
 
           // The request's trace id (its answer's header, the request line's) finds its spans too.
-          if (openbelt !== null) linkTrace(openbelt, span.traceId)
+          if (openbelt !== null && span !== undefined) linkTrace(openbelt, span.traceId)
 
           return sent
         }),
@@ -284,24 +330,35 @@ export const serve = (options: ServeOptions) => {
       Effect.provideService(RequestSpan, span),
     )
 
-    span.attribute("openbelt.status", String(web.status))
-    answerIncident(web.status, web.headers.has("retry-after"), span.traceId)
-    spanOf.set(web, span)
+    if (span !== undefined) {
+      span.attribute("openbelt.status", String(web.status))
+      spanOf.set(web, span)
+    }
+
+    answerIncident(web.status, web.headers.has("retry-after"), span?.traceId ?? "")
 
     return web
   })
 
-  const answer = (request: Request, address: string | undefined) =>
-    answered(request, address).pipe(
-      Effect.withSpan(
-        `${request.method} ${new URL(request.url).host}${shownPath(new URL(request.url).pathname)}`,
-        {
-          kind: "server",
-        },
-      ),
-      observed,
-      Effect.runPromise,
-    )
+  const answer = (request: Request, address: string | undefined) => {
+    const url = new URL(request.url)
+
+    // Load-balancer and uptime health checks run many times per second; skip span export so they do not flood traces or evict real requests.
+    const skipTrace =
+      (request.method === "GET" || request.method === "HEAD") && url.pathname === "/_health"
+
+    const run = answered(request, address)
+
+    return (
+      skipTrace
+        ? run
+        : run.pipe(
+            Effect.withSpan(`${request.method} ${url.host}${shownPath(url.pathname)}`, {
+              kind: "server",
+            }),
+          )
+    ).pipe(observed, Effect.runPromise)
+  }
 
   const listening = Bun.serve<Page>({
     port: options.port,
@@ -352,6 +409,7 @@ export const serve = (options: ServeOptions) => {
 
         // Its object in this process: bridged here, with no engine between (actor.ts attachHere).
         const local = options.host.attach(bridge.cls, bridge.name, bridge.id, {
+          native: { server: listening, peer: page },
           send: (data) => page.send(typeof data === "string" ? data : new Uint8Array(data)),
           close: (code, reason) => page.close(closeCode(code), reason),
           bufferedAmount: () => page.getBufferedAmount(),
@@ -390,6 +448,116 @@ export const serve = (options: ServeOptions) => {
           // SAFETY: Bun's WebSocket takes headers as its second argument; the DOM type it is checked against has protocols only.
           const upstream = new WebSocket(peer, { headers: internalHeaders } as unknown as string[])
 
+          upstream.binaryType = "arraybuffer"
+
+          const remoteCoalesced = new Map<
+            string,
+            { readonly data: string; readonly bytes: number }
+          >()
+
+          let remoteCoalescedBytes = 0
+          let remoteDrainTimer: ReturnType<typeof setTimeout> | undefined
+
+          const clearRemoteCoalesced = () => {
+            remoteCoalesced.clear()
+            remoteCoalescedBytes = 0
+
+            if (remoteDrainTimer !== undefined) {
+              clearTimeout(remoteDrainTimer)
+              remoteDrainTimer = undefined
+            }
+          }
+
+          const closeRemoteStalled = () => {
+            clearRemoteCoalesced()
+            page.data.state = { t: "closed", code: 1013, reason: "realtime client fell behind" }
+            page.close(1013, "realtime client fell behind")
+            upstream.close()
+          }
+
+          const sendOrdered = (text: string) => {
+            if (page.getBufferedAmount() > ORDERED_BUFFER_LIMIT || page.send(text) === 0) {
+              closeRemoteStalled()
+
+              return false
+            }
+
+            return true
+          }
+
+          const armRemoteDrain = () => {
+            if (
+              remoteDrainTimer !== undefined ||
+              currentState().t === "closed" ||
+              remoteCoalesced.size === 0
+            )
+              return
+
+            remoteDrainTimer = setTimeout(() => {
+              remoteDrainTimer = undefined
+              drainRemote()
+            }, REMOTE_COALESCE_DRAIN_MS)
+            remoteDrainTimer.unref()
+          }
+
+          const drainRemote = () => {
+            if (currentState().t === "closed" || remoteCoalesced.size === 0) return
+
+            if (page.getBufferedAmount() > REMOTE_COALESCE_HIGH_WATER) {
+              armRemoteDrain()
+
+              return
+            }
+
+            for (const [key, item] of remoteCoalesced) {
+              if (page.getBufferedAmount() > REMOTE_COALESCE_HIGH_WATER) break
+
+              remoteCoalesced.delete(key)
+              remoteCoalescedBytes -= item.bytes
+
+              const sent = page.send(item.data)
+
+              if (sent === 0 && item.data.length > 0) {
+                closeRemoteStalled()
+
+                return
+              }
+
+              if (sent === -1) break
+            }
+
+            if (remoteCoalesced.size > 0) {
+              armRemoteDrain()
+            } else if (remoteDrainTimer !== undefined) {
+              clearTimeout(remoteDrainTimer)
+              remoteDrainTimer = undefined
+            }
+          }
+
+          const enqueueRemoteCoalesced = (key: string, text: string): boolean => {
+            const prev = remoteCoalesced.get(key)
+
+            if (prev !== undefined) {
+              remoteCoalescedBytes -= prev.bytes
+              remoteCoalesced.delete(key)
+            }
+
+            const bytes = Buffer.byteLength(text)
+
+            remoteCoalesced.set(key, { data: text, bytes })
+            remoteCoalescedBytes += bytes
+
+            if (remoteCoalescedBytes > REMOTE_COALESCE_MAX_BYTES) {
+              closeRemoteStalled()
+
+              return false
+            }
+
+            armRemoteDrain()
+
+            return true
+          }
+
           // Listening before it opens: the object sends as soon as its end opens (a reconnect's replay, then its hello), and what
           // arrived before a listener was added after the open was lost (15 of a 1,200-change replay, with 4 processes).
           upstream.addEventListener("message", (message) => {
@@ -397,21 +565,81 @@ export const serve = (options: ServeOptions) => {
 
             const data = message.data
 
-            if (typeof data === "string") page.send(data)
-            else if (data instanceof ArrayBuffer) page.send(new Uint8Array(data))
+            if (
+              page.getBufferedAmount() > 256 * 1024 &&
+              (data instanceof ArrayBuffer ||
+                (typeof data === "string" && data.startsWith('{"type":"presence_')))
+            ) {
+              closeRemoteStalled()
+
+              return
+            }
+
+            if (typeof data === "string") {
+              if (
+                remoteCoalesced.size > 0 ||
+                page.getBufferedAmount() > REMOTE_COALESCE_HIGH_WATER
+              ) {
+                if (data.startsWith('{"type":"batch"')) {
+                  const batch = decodeBatchJson(data)
+
+                  if (Option.isSome(batch)) {
+                    for (const item of batch.value.messages) {
+                      const raw = JSON.stringify(item)
+                      const decoded = decodeCoalesceMessage(item)
+
+                      if (Option.isSome(decoded)) {
+                        if (!enqueueRemoteCoalesced(coalesceKeyOfMessage(decoded.value), raw))
+                          return
+                      } else if (!sendOrdered(raw)) return
+                    }
+
+                    if (
+                      remoteCoalesced.size > 0 &&
+                      page.getBufferedAmount() <= REMOTE_COALESCE_HIGH_WATER
+                    )
+                      drainRemote()
+
+                    return
+                  }
+                }
+
+                const key = coalesceKeyOf(data)
+
+                if (key !== undefined) {
+                  if (
+                    enqueueRemoteCoalesced(key, data) &&
+                    page.getBufferedAmount() <= REMOTE_COALESCE_HIGH_WATER
+                  )
+                    drainRemote()
+
+                  return
+                }
+              }
+
+              sendOrdered(data)
+            } else if (data instanceof ArrayBuffer) {
+              page.send(new Uint8Array(data))
+            }
           })
 
           // The actor's end may still be connecting: what the page sent meanwhile waits in `queued` until it is open.
           if (upstream.readyState === WebSocket.CONNECTING) {
-            await new Promise<void>((resolve, reject) => {
-              upstream.addEventListener("open", () => resolve())
-              upstream.addEventListener("close", () => reject(new Error("closed while opening")))
-            })
+            try {
+              await new Promise<void>((resolve, reject) => {
+                upstream.addEventListener("open", () => resolve())
+                upstream.addEventListener("close", () => reject(new Error("closed while opening")))
+              })
+            } catch (error) {
+              clearRemoteCoalesced()
+              throw error
+            }
           }
 
           const after = currentState()
 
           if (after.t !== "connecting") {
+            clearRemoteCoalesced()
             upstream.close(
               after.t === "closed" ? closeCode(after.code) : 1000,
               after.t === "closed" ? after.reason : "",
@@ -422,9 +650,16 @@ export const serve = (options: ServeOptions) => {
 
           const queued = after.queued.splice(0)
 
-          page.data.state = { t: "remote", upstream }
+          page.data.state = {
+            t: "remote",
+            upstream,
+            drain: drainRemote,
+            clear: clearRemoteCoalesced,
+          }
 
           upstream.addEventListener("close", (closed) => {
+            clearRemoteCoalesced()
+
             if (currentState().t !== "closed") {
               page.data.state = {
                 t: "closed",
@@ -486,12 +721,17 @@ export const serve = (options: ServeOptions) => {
             break
 
           case "remote":
+            prev.clear()
             prev.upstream.close(closeCode(code), reason)
             break
 
           case "connecting":
             break
         }
+      },
+      drain: (page) => {
+        if (page.data.state.t === "local") page.data.state.peer.drain?.()
+        else if (page.data.state.t === "remote") page.data.state.drain()
       },
     },
   })

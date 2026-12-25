@@ -1,5 +1,5 @@
 {
-  const TABS = ["/", "/?mine=1", "/?tab=starters", "/?tab=archived"]
+  const TABS = ["/", "/?mine=1", "/?tab=starters", "/?tab=archived", "/?tab=trash"]
   const HOME_STORE_RE = /^\/_apps\/[a-z0-9][a-z0-9-]*$/i
   const SLUG_PARAM_RE = /^[a-z0-9-]+$/
 
@@ -15,7 +15,6 @@
   ]
 
   const KEEP = 30000
-  const OPT_FRAME_CSS = __OPT_FRAME_CSS__
 
   /** @type {Map<string, { at: number; page: Promise<string> }>} */
   const kept = new Map()
@@ -30,9 +29,6 @@
   let shown = here()
   let navSeq = 0
   let aheadSeq = 0
-
-  /** @type {AbortController | null} */
-  let optCtrl = null
 
   /** @param {string} origin */
   const preconnect = (origin) => {
@@ -58,23 +54,31 @@
   /**
    * @param {string} url
    * @param {boolean} [prefetch]
+   * @param {boolean} [launch]
    */
-  const fetchPage = (url, prefetch = false) => {
+  const fetchPage = (url, prefetch = false, launch = false) => {
     const was = kept.get(url)
 
     if (was && Date.now() - was.at < KEEP) return was.page
 
     /** @type {Record<string, string>} */
-    const headers = { "x-openbelt-frame": "1" }
+    const headers = launch ? { "x-openbelt-launch": "1" } : { "x-openbelt-frame": "1" }
 
     if (prefetch) headers["x-openbelt-prefetch"] = "1"
 
     const page = fetch(url, {
       credentials: "same-origin",
       headers,
+      ...(launch ? { redirect: "error" } : {}),
     }).then((r) => {
       if (!r.ok || r.redirected || !(r.headers.get("content-type") || "").startsWith("text/html")) {
         throw new Error("not the page")
+      }
+
+      const targetCoi = (r.headers.get("cross-origin-embedder-policy") || "").trim() !== ""
+
+      if (targetCoi !== window.crossOriginIsolated) {
+        throw new Error("coi boundary")
       }
 
       return r.text().then((html) => {
@@ -233,25 +237,10 @@
 
     const slug = decodeURIComponent(rawSlug)
 
-    // Same as the server's frame: `_ob_*` pairs are the frame's own, every other pair reaches the app as it came.
-    const keptQuery = parsed.search
-      .slice(1)
-      .split("&")
-      .filter((pair) => !pair.startsWith("_ob_"))
-      .join("&")
-
-    const innerSearch = keptQuery === "" ? "" : "?" + keptQuery
-
-    const appOrigin = location.protocol + "//" + slug + "--" + location.host
-    const innerNoHash = appOrigin + rest + innerSearch
-
     return {
-      url: parsed.pathname + parsed.search + parsed.hash,
+      hash: parsed.hash,
       pathSearch: parsed.pathname + parsed.search,
-      slug,
-      appOrigin,
-      innerNoHash,
-      innerSrc: innerNoHash + parsed.hash,
+      appOrigin: location.protocol + "//" + slug + "--" + location.host,
     }
   }
 
@@ -356,8 +345,6 @@
       (document.querySelector("main.page") !== null &&
         next.body.querySelector("main.page") !== null)
 
-    optCtrl?.abort()
-    optCtrl = null
     abortFrame()
     window.openbeltPage?.abort()
     delete window.openbeltPanel
@@ -445,313 +432,6 @@
     if (!applyFull(html, push, skipVt)) location.assign(url + hash)
   }
 
-  /**
-   * @param {string} slug
-   * @param {Element | null | undefined} fromEl
-   */
-  const findTile = (slug, fromEl) => {
-    const found =
-      fromEl?.closest("[data-app]")?.querySelector(".app-tile") ??
-      fromEl?.querySelector(".app-tile") ??
-      document.querySelector('.sb-row[data-sb-app="' + CSS.escape(slug) + '"] .app-tile') ??
-      document.querySelector(".store-head .app-tile")
-
-    if (found instanceof HTMLElement) {
-      const clone = /** @type {HTMLElement} */ (found.cloneNode(true))
-
-      clone.className = "app-tile"
-      clone.style.removeProperty("--size")
-
-      return clone
-    }
-
-    const fallback = document.createElement("span")
-
-    fallback.className = "app-tile"
-    fallback.setAttribute("aria-hidden", "true")
-    fallback.textContent = slug.charAt(0)
-
-    return fallback
-  }
-
-  /**
-   * @param {NonNullable<ReturnType<typeof appTargetOf>>} target
-   * @param {boolean} push
-   * @param {Element | null} [fromEl]
-   */
-  const openApp = async (target, push, fromEl = null) => {
-    const mine = ++navSeq
-
-    preconnect(target.appOrigin)
-
-    const shell = document.getElementById("ob-shell")
-    const canvasWrap = shell?.querySelector(".ob-canvas-wrap")
-
-    if (push) {
-      const grid = document.getElementById("grid")
-
-      history.replaceState(
-        {
-          ...history.state,
-          y: scrollY,
-          ...(grid ? { gallery: { y: scrollY, cards: grid.children.length } } : {}),
-        },
-        "",
-      )
-      history.pushState({ tab: target.url }, "", target.url)
-    }
-
-    shown = target.pathSearch
-
-    const cached = readyHtml(target.pathSearch)
-
-    if (cached !== null) {
-      if (!applyFull(cached, push, true)) location.assign(target.url)
-
-      return
-    }
-
-    if (!shell || !canvasWrap) {
-      location.assign(target.url)
-
-      return
-    }
-
-    // Immediate optimistic shell + parallel iframe load on the click frame (0ms wait on iOS and desktop).
-    optCtrl?.abort()
-    optCtrl = new AbortController()
-
-    const optSignal = optCtrl.signal
-
-    abortFrame()
-    delete window.openbeltPanel
-
-    const youMenu = document.getElementById("you-menu")
-
-    if (youMenu) youMenu.hidden = true
-
-    const appScrim = document.getElementById("app-scrim")
-
-    if (appScrim) appScrim.hidden = true
-
-    if (!shell.classList.contains("ob-app-shell")) {
-      let optStyle = document.head.querySelector("style[data-opt-style]")
-
-      if (!optStyle) {
-        optStyle = document.createElement("style")
-        optStyle.setAttribute("data-opt-style", "")
-        optStyle.textContent = OPT_FRAME_CSS
-        document.head.appendChild(optStyle)
-      }
-
-      shell.classList.add("ob-app-shell")
-    }
-
-    shell.classList.remove("panel-open", "ag-mode")
-    shell.querySelector("aside#panel")?.remove()
-    shell.querySelector("#ob-bar")?.remove()
-
-    const head = document.createElement("header")
-
-    head.className = "head"
-
-    const backLink = document.createElement("a")
-
-    backLink.className = "btn btn-ghost btn-square app-back"
-    backLink.id = "app-back"
-    backLink.href = "/"
-    backLink.setAttribute("aria-label", "Back to Apps")
-    backLink.title = "Back to Apps"
-    backLink.innerHTML =
-      '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>'
-
-    const nameMenu = document.createElement("div")
-
-    nameMenu.className = "namemenu"
-
-    const nameBtn = document.createElement("button")
-
-    nameBtn.type = "button"
-    nameBtn.className = "namebtn"
-    nameBtn.id = "name-btn"
-    nameBtn.appendChild(findTile(target.slug, fromEl))
-
-    const nameLabel = document.createElement("span")
-
-    nameLabel.className = "name-label"
-    nameLabel.textContent = target.slug
-    nameBtn.appendChild(nameLabel)
-    nameMenu.appendChild(nameBtn)
-    head.appendChild(backLink)
-    head.appendChild(nameMenu)
-
-    const canvas = document.createElement("div")
-
-    canvas.className = "ob-canvas"
-
-    const stage = document.createElement("main")
-
-    stage.className = "stage"
-
-    const frameBox = document.createElement("div")
-
-    frameBox.className = "frame"
-
-    const liveIframe = document.createElement("iframe")
-
-    liveIframe.title = target.slug
-    liveIframe.dataset.src = target.innerNoHash
-    liveIframe.setAttribute("allow", "clipboard-write; fullscreen")
-    liveIframe.allowFullscreen = true
-    liveIframe.src = target.innerSrc
-
-    const revealLive = () => {
-      liveIframe.dataset.obLoaded = "1"
-      liveIframe.classList.add("ready")
-    }
-
-    liveIframe.addEventListener("load", revealLive, { signal: optSignal })
-    addEventListener(
-      "message",
-      (e) => {
-        if (
-          e.source === liveIframe.contentWindow &&
-          e.origin === target.appOrigin &&
-          e.data &&
-          e.data.openbelt === "page"
-        ) {
-          revealLive()
-        }
-      },
-      { signal: optSignal },
-    )
-
-    const fallback = setTimeout(() => liveIframe.classList.add("ready"), 800)
-
-    optSignal.addEventListener("abort", () => clearTimeout(fallback))
-
-    frameBox.appendChild(liveIframe)
-    stage.appendChild(frameBox)
-    canvas.appendChild(stage)
-    canvasWrap.replaceChildren(head, canvas)
-    document.title = target.slug + " · OpenBelt"
-
-    // Hydrate full frame chrome, panel, and scripts in place without detaching liveIframe.
-    let html
-
-    try {
-      html = await fetchPage(target.pathSearch)
-    } catch {
-      if (mine !== navSeq) return
-
-      optCtrl?.abort()
-      optCtrl = null
-      location.assign(target.url)
-
-      return
-    }
-
-    if (mine !== navSeq) return
-
-    const next = new DOMParser().parseFromString(html, "text/html")
-    const nextIframe = next.body.querySelector("iframe")
-    const nextHead = next.body.querySelector("header.head")
-
-    if (
-      !nextIframe ||
-      !nextHead ||
-      !liveIframe.isConnected ||
-      nextIframe.dataset.src !== liveIframe.dataset.src
-    ) {
-      if (!nextIframe) {
-        optCtrl?.abort()
-        optCtrl = null
-        location.assign(target.url)
-
-        return
-      }
-
-      if (!applyFull(html, false, true)) location.assign(target.url)
-
-      return
-    }
-
-    optCtrl?.abort()
-    optCtrl = null
-    abortFrame()
-    window.openbeltPage?.abort()
-    delete window.openbeltPanel
-
-    syncHeadStyle(next)
-    document.title = next.title
-
-    const nextShell = next.body.querySelector("#ob-shell")
-
-    if (nextShell instanceof HTMLElement) {
-      shell.dataset.sbForm = nextShell.dataset.sbForm ?? ""
-    }
-
-    const curHead = canvasWrap.querySelector("header.head")
-
-    if (curHead) curHead.replaceWith(nextHead)
-
-    // Studio's draft banner portals into this slot, which sits before the stage the optimistic shell already built.
-    const nextBanner = next.body.querySelector("#studio-banner")
-
-    if (nextBanner) stage.before(nextBanner)
-
-    const nextSb = next.body.querySelector("#ob-sb")
-    const curSb = document.getElementById("ob-sb")
-
-    if (nextSb && curSb) curSb.replaceWith(nextSb)
-    else if (nextSb) shell.insertBefore(nextSb, canvasWrap)
-    else if (curSb) curSb.remove()
-
-    const nextFbScrim = next.body.querySelector(".fb-scrim")
-    const curFbScrim = shell.querySelector(".fb-scrim")
-
-    if (nextFbScrim && curFbScrim) curFbScrim.replaceWith(nextFbScrim)
-
-    const nextFbPop = next.body.querySelector(".fb-pop")
-    const curFbPop = shell.querySelector(".fb-pop")
-
-    if (nextFbPop && curFbPop) curFbPop.replaceWith(nextFbPop)
-
-    const nextAside = next.body.querySelector("aside#panel")
-
-    if (nextAside) shell.appendChild(nextAside)
-
-    for (const child of Array.from(document.body.children)) {
-      if (child !== shell) child.remove()
-    }
-
-    const scriptsToRun = [...next.body.querySelectorAll("script")].filter(isRunnableScript)
-
-    for (const child of Array.from(next.body.children)) {
-      if (child.id === "ob-shell") continue
-
-      if (
-        child.tagName === "SCRIPT" &&
-        isRunnableScript(/** @type {HTMLScriptElement} */ (child))
-      ) {
-        continue
-      }
-
-      document.body.appendChild(child)
-    }
-
-    for (const old of scriptsToRun) {
-      const script = document.createElement("script")
-
-      for (const a of old.attributes) script.setAttribute(a.name, a.value)
-
-      script.textContent = old.textContent
-      document.body.appendChild(script)
-    }
-
-    dispatchEvent(new Event("openbelt:swap"))
-  }
-
   /** @param {Event} event */
   const linkOf = (event) => {
     const target = event.target
@@ -767,6 +447,37 @@
     return link
   }
 
+  /** @param {string} rawHref */
+  const launchTargetOf = (rawHref) => {
+    if (!rawHref.includes("?run=1") || !document.querySelector("main.apps #grid")) return null
+
+    let url
+
+    try {
+      url = new URL(rawHref, location.href)
+    } catch {
+      return null
+    }
+
+    if (
+      url.origin !== location.origin ||
+      !HOME_STORE_RE.test(url.pathname) ||
+      url.search !== "?run=1"
+    )
+      return null
+
+    const slug = url.pathname.slice("/_apps/".length)
+
+    const appOrigin =
+      location.hostname.includes(".") &&
+      !/^\d+\.\d+\.\d+\.\d+$/.test(location.hostname) &&
+      !location.hostname.includes(":")
+        ? location.protocol + "//" + slug + "--" + location.host
+        : null
+
+    return { key: url.pathname + url.search, slug, appOrigin }
+  }
+
   /** @param {Event} event */
   const warm = (event) => {
     const link = linkOf(event)
@@ -774,6 +485,16 @@
     if (!link) return
 
     const href = link.getAttribute("href") ?? ""
+    const launch = launchTargetOf(href)
+
+    if (launch && launch.key !== here()) {
+      if (launch.appOrigin) preconnect(launch.appOrigin)
+
+      if (!slowNet()) fetchPage(launch.key, true, true).catch(() => {})
+
+      return
+    }
+
     const tab = tabTargetOf(href)
 
     if (tab && tab !== here()) {
@@ -793,7 +514,45 @@
     }
   }
 
+  /**
+   * @param {string} href
+   * @param {boolean} push
+   * @param {Element | null} [fromEl]
+   */
+  const launchFromGrid = (href, push, fromEl = null) => {
+    const target = launchTargetOf(href)
+
+    if (!target || !window.openbeltLaunch) return false
+
+    const mine = ++navSeq
+
+    if (target.appOrigin) preconnect(target.appOrigin)
+
+    window.openbeltLaunch({
+      ...target,
+      href,
+      push,
+      fromEl,
+      cached: readyHtml(target.key),
+      isCurrent: () => mine === navSeq,
+      markShown: () => {
+        shown = here()
+      },
+      dropCache: () => {
+        resolved.delete(target.key)
+        kept.delete(target.key)
+      },
+      load: () => fetchPage(target.key, false, true),
+    })
+
+    return true
+  }
+
   window.openbeltNav = (href, fromEl = null) => {
+    if (window.crossOriginIsolated) return false
+
+    if (launchFromGrid(href, true, fromEl instanceof Element ? fromEl : null)) return true
+
     const tab = tabTargetOf(href)
 
     if (tab) {
@@ -807,8 +566,8 @@
     const app = appTargetOf(href)
 
     if (app) {
-      if (app.url !== here() + location.hash)
-        openApp(app, true, fromEl instanceof Element ? fromEl : null).catch(() => {})
+      if (app.pathSearch + app.hash !== here() + location.hash)
+        showTab(app.pathSearch, true, true, app.hash).catch(() => {})
 
       return true
     }
@@ -844,36 +603,75 @@
     if (!link) return
 
     const href = link.getAttribute("href") ?? ""
-    const tab = tabTargetOf(href)
 
-    if (tab) {
-      const hash = new URL(href, location.href).hash
-
-      if (tab === here()) {
-        if (hash === "") e.preventDefault()
-
-        return
-      }
-
-      e.preventDefault()
-      showTab(tab, true, false, hash).catch(() => {})
-
+    if (href.includes("#") && tabTargetOf(href) === here() && new URL(href, location.href).hash)
       return
-    }
 
-    const app = appTargetOf(href)
-
-    if (app) {
-      e.preventDefault()
-
-      if (app.url !== here() + location.hash) openApp(app, true, link).catch(() => {})
-    }
+    if (window.openbeltNav?.(href, link)) e.preventDefault()
   })
   addEventListener("popstate", (e) => {
     const pop = /** @type {PopStateEvent & { hasUAVisualTransition?: boolean }} */ (e)
     const now = here()
 
-    if (now === shown) return
+    const dialog = document.querySelector("dialog.launcher[data-from]")
+
+    if (dialog instanceof HTMLDialogElement && dialog.dataset.from === now) {
+      ++navSeq
+      window.openbeltFrame?.abort()
+      shown = now
+      document.title = dialog.dataset.title ?? document.title
+
+      const finish = () => {
+        if (!dialog.isConnected) return
+
+        dialog.close()
+        dialog.remove()
+
+        if (dialog.hasAttribute("data-refresh")) showTab(now, false, true).catch(() => {})
+      }
+
+      if (!pop.hasUAVisualTransition && dialog.style.translate) {
+        const exit = dialog.animate(
+          [{ translate: dialog.style.translate }, { translate: "100%" }],
+          {
+            duration: 180,
+            easing: "ease-out",
+            fill: "forwards",
+          },
+        )
+
+        void exit.finished.then(finish, finish)
+
+        return
+      }
+
+      if (!pop.hasUAVisualTransition && dialog.hasAttribute("data-card")) {
+        dialog.dispatchEvent(new Event("launch-return"))
+        dialog.dataset.returning = ""
+
+        const exit = dialog
+          .getAnimations()
+          .find((a) => a instanceof CSSAnimation && a.animationName === "app-return")
+
+        if (exit) {
+          void exit.finished.then(finish, finish)
+
+          return
+        }
+      }
+
+      finish()
+
+      return
+    }
+
+    if (now === shown) {
+      ++navSeq
+
+      return
+    }
+
+    if (history.state?.launch && launchFromGrid(now, false)) return
 
     const tab = tabTargetOf(now)
 
@@ -886,7 +684,7 @@
     const app = appTargetOf(now + location.hash)
 
     if (app) {
-      openApp(app, false, null).catch(() => {})
+      showTab(app.pathSearch, false, true, app.hash).catch(() => {})
 
       return
     }

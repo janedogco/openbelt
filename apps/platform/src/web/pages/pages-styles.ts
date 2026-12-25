@@ -41,7 +41,7 @@ export const PAGES_CSS = `.event-controls { display: grid; gap: var(--openbelt-s
 .event summary::-webkit-details-marker { display: none; }
 .event summary:active { background: var(--openbelt-color-subtle); }
 .event summary:hover, .event details[open] > summary { background: var(--openbelt-color-surface); }
-.event summary:focus-visible { outline: 2px solid var(--openbelt-color-primary); outline-offset: -2px; }
+.event summary:focus-visible { outline: var(--openbelt-focus-ring); outline-offset: -2px; }
 .event-action, .event-person, .event-client { display: flex; align-items: center; gap: var(--openbelt-space-xs); min-width: 0; }
 .event-action > .brand-mark { width: 14px; height: 14px; flex: 0 0 15px; color: var(--openbelt-color-muted); }
 .event-action > .fn-mark { width: 15px; height: 15px; flex: 0 0 15px; display: inline-grid; place-items: center; color: var(--openbelt-color-muted); }
@@ -239,7 +239,7 @@ export const PAGES_CSS = `.event-controls { display: grid; gap: var(--openbelt-s
 .ppl a.p-open { color: inherit; text-decoration: none; min-width: 0; }
 .ppl a.p-open::after { content: ""; position: absolute; inset: 0; }
 .ppl a.p-open:focus-visible { outline: none; }
-.ppl > .person:has(a.p-open:focus-visible) { outline: 2px solid var(--openbelt-color-primary); outline-offset: -2px; }
+.ppl > .person:has(a.p-open:focus-visible) { outline: var(--openbelt-focus-ring); outline-offset: -2px; }
 .ppl .p-groups a.gl { position: relative; }
 .pp-head { display: flex; align-items: center; gap: var(--openbelt-space-md); min-width: 0; }
 .pp-head .avatar { --size: 56px; flex: none; font-size: 20px; }
@@ -302,7 +302,8 @@ export const PAGES_CSS = `.event-controls { display: grid; gap: var(--openbelt-s
 #technical > div { display: grid; gap: var(--openbelt-space-2xs); margin-top: var(--openbelt-space-xs); color: var(--openbelt-color-muted); }
 .actions { display: flex; gap: var(--openbelt-space-xs); flex-wrap: wrap; align-items: center; }
 .made { width: min(560px, calc(100vw - 2 * var(--openbelt-space-md))); max-height: calc(100vh - 2 * var(--openbelt-space-md)); overflow-y: auto; margin: auto; padding: var(--openbelt-space-lg); color: inherit; border-radius: var(--openbelt-radius-lg); }
-.made[open] { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--openbelt-space-md); }
+/* align-content: start, because iPhone Safari (26.6) makes a grid dialog as tall as its max-height and stretches its rows to fill it. */
+.made[open] { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--openbelt-space-md); }
 .made { background: var(--openbelt-color-surface); border: 1px solid var(--openbelt-color-border-strong); }
 .made::backdrop { background: rgb(0 0 0 / 0.6); }
 .made .actions { justify-content: flex-end; }
@@ -469,7 +470,7 @@ a.group > .icon { color: var(--openbelt-color-muted); }
 .gtile.lg .icon { width: 22px; height: 22px; }
 .gtile-btn { flex: none; display: inline-flex; padding: 0; border: 0; background: none; color: inherit; cursor: pointer; border-radius: var(--openbelt-radius-md); anchor-name: --gtile; transition: box-shadow var(--openbelt-duration) var(--openbelt-ease); }
 .gtile-btn:hover .gtile { background: var(--openbelt-color-sidebar-selected); }
-.gtile-btn:focus-visible, body:has(.gpicker:popover-open) .gtile-btn { box-shadow: 0 0 0 2px var(--openbelt-color-backdrop), 0 0 0 4px var(--openbelt-color-primary); outline: none; }
+:where(:root:not([data-focus="pointer"])) .gtile-btn:focus-visible, body:has(.gpicker:popover-open) .gtile-btn { box-shadow: 0 0 0 2px var(--openbelt-color-backdrop), 0 0 0 4px var(--openbelt-color-primary); outline: none; }
 .gpicker { width: min(344px, calc(100vw - 2 * var(--openbelt-space-md))); padding: var(--openbelt-space-sm); color: var(--openbelt-color-primary); font: var(--openbelt-type-body); letter-spacing: normal; background: var(--openbelt-color-surface); border: 1px solid var(--openbelt-color-border-strong); border-radius: var(--openbelt-radius-md); box-shadow: 0 12px 32px rgb(0 0 0 / 0.35); }
 .gpicker:popover-open { display: grid; gap: var(--openbelt-space-sm); }
 @supports (position-area: bottom) { .gpicker { position-anchor: --gtile; position-area: bottom span-right; position-try-fallbacks: flip-block, flip-inline; inset: auto; margin: var(--openbelt-space-xs) 0; } }

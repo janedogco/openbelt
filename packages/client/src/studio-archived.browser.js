@@ -216,6 +216,7 @@
               }
 
               syncArchivedState()
+              window.openbeltToast?.("Draft deleted", "trash")
               window.dispatchEvent(new CustomEvent("openbelt:studio-refresh"))
               window.openbeltRefreshSidebar?.().catch(() => {})
 

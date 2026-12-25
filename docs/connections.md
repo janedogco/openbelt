@@ -118,7 +118,7 @@ Admins can upload a custom icon (PNG, JPEG, GIF, WebP, SVG, or ICO up to 64 KB) 
 `<workspace host>/connections` lives under **Settings > Connections**, with inline tabs across the top:
 
 - **Yours:** connections available to you as a 2-column card grid, with explicit account labels (`Workspace account` / `No sign-in`) and direct **Connect** / **Reconnect** actions.
-- **Workspace** (`?tab=workspace`, admins): all workspace connections, setup status, shared sign-in health, **Add a connection** (catalog or custom URL), and **Import from agents** (`/admin/connections/import`).
+- **Workspace** (`?tab=workspace`, admins): all workspace connections, setup status, shared sign-in health, **Add a connection** (catalog or custom URL).
 - **Browse** (`?tab=browse`, members): workspace connections currently set to `none` for you, with an **Add** button to request access.
 - **Allowed apps** (`?tab=apps`, shown when you have consented to apps): apps you have allowed to use your personal connections, with **Revoke**.
 - **Needs you** (`?tab=needs`, shown only when action is pending): expired personal sign-ins and pending app consent requests.
@@ -147,14 +147,6 @@ openbelt connection add linear --name linear-eng
 openbelt connection add pokeapi
 openbelt connection list notion   # search: catalog providers not added yet are in notAdded
 ```
-
-### From your agents
-
-When OpenBelt Desktop is running, **Settings > Connections > Workspace** detects unimported HTTP MCP servers configured in Claude Code (`~/.claude.json`), Codex (`~/.codex/config.toml`), Cursor (`~/.cursor/mcp.json`), OpenCode (`~/.config/opencode/opencode.json`), Windsurf, and Antigravity.
-
-- **Read-only, secrets stay local:** OpenBelt Desktop reads agent config files without editing them and strips literal header values, bearer tokens, and environment values before returning discovered servers. A server's URL is returned without its user and password and without query parameters that carry a key (by name, like `api_key` or `token`, or a value of 32 or more characters); a local server is returned as its program alone, without its arguments.
-- **Connect in place:** `/admin/connections/import` lists each new server with one **Connect** button (OAuth sign-in in a new tab) or **Add key** (a pasted API key). Each one is added with each person signing in and read and edit access; change both later on the connection's page. One line names what was skipped: local `stdio` servers and connections already in the workspace.
-- **Without OpenBelt Desktop:** `/admin/connections/import` shows **Download for Mac** and **Open Desktop**, and updates by itself once Desktop starts.
 
 ### Signing in: what admins set up
 

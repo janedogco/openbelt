@@ -17,15 +17,15 @@ pre-commit:
         gitleaks git --pre-commit --staged --redact --verbose --no-banner --ignore-gitleaks-allow .
     - name: format
       glob: "*.{ts,tsx,js,mjs,cjs,json,jsonc,md,yml,yaml,html,css}"
-      run: bun x oxfmt --no-error-on-unmatched-pattern {staged_files}
+      run: bun fmt --no-script --staged
       stage_fixed: true
     - name: lint
       glob: "*.{ts,tsx,js,mjs,cjs}"
-      run: bun x oxlint --type-aware --fix --no-error-on-unmatched-pattern {staged_files}
+      run: bun lint --no-script --type-aware --fix --staged
       stage_fixed: true
     - name: typecheck
       glob: "*.{ts,tsx}"
-      run: bun run typecheck
+      run: bun check --no-script -b -i
     - name: guard
       run: bun run guard
     - name: architecture

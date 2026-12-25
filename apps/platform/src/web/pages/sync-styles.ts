@@ -25,7 +25,7 @@ export const SYNC_CSS = `${AI_CHIP_CSS}
 .sync-strip-right { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--openbelt-color-muted); font: var(--openbelt-type-body-sm); }
 .sync-strip-right .icon { width: 16px; height: 16px; transition: transform var(--openbelt-duration) var(--openbelt-ease); }
 .sync-strip:hover .sync-strip-right .icon { transform: translateX(2px); }
-.sync-strip:focus-visible, .dir-pick button:focus-visible { outline: 2px solid var(--openbelt-color-primary); outline-offset: 2px; }
+.sync-strip:focus-visible, .dir-pick button:focus-visible { outline: var(--openbelt-focus-ring); outline-offset: 2px; }
 .sdot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; corner-shape: round; background: var(--openbelt-color-success); }
 .sdot.wait { background: var(--openbelt-color-warning); }
 .sdot.bad { background: var(--openbelt-color-error); }
@@ -44,7 +44,7 @@ export const SYNC_CSS = `${AI_CHIP_CSS}
 .dir-row > summary::-webkit-details-marker { display: none; }
 .dir-row > summary:hover { background: var(--openbelt-color-surface); }
 .dir-row > summary:active { background: var(--openbelt-color-subtle); }
-.dir-row > summary:focus-visible { outline: 2px solid var(--openbelt-color-primary); outline-offset: -2px; }
+.dir-row > summary:focus-visible { outline: var(--openbelt-focus-ring); outline-offset: -2px; }
 .dir-row .name { flex: 1; min-width: 0; display: grid; gap: 1px; }
 .dir-row .name b { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dir-row .name small { font: var(--openbelt-type-body-sm); color: var(--openbelt-color-muted); }
@@ -69,7 +69,6 @@ export const SYNC_CSS = `${AI_CHIP_CSS}
 .dir-pick button:active { transform: scale(0.97); }
 .dir-pick button > .icon { position: absolute; top: 14px; right: 12px; width: 16px; height: 16px; color: var(--openbelt-color-muted); opacity: 0; transform: translateX(-4px); transition: opacity var(--openbelt-duration) var(--openbelt-ease), transform var(--openbelt-duration) var(--openbelt-ease); }
 .dir-pick button:hover > .icon, .dir-pick button:focus-visible > .icon { opacity: 1; transform: none; }
-.sync-pick h2 { outline: none; }
 .sync-made header { display: flex; align-items: center; gap: var(--openbelt-space-sm); }
 .sync-made .dir-also { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--openbelt-space-sm); }
 .sync-made .val { display: flex; align-items: center; min-height: var(--openbelt-control-height); padding: 0 12px; border-radius: var(--openbelt-radius-sm); clip-path: var(--openbelt-squircle-sm); background: var(--openbelt-color-subtle); font: var(--openbelt-type-mono-sm); }

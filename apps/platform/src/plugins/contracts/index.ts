@@ -1,8 +1,8 @@
+export type { DataObserver } from "./data-observer.ts"
+
 export {
-  NOOP_DESKTOP_AUTH_GATEWAY_FEATURE,
   NOOP_HEADLESS_GATEWAY_FEATURE,
   NOOP_OAUTH_DEVICES_GATEWAY_FEATURE,
-  type DesktopAuthGatewayFeature,
   type HeadlessGatewayFeature,
   type OAuthDevicesGatewayFeature,
 } from "./auth-extras.ts"
@@ -144,14 +144,12 @@ export {
   type StorageCap,
   type WorkspaceApiAnswerHandler,
   type WorkspaceManagementHandler,
-  type WorkspaceModuleEvents,
   type WorkspaceModulePhase1,
   type WorkspaceModulePhase2,
   type WorkspaceObjectModule,
   type WorkspacePeoplePort,
   type WorkspacePorts,
   type WorkspaceQuota,
-  type WorkspaceTokenCheck,
   type WorkspaceUsage,
 } from "./quota.ts"
 
